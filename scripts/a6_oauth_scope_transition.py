@@ -32,7 +32,6 @@ SECRET = "odisseu-github-app-private-key"
 OAUTH_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 REMOTE_RUNNER = "/usr/local/lib/odisseu-a6/current/a6_operational_window.py"
 REMOTE_WINDOW = "/usr/local/lib/odisseu-a6/current/a6-operational-window.sh"
-REMOTE_STATE = "/home/caiohclavico/.odisseu-a6-window"
 HOLD_NAME = "ODISSEU_PRODUCTION_DEPLOY_HOLD"
 REPO = "caioclavico/zapbot"
 TRANSITION_PHASES = {
@@ -142,6 +141,14 @@ class Gcloud:
             return subprocess.run(args, check=False)
         return self.runner(args, timeout=240)
 
+    def remote_home(self):
+        result = self.ssh('printf "%s\\n" "$HOME"; readlink -f -- "$HOME"')
+        lines = (result.stdout or "").splitlines()
+        if (result.returncode != 0 or len(lines) != 2 or lines[0] != lines[1]
+                or not re.fullmatch(r"/home/[A-Za-z0-9._-]+", lines[0])):
+            raise OAuthTransitionError("remote_home_invalid")
+        return lines[0]
+
     def scp(self, source, destination):
         return self.call([
             "compute", "scp", str(source), VM["instance"] + ":" + destination,
@@ -150,13 +157,15 @@ class Gcloud:
 
 
 class OAuthScopeCoordinator:
-    def __init__(self, window_id, state, gcloud=None, remote_state=REMOTE_STATE):
+    def __init__(self, window_id, state, gcloud=None, remote_state=None):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", str(window_id or "")):
             raise OAuthTransitionError("window_id_invalid")
         self.window_id = window_id
         self.directory = state_dir(state)
         self.path = self.directory / ("a6-oauth-transition-" + window_id + ".json")
         self.gcloud = gcloud or Gcloud()
+        if remote_state is None:
+            remote_state = self.gcloud.remote_home() + "/.odisseu-a6-window"
         self.remote_state = remote_state
         if not remote_state.startswith("/") or ".." in Path(remote_state).parts:
             raise OAuthTransitionError("remote_state_path_invalid")
@@ -883,7 +892,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--window-id", required=True)
     parser.add_argument("--state-dir", default="~/.odisseu-a6-external")
-    parser.add_argument("--remote-state-dir", default=REMOTE_STATE)
+    parser.add_argument("--remote-state-dir")
     parser.add_argument("--transition", action="store_true")
     parser.add_argument("--run-protection", action="store_true")
     parser.add_argument("--run-cutover", action="store_true")

@@ -243,6 +243,13 @@ root-owned do plano. Um plano existente só pode ser reutilizado se for idêntic
 conflitos bloqueiam. Isso não cria T0, não altera OAuth e não inicia manutenção,
 stop/start ou cutover.
 
+O coordenador resolve o diretório remoto do checkpoint a partir de `$HOME`
+da mesma identidade autenticada pelo `gcloud compute ssh`; exige que o caminho
+seja canônico sob `/home/<usuário>`. Assim, o runner remoto e a retomada usam o
+mesmo proprietário do diário, sem depender de um nome de usuário codificado.
+Se a identidade SSH não tiver home canônica ou acesso ao diário, o fluxo para
+antes de maintenance e não cria outro checkpoint.
+
 Na transição OAuth, o inventário também preserva containers históricos com
 nomes `-previous-archived-janela-*` e `-rollback-*`, desde que estejam parados.
 IDs, imagens e mounts são registrados antes do stop da VM e comparados depois
