@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from a6_oauth_scope_transition import (
+    Gcloud,
     OAuthScopeCoordinator,
     OAuthTransitionError,
     SERVICE_ACCOUNT,
@@ -61,6 +62,7 @@ class FakeGcloud:
         self.fail_auth_once = False
         self.change_hash_after_start = False
         self.change_runtime_after_start = False
+        self.home = "/home/a6-operator"
         self.secret_enabled = True
         self.secret_policy_valid = True
         self.runtime = {
@@ -95,6 +97,9 @@ class FakeGcloud:
 
     def instance(self):
         return copy.deepcopy(self.instance_doc)
+
+    def remote_home(self):
+        return self.home
 
     def secret_version(self):
         return {"state": "ENABLED" if self.secret_enabled else "DISABLED"}
@@ -277,6 +282,25 @@ class OAuthScopeTransitionTests(unittest.TestCase):
 
     def prepare(self):
         self.coordinator.prepare_transition(self.proof, self.proof_hash)
+
+    def test_remote_checkpoint_uses_authenticated_ssh_home(self):
+        self.assertEqual(self.coordinator.remote_state, "/home/a6-operator/.odisseu-a6-window")
+
+    def test_gcloud_remote_home_must_be_canonical_home_path(self):
+        calls = []
+
+        def runner(args, timeout=180):
+            calls.append(args)
+            return Result("/home/a6-operator\n/home/a6-operator\n")
+
+        client = Gcloud(runner)
+        self.assertEqual(client.remote_home(), "/home/a6-operator")
+        self.assertIn('printf "%s\\n" "$HOME"; readlink -f -- "$HOME"', calls[0][-1])
+
+        client = Gcloud(lambda _args, timeout=180: Result(
+            "/home/a6-operator\n/home/other\n"))
+        with self.assertRaisesRegex(OAuthTransitionError, "remote_home_invalid"):
+            client.remote_home()
 
     def test_hold_verification_never_writes_false(self):
         state = {"value": "true", "writes": []}
