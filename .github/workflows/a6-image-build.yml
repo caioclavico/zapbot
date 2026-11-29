@@ -98,6 +98,7 @@ jobs:
           sudo -A env A6_POST_V3_TEST_IMAGE="$candidate_id" A6_POST_V3_ROLLBACK_IMAGE="$rollback_id" \
             A6_POST_V3_TEST_SHA="$SOURCE_SHA" A6_POST_V3_ROLLBACK_SHA="$ROLLBACK_SHA" \
             python3 scripts/test-a6-post-v3-integration.py
+          sudo -A python3 scripts/test-a6-post-v3-plan-root.py
           {
             echo "## Restore autenticado e rollback XP v3 (descartáveis)"
             echo "Revisão candidata: $SOURCE_SHA / ID local: $candidate_id"

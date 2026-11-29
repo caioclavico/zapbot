@@ -468,3 +468,24 @@ depois das verificações. Repetir cenário sem commit, fingerprint ou recibo
 incorretos e falha de escrita no diário. A suíte CI Python simula a janela,
 mas não substitui esse ensaio JVM+Datomic isolado na VM.
 
+
+## Holders históricos do Datomic
+
+O helper de T0 recusa (`writable_mount_not_exclusive`) qualquer container que monte o
+volume Datomic em RW, mesmo parado e mesmo renomeado. O runner agora bloqueia cedo com
+`datomic_holder_requires_resolution`, antes de qualquer manutenção ou parada da JVM.
+
+A resolução oficial é `scripts/a6_container_residues.py` (root na VM, dry-run por padrão):
+
+```bash
+sudo python3 /usr/local/lib/odisseu-a6/current/a6_container_residues.py --window-id <id>
+sudo python3 /usr/local/lib/odisseu-a6/current/a6_container_residues.py --window-id <id> \
+  --execute --authorization autorizar-remocao-residuos-a6
+```
+
+Só é removido, por ID exato e sem `-v`/`-f`, o container parado, histórico, com imagem
+presente, política de restart `no`, mounts do contrato e camada gravável contendo apenas
+pontos de montagem. Containers live, ativos, de revisão desconhecida ou necessários ao
+rollback (imagens/revisões do plano) são sempre recusados. A especificação sanitizada
+(valores sensíveis redigidos, hash do Env completo), a intenção, a conclusão e o relatório
+ficam em `/var/backups/odisseu-a6-residues/<window>`. Imagens nunca são removidas.

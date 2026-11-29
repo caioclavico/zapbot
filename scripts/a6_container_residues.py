@@ -1,8 +1,25 @@
-"""Inventário de colisões; nenhuma exclusão, rename ou start automático."""
-import json
-import re
+"""Inventário de colisões e resolução auditável de holders históricos do Datomic.
 
+O inventário nunca remove, renomeia ou inicia nada. A resolução só remove,
+com --execute e autorização explícita, containers parados, históricos e
+sem dado próprio que montam o volume Datomic. Containers live, necessários
+ao rollback, ativos ou desconhecidos são sempre recusados.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from a6_production_contract import DATOMIC_VOLUME, JVM_MOUNTS, NODE_MOUNTS
 from a6_production_deploy import DeployError
+from a6_window_journal import atomic_write_json, state_dir
 
 FORMAT = ('{"id":{{json .Id}},"imageId":{{json .Image}},'
           '"running":{{json .State.Running}},"pid":{{json .State.Pid}},"status":{{json .State.Status}},'
@@ -67,3 +84,216 @@ def collisions(rows, value, state, observation, service=None):
         if not own:
             conflicts.append(row)
     return conflicts
+
+
+LIVE_NAMES = ("odisseu-a6-jvm", "odisseu-a6-node")
+STOPPED = ("exited", "created", "dead")
+AUTHORIZATION = "autorizar-remocao-residuos-a6"
+EVIDENCE_ROOT = "/var/backups/odisseu-a6-residues"
+SENSITIVE = re.compile(r"TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL", re.I)
+CONTRACT_MOUNTS = tuple((m.get("name") or m.get("source"), m["destination"], m["rw"])
+                        for m in JVM_MOUNTS + NODE_MOUNTS)
+
+
+def datomic_holders(holders):
+    """Holders (nome, estado) do Datomic que não são a JVM live: bloqueiam o T0."""
+    return [(name, state) for name, state in holders if name != "odisseu-a6-jvm"]
+
+
+def require_exclusive_holders(holders):
+    extra = datomic_holders(holders)
+    if extra:
+        raise DeployError("datomic_holder_requires_resolution")
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _sha(value):
+    return hashlib.sha256(_canonical(value)).hexdigest()
+
+
+def _docker(runner, prefix, args):
+    result = runner(prefix + list(args))
+    if result.returncode:
+        raise DeployError("residue_observation_failed")
+    return result.stdout
+
+
+def _redacted(document):
+    """Cópia da especificação sem valores sensíveis; o hash do Env completo permanece."""
+    spec = json.loads(json.dumps(document))
+    env = (spec.get("Config") or {}).get("Env") or []
+    spec.setdefault("Config", {})["Env"] = [
+        item.split("=", 1)[0] + "=<redacted>" if SENSITIVE.search(item.split("=", 1)[0]) else item
+        for item in env]
+    return spec
+
+
+def _stub_paths(mounts):
+    paths = {"/"}
+    for mount in mounts:
+        parts = Path(mount["destination"]).parts
+        for index in range(2, len(parts) + 1):
+            paths.add("/" + "/".join(parts[1:index]))
+    return paths
+
+
+def describe(runner, prefix, container_id):
+    document = json.loads(_docker(runner, prefix, ["inspect", container_id]))[0]
+    image = json.loads(_docker(runner, prefix, ["image", "inspect", document["Image"]]))[0]
+    diff = [line.strip() for line in
+            _docker(runner, prefix, ["diff", container_id]).splitlines() if line.strip()]
+    mounts = [{"type": m.get("Type"), "name": m.get("Name") or "", "source": m.get("Source") or "",
+               "destination": m.get("Destination"), "rw": m.get("RW") is not False}
+              for m in document.get("Mounts") or []]
+    state = document.get("State") or {}
+    spec = _redacted(document)
+    return {
+        "containerId": document["Id"], "name": document["Name"].lstrip("/"),
+        "status": state.get("Status"), "running": state.get("Running"), "pid": state.get("Pid"),
+        "imageId": document["Image"], "revision": (image.get("Config") or {}).get("Labels", {}).get(
+            "org.opencontainers.image.revision"),
+        "imageTags": image.get("RepoTags") or [],
+        "restart": (document.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name"),
+        "mounts": mounts, "layerDiff": diff,
+        "envKeys": sorted(item.split("=", 1)[0] for item in (document.get("Config") or {}).get("Env") or []),
+        "envSha256": hashlib.sha256("\n".join(sorted(
+            (document.get("Config") or {}).get("Env") or [])).encode()).hexdigest(),
+        "specSha256": _sha(spec), "spec": spec,
+    }
+
+
+def classify(record, required):
+    """Retorna (veredito, motivo). Só 'historical' pode ser removido."""
+    if record["name"] in LIVE_NAMES:
+        return "live", "live_container"
+    if (record["running"] is not False or record["pid"] != 0
+            or record["status"] not in STOPPED):
+        return "refused", "container_active"
+    if (not re.fullmatch(r"[0-9a-f]{64}", str(record["containerId"]))
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(record["imageId"]))
+            or not re.fullmatch(r"[0-9a-f]{40}", str(record["revision"] or ""))
+            or not record["imageTags"]):
+        return "refused", "identity_unknown"
+    if record["imageId"] in required["images"] or record["revision"] in required["revisions"]:
+        return "rollback", "required_for_rollback"
+    if record["restart"] != "no":
+        return "refused", "restart_policy_not_disabled"
+    for mount in record["mounts"]:
+        if (mount["name"] or mount["source"], mount["destination"], mount["rw"]) not in CONTRACT_MOUNTS:
+            return "refused", "mount_outside_contract"
+    stubs = _stub_paths(record["mounts"])
+    for line in record["layerDiff"]:
+        kind, _, path = line.partition(" ")
+        if kind not in ("A", "C") or path not in stubs:
+            return "refused", "writable_layer_has_data"
+    return "historical", "obsolete_stopped_historical"
+
+
+def plan_resolution(runner, prefix, required):
+    ids = _docker(runner, prefix, ["ps", "-a", "-q", "--no-trunc",
+                                   "--filter", "volume=" + DATOMIC_VOLUME]).split()
+    rows = []
+    for container_id in ids:
+        record = describe(runner, prefix, container_id)
+        verdict, reason = classify(record, required)
+        rows.append({**record, "verdict": verdict, "reason": reason})
+    return rows
+
+
+def required_from_plan(plan):
+    return {"images": {plan[k] for k in ("jvmDigest", "nodeDigest", "rollbackJvmDigest", "rollbackNodeDigest")},
+            "revisions": {plan["imageSha"], plan["rollbackSha"]}}
+
+
+def _public(row):
+    return {k: v for k, v in row.items() if k != "spec"}
+
+
+def _record(directory, container_id, kind, payload):
+    atomic_write_json(Path(directory) / (container_id + "." + kind + ".json"), payload)
+
+
+def _finalize_interrupted(runner, prefix, directory, present):
+    """Intenção gravada e container já ausente: o resultado foi observado, não repetido."""
+    finished = []
+    for intent in sorted(Path(directory).glob("*.intent.json")):
+        container_id = intent.name.split(".", 1)[0]
+        done = Path(directory) / (container_id + ".done.json")
+        if container_id not in present and not done.exists():
+            _record(directory, container_id, "done", {"containerId": container_id,
+                                                      "result": "removed_observed_after_interruption"})
+            finished.append(container_id)
+    return finished
+
+
+def resolve(runner, prefix, plan, evidence_dir, execute=False, authorization=None):
+    required = required_from_plan(plan)
+    rows = plan_resolution(runner, prefix, required)
+    removable = [r for r in rows if r["verdict"] == "historical"]
+    report = {"window": plan["windowId"], "dryRun": not execute, "datomicVolume": DATOMIC_VOLUME,
+              "holders": [_public(r) for r in rows], "removed": [], "refused": [
+                  {"containerId": r["containerId"], "name": r["name"], "reason": r["reason"]}
+                  for r in rows if r["verdict"] not in ("historical", "live")],
+              "finalized": []}
+    if not execute:
+        report["wouldRemove"] = [r["containerId"] for r in removable]
+        return report
+    if authorization != AUTHORIZATION:
+        raise DeployError("residue_removal_not_authorized")
+    directory = state_dir(evidence_dir)
+    report["finalized"] = _finalize_interrupted(runner, prefix, directory, {r["containerId"] for r in rows})
+    for row in removable:
+        container_id = row["containerId"]
+        _record(directory, container_id, "spec", row)
+        _record(directory, container_id, "intent", {"containerId": container_id,
+                                                    "specSha256": row["specSha256"]})
+        fresh = describe(runner, prefix, container_id)
+        if (fresh["specSha256"] != row["specSha256"] or fresh["envSha256"] != row["envSha256"]
+                or classify(fresh, required)[0] != "historical"):
+            raise DeployError("residue_changed_before_removal")
+        command = ["rm", container_id]
+        if any(flag in command for flag in ("-v", "-f", "--volumes", "--force")):
+            raise DeployError("destructive_command")
+        _docker(runner, prefix, command)
+        still = _docker(runner, prefix, ["ps", "-a", "-q", "--no-trunc",
+                                         "--filter", "id=" + container_id]).split()
+        if still:
+            raise DeployError("residue_removal_unconfirmed")
+        _record(directory, container_id, "done", {"containerId": container_id, "result": "removed"})
+        report["removed"].append(container_id)
+    remaining = [r for r in plan_resolution(runner, prefix, required)]
+    report["remainingHolders"] = [{"name": r["name"], "verdict": r["verdict"]} for r in remaining]
+    report["residuesResolved"] = all(r["name"] == "odisseu-a6-jvm" for r in remaining)
+    atomic_write_json(Path(directory) / "report.json", report)
+    return report
+
+
+def _run(args):
+    done = subprocess.run(args, check=False, capture_output=True, text=True)
+    return done
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--window-id", required=True)
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--authorization", default="")
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        raise SystemExit("residue_root_required")
+    import a6_post_v3_backup as post
+    try:
+        plan = post.plan(args.window_id)
+        report = resolve(_run, ["docker"], plan, Path(EVIDENCE_ROOT) / args.window_id,
+                         args.execute, args.authorization)
+    except (DeployError, post.ProductionBackupError, OSError, ValueError, KeyError) as exc:
+        raise SystemExit("residue_resolution_blocked:" + (str(exc) or type(exc).__name__))
+    print(json.dumps(report, sort_keys=True, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

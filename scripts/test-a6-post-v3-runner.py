@@ -527,6 +527,16 @@ class PostV3RunnerTests(unittest.TestCase):
                 for token in ("/ops/maintenance/enter", " stop ", " rename ", " rm "):
                     self.assertNotIn(token, " " + text + " ")
 
+    def test_archived_datomic_holder_blocks_before_any_maintenance_or_stop(self):
+        self.world.extra_holders = ["odisseu-a6-jvm-previous-archived-janela-1\texited"]
+        report = self.run_window()
+        self.assert_safe(report)
+        self.assertIn("datomic_holder_requires_resolution", report["blocked"])
+        self.assertTrue(self.world.jvm_running)
+        text = "\n".join(" ".join(c) for c in self.world.calls)
+        for token in ("/ops/maintenance/enter", " stop ", " rm "):
+            self.assertNotIn(token, " " + text + " ")
+
     def test_residue_appearing_during_drain_blocks_before_stop(self):
         original = self.world.runner
 

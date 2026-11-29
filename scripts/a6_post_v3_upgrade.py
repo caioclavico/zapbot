@@ -8,7 +8,7 @@ import a6_supervised_deploy as ops
 import a6_v3_release_gate as v3
 from a6_admin_backup_client import post_v3
 from a6_post_v3_backup import digest, validate_audit
-from a6_container_residues import inventory, collisions
+from a6_container_residues import inventory, collisions, require_exclusive_holders
 from a6_production_backup import BACKUP_AUTHORIZATION, ProductionBackupError
 from a6_production_deploy import DeployError, FORBIDDEN, _prefix, observe_vm, preflight
 
@@ -238,6 +238,9 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
         meta["vmHostname"] = observation["vm"]["hostname"]
         _pending(state, prior, observation, wrapped, prefix, value)
         check_names(observation, prefix, value)
+        if not state.get("proof"):
+            # O helper de T0 recusa qualquer holder do Datomic além da JVM live; falhar aqui evita parar a JVM à toa.
+            require_exclusive_holders(ops._volume_holders(wrapped, prefix))
         errors = preflight(observation)
         if errors:
             raise DeployError(errors[0])

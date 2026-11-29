@@ -130,6 +130,7 @@ jobs:
           python3 scripts/test-a6-post-v3-runner.py
           python3 scripts/test-a6-oauth-scope-transition.py
           python3 scripts/test-a6-post-v3-plan.py
+          python3 scripts/test-a6-container-residues.py
           python3 scripts/test-a6-v3-recovery.py
           python3 scripts/test-a6-integrated-lab.py
           python3 scripts/test-a6-supervised-deploy.py
