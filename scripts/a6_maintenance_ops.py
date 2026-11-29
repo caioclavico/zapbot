@@ -339,6 +339,50 @@ def resume_node(wrapped, prefix):
     return final
 
 
+def thaw_jvm(wrapped, prefix):
+    """Allow safe reads without reopening write admission."""
+    current = jvm_status(wrapped, prefix)
+
+    if current["activeWrites"] != 0:
+        raise DeployError("thaw_active_writes")
+
+    phase = current["phase"]
+
+    if phase not in ("frozen", "quiescent"):
+        raise DeployError("thaw_invalid_phase")
+
+    marker = jvm_marker_phase(
+        _cat(wrapped, marker_command(prefix, JVM, JVM_MARKER))
+    )
+
+    if marker != phase:
+        raise DeployError("maintenance_marker_mismatch")
+
+    if phase == "frozen":
+        code, body = _call(wrapped, command(
+            prefix, JVM, "POST", "/ops/maintenance/thaw",
+            JVM_HEADER, JVM_TOKEN_ENV, JVM_PORT,
+        ))
+
+        if code != 200 or body.get("ok") is not True:
+            raise DeployError("thaw_failed")
+
+    final = prove_jvm_status(
+        jvm_status(wrapped, prefix)
+    )
+
+    for key in ("admittedWrites", "completedWrites", "failedWrites"):
+        if final[key] != current[key]:
+            raise DeployError("thaw_write_counter_changed")
+
+    if jvm_marker_phase(
+        _cat(wrapped, marker_command(prefix, JVM, JVM_MARKER))
+    ) != "quiescent":
+        raise DeployError("maintenance_marker_mismatch")
+
+    return final
+
+
 def resume_jvm(wrapped, prefix):
     status_code, status = _call(wrapped, command(
         prefix, JVM, "GET", "/ops/maintenance/status",

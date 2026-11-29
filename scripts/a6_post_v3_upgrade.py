@@ -6,6 +6,7 @@ import re
 
 import a6_supervised_deploy as ops
 import a6_v3_release_gate as v3
+from a6_maintenance_ops import thaw_jvm
 from a6_admin_backup_client import post_v3
 from a6_post_v3_backup import digest, validate_audit
 from a6_container_residues import inventory, collisions, require_exclusive_holders
@@ -119,7 +120,10 @@ def _pending(state, prior, observation, wrapped, prefix, value):
         else:
             raise DeployError("oauth_pause_indeterminate")
         return
-    if op in ops.REPEATABLE or op in ("post_v3_stop", "post_v3_backup", "post_v3_audit"):
+    if op in ops.REPEATABLE or op in (
+        "post_v3_stop", "post_v3_backup",
+        "post_v3_audit", "jvm_thaw",
+    ):
         ops._j().resolve("post_v3_reobserve")
         return
     if op in ("update_jvm", "update_node") and pending.get("verb") in ("run", "inspect"):
@@ -220,6 +224,7 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
         pending = (prior or {}).get("pending") or {}
         allowed = ops.REPEATABLE | {
             "post_v3_stop", "post_v3_backup", "post_v3_audit", "oauth_pause_node",
+            "jvm_thaw",
         }
         if pending and pending.get("op") not in allowed and not (
                 pending.get("op") in ("update_jvm", "update_node")
@@ -412,6 +417,18 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
                 if result is not None:
                     return result
                 _verify_live(wrapped, prefix, proof)
+
+                # Keep gameplay closed while Node hydrates platform reads.
+                node_state = ops.node_status(wrapped, prefix)
+                if (node_state["phase"] != "quiescent"
+                        or node_state["activeOperations"] != 0):
+                    raise DeployError("post_v3_node_not_quiescent")
+
+                ops._op(
+                    "jvm_thaw",
+                    lambda: thaw_jvm(wrapped, prefix),
+                )
+
                 # Node plan exige o estado de manutenção original da observação.
             else:
                 ready = wrapped(prefix + ["exec", "odisseu-a6-node", "node", "/app/scripts/healthcheck.js"])
