@@ -33,7 +33,7 @@ def _private(path, mode=None):
         for item in (path, *path.parents):
             info = item.lstat()
             if (info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode)
-                    or (item == path and info.st_nlink != 1)):
+                    or (item == path and stat.S_ISREG(info.st_mode) and info.st_nlink != 1)):
                 raise DeployError("post_v3_plan_permissions_invalid")
         if mode is not None and stat.S_IMODE(path.stat().st_mode) != mode:
             raise DeployError("post_v3_plan_permissions_invalid")
