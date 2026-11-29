@@ -48,6 +48,59 @@ class RootBackupTests(unittest.TestCase):
                 with self.assertRaisesRegex(ProductionBackupError, 'manifest_invalid'):
                     read_manifest(manifest)
 
+    def _collect_with_node(self, node_state, marker=None):
+        from a6_production_contract import NODE_MOUNTS, JVM_MOUNTS
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'source' / '.a6-maintenance').mkdir(parents=True)
+            (root / 'source' / '.a6-maintenance' / 'bridge-maintenance.edn').write_text(
+                '{:phase :quiescent :active-writes 0}')
+            if marker is not None:
+                (root / 'a6-maintenance.json').write_text(json.dumps(marker))
+
+            def mounts(items, data_source):
+                return [{'Type': m['type'], 'Name': m.get('name', ''),
+                         'Source': data_source if m.get('destination') == '/app/data' else m.get('source', ''),
+                         'Destination': m['destination'], 'RW': m['rw']} for m in items]
+
+            jvm_mounts = mounts(JVM_MOUNTS, '')
+            for item in jvm_mounts:
+                if item['Name'] == LIVE_VOLUME:
+                    item['Source'] = str(root / 'source')
+            docs = [
+                {'Name': '/odisseu-a6-jvm', 'Id': 'a' * 64, 'State': {'Running': False, 'Status': 'exited', 'Pid': 0},
+                 'HostConfig': {'Privileged': False, 'CapAdd': []}, 'Mounts': jvm_mounts},
+                {'Name': '/odisseu-a6-node', 'Id': 'b' * 64, 'State': node_state,
+                 'HostConfig': {'Privileged': False, 'CapAdd': []}, 'Mounts': mounts(NODE_MOUNTS, str(root))},
+            ]
+
+            def read(args):
+                if args[:2] == ['docker', 'ps']:
+                    return 'a b'
+                if args[:2] == ['docker', 'inspect']:
+                    return json.dumps(docs)
+                if args[:2] == ['ps', '-eo']:
+                    return ''
+                if args[:2] == ['hostname']:
+                    return 'odisseu-core'
+                raise AssertionError(args)
+
+            with patch.object(admin, '_read', side_effect=read), \
+                    patch.object(admin, 'observe_gce', return_value=dict(VM)), \
+                    patch.object(admin, 'DATOMIC_SOURCE', str(root / 'source')):
+                return admin._collect()
+
+    def test_stopped_node_from_oauth_pause_is_quiescent_with_zero_operations(self):
+        stopped = {'Running': False, 'Status': 'exited', 'Pid': 0}
+        collection, _vm = self._collect_with_node(stopped, marker={'phase': 'quiescent'})
+        self.assertEqual((collection.node_phase, collection.active_node_ops), ('quiescent', 0))
+
+    def test_running_or_unreadable_node_state_is_still_refused(self):
+        with self.assertRaisesRegex(ProductionBackupError, 'writers_state_invalid'):
+            self._collect_with_node({'Running': False, 'Status': 'running', 'Pid': 9}, marker={'phase': 'quiescent'})
+        with self.assertRaisesRegex(ProductionBackupError, 'node_state_unreadable'):
+            self._collect_with_node({'Running': False, 'Status': 'exited', 'Pid': 0})
+
     def test_requires_root(self):
         with patch('os.geteuid', return_value=1000), self.assertRaisesRegex(ProductionBackupError, 'root_required'):
             admin.backup('test')

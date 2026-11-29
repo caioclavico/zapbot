@@ -114,6 +114,26 @@ def _jvm_active_writes(marker):
     raise ProductionBackupError('jvm_writes_unreadable')
 
 
+def _stopped_node_state(node):
+    """Node parado pela pausa OAuth: sem processo não há operação ativa; o marcador vem do volume."""
+    state = node['State']
+    if state.get('Status') not in ('exited', 'created') or state.get('Pid') != 0:
+        raise ProductionBackupError('writers_state_invalid')
+    data = [m for m in node['Mounts'] if m.get('Destination') == '/app/data' and m.get('Type') == 'volume']
+    if len(data) != 1:
+        raise ProductionBackupError('node_state_unreadable')
+    marker = Path(data[0]['Source']) / 'a6-maintenance.json'
+    try:
+        if not stat.S_ISREG(marker.lstat().st_mode):
+            raise ValueError()
+        value = json.loads(marker.read_text())
+    except (OSError, ValueError) as exc:
+        raise ProductionBackupError('node_state_unreadable') from exc
+    if not isinstance(value, dict):
+        raise ProductionBackupError('node_state_unreadable')
+    return {**value, 'activeOps': 0}
+
+
 def _collect():
     vm = observe_gce(_run)
     vm['hostname'] = _read(['hostname']).strip()
@@ -123,7 +143,7 @@ def _collect():
     docs = json.loads(_read(['docker', 'inspect', *ids]))
     by_name = {d['Name'].lstrip('/'): d for d in docs}
     jvm = by_name['odisseu-a6-jvm']; node = by_name['odisseu-a6-node']
-    if jvm['State']['Running'] or not node['State']['Running']:
+    if jvm['State']['Running']:
         raise ProductionBackupError('writers_state_invalid')
     if not mounts_match(_mounts(node), NODE_MOUNTS):
         raise ProductionBackupError('session_bind_mismatch')
@@ -133,7 +153,10 @@ def _collect():
     # O kernel não preserva CapEff de processo parado; recusa SYS_ADMIN configurado
     # e usa zero apenas para o processo inexistente, já confirmado stopped.
     jvm['CapEff'] = '0'
-    node_state = json.loads(_read(['docker', 'exec', 'odisseu-a6-node', 'cat', '/app/data/a6-maintenance.json']))
+    if node['State']['Running']:
+        node_state = json.loads(_read(['docker', 'exec', 'odisseu-a6-node', 'cat', '/app/data/a6-maintenance.json']))
+    else:
+        node_state = _stopped_node_state(node)
     marker = (Path(DATOMIC_SOURCE) / '.a6-maintenance/bridge-maintenance.edn').read_text()
     return Collection('docker-inspect-subprocess', tuple(docs), _read(['ps', '-eo', 'args']),
                       _token(marker, ':phase').lstrip(':'), node_state.get('phase'),
