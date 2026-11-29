@@ -58,7 +58,8 @@ class FakeGcloud:
         self.fail_start_after = False
         self.fail_start_before = False
         self.fail_pause_ack_once = False
-        self.fail_snapshot_once = False
+        self.fail_snapshot_calls = 0
+        self.guest_flush_unsupported = False
         self.fail_auth_once = False
         self.change_hash_after_start = False
         self.change_runtime_after_start = False
@@ -127,8 +128,10 @@ class FakeGcloud:
     def call(self, args, timeout=180):
         self.calls.append(("call", list(args)))
         if args[:3] == ["compute", "disks", "snapshot"]:
-            if self.fail_snapshot_once:
-                self.fail_snapshot_once = False
+            if self.fail_snapshot_calls:
+                self.fail_snapshot_calls -= 1
+                raise OAuthTransitionError("external_command_failed")
+            if self.guest_flush_unsupported and "--guest-flush" in args:
                 raise OAuthTransitionError("external_command_failed")
             name = next(item.split("=", 1)[1] for item in args if item.startswith("--snapshot-names="))
             self.snapshots[name] = {
@@ -205,7 +208,7 @@ class FakeGcloud:
                     "disks": [DISK],
                     "runtimeBeforeStop": self.runtime,
                     "observedScopes": sorted(set(ORIGINAL_SCOPES) | {OAUTH_SCOPE}),
-                    "scopeVerified": self.remote_phase in ("OAUTH_SCOPE_READY", "AUTH_OK"),
+                    "scopeVerified": True if self.remote_phase in ("OAUTH_SCOPE_READY", "AUTH_OK") else None,
                     "runtimeStatus": self.runtime,
                     "authVerified": self.remote_phase == "AUTH_OK",
                 },
@@ -351,8 +354,17 @@ class OAuthScopeTransitionTests(unittest.TestCase):
         self.assertEqual(record["phase"], "PAUSED_FOR_OAUTH")
         self.assertEqual(len(record["snapshots"]), 1)
 
+    def test_guest_flush_unsupported_retries_without_flush_and_unverified_scope_is_none(self):
+        self.gcloud.guest_flush_unsupported = True
+        record = self.coordinator.prepare_transition(self.proof, self.proof_hash)
+        self.assertEqual(record["phase"], "PAUSED_FOR_OAUTH")
+        attempts = [e[1] for e in self.gcloud.calls
+                    if e[0] == "call" and e[1][:3] == ["compute", "disks", "snapshot"]]
+        self.assertEqual(["--guest-flush" in a for a in attempts], [True, False])
+        self.assertEqual(len(record["snapshots"]), 1)
+
     def test_snapshot_failure_blocks_before_vm_stop(self):
-        self.gcloud.fail_snapshot_once = True
+        self.gcloud.fail_snapshot_calls = 2
         with self.assertRaises(OAuthTransitionError):
             self.prepare()
         self.assertEqual((self.gcloud.stop_count, self.gcloud.scope_count, self.gcloud.start_count), (0, 0, 0))

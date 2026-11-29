@@ -370,7 +370,7 @@ class OAuthScopeCoordinator:
                 or transition.get("originalScopes") != record.get("originalScopes")
                 or transition.get("disks") != record.get("disks")
                 or transition.get("runtimeBeforeStop") != record.get("runtimeBeforeStop")
-                or transition.get("scopeVerified") is not False
+                or transition.get("scopeVerified") not in (None, False)
                 or transition.get("authVerified") is not False):
             raise OAuthTransitionError("remote_pause_checkpoint_mismatch")
 
@@ -548,15 +548,21 @@ class OAuthScopeCoordinator:
         except OAuthTransitionError as exc:
             if str(exc) != "resource_not_found":
                 raise
+            create = [
+                "compute", "disks", "snapshot", disk["name"],
+                "--project=" + VM["project"], "--zone=" + VM["zone"],
+                "--snapshot-names=" + name,
+                "--description=A6 OAuth checkpoint " + self.window_id,
+            ]
             try:
-                self.gcloud.call([
-                    "compute", "disks", "snapshot", disk["name"],
-                    "--project=" + VM["project"], "--zone=" + VM["zone"],
-                    "--snapshot-names=" + name, "--guest-flush",
-                    "--description=A6 OAuth checkpoint " + self.window_id,
-                ], timeout=900)
+                self.gcloud.call(create + ["--guest-flush"], timeout=900)
             except OAuthTransitionError:
-                pass
+                # Imagens sem guest agent compatível recusam --guest-flush. Os writers já estão
+                # parados e o sync remoto já foi feito; repete sem flush e deixa o describe decidir.
+                try:
+                    self.gcloud.call(create, timeout=900)
+                except OAuthTransitionError:
+                    pass
             existing = self.gcloud.json([
                 "compute", "snapshots", "describe", name, "--project=" + VM["project"],
             ])
