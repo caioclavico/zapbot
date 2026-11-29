@@ -141,3 +141,36 @@
       (is (false? (gate/acquire-read! restarted)))
       (gate/resume! restarted)
       (is (= :open (:phase (gate/status restarted)))))))
+
+(deftest thaw-preserves-write-protection
+  (let [dir (tmp-dir)
+        path (str dir)
+        g (gate/create path)]
+    (gate/enter! g 100)
+    (gate/freeze! g)
+    (is (= :frozen (:phase (gate/status g))))
+    (is (false? (gate/acquire-read! g)))
+    (is (false? (gate/acquire-write! g)))
+
+    (gate/thaw! g)
+
+    (is (= :quiescent (:phase (gate/status g))))
+    (is (false? (gate/acquire-write! g)))
+    (is (false? (gate/ticks-allowed? g)))
+    (is (true? (gate/acquire-read! g)))
+    (gate/release-read! g)
+
+    (let [restarted (gate/create path)]
+      (is (= :quiescent (:phase (gate/status restarted))))
+      (is (false? (gate/acquire-write! restarted)))
+      (is (false? (gate/ticks-allowed? restarted)))
+      (is (true? (gate/acquire-read! restarted)))
+      (gate/release-read! restarted)
+      (gate/freeze! restarted)
+      (is (= :frozen (:phase (gate/status restarted)))))))
+
+(deftest thaw-rejects-invalid-phases
+  (let [g (gate/create (str (tmp-dir)))]
+    (is (thrown? Exception (gate/thaw! g)))
+    (gate/enter! g 100)
+    (is (thrown? Exception (gate/thaw! g)))))

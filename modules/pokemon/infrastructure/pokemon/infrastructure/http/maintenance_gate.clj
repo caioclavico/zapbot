@@ -269,6 +269,27 @@
         (reset! (:state gate) next)
         (merge next (accounting gate))))))
 
+(defn thaw!
+  "Return from frozen to quiescent without reopening writes."
+  [gate]
+  (locking (:lock gate)
+    (let [phase (:phase @(:state gate))
+          writes @(:active-writes gate)
+          reads @(:active-reads gate)]
+      (when-not (and (= :frozen phase)
+                     (zero? writes)
+                     (zero? reads))
+        (throw (ex-info "maintenance_thaw_requires_frozen"
+                        {:phase phase
+                         :active-writes writes
+                         :active-reads reads})))
+      (let [next (persist! (:dir gate)
+                           (assoc @(:state gate)
+                                  :phase :quiescent
+                                  :thawed-at (now-iso)))]
+        (reset! (:state gate) next)
+        (merge next (accounting gate))))))
+
 (defn resume!
   "Reopen only from quiescent or frozen with zero in-flight writes."
   [gate]

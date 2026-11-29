@@ -418,6 +418,10 @@
     (do (require-method! ex #{"POST"})
         (ok! ex (maintenance-gate/freeze! gate)))
 
+    (= path "/ops/maintenance/thaw")
+    (do (require-method! ex #{"POST"})
+        (ok! ex (maintenance-gate/thaw! gate)))
+
     (= path "/ops/maintenance/resume")
     (do (require-method! ex #{"POST"})
         (ok! ex (maintenance-gate/resume! gate)))

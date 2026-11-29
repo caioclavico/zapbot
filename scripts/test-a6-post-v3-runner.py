@@ -121,6 +121,15 @@ class World(lab.World):
     def _http(self, script):
         if "/a6-v3-xp-post-audit" in script:
             return lab.Result(json.dumps({"ok": True, "data": self.audit}) + "\n200")
+        if "/ops/maintenance/thaw" in script:
+            if self.jvm_phase != "frozen":
+                return lab.Result(
+                    '{"ok":false,"error":{"code":"thaw_invalid_phase"}}\n409'
+                )
+            self.jvm_phase = "quiescent"
+            return lab.Result(
+                '{"ok":true,"data":{"phase":"quiescent"}}\n200'
+            )
         if "/ops/maintenance/freeze" in script:
             self.jvm_phase = "frozen"
             return lab.Result('{"ok":true,"data":{}}\n200')
@@ -222,6 +231,30 @@ class PostV3RunnerTests(unittest.TestCase):
         commands = "\n".join(" ".join(c) for c in self.world.calls)
         self.assertNotIn("a6-v3-xp-reconcile", commands)
         self.assertNotIn("a6-v3-xp-preview", commands)
+
+    def test_thaw_between_integrity_audits(self):
+        report = self.run_window()
+        self.assertTrue(report["deployComplete"], report["blocked"])
+
+        commands = [" ".join(c) for c in self.world.calls]
+
+        freezes = [
+            i for i, cmd in enumerate(commands)
+            if "/ops/maintenance/freeze" in cmd
+        ]
+
+        thaws = [
+            i for i, cmd in enumerate(commands)
+            if "/ops/maintenance/thaw" in cmd
+        ]
+
+        self.assertEqual(len(freezes), 2)
+        self.assertEqual(len(thaws), 1)
+        self.assertLess(freezes[0], thaws[0])
+        self.assertLess(thaws[0], freezes[1])
+
+        self.assertEqual(self.hold.value, "true")
+        self.assertFalse(report["datomicRestored"])
 
     def test_oauth_protection_reaches_t0_without_writing_or_releasing_hold(self):
         report = self.run_protection_window()
@@ -417,6 +450,8 @@ class PostV3RunnerTests(unittest.TestCase):
             ("done", "post_v3_audit", None),
             ("step", "restore_isolated", None),
             ("done", "update_jvm", "run"),
+            ("intent", "jvm_thaw", None),
+            ("done", "jvm_thaw", None),
             ("intent", "update_node", "rename"),
             ("done", "update_node", "run"),
             ("intent", "resume_node", None),
