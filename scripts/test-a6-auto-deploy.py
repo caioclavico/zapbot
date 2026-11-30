@@ -763,19 +763,24 @@ class AutoDeployTests(unittest.TestCase):
         def runner(_args):
             raise AssertionError("docker")
 
-        divergent = execute_window(
-            runner, MemoryHold("true"), lambda _prompt: CONFIRM, SHA, "sha256:" + "9" * 64, NODE,
-            env, destination, window_id="gha-42", state=directory,
-        )
+        isolated = {key: value for key, value in os.environ.items()
+                    if key not in ("GITHUB_ACTIONS", "GITHUB_EVENT_NAME")}
+        with patch.dict(os.environ, isolated, clear=True):
+            divergent = execute_window(
+                runner, MemoryHold("true"), lambda _prompt: CONFIRM, SHA, "sha256:" + "9" * 64, NODE,
+                env, destination, window_id="gha-42", state=directory,
+            )
         self.assertIn("checkpoint_incompatible", divergent["blocked"])
         self.assertEqual(divergent["commands"], [])
         saved = load(directory)
         self.assertEqual(saved["binding"]["jvmDigest"], JVM)
         self.assertEqual(saved["steps"], [])
 
-        with patch("a6_operational_window.run_supervised", return_value={
-            "deployComplete": False, "blocked": [], "steps": ["authorization"], "next": "backup", "commands": [],
-        }):
+        with patch.dict(os.environ, isolated, clear=True), patch(
+            "a6_operational_window.run_supervised", return_value={
+                "deployComplete": False, "blocked": [], "steps": ["authorization"], "next": "backup", "commands": [],
+            },
+        ):
             resumed = execute_window(
                 runner, MemoryHold("true"), lambda _prompt: CONFIRM, SHA, JVM, NODE,
                 env, destination, window_id="gha-42", state=directory,
