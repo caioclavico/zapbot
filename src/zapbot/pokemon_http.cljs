@@ -1434,8 +1434,8 @@
                                            #js {:filename "missao.png"}))]
           (envelope-jvm pedido texto img))
         (if eventos?
-          (let [ativos (filter #(or (= "active" (str (.-status %)))
-                                    (true? (.-available %)))
+          (let [ativos (filter #(or (= "active" (:status %))
+                                    (true? (:available %)))
                                (js->clj (or (.-events missoes) #js []) :keywordize-keys true))
                 ;; Preferir ocorrência temática (tem occurrence-id); legado Novo Recomeço não.
                 occ-id (some (fn [ev]

@@ -1740,6 +1740,7 @@ function formatError(err) {
     RAID_SAVE_MISMATCH: '⚠️ Você mudou de save após entrar — reentre na próxima raid.',
     RAID_LIGA_MISMATCH: '❓ Esse Pokémon não está apto para esta raid.',
     INVALID_RAID_POKEMON: '❓ Seu Pokémon ativo não está apto para esta raid (HP ou golpe ofensivo). Use !pk raid entrar auto, !pk raid entrar <n> ou !pk escolher + !pk raid entrar.',
+    RAID_AUTO_NO_ELIGIBLE_POKEMON: '💚 Nenhum Pokémon com HP cheio e golpe ofensivo para a entrada automática. Cure um Pokémon com !pk joy e tente de novo.',
     INVALID_RAID_MOVE: '❓ Use !pk raid atacar <1-4> com um golpe ofensivo.',
     RAID_CAPTURE_UNAVAILABLE: '❓ Captura indisponível (sem dano, janela expirada ou já capturou).',
     FRAMBO_ALREADY_PREPARED: '🍓 Frambo já está preparada para a próxima tentativa.',

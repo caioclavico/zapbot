@@ -29,6 +29,17 @@
        (pos? (long (or (:hp-atual pokemon) (:hp pokemon) 0)))
        (some golpe-ofensivo? (take 4 (:golpes pokemon)))))
 
+(defn hp-cheio?
+  [pokemon]
+  (let [hp-max (:hp pokemon)]
+    (and (number? hp-max)
+         (pos? hp-max)
+         (= hp-max (:hp-atual pokemon)))))
+
+(defn- apto-auto?
+  [pokemon]
+  (and (hp-cheio? pokemon) (apto? pokemon)))
+
 (defn- stat-chefe [chefe k]
   (let [v (or (get chefe k) (get chefe (name k)))]
     (when (and (number? v) (pos? v)) v)))
@@ -192,11 +203,11 @@
     [(- (legacy-auto-score pokemon)) (tie-breaker pokemon)]))
 
 (defn pick-best-collection-index
-  "Melhor Pokémon elegível desta coleção. Lança `:invalid_raid_pokemon` se nenhum apto."
+  "Melhor Pokémon da coleção com HP cheio e golpe ofensivo."
   [raid colecao]
-  (let [aptos (filterv #(apto? %) colecao)]
+  (let [aptos (filterv apto-auto? colecao)]
     (when-not (seq aptos)
-      (throw (err/error :invalid_raid_pokemon {:auto? true})))
+      (throw (err/error :raid_auto_no_eligible_pokemon)))
     (let [ctx (chefe-context raid)
           use-combat? (:present? ctx)
           best (first (sort-by #(ranking-key raid % use-combat?) aptos))
@@ -211,7 +222,7 @@
 (defn compare-old-vs-new
   "Para relatório: índices e scores legacy/combat de cada apto."
   [raid colecao]
-  (let [aptos (filterv apto? colecao)]
+  (let [aptos (filterv apto-auto? colecao)]
     {:picked (pick-best-collection-index raid colecao)
      :fallback? (not (:present? (chefe-context raid)))
      :candidates

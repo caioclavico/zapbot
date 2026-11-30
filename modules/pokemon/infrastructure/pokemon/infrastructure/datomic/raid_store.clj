@@ -11,6 +11,7 @@
             [pokemon.domain.identities :as id]
             [pokemon.domain.ops :as ops]
             [pokemon.domain.raid :as raid]
+            [pokemon.domain.raid-counter-selection :as raid-counter]
             [pokemon.domain.shop :as shop]
             [pokemon.domain.raid-auto :as raid-auto]
             [pokemon.domain.battle-idle :as battle-idle]
@@ -744,6 +745,8 @@
                      (when (and (<= 0 idx) (< idx (count colecao)))
                        (nth colecao idx)))
             _ (when-not poke (throw (err/error :pokemon_not_found {:idx idx})))
+            _ (when (and (:auto? request) (not (raid-counter/hp-cheio? poke)))
+                (throw (err/error :raid_auto_no_eligible_pokemon)))
             ;; Regra 1-mon: exatamente o índice pedido — sem reservas automáticas.
             party [{:pokemon poke :collection-index idx}]
             nome (or (:nome request) (:nome old) player-id)

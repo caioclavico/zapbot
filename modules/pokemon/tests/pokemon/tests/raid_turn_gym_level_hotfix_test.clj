@@ -42,7 +42,7 @@
 
 (defn- boot! [s chat player mon]
   (trainer/create-trainer! s {:chat-id chat :player-id player})
-  (collection/adicionar-pokemon! s chat player mon 200 nil))
+  (collection/adicionar-pokemon! s chat player mon (:hp mon) nil))
 
 ;;;; Tema por tipo
 

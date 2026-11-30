@@ -15,10 +15,10 @@
 
 (defn- mon
   [{:keys [idx tipos hp-atual hp nivel golpes ataque defesa atq-esp def-esp raridade]
-    :or {hp-atual 80 hp 100 nivel 20 raridade "comum"}}]
+    :or {hp 100 nivel 20 raridade "comum"}}]
   {:collection-index (long idx)
    :tipos (vec (map str tipos))
-   :hp-atual (long hp-atual)
+   :hp-atual (long (or hp-atual hp))
    :hp (long hp)
    :nivel (long nivel)
    :raridade raridade
@@ -148,9 +148,9 @@
 (deftest fallback-sem-chefe-usa-legacy
   (let [raid {:raid-id "x" :fase "inscricoes"}
         fraco (mon {:idx 0 :golpes [golpe-fisico] :ataque 30 :defesa 30
-                    :atq-esp 30 :def-esp 30 :veloc 30 :hp-atual 50})
+                    :atq-esp 30 :def-esp 30 :veloc 30 :hp 50})
         forte (mon {:idx 1 :golpes [golpe-fisico] :ataque 90 :defesa 90
-                    :atq-esp 90 :def-esp 90 :veloc 90 :hp-atual 90})]
+                    :atq-esp 90 :def-esp 90 :veloc 90 :hp 90})]
     (is (= 1 (pick raid [fraco forte])))
     (let [cmp (sel/compare-old-vs-new raid [fraco forte])]
       (is (= (:picked cmp) (:legacy-pick cmp))))))
@@ -219,7 +219,7 @@
     (is (= (:combat-score score-normal)
            (:combat-score score-agua))
         "Score deve refletir o revide real da raid")
-    (is (= 0 (pick raid [normal agua]))
+    (is (= 0 (pick raid [(assoc normal :hp-atual 100) (assoc agua :hp-atual 100)]))
         "Desempate estável pelo menor índice")))
 (deftest politoed-prefere-dano-efetivo-mesmo-com-menos-hp
   (let [politoed (some #(when (= "politoed" (:species %)) %) (:species (boss/catalog)))
@@ -243,7 +243,12 @@
     (is (= ["water"] (get-in raid [:chefe :tipos])))
     (is (= [65.6 9.3 9.3] (mapv old-weight [blastoise electric grass])))
     (is (= [41000 88000 58900] (mapv #(sel/combat-score raid %) [blastoise electric grass])))
-    (is (= 1 (pick raid [blastoise electric grass])))
+    (is (= 0 (pick raid [blastoise electric grass])))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"raid_auto_no_eligible_pokemon"
+                          (pick raid [electric grass])))
+    (let [electric (assoc electric :hp-atual (:hp electric))
+          grass (assoc grass :hp-atual (:hp grass))]
+      (is (= 1 (pick raid [blastoise electric grass])))
     (is (= 2 (pick raid [blastoise grass])))
     (is (= 1 (pick raid [blastoise electric])))
     (is (= 2 (pick raid [blastoise (assoc electric :hp-atual 0) grass])))
@@ -259,7 +264,7 @@
     (doseq [defesa [nil 0 "inválida"]]
       (let [incompleto (assoc-in raid [:chefe :def-esp] defesa)]
         (is (true? (:fallback? (sel/compare-old-vs-new incompleto [blastoise electric]))))
-        (is (= 0 (pick incompleto [blastoise electric])))))))
+        (is (= 0 (pick incompleto [blastoise electric]))))))))
 
 (deftest politoed-auto-usa-colecao-e-indice-do-save-datomic
   (let [id (str (java.util.UUID/randomUUID))
@@ -272,7 +277,7 @@
         mons [(assoc (mon {:idx 0 :hp 280 :hp-atual 280 :atq-esp 140
                            :tipos ["water"] :golpes [golpe-agua]})
                      :species "blastoise" :nome "Blastoise")
-              (assoc (mon {:idx 1 :hp-atual 15 :atq-esp 55 :tipos ["electric"]
+              (assoc (mon {:idx 1 :hp-atual 100 :atq-esp 55 :tipos ["electric"]
                            :golpes [{:slug "thunderbolt" :poder 90 :tipo "electric"
                                      :classe :especial :precisao 100}]})
                      :species "pikachu" :nome "Pikachu")
