@@ -410,6 +410,24 @@ def _live(report, hold):
     return live
 
 
+def bound_post_v3_plan(spec):
+    """O plano root-owned precisa existir e concordar com a janela antes do diário."""
+    from a6_post_v3_backup import plan
+    from a6_production_backup import ProductionBackupError
+
+    try:
+        value = plan(spec.get("windowId"))
+    except ProductionBackupError as exc:
+        raise DeployError(str(exc)) from exc
+    if (not isinstance(value, dict)
+            or value.get("windowId") != spec.get("windowId")
+            or value.get("imageSha") != spec.get("sha")
+            or value.get("jvmDigest") != spec.get("jvmDigest")
+            or value.get("nodeDigest") != spec.get("nodeDigest")):
+        raise DeployError("post_v3_plan_binding_mismatch")
+    return value
+
+
 def on_vm(spec, hold, lock_dir, head, prepare_images, starter):
     """Uma janela. A segunda execução concorrente não cancela a primeira."""
     decision = _base(spec.get("sha"), spec.get("windowId"), None, {})
@@ -447,6 +465,11 @@ def on_vm(spec, hold, lock_dir, head, prepare_images, starter):
         armed = True
         if hold.read() != "true":
             raise DeployError("hold_restore_unconfirmed")
+        try:
+            bound_post_v3_plan(spec)
+        except DeployError as exc:
+            decision.update(action="block", reason=str(exc), hold=hold.read(), productionChanged=False)
+            return decision
         env = _window_env(spec)
         active = dict(spec)
         active["heldLock"] = lock

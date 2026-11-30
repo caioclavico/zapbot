@@ -41,6 +41,7 @@ from a6_window_journal import (
     archive,
     binding_mismatch,
     load,
+    retire_unstarted,
     state_dir,
     _contains_secret_material,
     validate_oauth_checkpoint,
@@ -894,6 +895,40 @@ def verify_github_app(state, hold=None, recovery_runner=None):
             "hold": "true", "independentRecovery": True}
 
 
+def _unstarted(record):
+    """Sem passo, sem prova e sem conclusão. authorization ainda não aconteceu."""
+    if not isinstance(record, dict) or record.get("closedBeforeAuthorization") is True:
+        return False
+    post = record.get("postV3")
+    return (record.get("deployComplete") is not True
+            and record.get("steps") == []
+            and record.get("pending") is None
+            and record.get("lastCompleted") is None
+            and record.get("phase") == "PREPARATION"
+            and record.get("next") in (None, "authorization")
+            and post in (None, {}))
+
+
+def close_before_authorization(state):
+    """Arquiva a janela aberta antes de authorization. Preserva o diário e não mexe no hold."""
+    directory = state_dir(state)
+    with WindowLock(directory):
+        record = load(directory)
+        if not _unstarted(record):
+            raise DeployError("window_close_refused")
+        window_id = record.get("windowId")
+        binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+        WindowJournal(directory, window_id, binding, data=record).update(closedBeforeAuthorization=True)
+        saved = load(directory)
+        if saved is None or saved.get("closedBeforeAuthorization") is not True:
+            raise DeployError("checkpoint_write_failed")
+        target = retire_unstarted(directory, saved)
+        if (directory / JOURNAL).exists() or not target.is_file():
+            raise DeployError("checkpoint_write_failed")
+    return {"windowId": window_id, "archived": True, "deleted": False,
+            "journal": target.name, "containersTouched": False}
+
+
 def cli(argv=None):
     """Entrada do processo. CI e um terminal sem confirmação não chegam aqui pelo shell."""
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -923,6 +958,10 @@ def cli(argv=None):
         if argv[:1] == ["--record-oauth-scope-ready"] and len(argv) == 2:
             evidence = _read_evidence(argv[1], _state_from_env(), "scope-ready")
             result = record_oauth_scope_ready(_state_from_env(), evidence.get("windowId"), evidence)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--close-before-authorization"] and len(argv) == 1:
+            result = close_before_authorization(_state_from_env())
             print(json.dumps(result, ensure_ascii=False))
             return 0
         if argv[:1] == ["--verify-github-app"]:

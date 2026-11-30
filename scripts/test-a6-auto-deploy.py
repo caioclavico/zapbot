@@ -35,6 +35,7 @@ from a6_auto_deploy import (
     _window_env,
     interpret_commit,
     interpret_hold_document,
+    bound_post_v3_plan,
     on_vm,
     prepare_cutover,
     DELEGATED,
@@ -48,8 +49,8 @@ from a6_auto_deploy import (
     ssh_argv,
     cli,
 )
-from a6_operational_window import CONFIRM, MemoryHold, execute_window, recover_hold
-from a6_window_journal import WindowLock
+from a6_operational_window import CONFIRM, MemoryHold, cli as window_cli, close_before_authorization, execute_window, recover_hold
+from a6_window_journal import JOURNAL, WindowJournal, WindowLock, binding_mismatch, load
 from a6_production_deploy import DeployError
 
 
@@ -99,6 +100,17 @@ class ScriptedHold:
 
 
 class AutoDeployTests(unittest.TestCase):
+    def setUp(self):
+        def accept(item):
+            return {"windowId": item.get("windowId"), "imageSha": item.get("sha"),
+                    "jvmDigest": item.get("jvmDigest"), "nodeDigest": item.get("nodeDigest")}
+
+        self.plan_patch = patch("a6_auto_deploy.bound_post_v3_plan", side_effect=accept)
+        self.plan_patch.start()
+
+    def tearDown(self):
+        self.plan_patch.stop()
+
     def test_false_admits_and_recovery_returns_the_hold_to_true(self):
         """O workflow só admite false. O runner exige true, solta na janela e a recuperação devolve true."""
         ready = checks()
@@ -627,6 +639,150 @@ class AutoDeployTests(unittest.TestCase):
         summary = render_summary(gate_decision(SHA, SHA, "true", checks(), "gha-7"))
         self.assertIn("hold_active", summary)
         self.assertIn("Cancelou janela em andamento: não", summary)
+
+    def test_absent_plan_is_rejected_before_the_journal(self):
+        from a6_post_v3_backup import plan
+        from a6_production_backup import ProductionBackupError
+
+        with tempfile.TemporaryDirectory() as empty:
+            with patch("a6_post_v3_backup.PLAN_ROOT", Path(empty).resolve()):
+                with self.assertRaises(ProductionBackupError) as caught:
+                    plan("gha-46487005869")
+        self.assertEqual(str(caught.exception), "post_v3_record_invalid")
+
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        hold = MemoryHold("false")
+        started = []
+        with patch("a6_auto_deploy.bound_post_v3_plan", side_effect=DeployError("post_v3_record_invalid")):
+            result = on_vm(spec(), hold, directory, lambda: SHA, lambda _item: True, lambda *_args: started.append(True))
+        self.assertEqual(result["reason"], "post_v3_record_invalid")
+        self.assertFalse(result["productionChanged"])
+        self.assertEqual(hold.read(), "true")
+        self.assertEqual(started, [])
+        self.assertFalse((directory / JOURNAL).exists())
+
+    def test_matching_plan_starts_the_window_and_keeps_proof_validation(self):
+        from a6_post_v3_backup import validate_audit
+        from a6_production_backup import ProductionBackupError
+
+        started = []
+
+        def starter(active, gate, _env, _state):
+            self.assertEqual(gate.read(), "true")
+            self.assertEqual(active["sha"], SHA)
+            self.assertEqual(active["jvmDigest"], JVM)
+            started.append(active["windowId"])
+            return {"deployComplete": False, "blocked": ["awaiting_authorization"], "steps": [], "next": "authorization", "live": {}}
+
+        hold = MemoryHold("false")
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        result = on_vm(spec(), hold, directory, lambda: SHA, lambda _item: True, starter)
+        self.assertEqual(started, ["gha-42"])
+        self.assertEqual(result["reason"], "awaiting_authorization")
+        self.assertEqual(hold.read(), "true")
+        with self.assertRaises(ProductionBackupError) as caught:
+            validate_audit({"status": "FAIL", "blocked": 0})
+        self.assertEqual(str(caught.exception), "post_v3_semantic_audit_failed")
+
+    def test_plan_digest_must_match_the_window_binding(self):
+        value = {"windowId": "gha-42", "imageSha": SHA, "jvmDigest": "sha256:" + "9" * 64, "nodeDigest": NODE}
+        with patch("a6_post_v3_backup.plan", return_value=value):
+            with self.assertRaises(DeployError) as caught:
+                bound_post_v3_plan(spec())
+        self.assertEqual(str(caught.exception), "post_v3_plan_binding_mismatch")
+        binding = {"vmHostname": "odisseu-core", "imageSha": SHA, "jvmDigest": JVM, "nodeDigest": NODE,
+                   "destination": "/var/backups/odisseu-a6/gha-42/data", "v3Protocol": "POST_V3_UPGRADE"}
+        self.assertIsNone(binding_mismatch({"binding": binding}, binding))
+        changed = dict(binding)
+        changed["nodeDigest"] = "sha256:" + "8" * 64
+        self.assertEqual(binding_mismatch({"binding": binding}, changed), "nodeDigest")
+
+    def test_unstarted_window_can_be_closed_without_deleting_the_journal(self):
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        binding = {"vmHostname": "odisseu-core", "imageSha": SHA, "jvmDigest": JVM, "nodeDigest": NODE,
+                   "destination": "/var/backups/odisseu-a6/gha-42/data", "v3Protocol": "POST_V3_UPGRADE"}
+        journal = WindowJournal(directory, "gha-42", binding)
+        journal.note("window_opened")
+        journal.update(next="authorization", blocked=["post_v3_record_invalid"])
+        journal.step({"step": "authorization"})
+        with self.assertRaises(DeployError) as refused:
+            close_before_authorization(directory)
+        self.assertEqual(str(refused.exception), "window_close_refused")
+        self.assertTrue((directory / JOURNAL).exists())
+
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        journal = WindowJournal(directory, "gha-42", binding)
+        journal.note("window_opened")
+        journal.update(next="authorization", blocked=["post_v3_record_invalid"])
+        result = close_before_authorization(directory)
+        self.assertTrue(result["archived"])
+        self.assertFalse(result["deleted"])
+        self.assertFalse(result["containersTouched"])
+        self.assertFalse((directory / JOURNAL).exists())
+        self.assertTrue((directory / "a6-window.lock").exists())
+        archived = json.loads((directory / "a6-window-gha-42.closed-before-authorization.json").read_text())
+        self.assertEqual(archived["binding"]["imageSha"], SHA)
+        self.assertEqual(archived["binding"]["jvmDigest"], JVM)
+        self.assertEqual(archived["binding"]["nodeDigest"], NODE)
+        self.assertTrue(archived["closedBeforeAuthorization"])
+        self.assertIsNone(load(directory))
+        resumed = WindowJournal(directory, "gha-42", dict(binding, jvmDigest="sha256:" + "7" * 64))
+        self.assertEqual(resumed.data["windowId"], "gha-42")
+        self.assertFalse((directory / "a6-window-gha-42.done.json").exists())
+
+        env = {key: value for key, value in os.environ.items() if key not in ("GITHUB_ACTIONS", "GITHUB_EVENT_NAME")}
+        env["A6_STATE_DIR"] = str(directory)
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(window_cli(["--close-before-authorization"]), 2)
+
+    def test_same_binding_resumes_and_a_new_digest_does_not(self):
+        from a6_supervised_deploy import RESUME_PHRASE, WINDOW as SUPERVISED_WINDOW
+
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        destination = "/var/backups/odisseu-a6/gha-42/data"
+        binding = {"vmHostname": "odisseu-core", "imageSha": SHA, "jvmDigest": JVM, "nodeDigest": NODE,
+                   "destination": destination, "v3Protocol": "POST_V3_UPGRADE"}
+        journal = WindowJournal(directory, "gha-42", binding)
+        journal.note("window_opened")
+        journal.update(next="authorization")
+        env = {
+            "A6_SUPERVISED_WINDOW": SUPERVISED_WINDOW,
+            "A6_EXECUTE": "1",
+            "PRODUCTION_AUTHORIZATION": "autorizar-producao-a6",
+            "ODISSEU_A6_DELIVERY_VALIDATED": "true",
+            "A6_RESUME_EXPLICIT": RESUME_PHRASE,
+            "A6_V3_PROTOCOL": "POST_V3_UPGRADE",
+            "ODISSEU_PRODUCTION_DEPLOY_HOLD": "true",
+        }
+
+        def runner(_args):
+            raise AssertionError("docker")
+
+        divergent = execute_window(
+            runner, MemoryHold("true"), lambda _prompt: CONFIRM, SHA, "sha256:" + "9" * 64, NODE,
+            env, destination, window_id="gha-42", state=directory,
+        )
+        self.assertIn("checkpoint_incompatible", divergent["blocked"])
+        self.assertEqual(divergent["commands"], [])
+        saved = load(directory)
+        self.assertEqual(saved["binding"]["jvmDigest"], JVM)
+        self.assertEqual(saved["steps"], [])
+
+        with patch("a6_operational_window.run_supervised", return_value={
+            "deployComplete": False, "blocked": [], "steps": ["authorization"], "next": "backup", "commands": [],
+        }):
+            resumed = execute_window(
+                runner, MemoryHold("true"), lambda _prompt: CONFIRM, SHA, JVM, NODE,
+                env, destination, window_id="gha-42", state=directory,
+            )
+        self.assertEqual(resumed["steps"], ["authorization"])
+        self.assertNotIn("checkpoint_incompatible", resumed.get("blocked") or [])
+        self.assertEqual(load(directory)["binding"]["nodeDigest"], NODE)
 
 
 if __name__ == "__main__":
