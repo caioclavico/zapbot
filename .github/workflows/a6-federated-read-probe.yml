@@ -38,16 +38,8 @@ jobs:
           test "$ODISSEU_GCP_INSTANCE" = "odisseu-core"
           gcloud config set project "$ODISSEU_GCP_PROJECT"
           gcloud auth list --filter=status:ACTIVE --format='value(account)'
-          remote=$(cat <<'EOF'
-hostname
-id
-id -un
-readlink -f /usr/local/lib/odisseu-a6/current
-python3 -c 'import json; d=json.load(open("/usr/local/lib/odisseu-a6/current/bundle-manifest.json")); print(d.get("revision")); print("a6_auto_deploy.py" in (d.get("files") or {}))'
-EOF
-)
           gcloud compute ssh "$ODISSEU_GCP_INSTANCE" \
             --project="$ODISSEU_GCP_PROJECT" \
             --zone="$ODISSEU_GCP_ZONE" \
             --quiet \
-            --command="$remote"
+            --command="hostname; id; id -un; readlink -f /usr/local/lib/odisseu-a6/current; python3 -c 'import json; d=json.load(open(\"/usr/local/lib/odisseu-a6/current/bundle-manifest.json\")); print(d.get(\"revision\")); print(\"a6_auto_deploy.py\" in (d.get(\"files\") or {}))'"
