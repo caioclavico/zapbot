@@ -4,14 +4,30 @@ from __future__ import annotations
 import copy
 import re
 
+import os
+
 import a6_supervised_deploy as ops
 import a6_v3_release_gate as v3
-from a6_maintenance_ops import thaw_jvm
+from a6_maintenance_ops import (
+    enter_jvm,
+    enter_node,
+    jvm_status,
+    node_status,
+    resume_jvm,
+    resume_node,
+    thaw_jvm,
+)
 from a6_admin_backup_client import post_v3
 from a6_post_v3_backup import digest, validate_audit
 from a6_container_residues import inventory, collisions, require_exclusive_holders
 from a6_production_backup import BACKUP_AUTHORIZATION, ProductionBackupError
 from a6_production_deploy import DeployError, FORBIDDEN, _prefix, observe_vm, preflight
+from a6_window_journal import WindowLock
+
+RESTRICTED_ENV = "A6_POST_V3_RESTRICTED_RESUME"
+LOCK_HELD_ENV = "A6_WINDOW_LOCK_HELD"
+FORBIDDEN_DOCKER = {"stop", "rename", "run", "rm", "update", "volume", "kill", "create"}
+FORBIDDEN_TEXT = ("a6-v3-xp-reconcile", "a6-v3-xp-preview", "db/transact")
 
 
 def _helper(destination, action):
@@ -157,8 +173,187 @@ def verify_rollback_target(wrapped, operation, meta):
         raise DeployError("post_v3_rollback_image_mismatch")
 
 
+def _guard_restricted(args):
+    """Recusa troca, rollback, restore live e reconciliação antes de executar."""
+    text = " ".join(map(str, args))
+    if any(token in text for token in FORBIDDEN_TEXT):
+        raise DeployError("restricted_resume_forbidden_action")
+    if "docker" in args and FORBIDDEN_DOCKER.intersection(str(part) for part in args):
+        raise DeployError("restricted_resume_forbidden_action")
+
+
+def _restricted_report(reason, seen):
+    return {
+        "mode": "restricted-resume",
+        "admitted": False,
+        "deployComplete": False,
+        "executeAllowed": False,
+        "steps": [],
+        "next": None,
+        "blocked": [str(reason)],
+        "commands": seen,
+        "datomicRestored": False,
+        "sourcePreserved": True,
+        "checkpoints": [],
+    }
+
+
+def _require_applied(wrapped, jvm_digest, node_digest):
+    observation = observe_vm(wrapped)
+    prefix = _prefix(bool(observation.get("dockerDirect")))
+    for service, expected in (("jvm", jvm_digest), ("node", node_digest)):
+        live = observation[service]
+        if live.get("running") is not True or live.get("health") != "healthy":
+            raise DeployError("restricted_resume_unhealthy")
+        if live.get("imageId") != expected:
+            raise DeployError("restricted_resume_digest_mismatch")
+    ready = wrapped(prefix + ["exec", "odisseu-a6-node", "node", "/app/scripts/healthcheck.js"])
+    if not ops._ready(ready):
+        raise DeployError("restricted_resume_whatsapp")
+    try:
+        ops._single_writer(ops._volume_holders(wrapped, prefix), ["odisseu-a6-jvm"])
+    except DeployError as exc:
+        raise DeployError("restricted_resume_writer") from exc
+    return prefix
+
+
+def _service_phase(wrapped, prefix, service):
+    try:
+        status = node_status(wrapped, prefix) if service == "node" else jvm_status(wrapped, prefix)
+    except DeployError:
+        return "unreadable"
+    return status.get("phase") or "unreadable"
+
+
+def _reopen(wrapped, prefix, touched):
+    phases = {}
+    for service in touched:
+        try:
+            if service == "node":
+                resume_node(wrapped, prefix)
+            else:
+                resume_jvm(wrapped, prefix)
+        except DeployError:
+            phases[service] = _service_phase(wrapped, prefix, service)
+    if phases:
+        ops._j().update(restrictedResumePhases=phases)
+    return phases
+
+
+def _run_restricted(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
+                    event, hold_gate, prior, meta, materialize, checkpoints, seen):
+    """Conclui uma janela POST_V3 já aplicada, sem trocar container nem restaurar o volume."""
+    del sha, event, materialize
+    requested = str(env.get(RESTRICTED_ENV) or "").strip()
+    if (not isinstance(prior, dict) or prior.get("windowId") != requested
+            or meta.get("windowId") != requested):
+        return _restricted_report(
+            "restricted_resume_window_mismatch" if requested else "restricted_resume_window_missing",
+            seen)
+    if prior.get("deployComplete") is True:
+        return _restricted_report("restricted_resume_already_complete", seen)
+    if env.get("A6_V3_PROTOCOL") != v3.POST_V3_UPGRADE or env.get("A6_V3_SINGLE_CUTOVER"):
+        return _restricted_report("restricted_resume_protocol", seen)
+    if isolated_root is not None:
+        return _restricted_report("restricted_resume_isolated", seen)
+    if isinstance(prior.get("pending"), dict):
+        return _restricted_report("restricted_resume_pending", seen)
+    owned = None
+    if os.environ.get(LOCK_HELD_ENV) != "1":
+        directory = getattr(ops._j(), "directory", None)
+        if directory is None:
+            return _restricted_report("restricted_resume_lock_unheld", seen)
+        try:
+            owned = WindowLock(directory).acquire()
+        except DeployError as exc:
+            return _restricted_report(str(exc), seen)
+
+    def wrapped(args):
+        text = " ".join(map(str, args))
+        if any(token in text for token in FORBIDDEN):
+            raise DeployError("destructive_command")
+        _guard_restricted(args)
+        seen.append(list(args))
+        return runner(args)
+
+    prefix = None
+    touched = []
+    released = False
+    try:
+        try:
+            if v3.release_mode(env, None) is not False:
+                return _restricted_report("restricted_resume_protocol", seen)
+            plan = _plan(destination, meta)
+            if plan.get("jvmDigest") != jvm_digest or plan.get("nodeDigest") != node_digest:
+                raise DeployError("restricted_resume_digest_mismatch")
+            prefix = _require_applied(wrapped, jvm_digest, node_digest)
+            if hold_gate is None or not callable(getattr(hold_gate, "release", None)):
+                return _restricted_report("restricted_resume_hold", seen)
+            prefix = _require_applied(wrapped, jvm_digest, node_digest)
+            hold_gate.release()
+            released = True
+            ops._j().note("restricted_resume_admitted", windowId=requested)
+            enter_node(wrapped, prefix)
+            touched.append("node")
+            prefix = _require_applied(wrapped, jvm_digest, node_digest)
+            enter_jvm(wrapped, prefix)
+            touched.append("jvm")
+            prefix = _require_applied(wrapped, jvm_digest, node_digest)
+            ops._mark(checkpoints, {
+                "step": "authorization", "v3ReleaseRequired": False, "restrictedResume": True,
+            })
+            ops._mark(checkpoints, {"step": "preflight", "restrictedResume": True})
+            ops._mark(checkpoints, {
+                "step": "images", "jvmDigest": jvm_digest, "nodeDigest": node_digest, "preserved": True,
+            })
+            ops._mark(checkpoints, {"step": "node_maintenance", "phase": "quiescent", "observed": True})
+            ops._mark(checkpoints, {"step": "jvm_drain", "phase": "quiescent", "observed": True})
+            ops._mark(checkpoints, {"step": "quiescence", "observed": True})
+            ops._mark(checkpoints, {"step": "stop_jvm", "preserved": True, "reason": "image-already-applied"})
+            ops._mark(checkpoints, {"step": "exclusive", "writer": "odisseu-a6-jvm"})
+            ops._mark(checkpoints, {"step": "backup", "preserved": True, "reason": "existing-proof"})
+            ops._mark(checkpoints, {"step": "manifest", "preserved": True})
+            ops._mark(checkpoints, {"step": "restore_isolated", "preserved": True, "liveRestored": False})
+            ops._mark(checkpoints, {"step": "update_jvm", "preserved": True, "imageId": jvm_digest})
+            ops._mark(checkpoints, {"step": "validate_jvm", "health": "healthy", "imageId": jvm_digest})
+            ops._mark(checkpoints, {"step": "update_node", "preserved": True, "imageId": node_digest})
+            ops._mark(checkpoints, {"step": "validate_whatsapp", "whatsapp": "READY"})
+            ops._mark(checkpoints, {
+                "step": "v3_release_gate", "verified": False, "reason": "not-applicable",
+            })
+            ops._j().update(v3ReleaseGate={"verified": False, "reason": "not-applicable"})
+            prefix = _require_applied(wrapped, jvm_digest, node_digest)
+            hold_gate.restore()
+            resume_jvm(wrapped, prefix)
+            resume_node(wrapped, prefix)
+            ops._mark(checkpoints, {"step": "resume", "jvmPhase": "open", "nodePhase": "open"})
+            report = ops._confirm_and_validate(wrapped, prefix, checkpoints, seen)
+            report["mode"] = "restricted-resume"
+            report["datomicRestored"] = False
+            if not report.get("deployComplete"):
+                ops._j().note("restricted_resume_validation_failed", blocked=report.get("blocked"))
+            return report
+        except DeployError as exc:
+            phases = _reopen(wrapped, prefix, touched) if prefix is not None and touched else {}
+            if released and hold_gate is not None:
+                hold_gate.restore()
+            try:
+                ops._j().note("restricted_resume_blocked", reason=str(exc), phases=phases)
+            except DeployError:
+                pass
+            return _restricted_report(exc, seen)
+    finally:
+        if owned is not None:
+            owned.release()
+
+
 def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
         event, hold_gate, prior, meta, materialize, checkpoints, seen):
+    if env.get(RESTRICTED_ENV):
+        return _run_restricted(
+            runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
+            event, hold_gate, prior, meta, materialize, checkpoints, seen,
+        )
     state = copy.deepcopy((prior or {}).get("postV3") or {})
 
     def wrapped(args):

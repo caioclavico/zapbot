@@ -50,6 +50,7 @@ from a6_window_journal import (
 
 CONFIRM = "confirmo-alterar-vm-a6"
 HOLD_NAME = "ODISSEU_PRODUCTION_DEPLOY_HOLD"
+LOCK_HELD_ENV = "A6_WINDOW_LOCK_HELD"
 REPO = "caioclavico/zapbot"
 HOLD_OPS = ("hold_release", "hold_restore")
 DEFAULT_STATE = "~/.odisseu-a6-window"
@@ -249,6 +250,7 @@ def execute_window(
     failure = None
     previous = os.environ.get(HOLD_NAME)
     lock = None
+    lock_marker = False
     journal = None
     try:
         oauth_stage = env.get("A6_OAUTH_STAGE", "")
@@ -274,6 +276,8 @@ def execute_window(
             raise DeployError("state_dir_required")
         directory = state_dir(state or Path(destination).resolve().parent)
         lock = WindowLock(directory).acquire()
+        os.environ[LOCK_HELD_ENV] = "1"
+        lock_marker = True
         binding = {
             "vmHostname": VM["hostname"],
             "imageSha": sha,
@@ -394,6 +398,8 @@ def execute_window(
                 journal.update(blocked=[str(failure)])
             except DeployError:
                 decisions.append("checkpoint_write_failed")
+        if lock_marker:
+            os.environ.pop(LOCK_HELD_ENV, None)
         if lock is not None:
             lock.release()
     if getattr(hold, "released", False):
