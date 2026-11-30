@@ -1,20 +1,24 @@
 # Deploy automático do Odisseu A6
 
 O workflow `Deploy automático do Odisseu A6` reage a push na `master`.
-Ele espera o workflow `CI/CD` do mesmo SHA, constrói as imagens Node e JVM
-amd64 desse SHA e só então pode abrir a janela. O PR desta automação não
-dispara o workflow. O PR #145 permanece a primeira entrega prevista, depois
-da revisão, com o hold ainda fechado.
+Ele lê o hold antes de esperar o workflow `CI/CD` do mesmo SHA. Só com o
+hold exatamente `false` espera esses checks, confirma que o SHA ainda é o
+HEAD e, no job de cutover, relê o hold antes de construir as imagens Node
+e JVM. O `CI/CD` reativado só executa testes: publicação, SSH e deploy
+legado ficam com `if` falso. O PR #145 permanece a primeira entrega
+prevista, com o hold ainda fechado.
 
 ## Hold
 
 `ODISSEU_PRODUCTION_DEPLOY_HOLD` é o controle operacional.
 
-- `false`: o workflow admite o candidato. Qualquer outro valor não admite.
-- `true`, vazio, ausente ou ilegível: o job registra o motivo e termina
-  antes de construir imagem, autenticar no Google ou abrir SSH. A
-  autenticação do Google está só no job `cutover`, que não começa quando
-  `proceed` não é `true`.
+- `true`: a admissão encerra com `hold_active` e não espera os checks.
+- vazio, ausente ou ilegível: a admissão bloqueia com `hold_absent` ou
+  `hold_unavailable`, também antes dos checks.
+- `false`: o workflow espera o `CI/CD` do mesmo SHA, exige que esse SHA
+  continue sendo o HEAD da `master` e relê o hold imediatamente antes do
+  cutover. A autenticação do Google está só no job `cutover`, que não
+  começa quando `proceed` não é `true`.
 
 O valor é lido de novo no job de cutover, depois da fila da janela, e outra
 vez na VM, pela GitHub App `odisseu-deploy`. Essa leitura de admissão

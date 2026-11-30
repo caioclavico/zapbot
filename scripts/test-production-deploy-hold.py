@@ -23,16 +23,11 @@ def odisseu_deploy_job():
 
 def allowed_by_workflow(hold, validated, event, operation, authorization="", service="node",
                         published=True, changed=True):
-    # Push never deploys. Absent GitHub variables are empty and therefore block.
-    if event != "workflow_dispatch" or not changed or operation == "check":
-        return False
-    if hold != "false" or validated != "true" or authorization != "autorizar-producao-a6":
-        return False
-    if service not in ("node", "jvm"):
-        return False
-    if operation == "rollback":
-        return True
-    return operation == "deploy" and published
+    # Publicação, SSH e deploy legado continuam no arquivo, com os gates
+    # antigos, mas o if de cada um começa com false. O cutover pertence só
+    # ao workflow automático.
+    del hold, validated, event, operation, authorization, service, published, changed
+    return False
 
 
 class ProductionDeployHoldTests(unittest.TestCase):
@@ -61,19 +56,20 @@ class ProductionDeployHoldTests(unittest.TestCase):
             self.assertFalse(allowed_by_workflow(
                 "false", "true", "workflow_dispatch", "deploy", "autorizar-producao-a6", "none"))
 
-    def test_explicit_manual_authorization_preserves_publish_and_rollback(self):
-        self.assertTrue(allowed_by_workflow(
+    def test_legacy_production_jobs_cannot_run(self):
+        self.assertFalse(allowed_by_workflow(
             "false", "true", "workflow_dispatch", "deploy", "autorizar-producao-a6", "node"))
         self.assertFalse(allowed_by_workflow(
-            "false", "true", "workflow_dispatch", "deploy", "autorizar-producao-a6", "node",
-            published=False))
-        self.assertTrue(allowed_by_workflow(
             "false", "true", "workflow_dispatch", "rollback", "autorizar-producao-a6", "jvm",
             published=False))
         condition = odisseu_deploy_job()
+        self.assertIn("false &&", condition)
         self.assertIn("needs.publish.result == 'success'", condition)
         self.assertIn("inputs.operation == 'rollback'", condition)
         self.assertEqual(condition.count("ODISSEU_PRODUCTION_DEPLOY_HOLD"), 1)
+        for job in ("publish", "deploy-pokemon", "check-odisseu"):
+            self.assertIn("\n  " + job + ":\n", WORKFLOW)
+        self.assertEqual(WORKFLOW.count("false &&"), 4)
 
     def test_check_is_not_a_deploy_and_live_apply_stays_disabled(self):
         self.assertFalse(allowed_by_workflow(
