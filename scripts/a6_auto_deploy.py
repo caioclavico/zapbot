@@ -384,6 +384,7 @@ def official_starter(spec, hold, env, state):
     return execute_window(
         spec["runner"], hold, confirm, spec["sha"], spec["jvmDigest"], spec["nodeDigest"],
         env, env["A6_BACKUP_DESTINATION"], None, window_id=spec["windowId"], state=state,
+        held_lock=spec.get("heldLock"),
     )
 
 
@@ -447,11 +448,13 @@ def on_vm(spec, hold, lock_dir, head, prepare_images, starter):
         if hold.read() != "true":
             raise DeployError("hold_restore_unconfirmed")
         env = _window_env(spec)
-        report = starter(spec, hold, env, lock_dir) or {}
+        active = dict(spec)
+        active["heldLock"] = lock
+        report = starter(active, hold, env, lock_dir) or {}
         if classify_recovery(report) == "resume":
             if hold.read() != "true":
                 hold.restore()
-            report = starter(spec, hold, env, lock_dir) or {}
+            report = starter(active, hold, env, lock_dir) or {}
         reason = "deployed" if report.get("deployComplete") is True else (report.get("blocked") or ["cutover_failed"])[0]
         decision.update(
             action="run" if report.get("deployComplete") is True else "block",
