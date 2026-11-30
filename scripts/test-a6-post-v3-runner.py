@@ -25,9 +25,10 @@ from a6_operational_window import (
     _read_evidence,
     verify_github_app,
 )
-from a6_production_contract import CURRENT, JVM_MOUNTS, NODE_MOUNTS
+from a6_production_contract import CURRENT, JVM_MOUNTS, NODE_MOUNTS, VM
 from a6_production_deploy import DeployError
-from a6_window_journal import atomic_write_json, load, state_dir, WindowJournal
+from a6_post_v3_upgrade import _guard_restricted
+from a6_window_journal import atomic_write_json, load, state_dir, WindowJournal, WindowLock
 
 spec = importlib.util.spec_from_file_location("post_v3_world", Path(__file__).with_name("test-a6-supervised-deploy.py"))
 lab = importlib.util.module_from_spec(spec)
@@ -231,6 +232,161 @@ class PostV3RunnerTests(unittest.TestCase):
         commands = "\n".join(" ".join(c) for c in self.world.calls)
         self.assertNotIn("a6-v3-xp-reconcile", commands)
         self.assertNotIn("a6-v3-xp-preview", commands)
+
+    def seed_restricted(self):
+        window = "janela-20261129-pr144-final"
+        destination = "/var/backups/odisseu-a6/%s/data" % window
+        binding = {
+            "vmHostname": VM["hostname"],
+            "imageSha": lab.SHA,
+            "jvmDigest": lab.JVM_DIGEST,
+            "nodeDigest": lab.NODE_DIGEST,
+            "destination": destination,
+            "v3Protocol": "POST_V3_UPGRADE",
+        }
+        journal = WindowJournal(self.root, window, binding)
+        journal.step({"step": "validate_jvm"})
+        self.helper.plan["windowId"] = window
+        self.env["A6_POST_V3_RESTRICTED_RESUME"] = window
+        self.env["A6_V3_PROTOCOL"] = "POST_V3_UPGRADE"
+        self.world.containers["odisseu-a6-jvm"]["image"] = lab.JVM_DIGEST
+        self.world.containers["odisseu-a6-node"]["image"] = lab.NODE_DIGEST
+        return window, destination
+
+    def run_restricted(self, destination):
+        with patch("a6_post_v3_upgrade.post_v3", self.helper):
+            return execute_window(
+                self.world.runner, self.hold, lambda _: CONFIRM,
+                lab.SHA, lab.JVM_DIGEST, lab.NODE_DIGEST, self.env,
+                destination, None, window_id="janela-20261129-pr144-final",
+                state=str(self.root), materialize=lab.materialize)
+
+    def assert_restricted_never_swaps(self):
+        forbidden = {"stop", "rename", "run", "rm", "update", "volume", "kill", "create"}
+        for command in self.world.calls:
+            self.assertFalse(forbidden.intersection(command), command)
+            text = " ".join(command)
+            for token in ("a6-v3-xp-reconcile", "a6-v3-xp-preview", "db/transact"):
+                self.assertNotIn(token, text)
+        self.assertIsNone(os.environ.get("A6_WINDOW_LOCK_HELD"))
+
+    def test_restricted_guard_rejects_swap_rollback_and_reconcile(self):
+        for command in (
+            ["docker", "stop", "odisseu-a6-jvm"],
+            ["docker", "rename", "odisseu-a6-jvm", "odisseu-a6-jvm-previous"],
+            ["docker", "run", "--name", "odisseu-a6-node"],
+            ["docker", "rm", "odisseu-a6-node"],
+            ["docker", "update", "odisseu-a6-node"],
+            ["docker", "volume", "rm", "odisseu-a6-cutover-datomic"],
+            ["curl", "http://jvm/a6-v3-xp-reconcile"],
+            ["curl", "http://jvm/a6-v3-xp-preview"],
+        ):
+            with self.assertRaises(DeployError) as caught:
+                _guard_restricted(command)
+            self.assertEqual(str(caught.exception), "restricted_resume_forbidden_action")
+
+    def test_restricted_resume_completes_only_after_validate_game(self):
+        _window, destination = self.seed_restricted()
+        report = self.run_restricted(destination)
+        self.assertTrue(report["deployComplete"], report.get("blocked"))
+        self.assertIn("validate_game", report["steps"])
+        self.assertEqual(report["steps"][-1], "validate_game")
+        gate = next(item for item in report["checkpoints"] if item["step"] == "v3_release_gate")
+        self.assertEqual(gate["reason"], "not-applicable")
+        self.assertFalse(gate["verified"])
+        self.assertFalse(report["checkpoints"][0]["v3ReleaseRequired"])
+        journal = load(self.root)
+        self.assertTrue(journal["deployComplete"])
+        self.assertEqual(journal["v3ReleaseGate"], {"verified": False, "reason": "not-applicable"})
+        self.assertEqual(self.hold.value, "true")
+        self.assertFalse(report["datomicRestored"])
+        self.assert_restricted_never_swaps()
+
+    def test_restricted_resume_stops_on_divergent_digest_before_hold(self):
+        _window, destination = self.seed_restricted()
+        before = load(self.root)
+        self.world.containers["odisseu-a6-node"]["image"] = "sha256:" + "9" * 64
+        report = self.run_restricted(destination)
+        self.assertIn("restricted_resume_digest_mismatch", report["blocked"])
+        self.assertFalse(report["deployComplete"])
+        self.assertNotIn("false", self.hold.writes)
+        self.assertEqual(self.hold.value, "true")
+        self.assertEqual(self.world.node_phase, "open")
+        self.assertEqual(self.world.jvm_phase, "open")
+        journal = load(self.root)
+        self.assertEqual(journal["lastCompleted"], before["lastCompleted"])
+        self.assertFalse(journal["deployComplete"])
+        self.assert_restricted_never_swaps()
+
+    def _flip_after_node_enter(self, break_resume):
+        original = self.world.runner
+        state = {"posts": 0, "markers": 0}
+
+        def flip(args):
+            result = original(args)
+            text = " ".join(map(str, args))
+            if "/ops/maintenance/enter" in text and "3001" in text:
+                state["posts"] += 1
+            if state["posts"] and str(args[-1]).endswith("a6-maintenance.json"):
+                state["markers"] += 1
+                if state["markers"] == 1:
+                    self.world.health = "unhealthy"
+                    if break_resume:
+                        self.world.node_phase = "draining"
+            return result
+
+        self.world.runner = flip
+
+    def test_restricted_resume_stops_when_health_changes_during_the_window(self):
+        _window, destination = self.seed_restricted()
+        self._flip_after_node_enter(False)
+        report = self.run_restricted(destination)
+        self.assertIn("restricted_resume_unhealthy", report["blocked"])
+        self.assertFalse(report["deployComplete"])
+        self.assertIn("false", self.hold.writes)
+        self.assertEqual(self.hold.value, "true")
+        self.assertEqual(self.world.node_phase, "open")
+        self.assertEqual(self.world.jvm_phase, "open")
+        journal = load(self.root)
+        self.assertNotIn("restrictedResumePhases", journal)
+        self.assertFalse(journal["deployComplete"])
+        self.assert_restricted_never_swaps()
+
+    def test_restricted_resume_records_the_real_phase_when_reopen_fails(self):
+        _window, destination = self.seed_restricted()
+        self._flip_after_node_enter(True)
+        report = self.run_restricted(destination)
+        self.assertIn("restricted_resume_unhealthy", report["blocked"])
+        self.assertEqual(self.hold.value, "true")
+        self.assertEqual(self.world.node_phase, "draining")
+        self.assertEqual(self.world.jvm_phase, "open")
+        journal = load(self.root)
+        self.assertEqual(journal["restrictedResumePhases"], {"node": "draining"})
+        self.assert_restricted_never_swaps()
+
+    def test_restricted_resume_stops_when_whatsapp_is_not_ready(self):
+        _window, destination = self.seed_restricted()
+        self.world.whatsapp = "STARTING"
+        report = self.run_restricted(destination)
+        self.assertIn("restricted_resume_whatsapp", report["blocked"])
+        self.assertFalse(report["deployComplete"])
+        self.assertNotIn("false", self.hold.writes)
+        self.assertEqual(self.hold.value, "true")
+        self.assertEqual(self.world.node_phase, "open")
+        self.assertEqual(self.world.jvm_phase, "open")
+        self.assert_restricted_never_swaps()
+
+    def test_restricted_resume_acquires_the_lock_before_releasing_the_hold(self):
+        _window, destination = self.seed_restricted()
+        lock = WindowLock(self.root).acquire()
+        try:
+            report = self.run_restricted(destination)
+        finally:
+            lock.release()
+        self.assertIn("window_in_progress", report["blocked"])
+        self.assertNotIn("false", self.hold.writes)
+        self.assertEqual(self.hold.value, "true")
+        self.assertEqual(self.world.calls, [])
 
     def test_thaw_between_integrity_audits(self):
         report = self.run_window()
