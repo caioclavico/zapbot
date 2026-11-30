@@ -32,6 +32,12 @@ from a6_auto_deploy import (
     interpret_hold_document,
     on_vm,
     prepare_cutover,
+    DELEGATED,
+    IMAGE_ROOT,
+    PLAN_ENV,
+    classify_transport,
+    finish_transport,
+    recover_unassumed_hold,
     remote_command,
     render_summary,
     ssh_argv,
@@ -287,13 +293,76 @@ class AutoDeployTests(unittest.TestCase):
 
     def test_remote_command_has_no_token_or_tty(self):
         command = remote_command(SHA, JVM, NODE, "gha-15")
+        self.assertTrue(command.endswith(DELEGATED))
+        self.assertIn("sudo -n -u caioclavico /usr/bin/python3 " + 
+                      "/usr/local/lib/odisseu-a6/current/a6_auto_deploy.py --on-vm", command)
+        self.assertNotIn("python3 " + "/usr/local/lib/odisseu-a6/current/a6_auto_deploy.py --on-vm\n", command)
+        for name in PLAN_ENV:
+            self.assertIn(name + "=", command)
+        self.assertIn(IMAGE_ROOT + "/gha-15", command)
+        self.assertIn("~/.odisseu-a6-window", command)
         self.assertNotIn("GH_TOKEN", command)
         self.assertNotIn("GITHUB_TOKEN", command)
         self.assertNotIn("tmux", command)
+        self.assertNotIn("usermod", command)
+        self.assertNotIn("docker", command)
         argv = ssh_argv(command)
         self.assertNotIn("-t", argv)
         self.assertEqual(argv[3], VM["instance"])
         self.assertIn("--quiet", argv)
+        self.assertEqual(scp_argv("node.json", IMAGE_ROOT + "/gha-15/node.json")[-1],
+                         VM["instance"] + ":" + IMAGE_ROOT + "/gha-15/node.json")
+
+    def test_pre_window_failure_restores_hold_for_the_same_run(self):
+        window = "gha-46465443367"
+        command = remote_command(SHA, JVM, NODE, window)
+        self.assertEqual(command, remote_command(SHA, JVM, NODE, window))
+        summary = render_summary({
+            "sha": SHA, "windowId": window, "nodeDigest": NODE, "jvmDigest": JVM,
+            "hold": "false", "action": "block", "reason": "docker_unavailable",
+            "productionChanged": False,
+        })
+
+        class Completed:
+            def __init__(self, code, out="", err=""):
+                self.returncode = code
+                self.stdout = out
+                self.stderr = err
+
+        docker = classify_transport(Completed(2, summary))
+        self.assertEqual(docker["kind"], "docker_unavailable")
+        self.assertFalse(docker["changed"])
+        sudo = classify_transport(Completed(1, "", "sudo: a password is required"))
+        self.assertEqual(sudo["kind"], "sudo_failed")
+        ssh = classify_transport(Completed(255, "", "Connection closed"))
+        self.assertEqual(ssh["kind"], "ssh_failed")
+        assumed = summary.replace("Produção alterada: `False`", "Produção alterada: `True`")
+        self.assertEqual(classify_transport(Completed(2, assumed))["kind"], "remote_window_failed")
+
+        held = lambda: {"lock": "held", "active": True, "windowId": window, "deployComplete": False}
+        hold = MemoryHold("false")
+        base = {"sha": SHA, "windowId": window, "action": "run", "reason": "admitted", "hold": "false"}
+        with self.assertRaises(DeployError) as blocked:
+            finish_transport(base, Completed(255, "", "ssh failed"), hold, held)
+        self.assertEqual(str(blocked.exception), "window_in_progress")
+        self.assertEqual(hold.read(), "false")
+        self.assertEqual(hold.writes, [])
+
+        free = lambda: {"lock": "free", "active": False, "windowId": "janela-20261129-pr144-final", "deployComplete": True}
+        for failure, completed in (
+                ("docker_unavailable", Completed(2, summary)),
+                ("sudo_failed", Completed(1, "", "sudo: not allowed")),
+                ("ssh_failed", Completed(255, "", "ssh failed"))):
+            gate = MemoryHold("false")
+            result = finish_transport(dict(base), completed, gate, free)
+            self.assertEqual(result["reason"], failure)
+            self.assertEqual(result["hold"], "true")
+            self.assertEqual(result["recovery"], "hold_restored")
+            self.assertFalse(result["productionChanged"])
+            self.assertEqual(gate.read(), "true")
+            again = finish_transport(dict(base), completed, gate, free)
+            self.assertEqual(again["windowId"] if "windowId" in again else window, window)
+            self.assertEqual(remote_command(SHA, JVM, NODE, again["windowId"]), command)
 
     def test_provisioning_names_the_missing_least_privilege_resources(self):
         missing = assess_provisioning({})
