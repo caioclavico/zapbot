@@ -10,14 +10,21 @@ da revisão, com o hold ainda fechado.
 
 `ODISSEU_PRODUCTION_DEPLOY_HOLD` é o controle operacional.
 
-- `false`: a produção está liberada para uma janela.
+- `false`: o workflow admite o candidato. Qualquer outro valor não admite.
 - `true`, vazio, ausente ou ilegível: o job registra o motivo e termina
-  antes de construir imagem, autenticar no Google ou abrir SSH.
+  antes de construir imagem, autenticar no Google ou abrir SSH. A
+  autenticação do Google está só no job `cutover`, que não começa quando
+  `proceed` não é `true`.
 
 O valor é lido de novo no job de cutover, depois da fila da janela, e outra
-vez na VM, pela GitHub App `odisseu-deploy`, imediatamente antes de
-`execute_window`. Se nessa leitura não for `false`, o runner oficial não
-começa.
+vez na VM, pela GitHub App `odisseu-deploy`. Essa leitura de admissão
+precisa ser exatamente `false`. Em seguida o módulo devolve a variável
+para `true` e só então chama `execute_window`. O runner oficial recusa a
+janela se o hold não estiver `true` (`hold_not_protected`). Durante a
+janela o ambiente do protocolo leva `ODISSEU_PRODUCTION_DEPLOY_HOLD=false`
+e `release()` grava `false`. No fim, ou em falha, o mesmo módulo chama
+`restore()`. `recover_hold` é o caminho oficial de volta para `true` e não
+mexe em container, Datomic nem rollback.
 
 Para pausar deploys novos, um administrador define a variável como `true`
 ou a remove. Isso não cancela o cutover que já está em andamento. A
@@ -60,29 +67,55 @@ instalado, com `A6_AUTO_DEPLOY=official` e os mesmos SHA e digests. O
 diário oficial observa o que já aconteceu e não repete a operação às cegas.
 Não restaurar o volume live à mão.
 
+## Identidade federada
+
+A conta `odisseu-a6-deploy@project-e8cd7809-1145-4be9-b8d.iam.gserviceaccount.com`
+não tem chave JSON e não é a conta da VM. O provider
+`projects/320125207473/locations/global/workloadIdentityPools/odisseu-github/providers/github-actions`
+aceita só `https://token.actions.githubusercontent.com` quando
+`repository=caioclavico/zapbot` e `ref=refs/heads/master`.
+`roles/iam.workloadIdentityUser` está nessa conta para o principal do
+repositório. `roles/compute.osLogin` está só na instância `odisseu-core`
+e já inclui `compute.instances.get`. A conta não tem papel no projeto.
+
+O workflow entra com `gcloud compute ssh odisseu-core`, sem tty, sem IAP e
+sem chave SSH no repositório. A porta 22 da VM aceita a internet pela regra
+`default-allow-ssh`. OS Login ainda não está ligado na instância: as chaves
+de metadado continuam valendo, e o usuário remoto observado é `caioclavico`
+em `/home/caioclavico`. O comando previsto, depois que a geração nova
+existir, é `python3 /usr/local/lib/odisseu-a6/current/a6_auto_deploy.py --on-vm`
+como esse usuário. A geração no ar ainda não contém esse arquivo.
+
+O runner precisa de root só para o helper
+`/usr/local/libexec/odisseu-a6/a6-root-backup`. O sudoers publicado pelo
+bundle limita `caioclavico` a esses verbos. Na VM, a mesma conta também
+tem `NOPASSWD: ALL` fora desse arquivo. A conta federada não deve herdar sudo
+amplo. Quando o OS Login criar o usuário POSIX dela, a autorização cabe em
+uma linha, sem `NOPASSWD: ALL`:
+
+```sudoers
+USUARIO_OSLOGIN ALL=(caioclavico) NOPASSWD: /usr/bin/python3 /usr/local/lib/odisseu-a6/current/a6_auto_deploy.py --on-vm
+```
+
 ## O que ainda depende do proprietário
 
-O código não cria identidade no Google e não instala o bundle na VM.
-
-1. Manter `ODISSEU_PRODUCTION_DEPLOY_HOLD=true` até o momento de entregar o
-   PR #145. O merge desta automação não deve encontrar o hold solto.
-2. Recriar o bundle administrativo a partir do commit revisado e instalá-lo
-   com o provisionador existente, para que `a6_auto_deploy.py` exista em
-   `/usr/local/lib/odisseu-a6/current`. A instalação não abre a janela.
-3. Criar um Workload Identity Pool com provider OIDC
-   `https://token.actions.githubusercontent.com`, condicionado a
-   `repository=caioclavico/zapbot` e `ref=refs/heads/master`.
-4. Criar uma service account exclusiva, diferente de
-   `320125207473-compute@developer.gserviceaccount.com`, sem
-   `secretmanager.secretAccessor`. Conceder
-   `roles/iam.workloadIdentityUser` nessa conta ao principal do repositório.
-   Conceder `roles/compute.osLogin` e `compute.instances.get` somente na
-   instância `odisseu-core`. Habilitar OS Login para essa conta no usuário
-   que já executa a janela. Não criar chave JSON nem secret de SSH.
-5. Publicar os nomes, sem valores secretos, nas variáveis
-   `ODISSEU_GCP_WIF_PROVIDER`, `ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT`,
-   `ODISSEU_GCP_PROJECT`, `ODISSEU_GCP_ZONE` e `ODISSEU_GCP_INSTANCE`.
-   Projeto, zona e instância precisam ser os já observados de
-   `odisseu-core`.
-
-Sem essas variáveis, o job de cutover registra a pendência e não abre SSH.
+1. Manter `ODISSEU_PRODUCTION_DEPLOY_HOLD=true` até a entrega do PR #145.
+   O merge desta automação não deve encontrar o hold solto.
+2. Não trocar `/usr/local/lib/odisseu-a6/current` enquanto a janela
+   `janela-20261129-pr144-final` estiver incompleta. O diário em
+   `/home/caioclavico/.odisseu-a6-window` está em `PREPARATION`,
+   `deployComplete=false`, bloqueio `maintenance_unreachable`. O arquivo
+   de lock existe e não estava preso a um processo. Fechar ou retomar essa
+   janela pelo runner oficial antes de instalar outro bundle.
+3. Depois disso, ligar OS Login só na instância:
+   `gcloud compute instances add-metadata odisseu-core --zone=us-central1-a --metadata enable-oslogin=TRUE`.
+   O proprietário já é `roles/owner` do projeto. A conta Gmail não pôde
+   entrar na IAM da instância (`permitted customer`). Não criar chave JSON.
+4. Gravar o sudoers limitado acima para o usuário POSIX da conta de deploy.
+   Não copiar o `NOPASSWD: ALL` que `caioclavico` já tem hoje.
+5. Instalar o bundle do SHA revisado com o provisionador existente. O
+   diário guarda `previous`. A volta é recolocar `current` nesse release,
+   com a geração nova ainda em `releases/`. A geração no ar agora é a
+   revisão `440026b9bcbcafaff1d310f9e07d2de290ff51cf`, em
+   `releases/7c2d5ba9fa1d1e0f20d4cb9f9dabe842a98b902952304d4e641350d718423f10`,
+   sem `a6_auto_deploy.py`.

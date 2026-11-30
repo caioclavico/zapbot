@@ -36,7 +36,7 @@ from a6_auto_deploy import (
     ssh_argv,
     cli,
 )
-from a6_operational_window import MemoryHold
+from a6_operational_window import MemoryHold, recover_hold
 from a6_production_deploy import DeployError
 
 
@@ -86,6 +86,73 @@ class ScriptedHold:
 
 
 class AutoDeployTests(unittest.TestCase):
+    def test_false_admits_and_recovery_returns_the_hold_to_true(self):
+        """O workflow só admite false. O runner exige true, solta na janela e a recuperação devolve true."""
+        ready = checks()
+        admitted = gate_decision(SHA, SHA, "false", ready, "gha-11")
+        self.assertEqual(admitted["action"], "run")
+        blocked = gate_decision(SHA, SHA, "true", ready, "gha-11")
+        self.assertEqual(blocked["reason"], "hold_active")
+
+        class RunnerHold:
+            def __init__(self):
+                self.value = "false"
+                self.events = []
+
+            def read(self):
+                if self.value not in ("true", "false"):
+                    raise DeployError("hold_indeterminate")
+                return self.value
+
+            def release(self):
+                if self.read() != "true":
+                    raise DeployError("hold_not_protected")
+                self.value = "false"
+                self.events.append("release")
+
+            def restore(self):
+                self.value = "true"
+                self.events.append("restore")
+                if self.read() != "true":
+                    raise DeployError("hold_restore_unconfirmed")
+
+        hold = RunnerHold()
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+
+        def starter(_spec, gate, env, _state):
+            self.assertEqual(gate.read(), "true")
+            self.assertEqual(env[HOLD], "false")
+            gate.release()
+            return {"deployComplete": False, "blocked": ["health_unhealthy"], "steps": ["rollback_jvm"], "live": {}}
+
+        result = on_vm(spec(), hold, directory, lambda: SHA, lambda _item: True, starter)
+        self.assertEqual(hold.events, ["restore", "release", "restore"])
+        self.assertEqual(hold.read(), "true")
+        self.assertEqual(result["hold"], "true")
+        self.assertEqual(result["recovery"], "rollback")
+
+        recovery_dir = Path(tempfile.mkdtemp())
+        os.chmod(recovery_dir, 0o700)
+        broken = MemoryHold("false")
+        saved = {key: os.environ.get(key) for key in ("GITHUB_ACTIONS", "GITHUB_EVENT_NAME")}
+        os.environ.pop("GITHUB_ACTIONS", None)
+        os.environ.pop("GITHUB_EVENT_NAME", None)
+        try:
+            audit = recover_hold(broken, recovery_dir, env={})
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(audit["holdBefore"], "false")
+        self.assertEqual(audit["holdAfter"], "true")
+        self.assertEqual(broken.read(), "true")
+        self.assertFalse(audit["containersTouched"])
+        self.assertFalse(audit["datomicRestored"])
+        self.assertFalse(audit["rollback"])
+
     def test_hold_true_absent_or_unknown_skips_before_images_or_runner(self):
         ready = checks()
         for value, reason in (("true", "hold_active"), ("", "hold_absent"), (None, "hold_absent")):
@@ -320,6 +387,9 @@ class AutoDeployTests(unittest.TestCase):
         self.assertNotIn("workflow_call:", workflow)
         self.assertNotIn("ssh -t", workflow)
         self.assertNotIn("tmux", workflow)
+        cutover = workflow.split("jobs:", 1)[1].split("cutover:", 1)[1]
+        self.assertLess(cutover.index("needs.gates.outputs.proceed == 'true'"), cutover.index("google-github-actions/auth@"))
+        self.assertNotIn("google-github-actions/auth@", workflow.split("cutover:", 1)[0])
         summary = render_summary(gate_decision(SHA, SHA, "true", checks(), "gha-7"))
         self.assertIn("hold_active", summary)
         self.assertIn("Cancelou janela em andamento: não", summary)

@@ -195,7 +195,18 @@ jobs:
           clojure -Sdescribe
 
       - name: Baixar dependências JVM
-        run: clojure -P -M:test-m3-raid
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if clojure -P -M:test-m3-raid; then
+              exit 0
+            fi
+            if [[ "$attempt" == 5 ]]; then
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
 
       - name: M2 saves
         run: clojure -M:test-m2-trainer
