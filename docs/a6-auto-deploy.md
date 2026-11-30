@@ -113,7 +113,13 @@ USUARIO_OSLOGIN ALL=(caioclavico) NOPASSWD: /usr/bin/python3 /usr/local/lib/odis
    entrar na IAM da instância (`permitted customer`). Não criar chave JSON.
 4. Gravar o sudoers limitado acima para o usuário POSIX da conta de deploy.
    Não copiar o `NOPASSWD: ALL` que `caioclavico` já tem hoje.
-5. Instalar o bundle do SHA revisado com o provisionador existente. O
+5. A sondagem OIDC não entra neste branch. Um workflow só com
+   `workflow_dispatch` fora da `master` faz o GitHub registrar falha de
+   partida, sem job e sem autenticação. Depois do OS Login, o disparo
+   manual na `master` é que consegue token: o provider recusa qualquer
+   outro ref. O teste de SSH da conta federada fica para esse momento e
+   continua restrito a `hostname`, `id` e `readlink` da geração.
+6. Instalar o bundle do SHA revisado com o provisionador existente. O
    diário guarda `previous`. A volta é recolocar `current` nesse release,
    com a geração nova ainda em `releases/`. A geração no ar agora é a
    revisão `440026b9bcbcafaff1d310f9e07d2de290ff51cf`, em
