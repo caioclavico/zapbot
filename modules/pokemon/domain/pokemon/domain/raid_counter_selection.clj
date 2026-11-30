@@ -34,7 +34,7 @@
   (let [hp-max (:hp pokemon)]
     (and (number? hp-max)
          (pos? hp-max)
-         (= hp-max (or (:hp-atual pokemon) hp-max)))))
+         (= hp-max (:hp-atual pokemon)))))
 
 (defn- apto-auto?
   [pokemon]

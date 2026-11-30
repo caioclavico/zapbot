@@ -52,7 +52,7 @@
   ([s chat player] (boot! s chat player mon))
   ([s chat player poke]
    (trainer/create-trainer! s {:chat-id chat :player-id player})
-   (collection/adicionar-pokemon! s chat player poke 200 nil)
+   (collection/adicionar-pokemon! s chat player poke (:hp poke) nil)
    (reward-app/admin-seed-reward!
     s {:operation-id (str "seed-poke-" chat "-" player)
        :chat-id chat :player-id player :save-id "a"
