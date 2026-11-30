@@ -220,7 +220,7 @@
      :area_unavailable :area_unknown :invalid_wild_pokemon :hunt_no_candidates
      :unknown_gym :unknown_heal_item :invalid_gym_team
      :invalid_gym_npc_team :invalid_motivation_index
-     :invalid_raid_pokemon :invalid_raid_move :raid_not_found
+     :invalid_raid_pokemon :raid_auto_no_eligible_pokemon :invalid_raid_move :raid_not_found
      :invalid_starter :invalid_move_slot :move_already_known
      :must_keep_stab_move :no_move_offer :move_not_in_history
      :cannot_forget_last_move :pokemon_not_found

@@ -968,6 +968,7 @@
                 {:operation-id (str operation-id)
                  :raid-id (:raid-id raid)
                  :collection-index (long idx)
+                 :auto? auto?
                  :nome (or nome player-id)
                  :agora (or agora-ms (System/currentTimeMillis))})]
     {:operation-id (:operation-id result)
