@@ -200,7 +200,9 @@ jobs:
   publish:
     name: Publish immutable ${{ matrix.service }} commit image
     needs: [changes, deployment-tests, test-odisseu, test-pokemon]
+    # Publicação de produção ficou no workflow automático. Este job não corre.
     if: >-
+      false &&
       inputs.operation != 'check' && always() && needs.changes.result == 'success' && needs.changes.outputs.any == 'true' &&
       needs.deployment-tests.result == 'success' &&
       (needs.test-odisseu.result == 'success' || needs.test-odisseu.result == 'skipped') &&
@@ -333,9 +335,9 @@ jobs:
   deploy-odisseu:
     name: ${{ inputs.operation || 'deploy' }} Odisseu ${{ matrix.service }}
     needs: [changes, publish]
-    # Fail closed. Push never deploys. Hold ausente ou diferente de false bloqueia.
-    # A entrega A6 também exige validação explícita, que esta revisão não liga.
+    # O cutover do Odisseu pertence só a a6-auto-deploy.yml. Este job não implanta.
     if: >-
+      false &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/master' &&
       inputs.operation != 'check' &&
@@ -391,7 +393,9 @@ jobs:
   deploy-pokemon:
     name: ${{ inputs.operation || 'deploy' }} Pokemon
     needs: [changes, publish]
+    # O SSH legado não é caminho de produção enquanto o cutover automático for o único.
     if: >-
+      false &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/master' &&
       inputs.operation != 'check' &&
@@ -433,7 +437,9 @@ jobs:
 
   check-odisseu:
     name: Check Odisseu SSH access
+    # A sondagem de SSH do runner oficial não passa por este job.
     if: >-
+      false &&
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
       inputs.operation == 'check' && inputs.production_authorization == 'autorizar-producao-a6' &&
       vars.ODISSEU_A6_DELIVERY_VALIDATED == 'true'

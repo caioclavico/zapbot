@@ -1,8 +1,8 @@
 name: Deploy automático do Odisseu A6
 
 # Só a master dispara este arquivo. O PR que o adiciona não publica imagem
-# nem abre a janela. ODISSEU_PRODUCTION_DEPLOY_HOLD continua o controle:
-# true, ausente ou ilegível pula o deploy antes de qualquer mudança.
+# nem abre a janela. O hold é lido antes dos checks: true encerra com
+# hold_active; ausente ou ilegível bloqueia; false espera o CI/CD do SHA.
 
 on:
   push:
@@ -13,17 +13,17 @@ permissions:
 
 jobs:
   gates:
-    name: Esperar checks e ler o hold
+    name: Ler o hold antes dos checks
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: read
       actions: read
     outputs:
-      proceed: ${{ steps.decision.outputs.proceed }}
-      sha: ${{ steps.decision.outputs.sha }}
-      window: ${{ steps.decision.outputs.window }}
-      reason: ${{ steps.decision.outputs.reason }}
+      proceed: ${{ steps.hold.outputs.continue == 'true' && steps.decision.outputs.proceed || 'false' }}
+      sha: ${{ steps.decision.outputs.sha || steps.hold.outputs.sha }}
+      window: ${{ steps.decision.outputs.window || steps.hold.outputs.window }}
+      reason: ${{ steps.hold.outputs.continue == 'true' && steps.decision.outputs.reason || steps.hold.outputs.reason }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -33,13 +33,20 @@ jobs:
           python-version: "3.12"
       - name: Validar o fluxo em memória
         run: python3 scripts/test-a6-auto-deploy.py
+      - name: Ler o hold antes dos checks
+        id: hold
+        env:
+          ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
+        run: python3 scripts/a6_auto_deploy.py --read-hold
       - name: Esperar o CI/CD deste SHA
+        if: steps.hold.outputs.continue == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json
         run: python3 scripts/a6_auto_deploy.py --wait-checks
-      - name: Pular o deploy se o hold não estiver solto
+      - name: Confirmar checks, HEAD e o hold
         id: decision
+        if: steps.hold.outputs.continue == 'true'
         env:
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json

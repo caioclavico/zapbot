@@ -197,21 +197,36 @@ def _base(sha, window_id, hold, checks):
     }
 
 
+def admission_hold(value):
+    """Lê o hold antes de qualquer espera. false é o único valor que segue."""
+    decision = _base("", "", value, {})
+    blocked = classify_hold(value)
+    if blocked == "hold_active":
+        decision.update(action="skip", reason="hold_active")
+    elif blocked:
+        decision.update(action="block", reason=blocked)
+    else:
+        decision.update(action="continue", reason="hold_released")
+    return decision
+
+
 def gate_decision(sha, head, hold, checks, window_id, images=None):
-    """Primeira leitura. Hold bloqueado não constrói imagem nem abre SSH."""
-    decision = _base(sha, window_id, hold, (checks or {}).get("jobs"))
+    """Primeira leitura. Hold bloqueado não espera checks nem abre SSH."""
+    decision = _base(sha, window_id, hold, (checks or {}).get("jobs") if isinstance(checks, dict) else {})
     if not SHA.fullmatch(str(sha or "")) or not WINDOW.fullmatch(str(window_id or "")):
         decision.update(action="block", reason="candidate_invalid")
+        return decision
+    blocked = classify_hold(hold)
+    if blocked:
+        if blocked != "hold_active":
+            decision.update(action="block")
+        decision.update(reason=blocked)
         return decision
     if not checks or checks.get("ok") is not True:
         decision.update(action="block", reason=(checks or {}).get("reason") or "checks_missing")
         return decision
-    blocked = classify_hold(hold)
-    if blocked:
-        decision.update(reason=blocked)
-        return decision
     if head != sha:
-        decision.update(reason="stale_candidate")
+        decision.update(action="block", reason="stale_candidate")
         return decision
     if not images:
         decision.update(action="run", reason="images_pending")
@@ -249,6 +264,8 @@ def prepare_cutover(sha, head, hold, known, provisioning, window_id, images, all
         return decision
     blocked = classify_hold(hold, known)
     if blocked:
+        if blocked != "hold_active":
+            decision.update(action="block")
         decision.update(reason=blocked)
         return decision
     ready = assess_provisioning(provisioning)
@@ -719,6 +736,19 @@ def cli(argv):
                             or os.environ.get("A6_AUTO_DEPLOY") != "official"):
         print("push_not_authorized", file=sys.stderr)
         return 2
+    if argv == ["--read-hold"]:
+        decision = admission_hold(os.environ.get(HOLD, ""))
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+                handle.write("continue=" + ("true" if decision["action"] == "continue" else "false") + "\n")
+                handle.write("reason=" + str(decision.get("reason") or "") + "\n")
+                handle.write("proceed=false\n")
+                handle.write("sha=" + str(os.environ.get("GITHUB_SHA") or "") + "\n")
+                handle.write("window=gha-" + str(os.environ.get("GITHUB_RUN_ID") or "") + "\n")
+        _emit(decision)
+        if decision["action"] == "continue":
+            return 0
+        return _exit(decision)
     if argv == ["--wait-checks"]:
         return _wait_checks()
     if argv == ["--gate"]:

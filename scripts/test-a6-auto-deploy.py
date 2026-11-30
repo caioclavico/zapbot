@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from a6_auto_deploy import (
+    admission_hold,
     load_released_images,
     scp_argv,
     ACCOUNT,
@@ -153,18 +154,36 @@ class AutoDeployTests(unittest.TestCase):
         self.assertFalse(audit["datomicRestored"])
         self.assertFalse(audit["rollback"])
 
-    def test_hold_true_absent_or_unknown_skips_before_images_or_runner(self):
-        ready = checks()
-        for value, reason in (("true", "hold_active"), ("", "hold_absent"), (None, "hold_absent")):
-            decision = gate_decision(SHA, SHA, value, ready, "gha-7")
-            self.assertEqual(decision["action"], "skip")
+    def test_hold_is_read_before_checks(self):
+        active = gate_decision(SHA, SHA, "true", None, "gha-7")
+        self.assertEqual(active["action"], "skip")
+        self.assertEqual(active["reason"], "hold_active")
+        self.assertFalse(active["productionChanged"])
+        for value, reason in (("", "hold_absent"), (None, "hold_absent"), ("TRUE", "hold_unavailable")):
+            decision = gate_decision(SHA, SHA, value, checks(), "gha-7")
+            self.assertEqual(decision["action"], "block")
             self.assertEqual(decision["reason"], reason)
             self.assertFalse(decision["productionChanged"])
-            self.assertFalse(decision["cancelled"])
+        released = admission_hold("false")
+        self.assertEqual(released["action"], "continue")
+        self.assertEqual(released["reason"], "hold_released")
+        self.assertEqual(admission_hold("true")["reason"], "hold_active")
+        self.assertEqual(admission_hold("")["action"], "block")
+        self.assertEqual(admission_hold("talvez")["reason"], "hold_unavailable")
+        waiting = gate_decision(SHA, SHA, "false", None, "gha-7")
+        self.assertEqual(waiting["reason"], "checks_missing")
+        stale = gate_decision(SHA, "b" * 40, "false", checks(), "gha-7")
+        self.assertEqual(stale["action"], "block")
+        self.assertEqual(stale["reason"], "stale_candidate")
         unknown = prepare_cutover(SHA, SHA, None, False, {}, "gha-7", {"node": NODE, "jvm": JVM})
+        self.assertEqual(unknown["action"], "block")
         self.assertEqual(unknown["reason"], "hold_unavailable")
         self.assertFalse(unknown["productionChanged"])
         self.assertIsNone(classify_hold("false"))
+        workflow = (ROOT / ".github/workflows/a6-auto-deploy.yml").read_text(encoding="utf-8")
+        self.assertLess(workflow.index("Ler o hold antes dos checks"), workflow.index("Esperar o CI/CD deste SHA"))
+        self.assertIn("steps.hold.outputs.continue == 'true'", workflow)
+        self.assertIn("--read-hold", workflow)
 
     def test_stale_candidate_does_not_start_the_window(self):
         decision = prepare_cutover(
