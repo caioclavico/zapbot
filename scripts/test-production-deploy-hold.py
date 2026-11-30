@@ -68,6 +68,19 @@ class ProductionDeployHoldTests(unittest.TestCase):
         self.assertEqual(WORKFLOW.count("if: ${{ false }}"), 4)
         self.assertNotIn("false &&", WORKFLOW)
 
+    def test_pokemon_job_installs_the_root_lockfile_before_service_tests(self):
+        match = re.search(r"^  test-pokemon:\n(.*?)(?=^  docker-validation:)", WORKFLOW, re.M | re.S)
+        self.assertIsNotNone(match)
+        body = match.group(1)
+        root = body.index("Instalar o lockfile da raiz, onde scripts/lib resolve o sharp")
+        service = body.index("Instalar o lockfile do serviço")
+        tests = body.index("run: npm test")
+        self.assertLess(root, service)
+        self.assertLess(service, tests)
+        self.assertIn("package-lock.json", body)
+        self.assertIn("pokemon-service/package-lock.json", body)
+        self.assertNotIn("omit", body)
+
     def test_check_is_not_a_deploy_and_live_apply_stays_disabled(self):
         self.assertFalse(allowed_by_workflow(
             "false", "true", "workflow_dispatch", "check", "autorizar-producao-a6", "node"))
