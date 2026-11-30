@@ -411,14 +411,16 @@ def _live(report, hold):
 
 
 def bound_post_v3_plan(spec):
-    """O plano root-owned precisa existir e concordar com a janela antes do diário."""
-    from a6_post_v3_backup import plan
+    """O helper root confirma o plano antes de qualquer diário operacional."""
+    from a6_admin_backup_client import post_v3
     from a6_production_backup import ProductionBackupError
 
+    destination = "/var/backups/odisseu-a6/" + str(spec.get("windowId") or "") + "/data"
     try:
-        value = plan(spec.get("windowId"))
+        report = post_v3(destination, "preflight")
     except ProductionBackupError as exc:
         raise DeployError(str(exc)) from exc
+    value = report.get("plan") if isinstance(report, dict) else None
     if (not isinstance(value, dict)
             or value.get("windowId") != spec.get("windowId")
             or value.get("imageSha") != spec.get("sha")

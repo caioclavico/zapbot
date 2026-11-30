@@ -687,11 +687,21 @@ class AutoDeployTests(unittest.TestCase):
         self.assertEqual(str(caught.exception), "post_v3_semantic_audit_failed")
 
     def test_plan_digest_must_match_the_window_binding(self):
+        from a6_production_backup import ProductionBackupError
+
         value = {"windowId": "gha-42", "imageSha": SHA, "jvmDigest": "sha256:" + "9" * 64, "nodeDigest": NODE}
-        with patch("a6_post_v3_backup.plan", return_value=value):
+        with patch("a6_admin_backup_client.post_v3", return_value={"plan": value}):
             with self.assertRaises(DeployError) as caught:
                 bound_post_v3_plan(spec())
         self.assertEqual(str(caught.exception), "post_v3_plan_binding_mismatch")
+        matched = {"windowId": "gha-42", "imageSha": SHA, "jvmDigest": JVM, "nodeDigest": NODE}
+        with patch("a6_admin_backup_client.post_v3", return_value={"plan": matched}):
+            accepted = bound_post_v3_plan(spec())
+        self.assertEqual(accepted["jvmDigest"], JVM)
+        with patch("a6_admin_backup_client.post_v3", side_effect=ProductionBackupError("post_v3_record_invalid")):
+            with self.assertRaises(DeployError) as missing:
+                bound_post_v3_plan(spec())
+        self.assertEqual(str(missing.exception), "post_v3_record_invalid")
         binding = {"vmHostname": "odisseu-core", "imageSha": SHA, "jvmDigest": JVM, "nodeDigest": NODE,
                    "destination": "/var/backups/odisseu-a6/gha-42/data", "v3Protocol": "POST_V3_UPGRADE"}
         self.assertIsNone(binding_mismatch({"binding": binding}, binding))
