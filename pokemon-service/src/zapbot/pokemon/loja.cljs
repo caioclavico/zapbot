@@ -261,7 +261,7 @@
                  {:ready true
                   :idempotent (not changed?)
                   :activeSlotId save-id
-                  :durable true}))))))))))
+                  :durable true})))))))))
 
 (defn vincular-save-ativo!
   "Compat: atualiza memória e dispara vínculo durável. Prefira aguardar a promise."

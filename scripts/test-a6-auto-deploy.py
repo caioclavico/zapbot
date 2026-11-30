@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Fluxo automático do A6 em memória. Não abre SSH, Docker nem GitHub."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from a6_auto_deploy import (
+    admission_hold,
+    load_released_images,
+    scp_argv,
+    ACCOUNT,
+    BROAD_SERVICE_ACCOUNT,
+    HOLD,
+    ODISSEU_JOB,
+    POKEMON_JOB,
+    REPO,
+    VM,
+    WORKFLOW,
+    assess_checks,
+    assess_provisioning,
+    choose_run,
+    classify_hold,
+    gate_decision,
+    interpret_commit,
+    interpret_hold_document,
+    on_vm,
+    prepare_cutover,
+    remote_command,
+    render_summary,
+    ssh_argv,
+    cli,
+)
+from a6_operational_window import MemoryHold, recover_hold
+from a6_production_deploy import DeployError
+
+
+SHA = "a" * 40
+OTHER = "b" * 40
+NODE = "sha256:" + "1" * 64
+JVM = "sha256:" + "2" * 64
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def checks(conclusion="success", odisseu="success", pokemon="success"):
+    jobs = [
+        {"name": "Validate deployment scripts (Python 3.12)", "conclusion": "success"},
+        {"name": "Validate deployment scripts (Python 3.9)", "conclusion": "success"},
+        {"name": ODISSEU_JOB, "conclusion": odisseu},
+        {"name": POKEMON_JOB, "conclusion": pokemon},
+    ]
+    if conclusion == "failure":
+        jobs[0]["conclusion"] = "failure"
+    return assess_checks(SHA, {
+        "repository": REPO, "headSha": SHA, "path": WORKFLOW,
+        "status": "completed", "conclusion": conclusion,
+    }, jobs)
+
+
+def spec():
+    return {"sha": SHA, "nodeDigest": NODE, "jvmDigest": JVM, "windowId": "gha-42"}
+
+
+class ScriptedHold:
+    def __init__(self, values):
+        self.values = list(values)
+        self.value = values[0]
+        self.writes = []
+
+    def read(self):
+        if self.values:
+            self.value = self.values.pop(0)
+        if self.value not in ("true", "false"):
+            raise DeployError("hold_indeterminate")
+        return self.value
+
+    def restore(self):
+        self.value = "true"
+        self.writes.append("true")
+        self.values = []
+
+
+class AutoDeployTests(unittest.TestCase):
+    def test_false_admits_and_recovery_returns_the_hold_to_true(self):
+        """O workflow só admite false. O runner exige true, solta na janela e a recuperação devolve true."""
+        ready = checks()
+        admitted = gate_decision(SHA, SHA, "false", ready, "gha-11")
+        self.assertEqual(admitted["action"], "run")
+        blocked = gate_decision(SHA, SHA, "true", ready, "gha-11")
+        self.assertEqual(blocked["reason"], "hold_active")
+
+        class RunnerHold:
+            def __init__(self):
+                self.value = "false"
+                self.events = []
+
+            def read(self):
+                if self.value not in ("true", "false"):
+                    raise DeployError("hold_indeterminate")
+                return self.value
+
+            def release(self):
+                if self.read() != "true":
+                    raise DeployError("hold_not_protected")
+                self.value = "false"
+                self.events.append("release")
+
+            def restore(self):
+                self.value = "true"
+                self.events.append("restore")
+                if self.read() != "true":
+                    raise DeployError("hold_restore_unconfirmed")
+
+        hold = RunnerHold()
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+
+        def starter(_spec, gate, env, _state):
+            self.assertEqual(gate.read(), "true")
+            self.assertEqual(env[HOLD], "false")
+            gate.release()
+            return {"deployComplete": False, "blocked": ["health_unhealthy"], "steps": ["rollback_jvm"], "live": {}}
+
+        result = on_vm(spec(), hold, directory, lambda: SHA, lambda _item: True, starter)
+        self.assertEqual(hold.events, ["restore", "release", "restore"])
+        self.assertEqual(hold.read(), "true")
+        self.assertEqual(result["hold"], "true")
+        self.assertEqual(result["recovery"], "rollback")
+
+        recovery_dir = Path(tempfile.mkdtemp())
+        os.chmod(recovery_dir, 0o700)
+        broken = MemoryHold("false")
+        saved = {key: os.environ.get(key) for key in ("GITHUB_ACTIONS", "GITHUB_EVENT_NAME")}
+        os.environ.pop("GITHUB_ACTIONS", None)
+        os.environ.pop("GITHUB_EVENT_NAME", None)
+        try:
+            audit = recover_hold(broken, recovery_dir, env={})
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(audit["holdBefore"], "false")
+        self.assertEqual(audit["holdAfter"], "true")
+        self.assertEqual(broken.read(), "true")
+        self.assertFalse(audit["containersTouched"])
+        self.assertFalse(audit["datomicRestored"])
+        self.assertFalse(audit["rollback"])
+
+    def test_hold_is_read_before_checks(self):
+        active = gate_decision(SHA, SHA, "true", None, "gha-7")
+        self.assertEqual(active["action"], "skip")
+        self.assertEqual(active["reason"], "hold_active")
+        self.assertFalse(active["productionChanged"])
+        for value, reason in (("", "hold_absent"), (None, "hold_absent"), ("TRUE", "hold_unavailable")):
+            decision = gate_decision(SHA, SHA, value, checks(), "gha-7")
+            self.assertEqual(decision["action"], "block")
+            self.assertEqual(decision["reason"], reason)
+            self.assertFalse(decision["productionChanged"])
+        released = admission_hold("false")
+        self.assertEqual(released["action"], "continue")
+        self.assertEqual(released["reason"], "hold_released")
+        self.assertEqual(admission_hold("true")["reason"], "hold_active")
+        self.assertEqual(admission_hold("")["action"], "block")
+        self.assertEqual(admission_hold("talvez")["reason"], "hold_unavailable")
+        waiting = gate_decision(SHA, SHA, "false", None, "gha-7")
+        self.assertEqual(waiting["reason"], "checks_missing")
+        stale = gate_decision(SHA, "b" * 40, "false", checks(), "gha-7")
+        self.assertEqual(stale["action"], "block")
+        self.assertEqual(stale["reason"], "stale_candidate")
+        unknown = prepare_cutover(SHA, SHA, None, False, {}, "gha-7", {"node": NODE, "jvm": JVM})
+        self.assertEqual(unknown["action"], "block")
+        self.assertEqual(unknown["reason"], "hold_unavailable")
+        self.assertFalse(unknown["productionChanged"])
+        self.assertIsNone(classify_hold("false"))
+        workflow = (ROOT / ".github/workflows/a6-auto-deploy.yml").read_text(encoding="utf-8")
+        self.assertLess(workflow.index("Ler o hold antes dos checks"), workflow.index("Esperar o CI/CD deste SHA"))
+        self.assertIn("steps.hold.outputs.continue == 'true'", workflow)
+        self.assertIn("--read-hold", workflow)
+
+    def test_stale_candidate_does_not_start_the_window(self):
+        decision = prepare_cutover(
+            SHA, OTHER, "false", True, {}, "gha-7", {"node": NODE, "jvm": JVM})
+        self.assertEqual(decision["reason"], "stale_candidate")
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        called = []
+        result = on_vm(
+            spec(), ScriptedHold(["false"]), directory, lambda: OTHER,
+            lambda _item: called.append("images") or True,
+            lambda *_args: called.append("runner"))
+        self.assertEqual(result["reason"], "stale_candidate")
+        self.assertEqual(called, [])
+        self.assertFalse(result["productionChanged"])
+
+    def test_second_execution_waits_and_does_not_cancel(self):
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def starter(item, hold, env, _state):
+            calls.append(item["windowId"])
+            self.assertEqual(hold.read(), "true")
+            self.assertNotIn("GH_TOKEN", env)
+            self.assertEqual(env["A6_V3_PROTOCOL"], "POST_V3_UPGRADE")
+            started.set()
+            self.assertTrue(release.wait(5))
+            return {"deployComplete": True, "steps": ["node_maintenance", "validate_game"], "live": {"writer": "odisseu-a6-jvm"}}
+
+        holder = {}
+
+        def first():
+            holder["result"] = on_vm(
+                spec(), MemoryHold("false"), directory, lambda: SHA, lambda _item: True, starter)
+
+        thread = threading.Thread(target=first)
+        thread.start()
+        self.assertTrue(started.wait(5))
+        second = on_vm(
+            spec(), MemoryHold("false"), directory, lambda: SHA, lambda _item: True, starter)
+        release.set()
+        thread.join(5)
+        self.assertEqual(calls, ["gha-42"])
+        self.assertEqual(second["reason"], "window_in_progress")
+        self.assertFalse(second["cancelled"])
+        self.assertFalse(second["productionChanged"])
+        self.assertTrue(holder["result"]["live"]["deployComplete"])
+
+    def test_cutover_failure_resumes_once_then_records_official_rollback(self):
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        calls = []
+
+        def starter(_item, hold, _env, _state):
+            calls.append(hold.read())
+            if len(calls) == 1:
+                hold.value = "false"
+                return {
+                    "deployComplete": False, "resumable": True, "next": "update_node",
+                    "blocked": ["checkpoint_pending_unresolved"],
+                    "steps": ["node_maintenance", "jvm_drain", "backup", "restore_isolated"],
+                    "live": {"phase": "cutover"},
+                }
+            hold.value = "false"
+            return {
+                "deployComplete": False, "resumable": False, "blocked": ["health_unhealthy"],
+                "steps": ["update_jvm", "rollback_jvm", "rollback_node"],
+                "live": {"jvm": "previous", "node": "previous", "writer": "odisseu-a6-jvm"},
+            }
+
+        result = on_vm(
+            spec(), MemoryHold("false"), directory, lambda: SHA, lambda _item: True, starter)
+        self.assertEqual(calls, ["true", "true"])
+        self.assertEqual(result["recovery"], "rollback")
+        self.assertEqual(result["live"]["writer"], "odisseu-a6-jvm")
+        self.assertEqual(result["live"]["hold"], "true")
+        self.assertIn("rollback_node", result["live"]["steps"])
+        self.assertFalse(result["cancelled"])
+        text = render_summary(result)
+        self.assertIn(SHA, text)
+        self.assertIn(NODE, text)
+        self.assertIn("health_unhealthy", text)
+        self.assertNotIn("ghp_", text)
+
+    def test_hold_recheck_after_images_blocks_before_the_runner(self):
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        called = []
+        hold = ScriptedHold(["false", "false", "true"])
+        result = on_vm(
+            spec(), hold, directory, lambda: SHA,
+            lambda _item: called.append("images") or True,
+            lambda *_args: called.append("runner"))
+        self.assertEqual(called, ["images"])
+        self.assertEqual(result["reason"], "hold_active")
+        self.assertEqual(hold.writes, [])
+        self.assertFalse(result["productionChanged"])
+
+    def test_remote_command_has_no_token_or_tty(self):
+        command = remote_command(SHA, JVM, NODE, "gha-15")
+        self.assertNotIn("GH_TOKEN", command)
+        self.assertNotIn("GITHUB_TOKEN", command)
+        self.assertNotIn("tmux", command)
+        argv = ssh_argv(command)
+        self.assertNotIn("-t", argv)
+        self.assertEqual(argv[3], VM["instance"])
+        self.assertIn("--quiet", argv)
+
+    def test_provisioning_names_the_missing_least_privilege_resources(self):
+        missing = assess_provisioning({})
+        self.assertEqual(missing["reason"], "wif_unprovisioned")
+        self.assertIn("ODISSEU_GCP_WIF_PROVIDER", missing["missing"])
+        broad = assess_provisioning({
+            "ODISSEU_GCP_PROJECT": VM["project"],
+            "ODISSEU_GCP_ZONE": VM["zone"],
+            "ODISSEU_GCP_INSTANCE": VM["instance"],
+            "ODISSEU_GCP_WIF_PROVIDER": "projects/1/locations/global/workloadIdentityPools/odisseu/providers/github",
+            "ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT": BROAD_SERVICE_ACCOUNT,
+        })
+        self.assertEqual(broad["reason"], "deploy_service_account_too_broad")
+        self.assertTrue(ACCOUNT.fullmatch("odisseu-a6-deploy@project-e8cd7809-1145-4be9-b8d.iam.gserviceaccount.com"))
+        mismatch = assess_provisioning({
+            "ODISSEU_GCP_PROJECT": "other", "ODISSEU_GCP_ZONE": VM["zone"],
+            "ODISSEU_GCP_INSTANCE": VM["instance"],
+        })
+        self.assertEqual(mismatch["reason"], "vm_target_mismatch")
+
+    def test_checks_and_images_stay_bound_to_the_same_sha(self):
+        self.assertFalse(checks("failure")["ok"])
+        self.assertEqual(checks()["reason"], "checks_passed")
+        pending = assess_checks(SHA, {
+            "repository": REPO, "headSha": SHA, "path": WORKFLOW,
+            "status": "in_progress", "conclusion": None,
+        }, [])
+        self.assertEqual(pending["reason"], "checks_pending")
+        self.assertEqual(choose_run([
+            {"databaseId": 1, "headSha": OTHER, "event": "push", "workflowName": "CI/CD"},
+            {"databaseId": 2, "headSha": SHA, "event": "pull_request", "workflowName": "CI/CD"},
+            {"databaseId": 3, "headSha": SHA, "event": "push", "workflowName": "CI/CD", "status": "completed"},
+        ], SHA)["databaseId"], 3)
+        self.assertEqual(interpret_hold_document(404, {}).get("known"), False)
+        self.assertEqual(interpret_hold_document(200, {"name": HOLD, "value": "false"})["value"], "false")
+        self.assertEqual(interpret_commit({"sha": SHA}), SHA)
+        admitted = gate_decision(SHA, SHA, "false", checks(), "gha-9", {
+            "node": {"id": NODE, "architecture": "amd64", "revision": SHA},
+            "jvm": {"id": JVM, "architecture": "amd64", "revision": SHA},
+        })
+        self.assertEqual(admitted["action"], "run")
+        self.assertEqual(admitted["nodeDigest"], NODE)
+
+    def test_cli_refuses_actions_on_the_vm_entry_and_hold_before_transport(self):
+        env = os.environ.copy()
+        env["GITHUB_ACTIONS"] = "true"
+        env["A6_AUTO_DEPLOY"] = "official"
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "a6_auto_deploy.py"), "--on-vm"],
+            check=False, capture_output=True, text=True, env=env)
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("push_not_authorized", completed.stderr)
+        previous = {key: os.environ.get(key) for key in (
+            "GITHUB_SHA", "A6_MASTER_HEAD", HOLD, "A6_WINDOW_ID",
+            "A6_NODE_DIGEST", "A6_JVM_DIGEST", "A6_AUTO_DEPLOY_TRANSPORT", "A6_REFRESH")}
+        os.environ.update({
+            "GITHUB_SHA": SHA, "A6_MASTER_HEAD": SHA, HOLD: "true",
+            "A6_WINDOW_ID": "gha-7", "A6_NODE_DIGEST": NODE, "A6_JVM_DIGEST": JVM,
+            "A6_AUTO_DEPLOY_TRANSPORT": "execute", "A6_REFRESH": "",
+        })
+        try:
+            self.assertEqual(cli(["--cutover"]), 0)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_image_load_uses_the_official_importer_after_observing_rollback(self):
+        directory = Path(tempfile.mkdtemp())
+        for name in ("node.json", "jvm.json"):
+            (directory / name).write_text("{}\n", encoding="utf-8")
+        previous = "sha256:" + "3" * 64
+        calls = []
+
+        class Result:
+            def __init__(self, code, out):
+                self.returncode = code
+                self.stdout = out
+
+        def runner(args):
+            if args[:2] == ["docker", "info"]:
+                return Result(0, "")
+            if args[-1] in ("odisseu-a6-jvm", "odisseu-a6-node"):
+                return Result(0, previous + "\n")
+            if args[0] == "du":
+                return Result(0, "4096\tvolume\n")
+            return Result(0, OTHER + "\n")
+
+        def importer(*args):
+            calls.append(args)
+            return {"started": False}
+
+        self.assertTrue(load_released_images(spec(), runner, directory, importer))
+        self.assertEqual(calls[0][1], SHA)
+        self.assertEqual(calls[0][5], OTHER)
+        self.assertIs(calls[0][6], True)
+        self.assertNotIn("GH_TOKEN", json.dumps(calls[0][2]))
+        with self.assertRaises(DeployError):
+            scp_argv("node.json", "/var/lib/docker/volumes/live")
+
+    def test_workflow_triggers_on_master_and_keeps_one_window(self):
+        workflow = (ROOT / ".github/workflows/a6-auto-deploy.yml").read_text(encoding="utf-8")
+        self.assertIn("branches: [master]", workflow)
+        self.assertNotIn("pull_request:", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("ODISSEU_PRODUCTION_DEPLOY_HOLD", workflow)
+        self.assertNotIn("credentials_json", workflow)
+        self.assertNotIn("workflow_call:", workflow)
+        self.assertNotIn("ssh -t", workflow)
+        self.assertNotIn("tmux", workflow)
+        cutover = workflow.split("jobs:", 1)[1].split("cutover:", 1)[1]
+        self.assertLess(cutover.index("needs.gates.outputs.proceed == 'true'"), cutover.index("google-github-actions/auth@"))
+        self.assertNotIn("google-github-actions/auth@", workflow.split("cutover:", 1)[0])
+        summary = render_summary(gate_decision(SHA, SHA, "true", checks(), "gha-7"))
+        self.assertIn("hold_active", summary)
+        self.assertIn("Cancelou janela em andamento: não", summary)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

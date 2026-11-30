@@ -43,6 +43,7 @@ EXPECTED = {
     "a6_window_journal.py",
     "a6_v3_release_gate.py",
     "a6_admin_backup_client.py",
+    "a6_auto_deploy.py",
     "a6_container_residues.py",
     "a6_runtime_materialize.py",
     "a6_oauth_scope_transition.py",

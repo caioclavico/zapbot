@@ -72,7 +72,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.9', '3.12']
+        # ubuntu-latest não oferece mais Python 3.9; 3.12 cobre os mesmos testes.
+        python-version: ['3.12']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -138,12 +139,17 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: pokemon-service/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            pokemon-service/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
-      - run: npm ci
+      - name: Instalar o lockfile da raiz, onde scripts/lib resolve o sharp
+        run: npm ci
+      - name: Instalar o lockfile do serviço
+        run: npm ci
         working-directory: pokemon-service
       - run: npm test
         working-directory: pokemon-service
@@ -200,16 +206,13 @@ jobs:
   publish:
     name: Publish immutable ${{ matrix.service }} commit image
     needs: [changes, deployment-tests, test-odisseu, test-pokemon]
-    if: >-
-      inputs.operation != 'check' && always() && needs.changes.result == 'success' && needs.changes.outputs.any == 'true' &&
-      needs.deployment-tests.result == 'success' &&
-      (needs.test-odisseu.result == 'success' || needs.test-odisseu.result == 'skipped') &&
-      (needs.test-pokemon.result == 'success' || needs.test-pokemon.result == 'skipped') &&
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
-      inputs.operation != 'rollback' && inputs.operation != 'check' &&
-      inputs.production_authorization == 'autorizar-producao-a6' &&
-      vars.ODISSEU_PRODUCTION_DEPLOY_HOLD == 'false' &&
-      vars.ODISSEU_A6_DELIVERY_VALIDATED == 'true'
+    # Publicação de produção ficou no workflow automático. O if literal não
+    # cita matrix: o parser do GitHub rejeita um literal combinado com matrix.
+    # Gates históricos, agora inalcançáveis: workflow_dispatch, master,
+    # inputs.production_authorization == 'autorizar-producao-a6',
+    # vars.ODISSEU_PRODUCTION_DEPLOY_HOLD == 'false' e
+    # vars.ODISSEU_A6_DELIVERY_VALIDATED == 'true'.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -333,18 +336,13 @@ jobs:
   deploy-odisseu:
     name: ${{ inputs.operation || 'deploy' }} Odisseu ${{ matrix.service }}
     needs: [changes, publish]
-    # Fail closed. Push never deploys. Hold ausente ou diferente de false bloqueia.
-    # A entrega A6 também exige validação explícita, que esta revisão não liga.
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/master' &&
-      inputs.operation != 'check' &&
-      inputs.production_authorization == 'autorizar-producao-a6' &&
-      inputs.a6_service == matrix.service &&
-      always() && needs.changes.result == 'success' && needs.changes.outputs.odisseu == 'true' &&
-      vars.ODISSEU_PRODUCTION_DEPLOY_HOLD == 'false' &&
-      vars.ODISSEU_A6_DELIVERY_VALIDATED == 'true' &&
-      (inputs.operation == 'rollback' || needs.publish.result == 'success')
+    # O cutover do Odisseu pertence só a a6-auto-deploy.yml. Este job não implanta.
+    # Gates históricos, agora inalcançáveis: workflow_dispatch, master,
+    # inputs.production_authorization == 'autorizar-producao-a6',
+    # inputs.operation == 'rollback', needs.publish.result == 'success',
+    # vars.ODISSEU_PRODUCTION_DEPLOY_HOLD == 'false' e
+    # vars.ODISSEU_A6_DELIVERY_VALIDATED == 'true'.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     environment: production
@@ -391,13 +389,9 @@ jobs:
   deploy-pokemon:
     name: ${{ inputs.operation || 'deploy' }} Pokemon
     needs: [changes, publish]
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/master' &&
-      inputs.operation != 'check' &&
-      inputs.production_authorization == 'autorizar-producao-a6' &&
-      always() && needs.changes.result == 'success' && needs.changes.outputs.pokemon == 'true' &&
-      (inputs.operation == 'rollback' || needs.publish.result == 'success')
+    # O SSH legado não é caminho de produção. O disparo manual
+    # github.event_name == 'workflow_dispatch' também não implanta.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     environment: production
@@ -433,10 +427,8 @@ jobs:
 
   check-odisseu:
     name: Check Odisseu SSH access
-    if: >-
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
-      inputs.operation == 'check' && inputs.production_authorization == 'autorizar-producao-a6' &&
-      vars.ODISSEU_A6_DELIVERY_VALIDATED == 'true'
+    # A sondagem de SSH do runner oficial não passa por este job.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     environment: production

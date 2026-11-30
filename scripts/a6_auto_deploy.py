@@ -1,0 +1,839 @@
+"""Deploy automático do Odisseu A6 a partir da master.
+
+O GitHub Actions só prepara imagens e abre a janela quando os checks do
+mesmo SHA passaram e o hold está exatamente false. A confirmação digitada
+e o tty não entram neste fluxo: a VM usa a GitHub App já provisionada e o
+runner oficial. Este módulo não imprime credenciais.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+if __name__ == "__main__" or __package__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from a6_production_contract import VM
+from a6_production_deploy import DeployError
+from a6_window_journal import WindowLock, _contains_secret_material
+
+
+REPO = "caioclavico/zapbot"
+HOLD = "ODISSEU_PRODUCTION_DEPLOY_HOLD"
+WORKFLOW = ".github/workflows/deploy.yml"
+BROAD_SERVICE_ACCOUNT = "320125207473-compute@developer.gserviceaccount.com"
+INSTALLED = "/usr/local/lib/odisseu-a6/current/a6_auto_deploy.py"
+DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
+WINDOW = re.compile(r"^gha-[0-9]{1,20}$")
+WIF = re.compile(
+    r"^projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$"
+)
+ACCOUNT = re.compile(r"^[a-z][a-z0-9-]{2,30}@[a-z0-9-]+\.iam\.gserviceaccount\.com$")
+DEPLOYMENT_PREFIX = "Validate deployment scripts"
+ODISSEU_JOB = "Test and compile Odisseu"
+POKEMON_JOB = "Test and compile Pokemon"
+
+OWNER_ACTION = {
+    "wif_unprovisioned": (
+        "Criar um provider OIDC do Workload Identity para "
+        "https://token.actions.githubusercontent.com, restrito a "
+        "repository=caioclavico/zapbot e ref=refs/heads/master. "
+        "Criar uma service account exclusiva, sem secretmanager.secretAccessor "
+        "e diferente da conta da VM. Conceder roles/iam.workloadIdentityUser "
+        "nessa conta ao principal do repositório, e roles/compute.osLogin mais "
+        "compute.instances.get somente na instância odisseu-core. Publicar os "
+        "nomes em ODISSEU_GCP_WIF_PROVIDER e ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT. "
+        "Não criar chave JSON nem secret de SSH."
+    ),
+    "deploy_service_account_too_broad": (
+        "A conta de deploy não pode ser a service account da VM, que lê o "
+        "Secret Manager. Criar outra conta só com OS Login na instância "
+        "odisseu-core e roles/iam.workloadIdentityUser."
+    ),
+    "vm_target_mismatch": (
+        "As variáveis ODISSEU_GCP_PROJECT, ODISSEU_GCP_ZONE e "
+        "ODISSEU_GCP_INSTANCE precisam nomear a VM odisseu-core já observada. "
+        "Nenhum endereço IP é aceito."
+    ),
+    "runner_not_installed": (
+        "Instalar o bundle administrativo deste commit em "
+        "/usr/local/lib/odisseu-a6/current antes de soltar o hold. "
+        "O instalador existente continua root-owned e não abre a janela."
+    ),
+}
+
+
+def interpret_hold_document(status, document):
+    if status != 200 or not isinstance(document, dict) or document.get("name") != HOLD:
+        return {"known": False, "value": None}
+    value = document.get("value")
+    if value not in ("true", "false"):
+        return {"known": False, "value": None}
+    return {"known": True, "value": value}
+
+
+def interpret_commit(document):
+    sha = str((document or {}).get("sha") or "")
+    if not SHA.fullmatch(sha):
+        raise DeployError("head_invalid")
+    return sha
+
+
+def classify_hold(value, known=True):
+    if known is not True:
+        return "hold_unavailable"
+    if value is None or value == "":
+        return "hold_absent"
+    if value == "true":
+        return "hold_active"
+    if value == "false":
+        return None
+    return "hold_unavailable"
+
+
+def choose_run(runs, sha):
+    chosen = None
+    for item in runs or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("headSha") != sha or item.get("event") != "push":
+            continue
+        if item.get("workflowName") not in ("CI/CD", "deploy.yml"):
+            continue
+        if chosen is None or int(item.get("databaseId") or 0) > int(chosen.get("databaseId") or 0):
+            chosen = item
+    return chosen
+
+
+def assess_checks(sha, run, jobs):
+    jobs = list(jobs or [])
+    grouped = {}
+    if (not isinstance(run, dict) or run.get("repository") != REPO
+            or run.get("headSha") != sha or run.get("path") != WORKFLOW):
+        return {"ok": False, "reason": "checks_missing", "jobs": grouped}
+    if run.get("status") != "completed":
+        return {"ok": False, "reason": "checks_pending", "jobs": grouped}
+    failed = run.get("conclusion") != "success"
+    for job in jobs:
+        if not isinstance(job, dict):
+            failed = True
+            continue
+        name = str(job.get("name") or "")
+        conclusion = job.get("conclusion")
+        if conclusion in ("failure", "cancelled", "timed_out"):
+            failed = True
+        if name.startswith(DEPLOYMENT_PREFIX) or name in (ODISSEU_JOB, POKEMON_JOB):
+            grouped[name] = conclusion
+    if failed:
+        return {"ok": False, "reason": "checks_failed", "jobs": grouped}
+    deployment = [item for name, item in grouped.items() if name.startswith(DEPLOYMENT_PREFIX)]
+    if not deployment or any(item != "success" for item in deployment):
+        return {"ok": False, "reason": "checks_incomplete", "jobs": grouped}
+    for name in (ODISSEU_JOB, POKEMON_JOB):
+        if grouped.get(name) not in ("success", "skipped"):
+            return {"ok": False, "reason": "checks_incomplete", "jobs": grouped}
+    return {"ok": True, "reason": "checks_passed", "jobs": grouped}
+
+
+def assess_provisioning(values):
+    values = values or {}
+    project = str(values.get("ODISSEU_GCP_PROJECT") or "")
+    zone = str(values.get("ODISSEU_GCP_ZONE") or "")
+    instance = str(values.get("ODISSEU_GCP_INSTANCE") or "")
+    provider = str(values.get("ODISSEU_GCP_WIF_PROVIDER") or "")
+    account = str(values.get("ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT") or "")
+    missing = []
+    if not project or not zone or not instance:
+        missing.append("ODISSEU_GCP_PROJECT, ODISSEU_GCP_ZONE e ODISSEU_GCP_INSTANCE")
+    elif (project, zone, instance) != (VM["project"], VM["zone"], VM["instance"]):
+        return {"ok": False, "reason": "vm_target_mismatch", "missing": []}
+    if not provider:
+        missing.append("ODISSEU_GCP_WIF_PROVIDER")
+    elif not WIF.fullmatch(provider):
+        return {"ok": False, "reason": "wif_provider_invalid", "missing": []}
+    if not account:
+        missing.append("ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT")
+    elif account == BROAD_SERVICE_ACCOUNT:
+        return {"ok": False, "reason": "deploy_service_account_too_broad", "missing": []}
+    elif not ACCOUNT.fullmatch(account):
+        return {"ok": False, "reason": "deploy_service_account_invalid", "missing": []}
+    if missing:
+        return {"ok": False, "reason": "wif_unprovisioned", "missing": missing}
+    return {"ok": True, "reason": "provisioned", "missing": []}
+
+
+def bind_image(sha, service, info):
+    if service not in ("node", "jvm") or not SHA.fullmatch(str(sha or "")):
+        raise DeployError("invalid_sha")
+    if not isinstance(info, dict):
+        raise DeployError("image_not_observed")
+    digest = str(info.get("id") or "")
+    if (info.get("architecture") != "amd64" or info.get("revision") != sha
+            or not DIGEST.fullmatch(digest)):
+        raise DeployError("image_digest_mismatch")
+    return digest
+
+
+def _base(sha, window_id, hold, checks):
+    return {
+        "action": "skip",
+        "reason": None,
+        "sha": sha,
+        "windowId": window_id,
+        "nodeDigest": None,
+        "jvmDigest": None,
+        "hold": hold,
+        "gates": checks or {},
+        "cancelled": False,
+        "productionChanged": False,
+        "recovery": None,
+        "live": None,
+        "ownerAction": None,
+    }
+
+
+def admission_hold(value):
+    """Lê o hold antes de qualquer espera. false é o único valor que segue."""
+    decision = _base("", "", value, {})
+    blocked = classify_hold(value)
+    if blocked == "hold_active":
+        decision.update(action="skip", reason="hold_active")
+    elif blocked:
+        decision.update(action="block", reason=blocked)
+    else:
+        decision.update(action="continue", reason="hold_released")
+    return decision
+
+
+def gate_decision(sha, head, hold, checks, window_id, images=None):
+    """Primeira leitura. Hold bloqueado não espera checks nem abre SSH."""
+    decision = _base(sha, window_id, hold, (checks or {}).get("jobs") if isinstance(checks, dict) else {})
+    if not SHA.fullmatch(str(sha or "")) or not WINDOW.fullmatch(str(window_id or "")):
+        decision.update(action="block", reason="candidate_invalid")
+        return decision
+    blocked = classify_hold(hold)
+    if blocked:
+        if blocked != "hold_active":
+            decision.update(action="block")
+        decision.update(reason=blocked)
+        return decision
+    if not checks or checks.get("ok") is not True:
+        decision.update(action="block", reason=(checks or {}).get("reason") or "checks_missing")
+        return decision
+    if head != sha:
+        decision.update(action="block", reason="stale_candidate")
+        return decision
+    if not images:
+        decision.update(action="run", reason="images_pending")
+        return decision
+    try:
+        decision["nodeDigest"] = bind_image(sha, "node", images.get("node"))
+        decision["jvmDigest"] = bind_image(sha, "jvm", images.get("jvm"))
+    except DeployError as exc:
+        decision.update(action="block", reason=str(exc))
+        return decision
+    decision.update(action="run", reason="admitted")
+    return decision
+
+
+def prepare_cutover(sha, head, hold, known, provisioning, window_id, images, allow_missing_images=False):
+    """Releitura imediatamente antes da janela. Não altera produção."""
+    decision = _base(sha, window_id, hold, {})
+    decision["nodeDigest"] = (images or {}).get("node")
+    decision["jvmDigest"] = (images or {}).get("jvm")
+    if not SHA.fullmatch(str(sha or "")) or not WINDOW.fullmatch(str(window_id or "")):
+        decision.update(action="block", reason="candidate_invalid")
+        return decision
+    if decision["nodeDigest"] or decision["jvmDigest"]:
+        try:
+            bind_image(sha, "node", {"id": decision["nodeDigest"], "architecture": "amd64", "revision": sha})
+            bind_image(sha, "jvm", {"id": decision["jvmDigest"], "architecture": "amd64", "revision": sha})
+        except DeployError:
+            decision.update(action="block", reason="image_digest_mismatch")
+            return decision
+    elif not allow_missing_images:
+        decision.update(action="block", reason="image_digest_mismatch")
+        return decision
+    if head != sha:
+        decision.update(reason="stale_candidate")
+        return decision
+    blocked = classify_hold(hold, known)
+    if blocked:
+        if blocked != "hold_active":
+            decision.update(action="block")
+        decision.update(reason=blocked)
+        return decision
+    ready = assess_provisioning(provisioning)
+    if not ready["ok"]:
+        decision.update(action="block", reason=ready["reason"],
+                        ownerAction=OWNER_ACTION.get(ready["reason"]))
+        return decision
+    decision.update(action="run", reason="admitted")
+    return decision
+
+
+def remote_command(sha, jvm_digest, node_digest, window_id):
+    if (not SHA.fullmatch(sha) or not WINDOW.fullmatch(window_id)
+            or not DIGEST.fullmatch(jvm_digest) or not DIGEST.fullmatch(node_digest)):
+        raise DeployError("candidate_invalid")
+    assignments = {
+        "PATH": "/usr/bin:/bin",
+        "A6_AUTO_DEPLOY": "official",
+        "A6_HOLD_STORE": "github",
+        "A6_IMAGE_SHA": sha,
+        "A6_JVM_DIGEST": jvm_digest,
+        "A6_NODE_DIGEST": node_digest,
+        "A6_WINDOW_ID": window_id,
+        "A6_STATE_DIR": '"$HOME/.odisseu-a6-window"',
+        "A6_IMAGE_DIR": '"$HOME/.odisseu-a6-window/incoming/' + window_id + '"',
+    }
+    rendered = " ".join(
+        key + "=" + (value if key in ("A6_IMAGE_DIR", "A6_STATE_DIR") else shlex.quote(value))
+        for key, value in assignments.items())
+    command = "env -i HOME=\"$HOME\" " + rendered + " python3 " + shlex.quote(INSTALLED) + " --on-vm"
+    if "GH_TOKEN" in command or "GITHUB_TOKEN" in command or "-t" in command.split():
+        raise DeployError("credential_in_command")
+    return command
+
+
+def scp_argv(source, destination):
+    if not destination.startswith(".odisseu-a6-window/incoming/gha-"):
+        raise DeployError("image_dir_invalid")
+    if ".." in destination or destination.endswith("/"):
+        raise DeployError("image_dir_invalid")
+    return [
+        "gcloud", "compute", "scp",
+        "--project=" + VM["project"],
+        "--zone=" + VM["zone"],
+        "--quiet",
+        source,
+        VM["instance"] + ":" + destination,
+    ]
+
+
+def ssh_argv(command):
+    argv = [
+        "gcloud", "compute", "ssh", VM["instance"],
+        "--project=" + VM["project"],
+        "--zone=" + VM["zone"],
+        "--quiet",
+        "--command=" + command,
+    ]
+    if "-t" in argv or any(item.startswith("GH_") for item in argv):
+        raise DeployError("interactive_transport_refused")
+    return argv
+
+
+def _window_env(spec):
+    from a6_operational_window import CONFIRM
+    from a6_supervised_deploy import RESUME_PHRASE, WINDOW as WINDOW_NAME
+    destination = "/var/backups/odisseu-a6/" + spec["windowId"] + "/data"
+    env = {
+        "A6_AUTO_DEPLOY": "official",
+        "A6_EXECUTE": "1",
+        "A6_SUPERVISED_WINDOW": WINDOW_NAME,
+        "A6_SUPERVISED_CONFIRM": "executar-janela-a6",
+        "PRODUCTION_AUTHORIZATION": "autorizar-producao-a6",
+        "ODISSEU_A6_DELIVERY_VALIDATED": "true",
+        "A6_LIVE_BACKUP": "autorizar-backup-producao-a6",
+        "A6_RESUME_EXPLICIT": RESUME_PHRASE,
+        "A6_V3_PROTOCOL": "POST_V3_UPGRADE",
+        "A6_HOLD_STORE": "github",
+        "A6_WINDOW_ID": spec["windowId"],
+        "A6_IMAGE_SHA": spec["sha"],
+        "A6_JVM_DIGEST": spec["jvmDigest"],
+        "A6_NODE_DIGEST": spec["nodeDigest"],
+        "A6_BACKUP_DESTINATION": destination,
+        "A6_NODE_SECCOMP_PATH": "/etc/odisseu-a6/chromium-seccomp.json",
+        "A6_NODE_SECCOMP_SHA256": "4e4980dbebe8f2853a3e1df17489a00cf027237bfc044516e4b7e84fc610fa10",
+        "A6_STATE_DIR": spec.get("state") or "~/.odisseu-a6-window",
+        "ODISSEU_PRODUCTION_DEPLOY_HOLD": "false",
+    }
+    if CONFIRM in env.values():
+        raise DeployError("confirmation_in_environment")
+    return env
+
+
+def official_starter(spec, hold, env, state):
+    from a6_operational_window import CONFIRM, execute_window
+
+    def confirm(_prompt):
+        return CONFIRM
+
+    return execute_window(
+        spec["runner"], hold, confirm, spec["sha"], spec["jvmDigest"], spec["nodeDigest"],
+        env, env["A6_BACKUP_DESTINATION"], None, window_id=spec["windowId"], state=state,
+    )
+
+
+def classify_recovery(report):
+    steps = report.get("steps") or []
+    names = [item.get("step") if isinstance(item, dict) else item for item in steps]
+    if any(str(name).startswith("rollback") for name in names):
+        return "rollback"
+    if report.get("resumable") is True and report.get("next"):
+        return "resume"
+    return "blocked"
+
+
+def _live(report, hold):
+    live = dict(report.get("live") or {})
+    live.update({
+        "hold": hold.read(),
+        "steps": report.get("steps") or [],
+        "blocked": report.get("blocked") or [],
+        "deployComplete": report.get("deployComplete") is True,
+        "next": report.get("next"),
+    })
+    return live
+
+
+def on_vm(spec, hold, lock_dir, head, prepare_images, starter):
+    """Uma janela. A segunda execução concorrente não cancela a primeira."""
+    decision = _base(spec.get("sha"), spec.get("windowId"), None, {})
+    decision["nodeDigest"] = spec.get("nodeDigest")
+    decision["jvmDigest"] = spec.get("jvmDigest")
+    observed = hold.read()
+    blocked = classify_hold(observed)
+    if blocked:
+        decision.update(reason=blocked, hold=observed)
+        return decision
+    try:
+        lock = WindowLock(Path(lock_dir)).acquire()
+    except DeployError as exc:
+        decision.update(reason=str(exc), hold=hold.read())
+        return decision
+    armed = False
+    try:
+        if head() != spec.get("sha"):
+            decision.update(reason="stale_candidate", hold=hold.read())
+            return decision
+        current = hold.read()
+        blocked = classify_hold(current)
+        if blocked:
+            decision.update(reason=blocked, hold=current)
+            return decision
+        if prepare_images(spec) is not True:
+            decision.update(action="block", reason="images_not_ready", hold=hold.read())
+            return decision
+        current = hold.read()
+        blocked = classify_hold(current)
+        if blocked:
+            decision.update(reason=blocked, hold=current)
+            return decision
+        hold.restore()
+        armed = True
+        if hold.read() != "true":
+            raise DeployError("hold_restore_unconfirmed")
+        env = _window_env(spec)
+        report = starter(spec, hold, env, lock_dir) or {}
+        if classify_recovery(report) == "resume":
+            if hold.read() != "true":
+                hold.restore()
+            report = starter(spec, hold, env, lock_dir) or {}
+        reason = "deployed" if report.get("deployComplete") is True else (report.get("blocked") or ["cutover_failed"])[0]
+        decision.update(
+            action="run" if report.get("deployComplete") is True else "block",
+            reason=str(reason),
+            recovery=None if report.get("deployComplete") is True else classify_recovery(report),
+            live=_live(report, hold),
+            hold=hold.read(),
+            productionChanged=True,
+            gates={"runner": "official", "protocol": env.get("A6_V3_PROTOCOL")},
+        )
+        return decision
+    except DeployError as exc:
+        decision.update(action="block", reason=str(exc), hold=hold.read(), productionChanged=armed)
+        return decision
+    finally:
+        if armed and hold.read() != "true":
+            hold.restore()
+        if decision.get("live") is not None:
+            decision["live"]["hold"] = hold.read()
+            decision["hold"] = hold.read()
+        lock.release()
+
+
+def render_summary(decision):
+    if _contains_secret_material(decision):
+        raise DeployError("secret_in_output")
+    lines = [
+        "## Deploy automático do Odisseu A6",
+        "SHA: `" + str(decision.get("sha") or "") + "`",
+        "Janela: `" + str(decision.get("windowId") or "") + "`",
+        "Digest Node: `" + str(decision.get("nodeDigest") or "não construída") + "`",
+        "Digest JVM: `" + str(decision.get("jvmDigest") or "não construída") + "`",
+        "Hold: `" + str(decision.get("hold")) + "`",
+        "Ação: `" + str(decision.get("action")) + "`",
+        "Motivo: `" + str(decision.get("reason")) + "`",
+        "Cancelou janela em andamento: não",
+        "Produção alterada: `" + str(decision.get("productionChanged") is True) + "`",
+    ]
+    if decision.get("recovery"):
+        lines.append("Recuperação oficial: `" + str(decision["recovery"]) + "`")
+    if decision.get("live") is not None:
+        lines.append("Estado final do live: `" + json.dumps(decision["live"], sort_keys=True, ensure_ascii=False) + "`")
+    gates = decision.get("gates") or {}
+    if gates:
+        lines.append("Gates: `" + json.dumps(gates, sort_keys=True, ensure_ascii=False) + "`")
+    if decision.get("ownerAction"):
+        lines.append("")
+        lines.append(decision["ownerAction"])
+    text = "\n".join(lines) + "\n"
+    if _contains_secret_material({"summary": text}):
+        raise DeployError("secret_in_output")
+    return text
+
+
+def load_released_images(spec, runner, directory, importer=None):
+    """Carrega o par exportado e preserva as imagens que estão no ar."""
+    import hashlib
+
+    from a6_image_transfer import import_artifacts
+    from a6_production_contract import DATOMIC_SOURCE
+    from a6_production_deploy import _prefix
+
+    importer = importer or import_artifacts
+    directory = Path(directory)
+    hashes = {}
+    for service in ("node", "jvm"):
+        manifest = directory / (service + ".json")
+        if not manifest.is_file() or manifest.is_symlink():
+            raise DeployError("images_not_ready")
+        hashes[service] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    direct = getattr(runner(["docker", "info"]), "returncode", 1) == 0
+    if not direct and getattr(runner(["sudo", "-n", "docker", "info"]), "returncode", 1) != 0:
+        raise DeployError("docker_unavailable")
+    prefix = _prefix(direct)
+    rollback = []
+    revisions = []
+    for name in ("odisseu-a6-jvm", "odisseu-a6-node"):
+        completed = runner(prefix + ["inspect", "--format", "{{.Image}}", name])
+        image_id = str(getattr(completed, "stdout", "") or "").strip()
+        if getattr(completed, "returncode", 1) != 0 or not DIGEST.fullmatch(image_id):
+            raise DeployError("rollback_image_unobserved")
+        revision = runner(prefix + [
+            "image", "inspect", "--format",
+            '{{index .Config.Labels "org.opencontainers.image.revision"}}', image_id])
+        text = str(getattr(revision, "stdout", "") or "").strip()
+        if getattr(revision, "returncode", 1) != 0 or not SHA.fullmatch(text):
+            raise DeployError("rollback_revision_mismatch")
+        rollback.append(image_id)
+        revisions.append(text)
+    if len(set(revisions)) != 1:
+        raise DeployError("rollback_revision_mismatch")
+    measured = runner(["du", "-sb", DATOMIC_SOURCE])
+    raw = str(getattr(measured, "stdout", "") or "").split()
+    if getattr(measured, "returncode", 1) != 0 or not raw or not raw[0].isdigit() or int(raw[0]) <= 0:
+        raise DeployError("datomic_size_unobserved")
+    importer(str(directory), spec["sha"], hashes, int(raw[0]), rollback, revisions[0], True)
+    return True
+
+
+def prepare_for_window(spec, runner):
+    directory = os.environ.get("A6_IMAGE_DIR")
+    if directory:
+        load_released_images(spec, runner, directory)
+    return prepare_official_images(spec, runner)
+
+
+def prepare_official_images(spec, runner):
+    """Confere os Image IDs já carregados. Não cria container."""
+    from a6_production_deploy import _prefix, image_ref, image_tag, observe_image
+
+    direct = runner(["docker", "info"]).returncode == 0
+    if not direct and runner(["sudo", "-n", "docker", "info"]).returncode != 0:
+        raise DeployError("docker_unavailable")
+    prefix = _prefix(direct)
+    for service, digest in (("node", spec["nodeDigest"]), ("jvm", spec["jvmDigest"])):
+        ref = image_tag(service, spec["sha"])
+        observed = observe_image(runner, ref, direct)
+        if not str(observed.get("revision") or "").startswith(spec["sha"]):
+            raise DeployError("image_revision_mismatch")
+        pinned = image_ref(service, spec["sha"], digest)
+        completed = runner(prefix + ["image", "inspect", "--format", "{{.Id}}", pinned])
+        identity = str(getattr(completed, "stdout", "") or "").strip()
+        if getattr(completed, "returncode", 1) != 0 or identity != digest:
+            raise DeployError("image_digest_mismatch")
+    return True
+
+
+def _wait_checks():
+    import time
+    import subprocess
+
+    sha = os.environ.get("GITHUB_SHA", "")
+    if not SHA.fullmatch(sha):
+        print("candidate_invalid", file=sys.stderr)
+        return 2
+    destination = Path(os.environ.get("A6_CHECKS_PATH") or "checks.json")
+    deadline = time.time() + int(os.environ.get("A6_CHECKS_TIMEOUT_SECONDS") or "5400")
+    chosen = None
+    while time.time() <= deadline:
+        listed = subprocess.run(
+            ["gh", "run", "list", "--repo", REPO, "--commit", sha, "--workflow", "deploy.yml",
+             "--json", "databaseId,headSha,event,status,conclusion,workflowName"],
+            check=False, capture_output=True, text=True, timeout=60)
+        if listed.returncode == 0:
+            try:
+                chosen = choose_run(json.loads(listed.stdout or "[]"), sha)
+            except json.JSONDecodeError:
+                chosen = None
+            if chosen and chosen.get("status") == "completed":
+                break
+        time.sleep(20)
+    jobs = []
+    if chosen and chosen.get("status") == "completed":
+        viewed = subprocess.run(
+            ["gh", "run", "view", str(chosen.get("databaseId")), "--repo", REPO, "--json", "jobs"],
+            check=False, capture_output=True, text=True, timeout=60)
+        if viewed.returncode == 0:
+            try:
+                jobs = json.loads(viewed.stdout or "{}").get("jobs") or []
+            except json.JSONDecodeError:
+                jobs = []
+    payload = {
+        "run": {
+            "repository": REPO,
+            "headSha": sha,
+            "path": WORKFLOW,
+            "status": None if chosen is None else chosen.get("status"),
+            "conclusion": None if chosen is None else chosen.get("conclusion"),
+        },
+        "jobs": jobs,
+    }
+    destination.write_text(json.dumps(payload), encoding="utf-8")
+    head = subprocess.run(
+        ["gh", "api", "repos/" + REPO + "/commits/master", "--jq", ".sha"],
+        check=False, capture_output=True, text=True, timeout=60)
+    master = (head.stdout or "").strip() if head.returncode == 0 else ""
+    if os.environ.get("GITHUB_ENV"):
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
+            handle.write("A6_MASTER_HEAD=" + master + "\n")
+            handle.write("A6_CHECKS_PATH=" + str(destination) + "\n")
+    return 0
+
+
+def _refresh_live():
+    import json as json_mod
+    import ssl
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    if not token:
+        return {"known": False, "value": None}, ""
+
+    def get(url):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_default_certs()
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoRedirect(),
+            urllib.request.HTTPSHandler(context=context))
+        request = urllib.request.Request(url, headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "odisseu-a6",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        try:
+            with opener.open(request, timeout=20) as response:
+                raw = response.read(65537)
+                if len(raw) > 65536:
+                    return 0, None
+                return response.status, json_mod.loads(raw)
+        except urllib.error.HTTPError as exc:
+            return exc.code, None
+        except (OSError, ValueError, json_mod.JSONDecodeError):
+            return 0, None
+
+    hold = interpret_hold_document(*get(
+        "https://api.github.com/repos/" + REPO + "/actions/variables/" + HOLD))
+    status, commit = get("https://api.github.com/repos/" + REPO + "/commits/master")
+    head = ""
+    if status == 200:
+        try:
+            head = interpret_commit(commit)
+        except DeployError:
+            head = ""
+    return hold, head
+
+
+def _on_vm_cli():
+    import subprocess
+
+    from a6_operational_window import github_hold
+    from a6_production_deploy import observe_gce
+
+    def runner(args):
+        return subprocess.run(args, check=False, capture_output=True, text=True, timeout=120)
+
+    try:
+        observe_gce(runner)
+        spec = {
+            "sha": os.environ["A6_IMAGE_SHA"],
+            "jvmDigest": os.environ["A6_JVM_DIGEST"],
+            "nodeDigest": os.environ["A6_NODE_DIGEST"],
+            "windowId": os.environ["A6_WINDOW_ID"],
+            "runner": runner,
+        }
+        state = os.path.expanduser(os.environ.get("A6_STATE_DIR") or "~/.odisseu-a6-window")
+        Path(state).mkdir(mode=0o700, exist_ok=True)
+        decision = on_vm(
+            spec, github_hold(), state, lambda: spec["sha"],
+            lambda item: prepare_for_window(item, runner), official_starter,
+        )
+    except (DeployError, KeyError, OSError) as exc:
+        print(str(exc) or type(exc).__name__, file=sys.stderr)
+        return 2
+    _emit(decision)
+    return _exit(decision)
+
+
+def _emit(decision):
+    if os.environ.get("GITHUB_OUTPUT"):
+        fields = {
+            "proceed": "true" if decision["action"] == "run" and decision["reason"] in ("admitted", "images_pending") else "false",
+            "sha": decision.get("sha") or "",
+            "window": decision.get("windowId") or "",
+            "reason": decision.get("reason") or "",
+            "node_digest": decision.get("nodeDigest") or "",
+            "jvm_digest": decision.get("jvmDigest") or "",
+        }
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+            for key, value in fields.items():
+                handle.write(key + "=" + str(value) + "\n")
+    summary = render_summary(decision)
+    print(summary, end="")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
+            handle.write(summary)
+    return decision
+
+
+def _exit(decision):
+    if decision["action"] == "skip":
+        return 0
+    if decision["action"] == "run" and decision["reason"] in ("admitted", "images_pending", "deployed"):
+        return 0
+    return 2
+
+
+def cli(argv):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    on_vm_requested = argv == ["--on-vm"]
+    if on_vm_requested and (os.environ.get("GITHUB_ACTIONS") == "true"
+                            or os.environ.get("GITHUB_EVENT_NAME") == "push"
+                            or os.environ.get("A6_AUTO_DEPLOY") != "official"):
+        print("push_not_authorized", file=sys.stderr)
+        return 2
+    if argv == ["--read-hold"]:
+        decision = admission_hold(os.environ.get(HOLD, ""))
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+                handle.write("continue=" + ("true" if decision["action"] == "continue" else "false") + "\n")
+                handle.write("reason=" + str(decision.get("reason") or "") + "\n")
+                handle.write("proceed=false\n")
+                handle.write("sha=" + str(os.environ.get("GITHUB_SHA") or "") + "\n")
+                handle.write("window=gha-" + str(os.environ.get("GITHUB_RUN_ID") or "") + "\n")
+        _emit(decision)
+        if decision["action"] == "continue":
+            return 0
+        return _exit(decision)
+    if argv == ["--wait-checks"]:
+        return _wait_checks()
+    if argv == ["--gate"]:
+        sha = os.environ.get("GITHUB_SHA", "")
+        checks_raw = os.environ.get("A6_CHECKS_JSON")
+        if not checks_raw and os.environ.get("A6_CHECKS_PATH"):
+            checks_raw = Path(os.environ["A6_CHECKS_PATH"]).read_text(encoding="utf-8")
+        parsed = json.loads(checks_raw or "null")
+        checks = parsed
+        if isinstance(parsed, dict) and "run" in parsed:
+            checks = assess_checks(sha, parsed.get("run"), parsed.get("jobs"))
+        decision = gate_decision(
+            sha,
+            os.environ.get("A6_MASTER_HEAD", ""),
+            os.environ.get(HOLD, ""),
+            checks,
+            "gha-" + str(os.environ.get("GITHUB_RUN_ID") or ""),
+            json.loads(os.environ.get("A6_IMAGES_JSON") or "null"),
+        )
+        _emit(decision)
+        return _exit(decision)
+    if argv == ["--cutover"]:
+        images = {
+            "node": os.environ.get("A6_NODE_DIGEST", ""),
+            "jvm": os.environ.get("A6_JVM_DIGEST", ""),
+        }
+        hold_value = os.environ.get(HOLD, "")
+        hold_known = os.environ.get("A6_HOLD_KNOWN", "true") == "true"
+        head = os.environ.get("A6_MASTER_HEAD", "")
+        if os.environ.get("A6_REFRESH") == "live":
+            refreshed, head = _refresh_live()
+            hold_value = refreshed["value"] if refreshed["known"] else hold_value
+            hold_known = refreshed["known"] or hold_known
+            if not refreshed["known"] and hold_value != "false":
+                hold_known = False
+        decision = prepare_cutover(
+            os.environ.get("GITHUB_SHA", ""),
+            head,
+            hold_value,
+            hold_known,
+            {key: os.environ.get(key, "") for key in (
+                "ODISSEU_GCP_PROJECT", "ODISSEU_GCP_ZONE", "ODISSEU_GCP_INSTANCE",
+                "ODISSEU_GCP_WIF_PROVIDER", "ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT")},
+            os.environ.get("A6_WINDOW_ID", ""),
+            images,
+            allow_missing_images=os.environ.get("A6_IMAGES_DEFERRED") == "yes",
+        )
+        if decision["action"] == "run" and os.environ.get("A6_AUTO_DEPLOY_TRANSPORT") == "execute":
+            import subprocess
+            window_id = decision["windowId"]
+            local = os.environ.get("A6_IMAGE_DIR", "")
+            if local:
+                mkdir = ssh_argv(
+                    'mkdir -p "$HOME/.odisseu-a6-window/incoming/' + window_id + '"')
+                if subprocess.run(mkdir, check=False).returncode != 0:
+                    decision = dict(decision, action="block", reason="images_not_ready",
+                                    productionChanged=False)
+                    _emit(decision)
+                    return _exit(decision)
+                for name in ("node.json", "node.tar.gz", "jvm.json", "jvm.tar.gz"):
+                    source = str(Path(local) / name)
+                    if not Path(source).is_file():
+                        decision = dict(decision, action="block", reason="images_not_ready",
+                                        productionChanged=False)
+                        _emit(decision)
+                        return _exit(decision)
+                    copied = subprocess.run(scp_argv(
+                        source, ".odisseu-a6-window/incoming/" + window_id + "/" + name), check=False)
+                    if copied.returncode != 0:
+                        decision = dict(decision, action="block", reason="images_not_ready",
+                                        productionChanged=False)
+                        _emit(decision)
+                        return _exit(decision)
+            completed = subprocess.run(ssh_argv(remote_command(
+                decision["sha"], decision["jvmDigest"], decision["nodeDigest"], window_id)), check=False)
+            if completed.returncode != 0:
+                decision = dict(decision, action="block", reason="remote_window_failed",
+                                productionChanged=False)
+        _emit(decision)
+        return _exit(decision)
+    if on_vm_requested:
+        return _on_vm_cli()
+    print("window_not_authorized", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli(None))

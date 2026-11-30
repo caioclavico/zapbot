@@ -5875,7 +5875,7 @@
         (executar-comando contexto
           (if (and (= batalha "capturar") (re-matches #"capturar [0-9]+" comando))
             (if-let [bola (get loja/bolas (dec (js/parseInt (subs comando 9) 10)))]
-              (str "capturar " bola) "capturar") comando))))))
+              (str "capturar " bola) "capturar") comando)))))
 
 (defn jogar [contexto args]
   ;; Resolve contexto dentro da fila: comandos simultâneos veem o estado atual.
