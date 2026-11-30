@@ -8,6 +8,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -29,6 +31,8 @@ from a6_auto_deploy import (
     choose_run,
     classify_hold,
     gate_decision,
+    official_starter,
+    _window_env,
     interpret_commit,
     interpret_hold_document,
     on_vm,
@@ -44,7 +48,8 @@ from a6_auto_deploy import (
     ssh_argv,
     cli,
 )
-from a6_operational_window import MemoryHold, recover_hold
+from a6_operational_window import CONFIRM, MemoryHold, execute_window, recover_hold
+from a6_window_journal import WindowLock
 from a6_production_deploy import DeployError
 
 
@@ -241,6 +246,112 @@ class AutoDeployTests(unittest.TestCase):
         self.assertFalse(second["cancelled"])
         self.assertFalse(second["productionChanged"])
         self.assertTrue(holder["result"]["live"]["deployComplete"])
+        released = WindowLock(directory).acquire()
+        released.release()
+
+    def test_same_process_lock_is_not_reentrant(self):
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        held = WindowLock(directory).acquire()
+        try:
+            with self.assertRaises(DeployError) as caught:
+                WindowLock(directory).acquire()
+            self.assertEqual(str(caught.exception), "window_in_progress")
+        finally:
+            held.release()
+        again = WindowLock(directory).acquire()
+        again.release()
+
+    def test_official_runner_keeps_one_lock_owner(self):
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        saved = {key: os.environ.pop(key, None) for key in ("GITHUB_ACTIONS", "GITHUB_EVENT_NAME")}
+        started = threading.Event()
+        release = threading.Event()
+        first_hold = MemoryHold("false")
+
+        def supervised(*_args, **_kwargs):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return {"deployComplete": True, "steps": ["validate_game"], "live": {"writer": "odisseu-a6-jvm"}}
+
+        payload = spec()
+        payload["runner"] = lambda _args: SimpleNamespace(returncode=0, stdout="", stderr="")
+        holder = {}
+
+        def first():
+            holder["result"] = on_vm(
+                payload, first_hold, directory, lambda: SHA, lambda _item: True, official_starter)
+
+        try:
+            with patch("a6_operational_window.run_supervised", supervised):
+                thread = threading.Thread(target=first)
+                thread.start()
+                self.assertTrue(started.wait(5))
+                with self.assertRaises(DeployError) as caught:
+                    WindowLock(directory).acquire()
+                self.assertEqual(str(caught.exception), "window_in_progress")
+                second_hold = MemoryHold("false")
+                second = on_vm(
+                    spec(), second_hold, directory, lambda: SHA, lambda _item: True, official_starter)
+                self.assertEqual(second["reason"], "window_in_progress")
+                self.assertEqual(second_hold.writes, [])
+                self.assertEqual(first_hold.read(), "true")
+                release.set()
+                thread.join(5)
+            self.assertEqual(holder["result"]["reason"], "deployed")
+            self.assertIn("validate_game", holder["result"]["live"]["steps"])
+            again = WindowLock(directory).acquire()
+            again.release()
+            direct_dir = Path(tempfile.mkdtemp())
+            os.chmod(direct_dir, 0o700)
+            direct_hold = MemoryHold("true")
+            with patch("a6_operational_window.run_supervised", lambda *_a, **_k: {
+                    "deployComplete": True, "steps": ["validate_game"], "live": {"writer": "odisseu-a6-jvm"}}):
+                direct = execute_window(
+                    payload["runner"], direct_hold, lambda _prompt: CONFIRM,
+                    SHA, JVM, NODE, _window_env(spec()),
+                    "/var/backups/odisseu-a6/gha-42/data", None,
+                    window_id="gha-direct", state=direct_dir)
+                self.assertTrue(direct.get("deployComplete"), direct)
+                self.assertEqual(direct_hold.read(), "true")
+                adopted_dir = Path(tempfile.mkdtemp())
+                os.chmod(adopted_dir, 0o700)
+                caller = WindowLock(adopted_dir).acquire()
+                adopted = execute_window(
+                    payload["runner"], direct_hold, lambda _prompt: CONFIRM,
+                    SHA, JVM, NODE, _window_env(spec()),
+                    "/var/backups/odisseu-a6/gha-43/data", None,
+                    window_id="gha-adopted", state=adopted_dir, held_lock=caller)
+                self.assertTrue(adopted.get("deployComplete"), adopted)
+                self.assertIsNotNone(caller.fd)
+                self.assertEqual(direct_hold.read(), "true")
+                caller.release()
+                freed = WindowLock(adopted_dir).acquire()
+                freed.release()
+        finally:
+            release.set()
+            for key, value in saved.items():
+                if value is not None:
+                    os.environ[key] = value
+
+    def test_failure_after_acquisition_releases_the_lock(self):
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+
+        def starter(item, _hold, _env, state):
+            self.assertIsNotNone(item["heldLock"].fd)
+            with self.assertRaises(DeployError) as caught:
+                WindowLock(state).acquire()
+            self.assertEqual(str(caught.exception), "window_in_progress")
+            raise DeployError("health_unhealthy")
+
+        hold = MemoryHold("false")
+        result = on_vm(spec(), hold, directory, lambda: SHA, lambda _item: True, starter)
+        self.assertEqual(result["reason"], "health_unhealthy")
+        self.assertEqual(hold.read(), "true")
+        released = WindowLock(directory).acquire()
+        released.release()
 
     def test_cutover_failure_resumes_once_then_records_official_rollback(self):
         directory = Path(tempfile.mkdtemp())

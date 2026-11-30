@@ -241,7 +241,7 @@ def _protect(hold, journal, decisions, label="hold_restored"):
 
 def execute_window(
     runner, hold, confirmer, sha, jvm_digest, node_digest, env, destination, isolated_root=None,
-    window_id=None, prior=None, event=None, state=None, materialize=None,
+    window_id=None, prior=None, event=None, state=None, materialize=None, held_lock=None,
 ):
     """Corre a janela. Sem confirmação, sem hold true, com outra janela ou em CI, não muda a VM."""
     decisions = []
@@ -249,6 +249,7 @@ def execute_window(
     failure = None
     previous = os.environ.get(HOLD_NAME)
     lock = None
+    release_lock = True
     journal = None
     try:
         oauth_stage = env.get("A6_OAUTH_STAGE", "")
@@ -273,7 +274,15 @@ def execute_window(
         if state is None and str(destination).startswith("/var/backups/odisseu-a6/"):
             raise DeployError("state_dir_required")
         directory = state_dir(state or Path(destination).resolve().parent)
-        lock = WindowLock(directory).acquire()
+        if held_lock is None:
+            lock = WindowLock(directory).acquire()
+        else:
+            expected = (Path(directory) / "a6-window.lock").resolve()
+            if (not isinstance(held_lock, WindowLock) or held_lock.fd is None
+                    or Path(held_lock.path).resolve() != expected):
+                raise DeployError("window_lock_required")
+            lock = held_lock
+            release_lock = False
         binding = {
             "vmHostname": VM["hostname"],
             "imageSha": sha,
@@ -394,7 +403,7 @@ def execute_window(
                 journal.update(blocked=[str(failure)])
             except DeployError:
                 decisions.append("checkpoint_write_failed")
-        if lock is not None:
+        if release_lock and lock is not None:
             lock.release()
     if getattr(hold, "released", False):
         decisions.append("hold_released")
