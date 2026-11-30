@@ -94,6 +94,7 @@ jobs:
           token_format: access_token
           cleanup_credentials: true
       - name: Instalar o gcloud sem chave JSON
+        id: gcloud
         if: vars.ODISSEU_GCP_WIF_PROVIDER != '' && vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT != ''
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
       - name: Construir e exportar as imagens deste SHA
@@ -121,3 +122,8 @@ jobs:
           ODISSEU_GCP_WIF_PROVIDER: ${{ vars.ODISSEU_GCP_WIF_PROVIDER }}
           ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT }}
         run: python3 scripts/a6_auto_deploy.py --cutover
+      - name: Descartar o upload desta janela se ela encerrou
+        if: always() && steps.gcloud.outcome == 'success'
+        env:
+          A6_WINDOW_ID: ${{ needs.gates.outputs.window }}
+        run: python3 scripts/a6_disk_cleanup.py --workflow
