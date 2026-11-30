@@ -1,0 +1,116 @@
+name: Deploy automático do Odisseu A6
+
+# Só a master dispara este arquivo. O PR que o adiciona não publica imagem
+# nem abre a janela. ODISSEU_PRODUCTION_DEPLOY_HOLD continua o controle:
+# true, ausente ou ilegível pula o deploy antes de qualquer mudança.
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: Esperar checks e ler o hold
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proceed: ${{ steps.decision.outputs.proceed }}
+      sha: ${{ steps.decision.outputs.sha }}
+      window: ${{ steps.decision.outputs.window }}
+      reason: ${{ steps.decision.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Validar o fluxo em memória
+        run: python3 scripts/test-a6-auto-deploy.py
+      - name: Esperar o CI/CD deste SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json
+        run: python3 scripts/a6_auto_deploy.py --wait-checks
+      - name: Pular o deploy se o hold não estiver solto
+        id: decision
+        env:
+          ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
+          A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json
+        run: python3 scripts/a6_auto_deploy.py --gate
+
+  cutover:
+    name: Fixar imagens e abrir a única janela
+    needs: gates
+    if: needs.gates.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: odisseu-a6-production-window
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Reler hold, HEAD e provisionamento antes das imagens
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
+          A6_REFRESH: live
+          A6_IMAGES_DEFERRED: yes
+          A6_WINDOW_ID: ${{ needs.gates.outputs.window }}
+          ODISSEU_GCP_PROJECT: ${{ vars.ODISSEU_GCP_PROJECT }}
+          ODISSEU_GCP_ZONE: ${{ vars.ODISSEU_GCP_ZONE }}
+          ODISSEU_GCP_INSTANCE: ${{ vars.ODISSEU_GCP_INSTANCE }}
+          ODISSEU_GCP_WIF_PROVIDER: ${{ vars.ODISSEU_GCP_WIF_PROVIDER }}
+          ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: python3 scripts/a6_auto_deploy.py --cutover
+      - name: Autenticar com identidade efêmera
+        if: vars.ODISSEU_GCP_WIF_PROVIDER != '' && vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.ODISSEU_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+          token_format: access_token
+          cleanup_credentials: true
+      - name: Instalar o gcloud sem chave JSON
+        if: vars.ODISSEU_GCP_WIF_PROVIDER != '' && vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Construir e exportar as imagens deste SHA
+        id: bind
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          A6_IMAGE_DIR: ${{ runner.temp }}/a6-images
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 scripts/a6_bind_auto_images.py
+      - name: Reler o hold imediatamente antes do cutover
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
+          A6_REFRESH: live
+          A6_WINDOW_ID: ${{ needs.gates.outputs.window }}
+          A6_NODE_DIGEST: ${{ steps.bind.outputs.node_digest }}
+          A6_JVM_DIGEST: ${{ steps.bind.outputs.jvm_digest }}
+          A6_IMAGE_DIR: ${{ runner.temp }}/a6-images
+          A6_AUTO_DEPLOY_TRANSPORT: execute
+          ODISSEU_GCP_PROJECT: ${{ vars.ODISSEU_GCP_PROJECT }}
+          ODISSEU_GCP_ZONE: ${{ vars.ODISSEU_GCP_ZONE }}
+          ODISSEU_GCP_INSTANCE: ${{ vars.ODISSEU_GCP_INSTANCE }}
+          ODISSEU_GCP_WIF_PROVIDER: ${{ vars.ODISSEU_GCP_WIF_PROVIDER }}
+          ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: python3 scripts/a6_auto_deploy.py --cutover
