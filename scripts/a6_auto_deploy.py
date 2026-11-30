@@ -27,6 +27,13 @@ HOLD = "ODISSEU_PRODUCTION_DEPLOY_HOLD"
 WORKFLOW = ".github/workflows/deploy.yml"
 BROAD_SERVICE_ACCOUNT = "320125207473-compute@developer.gserviceaccount.com"
 INSTALLED = "/usr/local/lib/odisseu-a6/current/a6_auto_deploy.py"
+DELEGATED = "sudo -n -u caioclavico /usr/bin/python3 " + INSTALLED + " --on-vm"
+IMAGE_ROOT = "/var/tmp/odisseu-a6-incoming"
+PLAN_ENV = (
+    "A6_AUTO_DEPLOY", "A6_HOLD_STORE", "A6_IMAGE_SHA", "A6_JVM_DIGEST",
+    "A6_NODE_DIGEST", "A6_WINDOW_ID", "A6_STATE_DIR", "A6_IMAGE_DIR",
+)
+PRE_WINDOW_FAILURES = ("docker_unavailable", "sudo_failed", "ssh_failed")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 WINDOW = re.compile(r"^gha-[0-9]{1,20}$")
@@ -277,6 +284,12 @@ def prepare_cutover(sha, head, hold, known, provisioning, window_id, images, all
     return decision
 
 
+def image_dir(window_id):
+    if not WINDOW.fullmatch(window_id):
+        raise DeployError("candidate_invalid")
+    return IMAGE_ROOT + "/" + window_id
+
+
 def remote_command(sha, jvm_digest, node_digest, window_id):
     if (not SHA.fullmatch(sha) or not WINDOW.fullmatch(window_id)
             or not DIGEST.fullmatch(jvm_digest) or not DIGEST.fullmatch(node_digest)):
@@ -289,22 +302,25 @@ def remote_command(sha, jvm_digest, node_digest, window_id):
         "A6_JVM_DIGEST": jvm_digest,
         "A6_NODE_DIGEST": node_digest,
         "A6_WINDOW_ID": window_id,
-        "A6_STATE_DIR": '"$HOME/.odisseu-a6-window"',
-        "A6_IMAGE_DIR": '"$HOME/.odisseu-a6-window/incoming/' + window_id + '"',
+        "A6_STATE_DIR": "~/.odisseu-a6-window",
+        "A6_IMAGE_DIR": image_dir(window_id),
     }
-    rendered = " ".join(
-        key + "=" + (value if key in ("A6_IMAGE_DIR", "A6_STATE_DIR") else shlex.quote(value))
-        for key, value in assignments.items())
-    command = "env -i HOME=\"$HOME\" " + rendered + " python3 " + shlex.quote(INSTALLED) + " --on-vm"
+    rendered = " ".join(key + "=" + shlex.quote(value) for key, value in assignments.items())
+    command = "env -i " + rendered + " " + DELEGATED
+    if not command.endswith(DELEGATED):
+        raise DeployError("delegation_mismatch")
     if "GH_TOKEN" in command or "GITHUB_TOKEN" in command or "-t" in command.split():
         raise DeployError("credential_in_command")
     return command
 
 
 def scp_argv(source, destination):
-    if not destination.startswith(".odisseu-a6-window/incoming/gha-"):
+    if not destination.startswith(IMAGE_ROOT + "/gha-"):
         raise DeployError("image_dir_invalid")
     if ".." in destination or destination.endswith("/"):
+        raise DeployError("image_dir_invalid")
+    name = destination.rsplit("/", 1)[-1]
+    if name not in ("node.json", "node.tar.gz", "jvm.json", "jvm.tar.gz"):
         raise DeployError("image_dir_invalid")
     return [
         "gcloud", "compute", "scp",
@@ -720,6 +736,130 @@ def _emit(decision):
     return decision
 
 
+def _summary_field(text, label):
+    needle = label + ": `"
+    for line in str(text or "").splitlines():
+        if needle in line:
+            return line.split(needle, 1)[1].split("`", 1)[0]
+    return None
+
+
+def classify_transport(completed):
+    """Classifica a falha anterior à janela. Não trata produção alterada como recuperável."""
+    stdout = str(getattr(completed, "stdout", "") or "")
+    stderr = str(getattr(completed, "stderr", "") or "")
+    reason = _summary_field(stdout, "Motivo")
+    changed = _summary_field(stdout, "Produção alterada")
+    if getattr(completed, "returncode", 1) == 0:
+        return {"kind": "completed", "reason": reason, "changed": changed == "True"}
+    if reason == "docker_unavailable" and changed == "False":
+        return {"kind": "docker_unavailable", "reason": reason, "changed": False}
+    if reason is None and ("sudo:" in stderr or "not allowed" in stderr):
+        return {"kind": "sudo_failed", "reason": "sudo_failed", "changed": False}
+    if reason is None:
+        return {"kind": "ssh_failed", "reason": "ssh_failed", "changed": False}
+    return {"kind": "remote_window_failed", "reason": reason or "remote_window_failed", "changed": changed == "True"}
+
+
+def interpret_lock_probe(payload):
+    if not isinstance(payload, dict):
+        raise DeployError("window_in_progress")
+    return {
+        "lock": payload.get("lock"),
+        "active": payload.get("active"),
+        "windowId": payload.get("windowId"),
+        "deployComplete": payload.get("deployComplete"),
+    }
+
+
+def recover_unassumed_hold(hold, failure, probe):
+    """Restaura o hold só se o runner remoto não assumiu a janela e o lock está livre."""
+    if failure not in PRE_WINDOW_FAILURES:
+        raise DeployError("recovery_not_authorized")
+    status = interpret_lock_probe(probe() if callable(probe) else probe)
+    if status["lock"] == "held" or status["active"] is True:
+        raise DeployError("window_in_progress")
+    confirmed = status["lock"] == "free" and status["active"] is False
+    if not confirmed and failure == "ssh_failed":
+        raise DeployError("window_in_progress")
+    if not confirmed and failure not in ("docker_unavailable", "sudo_failed"):
+        raise DeployError("window_in_progress")
+    if not confirmed and status["lock"] not in ("free", "unknown"):
+        raise DeployError("window_in_progress")
+    before = hold.read()
+    if before != "true":
+        hold.restore()
+    after = hold.read()
+    if after != "true":
+        raise DeployError("hold_restore_unconfirmed")
+    return {"holdBefore": before, "holdAfter": after, "restored": before != "true", "failure": failure}
+
+
+def _probe_window():
+    """Lê o lock e o diário oficiais. Não executa --on-vm."""
+    import subprocess
+    script = (
+        "import errno,fcntl,json,os\n"
+        "path='/home/caioclavico/.odisseu-a6-window/a6-window.lock'\n"
+        "journal='/home/caioclavico/.odisseu-a6-window/a6-window-checkpoint.json'\n"
+        "result={'lock':'unknown','active':None,'windowId':None,'deployComplete':None}\n"
+        "fd=None\n"
+        "try:\n"
+        "    fd=os.open(path, os.O_RDWR)\n"
+        "    try:\n"
+        "        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "    except OSError as exc:\n"
+        "        result['lock']='held'\n"
+        "        result['active']=True\n"
+        "        if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):\n"
+        "            result['lock']='unknown'\n"
+        "    else:\n"
+        "        result['lock']='free'\n"
+        "        result['active']=False\n"
+        "        fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "finally:\n"
+        "    if fd is not None:\n"
+        "        os.close(fd)\n"
+        "try:\n"
+        "    data=json.load(open(journal))\n"
+        "    result['windowId']=data.get('windowId')\n"
+        "    result['deployComplete']=data.get('deployComplete') is True\n"
+        "    if result['lock']=='free' and data.get('deployComplete') is not True and data.get('pending'):\n"
+        "        result['active']=True\n"
+        "except OSError:\n"
+        "    pass\n"
+        "print(json.dumps(result))\n"
+    )
+    completed = subprocess.run(
+        ssh_argv("python3 -c " + shlex.quote(script)),
+        check=False, capture_output=True, text=True)
+    if completed.returncode != 0:
+        return {"lock": "unknown", "active": None}
+    line = [item for item in completed.stdout.splitlines() if item.startswith("{")]
+    if not line:
+        return {"lock": "unknown", "active": None}
+    try:
+        return interpret_lock_probe(json.loads(line[-1]))
+    except (json.JSONDecodeError, DeployError):
+        return {"lock": "unknown", "active": None}
+
+
+def finish_transport(decision, completed, hold, probe):
+    kind = classify_transport(completed)
+    if kind["kind"] == "completed":
+        return decision
+    if kind["kind"] in PRE_WINDOW_FAILURES:
+        audit = recover_unassumed_hold(hold, kind["kind"], probe)
+        return dict(
+            decision, action="block", reason=kind["kind"], hold=audit["holdAfter"],
+            productionChanged=False, recovery="hold_restored",
+        )
+    return dict(
+        decision, action="block", reason="remote_window_failed",
+        productionChanged=False, hold=decision.get("hold"),
+    )
+
+
 def _exit(decision):
     if decision["action"] == "skip":
         return 0
@@ -798,14 +938,31 @@ def cli(argv):
         )
         if decision["action"] == "run" and os.environ.get("A6_AUTO_DEPLOY_TRANSPORT") == "execute":
             import subprocess
+
+            from a6_operational_window import github_hold
+
             window_id = decision["windowId"]
             local = os.environ.get("A6_IMAGE_DIR", "")
+            remote_images = image_dir(window_id)
+            hold = github_hold()
+
+            def failed(completed):
+                if completed.stdout:
+                    sys.stdout.write(completed.stdout)
+                if completed.stderr:
+                    sys.stderr.write(completed.stderr)
+                try:
+                    return finish_transport(decision, completed, hold, lambda: _probe_window())
+                except DeployError as exc:
+                    return dict(decision, action="block", reason=str(exc), productionChanged=False)
+
             if local:
                 mkdir = ssh_argv(
-                    'mkdir -p "$HOME/.odisseu-a6-window/incoming/' + window_id + '"')
-                if subprocess.run(mkdir, check=False).returncode != 0:
-                    decision = dict(decision, action="block", reason="images_not_ready",
-                                    productionChanged=False)
+                    "mkdir -p -m 0755 " + shlex.quote(remote_images)
+                    + " && chmod a+rX " + shlex.quote(remote_images))
+                prepared = subprocess.run(mkdir, check=False, capture_output=True, text=True)
+                if prepared.returncode != 0:
+                    decision = failed(prepared)
                     _emit(decision)
                     return _exit(decision)
                 for name in ("node.json", "node.tar.gz", "jvm.json", "jvm.tar.gz"):
@@ -816,17 +973,31 @@ def cli(argv):
                         _emit(decision)
                         return _exit(decision)
                     copied = subprocess.run(scp_argv(
-                        source, ".odisseu-a6-window/incoming/" + window_id + "/" + name), check=False)
+                        source, remote_images + "/" + name), check=False, capture_output=True, text=True)
                     if copied.returncode != 0:
-                        decision = dict(decision, action="block", reason="images_not_ready",
-                                        productionChanged=False)
+                        decision = failed(copied)
                         _emit(decision)
                         return _exit(decision)
+                visible = ssh_argv("chmod a+r " + " ".join(
+                    shlex.quote(remote_images + "/" + name)
+                    for name in ("node.json", "node.tar.gz", "jvm.json", "jvm.tar.gz")))
+                opened = subprocess.run(visible, check=False, capture_output=True, text=True)
+                if opened.returncode != 0:
+                    decision = failed(opened)
+                    _emit(decision)
+                    return _exit(decision)
             completed = subprocess.run(ssh_argv(remote_command(
-                decision["sha"], decision["jvmDigest"], decision["nodeDigest"], window_id)), check=False)
+                decision["sha"], decision["jvmDigest"], decision["nodeDigest"], window_id)),
+                check=False, capture_output=True, text=True)
+            if completed.stdout:
+                sys.stdout.write(completed.stdout)
+            if completed.stderr:
+                sys.stderr.write(completed.stderr)
             if completed.returncode != 0:
-                decision = dict(decision, action="block", reason="remote_window_failed",
-                                productionChanged=False)
+                try:
+                    decision = finish_transport(decision, completed, hold, lambda: _probe_window())
+                except DeployError as exc:
+                    decision = dict(decision, action="block", reason=str(exc), productionChanged=False)
         _emit(decision)
         return _exit(decision)
     if on_vm_requested:

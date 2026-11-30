@@ -84,11 +84,22 @@ e já inclui `compute.instances.get`. A conta não tem papel no projeto.
 
 O workflow entra com `gcloud compute ssh odisseu-core`, sem tty, sem IAP e
 sem chave SSH no repositório. A porta 22 da VM aceita a internet pela regra
-`default-allow-ssh`. OS Login ainda não está ligado na instância: as chaves
-de metadado continuam valendo, e o usuário remoto observado é `caioclavico`
-em `/home/caioclavico`. O comando previsto, depois que a geração nova
-existir, é `python3 /usr/local/lib/odisseu-a6/current/a6_auto_deploy.py --on-vm`
-como esse usuário. A geração no ar ainda não contém esse arquivo.
+`default-allow-ssh`. A chamada remota usa a delegação limitada. O usuário `caioclavico`
+alcança o socket do Docker; a conta federada não entra nesse grupo:
+
+```text
+sudo -n -u caioclavico /usr/bin/python3 /usr/local/lib/odisseu-a6/current/a6_auto_deploy.py --on-vm
+```
+
+`env -i` continua levando o plano da janela (`A6_IMAGE_SHA`, os digests,
+`A6_WINDOW_ID`, `A6_STATE_DIR` e `A6_IMAGE_DIR`). O `sudo` da VM usa
+`env_reset`, então o mesmo arquivo de sudoers precisa manter exatamente
+essas variáveis. A autorização é conferida com `sudo -n -l` nessa linha,
+sem executar `--on-vm`. Se o SSH falha, o sudo recusa a linha ou o runner
+retorna `docker_unavailable` antes de assumir a janela, o checkout restaura
+o hold e confirma `true`. Antes disso a sonda lê o diário e o lock oficiais;
+lock preso ou runner ativo responde `window_in_progress` e não grava o hold.
+Uma falha com produção já alterada não entra nessa recuperação.
 
 O runner precisa de root só para o helper
 `/usr/local/libexec/odisseu-a6/a6-root-backup`. O sudoers publicado pelo
