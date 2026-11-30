@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from a6_auto_deploy import (
     admission_hold,
     load_released_images,
+    measure_datomic,
     scp_argv,
     ACCOUNT,
     BROAD_SERVICE_ACCOUNT,
@@ -458,12 +459,46 @@ class AutoDeployTests(unittest.TestCase):
             return {"started": False}
 
         self.assertTrue(load_released_images(spec(), runner, directory, importer))
+        self.assertEqual(calls[0][3], 4096)
         self.assertEqual(calls[0][1], SHA)
         self.assertEqual(calls[0][5], OTHER)
         self.assertIs(calls[0][6], True)
         self.assertNotIn("GH_TOKEN", json.dumps(calls[0][2]))
         with self.assertRaises(DeployError):
             scp_argv("node.json", "/var/lib/docker/volumes/live")
+
+        denied = []
+
+        def blocked(args):
+            denied.append(args)
+            if args[:2] == ["docker", "info"]:
+                return Result(0, "")
+            if args[0] == "du":
+                return Result(1, "")
+            if args[:5] == ["docker", "exec", "odisseu-a6-jvm", "/usr/bin/python3", "-c"]:
+                return Result(0, "112350089\n")
+            if args[-1] in ("odisseu-a6-jvm", "odisseu-a6-node"):
+                return Result(0, previous + "\n")
+            if args[0] == "du":
+                return Result(0, "4096\tvolume\n")
+            return Result(0, OTHER + "\n")
+
+        seen = []
+
+        def capture(*args):
+            seen.append(args)
+            return {"started": False}
+
+        self.assertTrue(load_released_images(spec(), blocked, directory, capture))
+        self.assertEqual(seen[0][3], 112350089)
+        self.assertEqual(denied[-1][:5], ["docker", "exec", "odisseu-a6-jvm", "/usr/bin/python3", "-c"])
+        self.assertEqual(denied[-1][-1], "/data/datomic-local")
+        with self.assertRaises(DeployError):
+            measure_datomic(lambda args: Result(0, "0\tvolume\n"), ["docker"])
+        with self.assertRaises(DeployError):
+            measure_datomic(lambda args: Result(1, ""), ["docker"])
+        with self.assertRaises(DeployError):
+            measure_datomic(lambda args: Result(1, "") if args[0] == "du" else Result(0, "0\t/data/datomic-local\n"), ["docker"])
 
     def test_workflow_triggers_on_master_and_keeps_one_window(self):
         workflow = (ROOT / ".github/workflows/a6-auto-deploy.yml").read_text(encoding="utf-8")

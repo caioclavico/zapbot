@@ -506,12 +506,57 @@ def render_summary(decision):
     return text
 
 
+def observed_du_bytes(completed):
+    """Aceita só um tamanho aparente positivo. Zero ou texto inválido não passa no gate."""
+    if getattr(completed, "returncode", 1) != 0:
+        return None
+    raw = str(getattr(completed, "stdout", "") or "").split()
+    if not raw or not str(raw[0]).isdigit():
+        return None
+    size = int(raw[0])
+    if size <= 0:
+        return None
+    return size
+
+
+_FILE_BYTES = (
+    "import os,sys\n"
+    "total=0\n"
+    "for dirpath,_dirs,names in os.walk(sys.argv[1], followlinks=False):\n"
+    "    for name in names:\n"
+    "        total += os.lstat(os.path.join(dirpath, name)).st_size\n"
+    "print(total)\n"
+)
+
+
+def measure_datomic(runner, prefix):
+    """Mede o volume do writer. O du do host não atravessa /var/lib/docker.
+
+    A soma dos arquivos no mount do JVM reproduz o `du -sb` do host. O du
+    da imagem conta o metadado dos diretórios e inflaria o gate.
+    """
+    from a6_production_contract import DATOMIC_SOURCE, DATOMIC_VOLUME, JVM_MOUNTS
+
+    host = runner(["du", "-sb", DATOMIC_SOURCE])
+    if getattr(host, "returncode", 1) != 0:
+        destination = next(
+            (item.get("destination") for item in JVM_MOUNTS if item.get("name") == DATOMIC_VOLUME),
+            None)
+        if not destination:
+            raise DeployError("datomic_size_unobserved")
+        host = runner(list(prefix) + [
+            "exec", "odisseu-a6-jvm", "/usr/bin/python3", "-c", _FILE_BYTES, destination])
+    size = observed_du_bytes(host)
+    if size is None:
+        raise DeployError("datomic_size_unobserved")
+    return size
+
+
 def load_released_images(spec, runner, directory, importer=None):
     """Carrega o par exportado e preserva as imagens que estão no ar."""
     import hashlib
 
     from a6_image_transfer import import_artifacts
-    from a6_production_contract import DATOMIC_SOURCE
     from a6_production_deploy import _prefix
 
     importer = importer or import_artifacts
@@ -543,11 +588,8 @@ def load_released_images(spec, runner, directory, importer=None):
         revisions.append(text)
     if len(set(revisions)) != 1:
         raise DeployError("rollback_revision_mismatch")
-    measured = runner(["du", "-sb", DATOMIC_SOURCE])
-    raw = str(getattr(measured, "stdout", "") or "").split()
-    if getattr(measured, "returncode", 1) != 0 or not raw or not raw[0].isdigit() or int(raw[0]) <= 0:
-        raise DeployError("datomic_size_unobserved")
-    importer(str(directory), spec["sha"], hashes, int(raw[0]), rollback, revisions[0], True)
+    datomic_bytes = measure_datomic(runner, prefix)
+    importer(str(directory), spec["sha"], hashes, datomic_bytes, rollback, revisions[0], True)
     return True
 
 
