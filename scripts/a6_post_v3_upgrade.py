@@ -14,6 +14,41 @@ from a6_production_backup import BACKUP_AUTHORIZATION, ProductionBackupError
 from a6_production_deploy import DeployError, FORBIDDEN, _prefix, observe_vm, preflight
 
 
+def _reopen_stopped_origin(wrapped, direct, checkpoints, plan):
+    """Depois de stop_jvm, uma falha devolve o container original ao ar.
+
+    Não marca resume nem deployComplete. Não cria container e não remove
+    volume. Se o par já foi substituído, não mexe no que está no ar.
+    """
+    steps = [item.get("step") for item in checkpoints]
+    if "stop_jvm" not in steps or "update_jvm" in steps or "update_node" in steps:
+        return {"attempted": False}
+    if not isinstance(plan, dict):
+        return {"attempted": True, "restored": False, "error": "origin_plan_missing"}
+    from a6_production_deploy import recover_after, _prefix
+
+    prefix = _prefix(bool(direct))
+    image = wrapped(prefix + ["inspect", "--format", "{{.Image}}", "odisseu-a6-jvm"])
+    if not ops._ok(image) or ops._out(image).strip() != plan.get("rollbackJvmDigest"):
+        return {"attempted": True, "restored": False, "error": "origin_image_mismatch"}
+    running = wrapped(prefix + ["inspect", "--format", "{{.State.Running}}", "odisseu-a6-jvm"])
+    if not ops._ok(running):
+        return {"attempted": True, "restored": False, "error": "origin_state_unreadable"}
+    if ops._out(running).strip() != "true":
+        recovery = recover_after("jvm", ["stop"], False, docker_direct=bool(direct))
+        for command in recovery["commands"]:
+            started = wrapped(command)
+            if not ops._ok(started):
+                return {"attempted": True, "restored": False, "error": "origin_start_failed"}
+        health = wrapped(prefix + ["inspect", "--format", "{{.State.Health.Status}}", "odisseu-a6-jvm"])
+        observed = ops._out(health) if ops._ok(health) else ""
+        if ops._await_healthy(wrapped, prefix, "odisseu-a6-jvm", observed) != "healthy":
+            return {"attempted": True, "restored": False, "error": "origin_unhealthy"}
+    ops.resume_jvm(wrapped, prefix)
+    ops.resume_node(wrapped, prefix)
+    return {"attempted": True, "restored": True, "maintenance": "open"}
+
+
 def _helper(destination, action):
     try:
         return post_v3(destination, action)
@@ -465,6 +500,16 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
             ops._j().advance_phase("DEPLOY_OK", deployComplete=True)
         return report
     except (DeployError, ProductionBackupError) as exc:
+        recovery = {"attempted": False}
+        try:
+            recovery = _reopen_stopped_origin(
+                wrapped, locals().get("direct"), checkpoints, locals().get("value"))
+        except (DeployError, ProductionBackupError) as recovery_error:
+            recovery = {"attempted": True, "restored": False, "error": str(recovery_error)}
         if str(exc) in ops.JOURNAL_ERRORS:
             raise
-        return blocked(exc)
+        report = blocked(exc)
+        if recovery.get("attempted"):
+            report["originRecovery"] = recovery
+            report["deployComplete"] = False
+        return report

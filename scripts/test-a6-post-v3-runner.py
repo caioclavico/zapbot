@@ -220,6 +220,23 @@ class PostV3RunnerTests(unittest.TestCase):
             self.assertNotIn(forbidden, commands)
         self.assertFalse(report["datomicRestored"])
 
+    def test_process_failure_after_stop_reopens_the_original_jvm(self):
+        self.helper.fail = "audit"
+        report = self.run_window()
+        self.assertFalse(report["deployComplete"], report)
+        self.assertIn("injected_audit", report["blocked"])
+        self.assertNotIn("resume", report["steps"])
+        self.assertTrue(self.world.jvm_running)
+        self.assertEqual(self.world.jvm_phase, "open")
+        self.assertEqual(self.world.node_phase, "open")
+        self.assertEqual(report["originRecovery"], {
+            "attempted": True, "restored": True, "maintenance": "open"})
+        joined = "\n".join(" ".join(command) for command in report["commands"])
+        self.assertIn("start odisseu-a6-jvm", joined)
+        self.assertNotIn("rm -v", joined)
+        self.assertNotIn("volume rm", joined)
+        self.assertNotIn("--force", joined)
+
     def test_complete_official_window_without_historical_cas(self):
         report = self.run_window()
         self.assertTrue(report["deployComplete"], report["blocked"])

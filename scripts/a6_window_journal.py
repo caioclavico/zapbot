@@ -415,6 +415,22 @@ def retire_unstarted(directory, data):
     return target
 
 
+def retire_aborted(directory, data):
+    """Tira do caminho uma janela abortada antes do cutover. O arquivo permanece."""
+    window_id = str(data.get("windowId") or "")
+    if not window_id or Path(window_id).name != window_id:
+        raise DeployError("window_abort_refused")
+    target = Path(directory) / ("a6-window-%s.aborted-before-cutover.json" % window_id)
+    if target.exists() or target.is_symlink():
+        raise DeployError("checkpoint_indeterminate")
+    try:
+        os.replace(Path(directory) / JOURNAL, target)
+    except OSError as exc:
+        raise DeployError("checkpoint_write_failed") from exc
+    _fsync_dir(directory)
+    return target
+
+
 def archive(directory, data):
     """Janela concluída sai do caminho de uma nova. Nada é apagado."""
     target = Path(directory) / ("a6-window-%s.done.json" % str(data.get("windowId") or "sem-id"))

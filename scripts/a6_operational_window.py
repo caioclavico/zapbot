@@ -41,6 +41,7 @@ from a6_window_journal import (
     archive,
     binding_mismatch,
     load,
+    retire_aborted,
     retire_unstarted,
     state_dir,
     _contains_secret_material,
@@ -909,6 +910,127 @@ def _unstarted(record):
             and post in (None, {}))
 
 
+def _abortable_before_cutover(record, window_id):
+    """Backup e manifesto gravados, sem restore e sem troca de imagens."""
+    if not isinstance(record, dict) or record.get("windowId") != window_id:
+        return False
+    steps = record.get("steps")
+    post = record.get("postV3") if isinstance(record.get("postV3"), dict) else {}
+    return (record.get("deployComplete") is not True
+            and record.get("phase") == "PREPARATION"
+            and record.get("pending") is None
+            and record.get("lastCompleted") == "manifest"
+            and record.get("next") == "restore_isolated"
+            and isinstance(steps, list)
+            and "backup" in steps and "manifest" in steps and "stop_jvm" in steps
+            and "restore_isolated" not in steps
+            and "update_jvm" not in steps and "update_node" not in steps
+            and not post.get("proof"))
+
+
+def _backup_evidence(record):
+    binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+    destination = binding.get("destination")
+    window = str(record.get("windowId") or "")
+    if (not isinstance(destination, str) or not destination.startswith("/")
+            or ".." in Path(destination).parts):
+        raise DeployError("abort_backup_missing")
+    window_dir = Path(destination).resolve().parent
+    root = window_dir.parent
+    if root.name != "odisseu-a6" or window_dir.name != window:
+        raise DeployError("abort_backup_missing")
+    manifest = window_dir / "backup-manifest.txt"
+    restored = window_dir / "restore-isolated"
+    intent = root / (window + ".post-v3-intent.json")
+    for path in (manifest, intent):
+        info = path.lstat() if path.exists() else None
+        if info is None or stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise DeployError("abort_backup_missing")
+    restored_info = restored.lstat() if restored.exists() else None
+    if (restored_info is None or stat.S_ISLNK(restored_info.st_mode)
+            or not stat.S_ISDIR(restored_info.st_mode)):
+        raise DeployError("abort_backup_missing")
+    return {"manifest": manifest.name, "restoreIsolated": restored.name, "intent": intent.name}
+
+
+def _confirm_origin_open(runner, rollback_jvm, rollback_node):
+    """O par original está no ar, saudável, em open, e é o único writer."""
+    from a6_maintenance_ops import jvm_health, node_status
+    from a6_production_deploy import _prefix
+
+    if not callable(runner):
+        raise DeployError("abort_origin_not_open")
+    direct = getattr(runner(["docker", "info"]), "returncode", 1) == 0
+    if not direct and getattr(runner(["sudo", "-n", "docker", "info"]), "returncode", 1) != 0:
+        raise DeployError("abort_origin_not_open")
+    prefix = _prefix(direct)
+
+    def inspected(name, template):
+        result = runner(prefix + ["inspect", "--format", template, name])
+        if getattr(result, "returncode", 1) != 0:
+            raise DeployError("abort_origin_not_open")
+        return str(getattr(result, "stdout", "") or "").strip()
+
+    for service, digest in (("jvm", rollback_jvm), ("node", rollback_node)):
+        name = "odisseu-a6-" + service
+        if (inspected(name, "{{.Image}}") != digest
+                or inspected(name, "{{.State.Running}}") != "true"
+                or inspected(name, "{{.State.Health.Status}}") != "healthy"):
+            raise DeployError("abort_origin_not_open")
+    holders = runner(prefix + [
+        "ps", "-a", "--filter", "volume=odisseu-a6-cutover-datomic",
+        "--format", "{{.Names}}\t{{.Status}}"])
+    if getattr(holders, "returncode", 1) != 0:
+        raise DeployError("abort_origin_not_open")
+    lines = [line for line in str(getattr(holders, "stdout", "") or "").splitlines() if line.strip()]
+    status = lines[0].split("\t", 1)[1] if len(lines) == 1 and lines[0].startswith("odisseu-a6-jvm\t") else ""
+    if status != "running" and not status.startswith("Up"):
+        raise DeployError("abort_origin_not_open")
+    if jvm_health(runner, prefix).get("phase") != "open" or node_status(runner, prefix).get("phase") != "open":
+        raise DeployError("abort_origin_not_open")
+    ready = runner(prefix + ["exec", "odisseu-a6-node", "node", "/app/scripts/healthcheck.js"])
+    try:
+        body = json.loads(str(getattr(ready, "stdout", "") or ""))
+    except ValueError as exc:
+        raise DeployError("abort_origin_not_open") from exc
+    if getattr(ready, "returncode", 1) != 0 or body.get("whatsapp") != "READY":
+        raise DeployError("abort_origin_not_open")
+
+
+def abort_before_cutover(state, window_id, runner, plan):
+    """Arquiva a janela depois do manifesto e antes da troca. Não apaga o backup.
+
+    deployComplete permanece false. O diário ativo sai do caminho para outra
+    janela poder abrir. Não para containers e não altera o hold.
+    """
+    if not re.fullmatch(r"gha-[0-9]{1,20}|gha-[A-Za-z0-9][A-Za-z0-9_-]{0,63}", window_id):
+        raise DeployError("window_abort_refused")
+    if (not isinstance(plan, dict)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(plan.get("rollbackJvmDigest") or ""))
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(plan.get("rollbackNodeDigest") or ""))):
+        raise DeployError("window_abort_refused")
+    directory = state_dir(state)
+    with WindowLock(directory):
+        record = load(directory)
+        if not _abortable_before_cutover(record, window_id):
+            raise DeployError("window_abort_refused")
+        evidence = _backup_evidence(record)
+        _confirm_origin_open(runner, plan["rollbackJvmDigest"], plan["rollbackNodeDigest"])
+        binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+        journal = WindowJournal(directory, window_id, binding, data=record)
+        journal.update(abortedBeforeCutover=True, deployComplete=False)
+        saved = load(directory)
+        if (saved is None or saved.get("abortedBeforeCutover") is not True
+                or saved.get("deployComplete") is True):
+            raise DeployError("checkpoint_write_failed")
+        target = retire_aborted(directory, saved)
+        if (directory / JOURNAL).exists() or not target.is_file():
+            raise DeployError("checkpoint_write_failed")
+    return {"windowId": window_id, "archived": True, "deleted": False,
+            "deployComplete": False, "containersTouched": False, "holdChanged": False,
+            "journal": target.name, "backupPreserved": True, "evidence": evidence}
+
+
 def close_before_authorization(state):
     """Arquiva a janela aberta antes de authorization. Preserva o diário e não mexe no hold."""
     directory = state_dir(state)
@@ -958,6 +1080,17 @@ def cli(argv=None):
         if argv[:1] == ["--record-oauth-scope-ready"] and len(argv) == 2:
             evidence = _read_evidence(argv[1], _state_from_env(), "scope-ready")
             result = record_oauth_scope_ready(_state_from_env(), evidence.get("windowId"), evidence)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--abort-before-cutover"] and len(argv) == 2:
+            from a6_admin_backup_client import post_v3
+
+            def host_runner(args):
+                return subprocess.run(args, capture_output=True, text=True, check=False)
+
+            report = post_v3("/var/backups/odisseu-a6/%s/data" % argv[1], "preflight")
+            result = abort_before_cutover(
+                _state_from_env(), argv[1], host_runner, report.get("plan"))
             print(json.dumps(result, ensure_ascii=False))
             return 0
         if argv[:1] == ["--close-before-authorization"] and len(argv) == 1:
