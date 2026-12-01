@@ -362,6 +362,11 @@ function createClient(config = {}) {
     setGymTeam: (body) => mutateOnce('/v1/gyms/team', body),
     healGym: (body) => mutateOnce('/v1/gyms/heal', body),
     startGymChallenge: (body) => mutateOnce('/v1/gyms/challenge', body),
+    abandonGym: (body) => mutateOnce('/v1/gyms/abandon', body),
+    getLeagueStatus: ({ chatId, playerId, agoraMs }) =>
+      request('GET', `/v1/league/status${q({ chatId, playerId, agoraMs })}`),
+    resignChampionship: (body) => mutateOnce('/v1/champion/resign', body),
+    tickGymSeasons: (body) => request('POST', '/v1/gym-seasons/tick', body || {}),
     rollGymNpcSpecies: ({ gymId, seed, operationId }) =>
       request('GET', `/v1/gyms/npc-roll${q({ gymId, seed: seed || operationId || '' })}`),
     getActiveRaid: ({ chatId, playerId, agoraMs }) =>

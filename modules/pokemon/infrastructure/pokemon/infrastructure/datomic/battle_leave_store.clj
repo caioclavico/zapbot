@@ -91,6 +91,8 @@
         poke (when (and (seq colecao) (< idx (count colecao)))
                (nth colecao idx))
         gym? (= :gym (:kind battle))
+        elite-reset (when (and gym? (= :elite (:modo battle)))
+                      [[:db/add [:save/key sk] :save/elite-progress-edn "[]"]])
         hp-sync (cond
                   gym? (when gym-battle-hp-txs
                          (gym-battle-hp-txs colecao next))
@@ -122,7 +124,7 @@
                                   :modality (name (:kind battle))
                                   :outcome :abandoned
                                   :status "left"})}]
-                       clear (or hp-sync []) (or seq-break [])))
+                       clear (or hp-sync []) (or seq-break []) (or elite-reset [])))
      :result {:operation-id operation-id
               :duplicate false
               :status "left"

@@ -122,7 +122,7 @@
       (is (= 0 (:coins save)))
       (is (= player (:pid occ)))
       (is (= "a" (:save-id occ)))
-      (is (= 0 (count (ports/list-collection s chat player "a"))))
+      (is (= 3 (count (ports/list-collection s chat player "a"))))
       (is (= 1 (:gym-defense-count (ports/get-player s chat player)))))))
 
 (deftest derrota-concede-pe-e-desgaste
@@ -184,7 +184,7 @@
       (is (= "ash" (:pid occ)))
       (is (= "a" (:save-id occ)))
       (is (= 3 (count misty-col)))
-      (is (every? zero? (map :hp-atual misty-col)))
+      (is (every? #(pos? (long (:hp-atual % 0))) misty-col))
       ;; Vitória sem moedas; flag permanência off → 0.
       (is (= 0 (:coins misty-save)))
       (is (= 0 (:gym-defense-count (ports/get-player s chat "misty"))))

@@ -186,6 +186,16 @@
            [:raid-victory 30] [:raid-defeat 20]]]
     (is (= expect (get egg-activity/pi-por-atividade act)) (str act))))
 
+(deftest ginasio-sem-ovo-na-incubadora-nao-concede-pi
+  (is (zero? (:pi-granted
+              (egg-activity/apply-activity
+               (eggs/estado-inicial)
+               {:event-id "gym-sem-ovo" :activity :gym-victory :agora 1700000000000}))))
+  (is (zero? (:pi-granted
+              (egg-activity/apply-activity
+               (eggs/estado-inicial)
+               {:event-id "gym-sem-ovo-derrota" :activity :gym-defeat :agora 1700000000000})))))
+
 (deftest primeira-vitoria-ginasio-semana-concede-extra
   (let [t0 1700000000000
         r (egg-activity/apply-activity

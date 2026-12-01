@@ -1,0 +1,344 @@
+(ns pokemon.tests.gym-liga-flow-a6-test
+  "Abandono territorial, temporada e simulação da economia v2."
+  (:require [clojure.test :refer [deftest is]]
+            [odisseu.persistence.datomic :as persistence]
+            [pokemon.application.bridge-tx :as tx]
+            [pokemon.application.collection :as collection]
+            [pokemon.application.gym :as gym-app]
+            [pokemon.application.joy :as joy-app]
+            [pokemon.application.league :as league]
+            [pokemon.domain.errors :as err]
+            [pokemon.domain.joy :as joy]
+            [pokemon.application.ports :as ports]
+            [pokemon.application.trainer :as trainer]
+            [pokemon.application.writer :as writer]
+            [pokemon.domain.gym :as gym]
+            [pokemon.infrastructure.datomic.gym-store :as gym-store]
+            [pokemon.infrastructure.datomic.store :as store]))
+
+(def ^:private system "odisseu-liga-flow")
+(def ^:private storage-rel ".datomic-local/liga-flow")
+
+(defn- fresh-store! []
+  (let [client (persistence/client {:system system :storage-dir storage-rel})]
+    (persistence/delete-db! client "liga-flow")
+    (store/make-store (persistence/ensure-db! client "liga-flow"))))
+
+(defn- mon [nome tipos]
+  {:nome nome :hp 80 :ataque 50 :defesa 50 :atq-esp 50 :def-esp 50 :veloc 50
+   :tipos tipos :nivel 40
+   :golpes [{:nome-exibicao "Investida" :tipo "normal" :poder 40 :classe :fisico}]})
+
+(deftest abandono-devolve-territorio-sem-apagar-insignia
+  (let [s (fresh-store!)
+        chat "chat-liga"
+        player "ash"]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat player (mon n ["rock"]) 80 nil))
+    (gym-app/set-gym-team! s chat player [0 1 2])
+    (gym-app/resolve-challenge!
+     s chat player
+     {:operation-id "liga-ocupa"
+      :gym-id "pedra"
+      :venceu? true
+      :dia "2026-12-01"
+      :indices [0 1 2]
+      :participacao {0 1 1 0 2 1}
+      :pedra-roll 99
+      :nome "Ash"
+      :modo "territorio"})
+    (let [antes (count (ports/list-collection s chat player "a"))
+          r (league/abandon!
+             s (writer/freeze-writer s chat player)
+             {:operation-id "liga-abandona" :gym-id "pedra" :nome "Ash"})
+          save (ports/get-save s chat player "a")
+          ocup (gym-app/get-occupation s chat "pedra")]
+      (is (false? (:duplicate r)))
+      (is (nil? ocup))
+      (is (nil? (get (:ginasios save) "pedra")))
+      (is (= antes (count (ports/list-collection s chat player "a"))))
+      (is (zero? (:moedas r))))))
+
+(deftest temporada-nao-paga-com-flag-desligada
+  (is (false? (:flag-default (gym/simulacao-economia-v2))))
+  (is (false? (gym/permanence-rewards-enabled?))))
+
+(deftest snapshot-nao-tira-o-pokemon-da-colecao
+  (let [s (fresh-store!)
+        chat "chat-snap"
+        player "ash"]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat player (mon n ["rock"]) 80 nil))
+    (gym-app/set-gym-team! s chat player [0 1 2])
+    (let [antes (ports/list-collection s chat player "a")
+          ids (mapv :id-pokemon antes)
+          hp (mapv :hp-atual antes)]
+      (gym-app/resolve-challenge!
+       s chat player
+       {:operation-id "snap-ocupa" :gym-id "pedra" :venceu? true
+        :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
+        :pedra-roll 99 :nome "Ash" :modo "territorio"})
+      (let [depois (ports/list-collection s chat player "a")
+            ocup (gym-app/get-occupation s chat "pedra")
+            r1 (league/reconcile! s chat)
+            r2 (league/reconcile! s chat)]
+        (is (= ids (mapv :id-pokemon depois)))
+        (is (= hp (mapv :hp-atual depois)))
+        (is (= "snapshot" (:custodia ocup)))
+        (is (= [] (:bloqueios r1)))
+        (is (= 0 (:marcados r2)))))))
+
+(deftest casamento-exige-o-mesmo-conjunto-de-especies
+  (is (some? (gym-store/casar-retirada
+              [{:species "Staryu"} {:species "Shellder"}]
+              [{:pokemon/species "Shellder"} {:pokemon/species "Staryu"}])))
+  (is (nil? (gym-store/casar-retirada
+             [{:species "Staryu"}]
+             [{:pokemon/species "Staryu"} {:pokemon/species "Staryu"}]))))
+
+(deftest plano-bloqueia-snapshot-sem-hp
+  (is (= :blocked
+         (:status (gym-store/plano-reconciliacao
+                   {:time [{:id-pokemon "sumiu" :nome "Geodude"}]}
+                   #{}))))
+  (is (= :ok
+         (:status (gym-store/plano-reconciliacao
+                   {:custodia "snapshot" :time [{:id-pokemon "a"}]}
+                   #{"a"})))))
+
+(deftest conquista-credita-vinte-so-com-a-flag
+  (let [s (fresh-store!)
+        chat "chat-eco"
+        player "ash"]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat player (mon n ["rock"]) 80 nil))
+    (gym-app/set-gym-team! s chat player [0 1 2])
+    (with-redefs [gym/permanence-rewards-enabled? (constantly true)]
+      (gym-app/resolve-challenge!
+       s chat player
+       {:operation-id "eco-1" :gym-id "pedra" :venceu? true
+        :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
+        :pedra-roll 99 :nome "Ash" :modo "territorio"})
+      (gym-app/resolve-challenge!
+       s chat player
+       {:operation-id "eco-1" :gym-id "pedra" :venceu? true
+        :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
+        :pedra-roll 99 :nome "Ash" :modo "territorio"}))
+    (is (= 20 (:coins (ports/get-save s chat player "a"))))))
+
+(deftest virada-de-temporada-nao-duplica-pokemon
+  (let [s (fresh-store!)
+        chat "chat-semana"
+        player "ash"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat player (mon n ["rock"]) 80 nil))
+    (gym-app/set-gym-team! s chat player [0 1 2])
+    (gym-app/resolve-challenge!
+     s chat player
+     {:operation-id "sem-1" :gym-id "pedra" :venceu? true
+      :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
+      :pedra-roll 99 :nome "Ash" :modo "territorio" :agora agora})
+    (let [fim (:fim-ms (gym/semana-campo-grande agora))
+          antes (count (ports/list-collection s chat player "a"))
+          t1 (league/tick! s fim)
+          t2 (league/tick! s (+ fim 1000))]
+      (is (= 1 (count (:processed t1))))
+      (is (= [] (:processed t2)))
+      (is (= antes (count (ports/list-collection s chat player "a"))))
+      (is (nil? (gym-app/get-occupation s chat "pedra")))
+      (is (nil? (:player-key (league/champion s chat)))))))
+
+(defn- ocupar! [s chat player op agora]
+  (gym-app/set-gym-team! s chat player [0 1 2])
+  (gym-app/resolve-challenge!
+   s chat player
+   {:operation-id op :gym-id "pedra" :venceu? true
+    :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
+    :pedra-roll 99 :nome player :modo "territorio" :agora agora}))
+
+(deftest joy-cura-defensor-sem-mexer-na-ocupacao
+  (let [s (fresh-store!)
+        chat "chat-joy"
+        player "ash"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat player (mon n ["rock"]) 80 nil))
+    (ocupar! s chat player "joy-ocupa" agora)
+    (collection/atualizar-hp-status! s chat player 0 10 nil)
+    (let [antes (gym-app/get-occupation s chat "pedra")
+          id0 (:id-pokemon (first (ports/list-collection s chat player "a")))
+          enviado (with-redefs [joy/tempo-tratamento-atual-ms (constantly 0)]
+                    (joy-app/send! s chat player {:operation-id "joy-envia" :idx 0 :agora agora}))
+          meio (gym-app/get-occupation s chat "pedra")
+          col-meio (ports/list-collection s chat player "a")]
+      (is (some? (:entrada enviado)))
+      (is (= (:desde antes) (:desde meio)))
+      (is (= (:protecao-ate antes) (:protecao-ate meio)))
+      (is (= (:motivacao antes) (:motivacao meio)))
+      (is (= 2 (count col-meio)))
+      (is (not-any? #(= id0 (:id-pokemon %)) col-meio))
+      (with-redefs [joy/tempo-tratamento-atual-ms (constantly 0)]
+        (joy-app/collect! s chat player {:operation-id "joy-busca" :agora agora}))
+      (let [depois (ports/list-collection s chat player "a")
+            ids (mapv :id-pokemon depois)]
+        (is (= 3 (count depois)))
+        (is (= (count ids) (count (set ids))))
+        (is (some #(= id0 (:id-pokemon %)) depois))
+        (is (= (:hp (first (filter #(= id0 (:id-pokemon %)) depois)))
+               (:hp-atual (first (filter #(= id0 (:id-pokemon %)) depois)))))))))
+
+(deftest joy-nao-invalida-a-defesa
+  (let [s (fresh-store!)
+        chat "chat-joy-def"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id "ash"})
+    (trainer/create-trainer! s {:chat-id chat :player-id "misty"})
+    (doseq [p ["ash" "misty"]]
+      (doseq [n ["A" "B" "C"]]
+        (collection/adicionar-pokemon! s chat p (mon n ["rock"]) 80 nil)))
+    (ocupar! s chat "ash" "joydef-ocupa" agora)
+    (collection/atualizar-hp-status! s chat "ash" 0 10 nil)
+    (let [antes (gym-app/get-occupation s chat "pedra")]
+      (with-redefs [joy/tempo-tratamento-atual-ms (constantly (* 60 60 1000))]
+        (joy-app/send! s chat "ash" {:operation-id "joydef-envia" :idx 0 :agora agora}))
+      (gym-app/set-gym-team! s chat "misty" [0 1 2])
+      (let [inicio (gym-app/start-challenge!
+                    s chat "misty"
+                    {:operation-id "joydef-desafio"
+                     :gym-id "pedra"
+                     :modo "territorio"
+                     :nome "Misty"
+                     :dia "2026-12-01"
+                     :agora (+ agora (* 31 60 1000))
+                     :candidates []})]
+        (is (some? (:battle-id inicio)))
+        (is (= (:desde antes) (:desde (gym-app/get-occupation s chat "pedra"))))
+        (is (= (:motivacao antes) (:motivacao (gym-app/get-occupation s chat "pedra"))))
+        (tx/leave-battle!
+         s {:chat-id chat :player-id "misty" :save-id "a"
+            :fence-generation (long (:fence-generation (ports/get-player s chat "misty") 0))
+            :operation-id "joydef-sai"
+            :battle-id (:battle-id inicio)
+            :agora-ms (+ agora (* 31 60 1000))})))))
+
+(deftest defesa-credita-cinco-e-teto-segura-o-dia
+  (let [s (fresh-store!)
+        chat "chat-def"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (doseq [p ["ash" "misty"]]
+      (trainer/create-trainer! s {:chat-id chat :player-id p})
+      (doseq [n ["A" "B" "C"]]
+        (collection/adicionar-pokemon! s chat p (mon n ["rock"]) 80 nil)))
+    (with-redefs [gym/permanence-rewards-enabled? (constantly true)]
+      (ocupar! s chat "ash" "def-ocupa" agora)
+      (gym-app/set-gym-team! s chat "misty" [0 1 2])
+      (gym-app/resolve-challenge!
+       s chat "misty"
+       {:operation-id "def-perde" :gym-id "pedra" :venceu? false
+        :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
+        :nome "Misty" :modo "territorio" :agora (+ agora 1000)}))
+    ;; Conquista 20 do Ash + defesa 5 creditada a ele. Misty não ganha moeda na derrota.
+    (is (= 25 (:coins (ports/get-save s chat "ash" "a"))))
+    (is (zero? (:coins (ports/get-save s chat "misty" "a"))))))
+
+(deftest permanencia-v2-paga-no-abandono-com-flag
+  (let [s (fresh-store!)
+        chat "chat-perm"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id "ash"})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat "ash" (mon n ["rock"]) 80 nil))
+    (with-redefs [gym/permanence-rewards-enabled? (constantly true)]
+      (ocupar! s chat "ash" "perm-ocupa" agora)
+      (league/abandon!
+       s (writer/freeze-writer s chat "ash")
+       {:operation-id "perm-sai" :gym-id "pedra" :nome "Ash"
+        :agora (+ agora (* 8 60 60 1000))}))
+    ;; Conquista 20 + permanência v2 de 8h = 40, abaixo do teto 100.
+    (is (= 60 (:coins (ports/get-save s chat "ash" "a"))))))
+
+(deftest premiacao-sazonal-entra-no-extrato-com-a-flag
+  (let [s (fresh-store!)
+        chat "chat-premio"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id "ash"})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat "ash" (mon n ["rock"]) 80 nil))
+    (with-redefs [gym/permanence-rewards-enabled? (constantly true)]
+      (ocupar! s chat "ash" "premio-ocupa" agora)
+      (let [fim (:fim-ms (gym/semana-campo-grande agora))]
+        (league/tick! s fim)))
+    (let [save (ports/get-save s chat "ash" "a")]
+      (is (= 50 (:coins save)))
+      (is (some #{"Mestre dos Ginásios"} (:gym-titles save))))))
+
+(deftest contencao-nao-duplica-snapshot
+  (let [s (fresh-store!)
+        chat "chat-roll"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id "ash"})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat "ash" (mon n ["rock"]) 80 nil))
+    (ocupar! s chat "ash" "roll-ocupa" agora)
+    (let [n (count (ports/list-collection s chat "ash" "a"))
+          fence (long (:fence-generation (ports/get-player s chat "ash") 0))]
+      (with-redefs [gym/challenges-enabled? (constantly false)]
+        (is (= :gym_challenges_disabled
+               (try
+                 (tx/start-gym-challenge!
+                  s {:chat-id chat :player-id "ash" :save-id "a"
+                     :fence-generation fence :operation-id "roll-desafio"
+                     :gym-id "pedra" :modo "territorio" :candidates []})
+                 :ok
+                 (catch Exception ex (err/error-code ex))))))
+      (is (= n (count (ports/list-collection s chat "ash" "a"))))
+      (league/abandon!
+       s (writer/freeze-writer s chat "ash")
+       {:operation-id "roll-sai" :gym-id "pedra" :nome "Ash" :agora agora})
+      (is (= n (count (ports/list-collection s chat "ash" "a")))))))
+
+(deftest raid-com-defensor-nao-altera-ocupacao
+  (let [s (fresh-store!)
+        chat "chat-raid-def"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id "ash"})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat "ash" (mon n ["rock"]) 80 nil))
+    (ocupar! s chat "ash" "raid-ocupa" agora)
+    (let [antes (gym-app/get-occupation s chat "pedra")
+          ids (mapv :id-pokemon (ports/list-collection s chat "ash" "a"))
+          fence (long (:fence-generation (ports/get-player s chat "ash") 0))
+          chefe {:nome "Onix" :hp 30 :ataque 5 :defesa 5 :atq-esp 5 :def-esp 5
+                 :veloc 5 :tipos ["rock"] :nivel 5
+                 :golpes [{:nome-exibicao "Tackle" :tipo "normal" :poder 40 :classe :fisico}]}]
+      (tx/open-raid!
+       s {:chat-id chat :player-id "ash" :save-id "a" :fence-generation fence
+          :operation-id "raid-abre" :raid-id "raid-defensor" :ginasio "agua"
+          :chefe chefe :agora-ms agora})
+      (tx/join-raid!
+       s {:chat-id chat :player-id "ash" :save-id "a" :fence-generation fence
+          :operation-id "raid-entra" :raid-id "raid-defensor"
+          :collection-index 0 :nome "Ash" :agora-ms agora})
+      (let [depois (gym-app/get-occupation s chat "pedra")]
+        (is (= ids (mapv :id-pokemon (ports/list-collection s chat "ash" "a"))))
+        (is (= (:desde antes) (:desde depois)))
+        (is (= (:motivacao antes) (:motivacao depois)))
+        (is (= (:team-edn antes) (:team-edn depois)))
+        (is (= (:custodia antes) (:custodia depois)))))))

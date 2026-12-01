@@ -8,7 +8,8 @@
             [pokemon.domain.errors :as err]
             [pokemon.domain.reward :as reward]
             [pokemon.domain.trade :as trade]
-            [pokemon.domain.trade-evolution :as trade-evolution]))
+            [pokemon.domain.trade-evolution :as trade-evolution]
+            [pokemon.infrastructure.datomic.gym-store :as gym-store]))
 
 (defn- capitalize-species [s]
   (when (and (string? s) (not (str/blank? s)))
@@ -374,6 +375,8 @@
                          (= (:db/id sa) (or (-> pa :pokemon/save :db/id) (:pokemon/save pa)))
                          (= (:db/id sb) (or (-> pb :pokemon/save :db/id) (:pokemon/save pb))))
             (throw (err/error :invalid_trade {})))
+          (gym-store/assert-nao-defensor! db (:player/key a) pokemon-a)
+          (gym-store/assert-nao-defensor! db (:player/key b) pokemon-b)
           (let [index-a (:pokemon/collection-index pa)
                 index-b (:pokemon/collection-index pb)
                 base-tx [[:db/cas [:trade/id trade-id] :trade/revision (:revision tr) (inc (:revision tr))]

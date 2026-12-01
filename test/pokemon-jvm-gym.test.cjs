@@ -7,6 +7,9 @@ const present = require('../scripts/lib/pokemon-jvm-present.cjs');
 test('aliases ginasio/gin e subcomandos', () => {
   assert.equal(present.resolveCommand(['ginasio']), 'ginasio');
   assert.equal(present.resolveCommand(['gin']), 'ginasio');
+  assert.equal(present.resolveCommand(['gym']), 'ginasio');
+  assert.equal(present.resolveGymId('psíquico'), 'psiquico');
+  assert.equal(present.resolveGymId('Giovanni'), 'terrestre');
   assert.equal(present.resolveGymSubcommand('des'), 'desafiar');
   assert.equal(present.resolveGymSubcommand('tm'), 'time');
   assert.equal(present.resolveGymSubcommand('pot'), 'pocao');
@@ -74,7 +77,8 @@ test('formatGymChallengeStart e resolve vitória', () => {
   }, { gymNome: '🪨 Pedra' });
   assert.match(lose, /DERROTA NO GINÁSIO/);
   assert.match(lose, /\+4 PE — Participação/);
-  assert.match(lose, /Continue treinando/);
+  assert.match(lose, /Próximos comandos/);
+  assert.match(lose, /!pk joy/);
   assert.match(present.formatGymDefenderReturn({
     pokemonNome: 'Charizard', tempoDefesa: '4h', moedasRecebidas: 50
   }), /50/);
@@ -126,6 +130,20 @@ test('formatGymHeal e time salvo apontam desafiar', () => {
   assert.match(present.formatGymTeamSaved({ indices: [0, 1, 2] }), /desafiar/i);
 });
 
-test('formatUnavailable lista gin', () => {
-  assert.match(present.formatUnavailable('batalhar'), /ginasio|gin/);
+test('formatUnavailable aponta a ajuda da categoria', () => {
+  assert.match(present.formatUnavailable('batalhar'), /ajuda pvp/);
+  assert.match(present.formatUnavailable('gym'), /ajuda ginasio/);
+});
+
+test('ajuda da liga anuncia comandos que o catálogo resolve', () => {
+  for (const topic of ['ginasio', 'insignias', 'temporada', 'elite', 'campeao']) {
+    const text = present.formatHelp(topic);
+    assert.match(text, /!pk /);
+    const comandos = [...text.matchAll(/`!pk ([^`]+)`/g)].map((m) => m[1].trim().split(/\s+/)[0]);
+    assert.ok(comandos.length >= 1, topic);
+    for (const cmd of comandos) {
+      const resolved = present.resolveCommand([cmd]);
+      assert.ok(resolved, `${topic} anuncia !pk ${cmd} sem rota`);
+    }
+  }
 });

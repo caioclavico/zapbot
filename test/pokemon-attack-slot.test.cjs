@@ -69,6 +69,29 @@ test('menu do ginásio: o comando do golpe 3 resolve o índice 2', () => {
   assert.doesNotMatch(turno.split('Escolha:')[0], /Investida/);
 });
 
+test('elite e campeão anunciam o comando da própria modalidade', () => {
+  for (const modo of ['elite', 'campeao']) {
+    const menu = present.formatBattleState(arena({ modo, gymId: modo, gymNome: modo }), '!pk');
+    assert.equal(comandoDoSlot(menu, 3), `!pk ${modo} atk 3`);
+    const escolha = present.resolveAttackChoice([modo, 'atk', '3'], {
+      prefix: '!pk',
+      scope: modo,
+      moves: golpes
+    });
+    assert.equal(escolha.ok, true);
+    assert.equal(escolha.moveIndex, 2);
+    const invalido = present.resolveAttackChoice([modo, 'atk', '9'], {
+      prefix: '!pk',
+      scope: modo,
+      moves: golpes
+    });
+    assert.equal(invalido.ok, false);
+    assert.equal(invalido.moveIndex, null);
+    assert.match(invalido.message, new RegExp(`!pk ${modo} atk 1`));
+    assert.doesNotMatch(invalido.message, /!pk gym atk 1/);
+  }
+});
+
 test('caça, raid e PvP não transformam a escolha 3 no golpe 1', () => {
   const caca = present.resolveScopedCommand(['cacar', '3']);
   assert.equal(caca.cmd, 'atacar');
