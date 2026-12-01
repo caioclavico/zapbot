@@ -312,3 +312,33 @@
        s (writer/freeze-writer s chat "ash")
        {:operation-id "roll-sai" :gym-id "pedra" :nome "Ash" :agora agora})
       (is (= n (count (ports/list-collection s chat "ash" "a")))))))
+
+(deftest raid-com-defensor-nao-altera-ocupacao
+  (let [s (fresh-store!)
+        chat "chat-raid-def"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id "ash"})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat "ash" (mon n ["rock"]) 80 nil))
+    (ocupar! s chat "ash" "raid-ocupa" agora)
+    (let [antes (gym-app/get-occupation s chat "pedra")
+          ids (mapv :id-pokemon (ports/list-collection s chat "ash" "a"))
+          fence (long (:fence-generation (ports/get-player s chat "ash") 0))
+          chefe {:nome "Onix" :hp 30 :ataque 5 :defesa 5 :atq-esp 5 :def-esp 5
+                 :veloc 5 :tipos ["rock"] :nivel 5
+                 :golpes [{:nome-exibicao "Tackle" :tipo "normal" :poder 40 :classe :fisico}]}]
+      (tx/open-raid!
+       s {:chat-id chat :player-id "ash" :save-id "a" :fence-generation fence
+          :operation-id "raid-abre" :raid-id "raid-defensor" :ginasio "agua"
+          :chefe chefe :agora-ms agora})
+      (tx/join-raid!
+       s {:chat-id chat :player-id "ash" :save-id "a" :fence-generation fence
+          :operation-id "raid-entra" :raid-id "raid-defensor"
+          :collection-index 0 :nome "Ash" :agora-ms agora})
+      (let [depois (gym-app/get-occupation s chat "pedra")]
+        (is (= ids (mapv :id-pokemon (ports/list-collection s chat "ash" "a"))))
+        (is (= (:desde antes) (:desde depois)))
+        (is (= (:motivacao antes) (:motivacao depois)))
+        (is (= (:team-edn antes) (:team-edn depois)))
+        (is (= (:custodia antes) (:custodia depois)))))))

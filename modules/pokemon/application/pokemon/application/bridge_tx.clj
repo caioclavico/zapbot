@@ -1812,7 +1812,7 @@
                        (present-pvp (:battle result))
                        (present-battle (:battle result))))
       (:raid result)
-      (assoc :raid (raid-summary (:raid result)))))
+      (assoc :raid (raid-summary (:raid result))))))
 
 (defn abandon-gym!
   [store req]
@@ -1843,4 +1843,6 @@
 
 (defn tick-gym-seasons!
   [store {:keys [agora-ms]}]
-  (league/tick! store (or agora-ms (System/currentTimeMillis)))))
+  (if (gym/challenges-enabled?)
+    (league/tick! store (or agora-ms (System/currentTimeMillis)))
+    {:processed [] :suspended true}))
