@@ -377,6 +377,15 @@ def _window_env(spec):
 
 def official_starter(spec, hold, env, state):
     from a6_operational_window import CONFIRM, execute_window
+    from a6_production_deploy import _prefix
+    from a6_runtime_materialize import Materializer
+
+    runner = spec["runner"]
+    direct = runner(["docker", "info"]).returncode == 0
+    profiles = {
+        "node": (env["A6_NODE_SECCOMP_PATH"], env["A6_NODE_SECCOMP_SHA256"]),
+    }
+    materializer = Materializer(_prefix(direct), profiles=profiles)
 
     def confirm(_prompt):
         return CONFIRM
@@ -384,7 +393,7 @@ def official_starter(spec, hold, env, state):
     return execute_window(
         spec["runner"], hold, confirm, spec["sha"], spec["jvmDigest"], spec["nodeDigest"],
         env, env["A6_BACKUP_DESTINATION"], None, window_id=spec["windowId"], state=state,
-        held_lock=spec.get("heldLock"),
+        materialize=materializer, held_lock=spec.get("heldLock"),
     )
 
 

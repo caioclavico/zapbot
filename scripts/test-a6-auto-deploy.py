@@ -282,7 +282,17 @@ class AutoDeployTests(unittest.TestCase):
         release = threading.Event()
         first_hold = MemoryHold("false")
 
-        def supervised(*_args, **_kwargs):
+        def supervised(*_args, **kwargs):
+            from a6_runtime_materialize import Materializer
+
+            materializer = kwargs["materialize"]
+            self.assertIsInstance(materializer, Materializer)
+            self.assertEqual(materializer.prefix, ["docker"])
+            self.assertEqual(materializer.profiles, {
+                "node": ("/etc/odisseu-a6/chromium-seccomp.json",
+                         "4e4980dbebe8f2853a3e1df17489a00cf027237bfc044516e4b7e84fc610fa10"),
+            })
+            self.assertFalse(materializer.v3_release)
             started.set()
             self.assertTrue(release.wait(5))
             return {"deployComplete": True, "steps": ["validate_game"], "live": {"writer": "odisseu-a6-jvm"}}
