@@ -545,10 +545,14 @@ function linhaGolpe(idx, golpe, tiposDefesa, habilidadeDefensor) {
   return linha;
 }
 
-function menuGolpes(pokemon, tiposDefesa, habilidadeDefensor) {
+function menuGolpes(pokemon, tiposDefesa, habilidadeDefensor, comandoBase) {
   const gs = (pokemon && pokemon.golpes) || [];
   if (!gs.length) return null;
-  return gs.map((g, i) => linhaGolpe(i, g, tiposDefesa || [], habilidadeDefensor)).join('\n');
+  return gs.map((g, i) => {
+    const linha = linhaGolpe(i, g, tiposDefesa || [], habilidadeDefensor);
+    if (!comandoBase) return linha;
+    return `${linha}\n   → \`${comandoBase} ${i + 1}\``;
+  }).join('\n');
 }
 
 function normalizar(s) {
@@ -1827,6 +1831,10 @@ function formatError(err) {
       base = `⏳ Calma aí! Você pode caçar de novo em ${formatDurationPt(Number(ms) / 1000)}.`;
     }
   }
+  if (code === 'INVALID_MOVE_INDEX' || code === 'MOVE_UNAVAILABLE' || code === 'INVALID_RAID_MOVE') {
+    const texto = err && err.details && err.details.texto;
+    if (texto) base = String(texto);
+  }
   return base;
 }
 
@@ -1903,7 +1911,8 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
     return '❌ Dados de HP incompletos nesta batalha. Reinicie com '
       + `${prefix} caçar ou ${prefix} gin desafiar.`;
   }
-  const golpes = menuGolpes(x, o.tipos || [], o.habilidade);
+  const comandoGolpe = gym ? `${prefix} gym atk` : `${prefix} atacar`;
+  const golpes = menuGolpes(x, o.tipos || [], o.habilidade, comandoGolpe);
   if (!golpes) {
     return `❌ Golpes ausentes para *${nomePokemon(x)}*. Reinicie a batalha.`;
   }
@@ -1930,10 +1939,14 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
     barraHp(hpO.atual, hpO.max),
     reservas,
     '',
-    `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
+    gym
+      ? `Escolha: ${prefix} gym atk <1-${nGolpes}> · ${prefix} gym batalha`
+      : `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
     golpes,
     '',
-    `📖 Ações: ${prefix} atacar ajuda · ${prefix} defender · ${prefix} pocao · ${prefix} sair`
+    gym
+      ? `📖 Ações: ${prefix} gym batalha · ${prefix} gym atk <1-${nGolpes}> · ${prefix} ajuda gym`
+      : `📖 Ações: ${prefix} atacar ajuda · ${prefix} defender · ${prefix} pocao · ${prefix} sair`
   ].filter(v => v !== null).join('\n');
 }
 
@@ -2191,7 +2204,7 @@ function formatGymChallengeStart(data, prefix = '!pk') {
     `HP: ${b.hp && b.hp.x != null ? b.hp.x : '?'} · ${b.hp && b.hp.o != null ? b.hp.o : '?'}`,
     `Reservas: você ${b.reservasX != null ? b.reservasX : 2} · líder ${b.reservasO != null ? b.reservasO : 2}`,
     golpesLinha(x) ? `Seus golpes: ${golpesLinha(x)}` : null,
-    `Ataque: ${prefix} atacar <1-4> ou ${prefix} <1-4>`
+    `Ataque: ${prefix} gym atk <1-4> · painel: ${prefix} gym batalha`
   ].filter(Boolean).join('\n');
 }
 
@@ -3384,7 +3397,11 @@ function formatRaidAttack(data, prefix = '!pk') {
   }
   const r = (data && data.raid) || {};
   const golpe = (data && (data.golpe || data.move)) || {};
-  const nomeGolpe = nomeGolpeUi(golpe, 0);
+  const idxGolpe = Number(data && (data.moveIndex != null ? data.moveIndex : data['move-index']));
+  const nomeGolpe = nomeGolpeUi(
+    golpe,
+    Number.isInteger(idxGolpe) && idxGolpe >= 0 ? idxGolpe : 0
+  );
   const emojiClasse = emojiGolpePrincipal(golpe);
   const mult = data && (data.multiplicador != null ? data.multiplicador : data.effectiveness);
   const eff = effectivenessLine(mult);
@@ -5524,6 +5541,9 @@ function resolveScopedCommand(tokens) {
     if (!restTokens.length || restTokens[0] === 'status') {
       return { cmd: 'cacar', scope: 'cacar', resto: [], tokens: raw };
     }
+    if (/^[1-4]$/.test(restTokens[0])) {
+      return { cmd: 'atacar', scope: 'cacar', resto: [restTokens[0]], tokens: raw };
+    }
     // !pk cacar pocao-maxima | poção maxima
     if (maxPotionTokenCount(restTokens)) {
       const n = maxPotionTokenCount(restTokens);
@@ -5541,6 +5561,9 @@ function resolveScopedCommand(tokens) {
   // scope === 'pvp'
   if (!restTokens.length || restTokens[0] === 'status') {
     return { cmd: 'batalhar', scope: 'pvp', resto: [], tokens: raw };
+  }
+  if (/^[1-4]$/.test(restTokens[0])) {
+    return { cmd: 'atacar', scope: 'pvp', resto: [restTokens[0]], tokens: raw };
   }
   if (maxPotionTokenCount(restTokens)) {
     const n = maxPotionTokenCount(restTokens);
@@ -5755,6 +5778,96 @@ function resolveCommand(tokens) {
   return ALIASES[raw] || null;
 }
 
+function baseComandoGolpe(scope, prefix) {
+  if (scope === 'gym' || scope === 'ginasio') return `${prefix} gym atk`;
+  if (scope === 'raid') return `${prefix} raid atacar`;
+  return `${prefix} atacar`;
+}
+
+function slotGolpeDisponivel(golpe, scope) {
+  if (!golpe || typeof golpe !== 'object' || Array.isArray(golpe)) return false;
+  if (golpe.indisponivel === true || golpe.disabled === true || golpe.desabilitado) return false;
+  if (scope !== 'raid') return true;
+  const poder = Number(golpe.poder != null ? golpe.poder : (golpe.power != null ? golpe.power : 0));
+  const classeRaw = golpe.classe != null ? golpe.classe : golpe.class;
+  const classe = String(classeRaw != null ? classeRaw : (poder > 0 ? 'fisico' : 'status'))
+    .toLowerCase()
+    .replace(/^:/, '');
+  const ofensivo = (classe === 'fisico' || classe === 'especial'
+    || classe === 'physical' || classe === 'special') && poder > 0;
+  const familia = String(golpe.familia || golpe.family || '');
+  return ofensivo || familia === 'protecao';
+}
+
+function comandosGolpeValidos(scope, moves, prefix) {
+  const base = baseComandoGolpe(scope, prefix);
+  const lista = Array.isArray(moves) ? moves : [];
+  if (!lista.length) return [];
+  const cmds = [];
+  for (let i = 0; i < lista.length && i < 4; i += 1) {
+    if (slotGolpeDisponivel(lista[i], scope)) cmds.push(`${base} ${i + 1}`);
+  }
+  return cmds;
+}
+
+function mensagemRecusaGolpe(motivo, commands) {
+  const lista = commands && commands.length
+    ? commands.map((c) => `\`${c}\``).join(' · ')
+    : 'nenhum golpe disponível neste turno.';
+  return [
+    `❓ ${motivo}`,
+    'Nenhum golpe foi executado e a vez foi preservada.',
+    `Próximos comandos: ${lista}`
+  ].join('\n');
+}
+
+function resolveAttackChoice(tokens, opts = {}) {
+  const prefix = opts.prefix || '!pk';
+  const raw = (tokens || []).map((t) => normalizar(t)).filter(Boolean);
+  const scopeMap = {
+    cacar: 'cacar', cac: 'cacar', hunt: 'cacar',
+    pvp: 'pvp',
+    raid: 'raid', raide: 'raid',
+    gym: 'gym', gin: 'gym', ginasio: 'gym'
+  };
+  let scope = opts.scope || null;
+  let rest = raw.slice();
+  if (!opts.scope && scopeMap[rest[0]]) {
+    scope = scopeMap[rest[0]];
+    rest = rest.slice(1);
+  } else if (opts.scope && scopeMap[rest[0]] === opts.scope) {
+    rest = rest.slice(1);
+  }
+  if (['atacar', 'atk', 'ataque'].includes(rest[0])) rest = rest.slice(1);
+  const moves = Array.isArray(opts.moves) ? opts.moves : null;
+  const commands = comandosGolpeValidos(scope, moves, prefix);
+  const fail = (reason, motivo) => ({
+    ok: false,
+    reason,
+    scope,
+    slot: null,
+    moveIndex: null,
+    commands,
+    message: mensagemRecusaGolpe(motivo, commands)
+  });
+  if (rest.length > 1) return fail('invalid', 'O comando tem tokens a mais.');
+  if (!rest[0]) return fail('missing', 'Faltou o número do golpe.');
+  if (!/^[1-9]$/.test(rest[0])) return fail('invalid', `\`${rest[0]}\` não é um número de golpe.`);
+  const slot = Number(rest[0]);
+  const limite = moves ? Math.min(moves.length, 4) : 4;
+  if (slot < 1 || slot > limite) return fail('invalid', `O slot ${slot} não existe neste Pokémon.`);
+  if (moves) {
+    const golpe = moves[slot - 1];
+    if (!golpe || typeof golpe !== 'object' || Array.isArray(golpe)) {
+      return fail('empty', `O slot ${slot} está vazio.`);
+    }
+    if (!slotGolpeDisponivel(golpe, scope)) {
+      return fail('unavailable', `O golpe ${slot} está indisponível.`);
+    }
+  }
+  return { ok: true, reason: null, scope, slot, moveIndex: slot - 1, commands, message: null };
+}
+
 module.exports = {
   formatDurationPt,
   barraXp,
@@ -5934,6 +6047,7 @@ module.exports = {
   formatReleaseResult,
   resolveCommand,
   resolveScopedCommand,
+  resolveAttackChoice,
   battleContextHeader,
   ambiguousBattlePrompt,
   planPotionRoute,
@@ -6221,7 +6335,7 @@ function formatPvpBattle(battle, prefix = '!pk', opts = {}) {
 
   const atacante = raw.vez === 'o' ? po : px;
   const defensor = raw.vez === 'o' ? px : po;
-  const golpes = menuGolpes(atacante, defensor.tipos || [], defensor.habilidade);
+  const golpes = menuGolpes(atacante, defensor.tipos || [], defensor.habilidade, `${prefix} atacar`);
   const nGolpes = ((atacante.golpes) || []).length;
 
   const waiting = raw.aguardandoSubstituicao || raw.aguardando_substituicao || null;

@@ -437,16 +437,23 @@
 (defn- mensagem-falha [erro]
   ;; Legado HTTP e JVM compartilham códigos; JVM usa present.formatError.
   (let [codigo (str/upper-case (str (or (some-> erro .-code) "")))]
-    (if (= codigo "BATTLE_PENDING")
+    (cond
+      (= codigo "INVALID_RESPONSE")
+      (or (not-empty (str (.-message erro))) "⚠️ Resposta inválida.")
+
+      (= codigo "BATTLE_PENDING")
       "⚠️ Há batalha/encontro em andamento neste save — não dá para iniciar outra caçada agora."
-      (if (jvm-configurado?)
-        (.formatError jvm-present erro)
-        (case (.-code erro)
+
+      (jvm-configurado?)
+      (.formatError jvm-present erro)
+
+      :else
+      (case (.-code erro)
           ("TIMEOUT" "CONNECT_TIMEOUT")
           "⏳ O serviço Pokémon demorou para responder. O comando pode ter sido processado; confira o estado antes de repetir uma compra, troca ou captura."
           "CONFIG" "⚠️ O serviço Pokémon ainda não está configurado. Os outros comandos continuam disponíveis."
           "LIMIT" "⚠️ A resposta Pokémon excedeu o limite de tamanho. Tente consultar a coleção em texto: !pk time txt."
-          "⚠️ Não consegui concluir a resposta do Pokémon. O comando pode ter sido processado; confira o estado antes de repetir uma ação. Os outros comandos continuam disponíveis.")))))
+          "⚠️ Não consegui concluir a resposta do Pokémon. O comando pode ter sido processado; confira o estado antes de repetir uma ação. Os outros comandos continuam disponíveis."))))
 
 (defn- entregar-envelope-jvm! [message ctx pedido envelope]
   (let [resposta (assoc (js->clj envelope :keywordize-keys true)
@@ -1064,8 +1071,13 @@
                            (and player-id (.-vez raid) (= player-id (.-vez raid))))
               _ (when-not sua-vez?
                   (throw (erro-contrato "⏳ Não é a sua vez de atacar.")))
-              move (js/parseInt (or (first resto) "1") 10)
-              move-idx (if (js/isNaN move) 0 (max 0 (dec move)))
+              escolha (escolha-ataque (into ["raid" "atacar"] resto)
+                                     {:prefix prefix
+                                      :scope "raid"
+                                      :moves (some-> raid .-vezPokemon .-golpes)})
+              _ (when-not (:ok escolha)
+                  (throw (erro-contrato (:message escolha))))
+              move-idx (:moveIndex escolha)
               ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
               op-id (.stableOperationId jvm-transport
                                         (:requestId pedido)
@@ -1405,6 +1417,45 @@
                          :efeito (.efeitoDeTurno jvm-media data)
                          :mostrarEntrada false})))]
     (envelope-turno pedido present img)))
+
+(defn- escolha-ataque
+  "Número digitado → índice do mesmo slot. Nunca devolve o golpe 1 por omissão."
+  [tokens {:keys [prefix scope moves]}]
+  (let [opts #js {}]
+    (when prefix (aset opts "prefix" prefix))
+    (when scope (aset opts "scope" scope))
+    (when moves (aset opts "moves" moves))
+    (js->clj (.resolveAttackChoice jvm-present (clj->js (vec tokens)) opts)
+             :keywordize-keys true)))
+
+(defn- atacar-ginasio!
+  "Comando do menu (`!pk gym atk N`) no encontro de ginásio já aberto."
+  [jvm ctx pedido chat-id player-id resto prefix]
+  (let [sintaxe (escolha-ataque (into ["gym" "atk"] resto)
+                                {:prefix prefix :scope "gym"})]
+    (if-not (:ok sintaxe)
+      (p/resolved (envelope-jvm pedido (:message sintaxe)))
+      (p/let [enc (desempenho/medir! ctx "pokemon_jvm_encounter"
+                     #(.getEncounter jvm #js {:chatId chat-id :playerId player-id}))
+              encontro (some-> enc .-encounter)]
+        (if-not (and encontro
+                     (.-active encontro)
+                     (or (= "gym" (str (.-kind encontro))) (.-gymId encontro))
+                     (not (.-aguardandoCaptura encontro)))
+          (envelope-jvm pedido
+                        (str "❓ Não há ginásio em andamento.\n"
+                             "Nenhum golpe foi executado.\n"
+                             "Comece com `" prefix " gym desafiar <pedra|agua|eletrico|planta|fogo>`."))
+          (let [escolha (escolha-ataque
+                         (into ["gym" "atk"] resto)
+                         {:prefix prefix
+                          :scope "gym"
+                          :moves (some-> encontro .-pokemonX .-golpes)})]
+            (if-not (:ok escolha)
+              (envelope-jvm pedido (:message escolha))
+              (confirmar-turno-encontro!
+               jvm ctx pedido chat-id player-id encontro
+               {:action "attack" :move-index (:moveIndex escolha)}))))))))
 
 (defn- normalizar-missao-token
   "Remove acentos/caixa — aceita diaria(s), semanal(is), evento(s)."
@@ -2552,6 +2603,9 @@
                                              :item sub}))]
                         (envelope-jvm pedido (.formatGymHeal jvm-present data))))
 
+                    (= "atk" sub)
+                    (atacar-ginasio! jvm ctx pedido chat-id player-id args-gin prefix-pk)
+
                     :else
                     (envelope-jvm pedido
                                   (.formatUnavailable jvm-present
@@ -2730,9 +2784,7 @@
                                    (and (or (nil? battle-scope) (= battle-scope "pvp")) pvp-on?)
                                    (conj "pvp")
                                    (and (or (nil? battle-scope) (= battle-scope "cacar")) hunt-on?)
-                                   (conj "cacar"))
-                        idx (js/parseInt (or (first resto) "1") 10)
-                        move-idx (if (js/isNaN idx) 0 (max 0 (dec idx)))]
+                                   (conj "cacar"))]
                   (cond
                     (and (nil? battle-scope) (> (count contexts) 1))
                     (envelope-jvm pedido (.ambiguousBattlePrompt jvm-present prefix
@@ -2748,13 +2800,23 @@
                     (envelope-jvm pedido
                                   (str "⚠️ Você está participando de uma raid!\n\n"
                                        "Para atacar, use:\n"
-                                       "`" prefix " raid atk 1`\n\n"
+                                       "`" prefix " raid atacar <número do golpe>`\n\n"
                                        "Comandos sem `raid` não executam ações nessa batalha."))
 
                     (or (= battle-scope "pvp") (= contexts ["pvp"]))
-                    (confirmar-turno-pvp!
-                     jvm ctx pedido chat-id player-id battle
-                     {:action "attack" :move-index move-idx})
+                    (let [lado (lado-pvp battle player-id)
+                          moves (if (= "o" lado)
+                                  (some-> battle .-pokemonO .-golpes)
+                                  (some-> battle .-pokemonX .-golpes))
+                          escolha (escolha-ataque (into ["atacar"] resto)
+                                                  {:prefix prefix
+                                                   :scope "pvp"
+                                                   :moves moves})]
+                      (if-not (:ok escolha)
+                        (envelope-jvm pedido (:message escolha))
+                        (confirmar-turno-pvp!
+                         jvm ctx pedido chat-id player-id battle
+                         {:action "attack" :move-index (:moveIndex escolha)})))
 
                     (or (= battle-scope "cacar") (= contexts ["cacar"]) hunt-on?)
                     (cond
@@ -2767,9 +2829,18 @@
                       (not (.-active encontro))
                       (envelope-jvm pedido "❓ Esta batalha não está ativa.")
                       :else
-                      (confirmar-turno-encontro!
-                       jvm ctx pedido chat-id player-id encontro
-                       {:action "attack" :move-index move-idx}))
+                      (let [gym? (or (= "gym" (str (.-kind encontro)))
+                                     (some? (.-gymId encontro)))
+                            escolha (escolha-ataque
+                                     (into [(if gym? "gym" "atacar")] resto)
+                                     {:prefix prefix
+                                      :scope (when gym? "gym")
+                                      :moves (some-> encontro .-pokemonX .-golpes)})]
+                        (if-not (:ok escolha)
+                          (envelope-jvm pedido (:message escolha))
+                          (confirmar-turno-encontro!
+                           jvm ctx pedido chat-id player-id encontro
+                           {:action "attack" :move-index (:moveIndex escolha)}))))
 
                     :else
                     (envelope-jvm pedido "❓ Não há caçada, ginásio, raid ou PvP em andamento.")))

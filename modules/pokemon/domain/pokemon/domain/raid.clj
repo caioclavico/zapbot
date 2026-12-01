@@ -814,13 +814,39 @@
      (throw (err/error :raid_not_your_turn {:vez (:vez raid) :player-id player-id})))
    (let [part (get-in raid [:participantes player-id])
          pokemon (:pokemon part)
-         golpes (mapv #(move-effects/enriquecer (battle/golpe-normalizado %))
-                     (or (:golpes pokemon) []))
-         golpe (when (and (integer? move-index) (<= 0 move-index 3)
-                          (< move-index (count golpes)))
-                 (nth golpes move-index))]
-     (when-not (or (golpe-dano? golpe) (= :protecao (:familia golpe)))
-       (throw (err/error :invalid_raid_move {:move-index move-index})))
+         golpes (mapv (fn [g]
+                        (let [norm (battle/golpe-normalizado g)]
+                          (when (map? norm)
+                            (move-effects/enriquecer norm))))
+                      (or (:golpes pokemon) []))
+         comandos (into []
+                        (keep-indexed
+                         (fn [i g]
+                           (when (or (golpe-dano? g) (= :protecao (:familia g)))
+                             (str "!pk raid atacar " (inc i)))))
+                        golpes)
+         recusar! (fn [motivo data]
+                    (throw (err/error :invalid_raid_move
+                                      (assoc data :texto (battle/texto-recusa-golpe motivo comandos)))))
+         no-intervalo? (and (integer? move-index)
+                            (<= 0 (long move-index) 3)
+                            (< (long move-index) (count golpes)))
+         golpe (when no-intervalo? (nth golpes (long move-index)))]
+     (cond
+       (not (integer? move-index))
+       (recusar! "Faltou o número do golpe." {:reason :missing})
+
+       (not no-intervalo?)
+       (recusar! (str "O slot " (inc (long move-index)) " não existe neste Pokémon.")
+                 {:reason :invalid :idx move-index})
+
+       (not (map? golpe))
+       (recusar! (str "O slot " (inc (long move-index)) " está vazio.")
+                 {:reason :empty :idx (long move-index)})
+
+       (not (or (golpe-dano? golpe) (= :protecao (:familia golpe))))
+       (recusar! (str "O golpe " (inc (long move-index)) " está indisponível na raid.")
+                 {:reason :unavailable :idx (long move-index)}))
      (let [prep (preparar-golpe-raid raid part golpe rng)
            golpe (or (:golpe prep) golpe)
            hp-chefe-antes (long (:hp prep))

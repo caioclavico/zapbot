@@ -4,6 +4,7 @@
             [pokemon.tests.lote-b-mechanics-a6-test]
             [pokemon.tests.move-mechanics-a6-test]
             [pokemon.tests.move-consistency-a6-test]
+            [pokemon.tests.attack-slot-a6-test]
             [pokemon.tests.capture-rarity-frambo-a6-test]
             [pokemon.tests.explosion-autodesmaio-a6-test]
             [pokemon.tests.explosion-win-persist-a6-test]
@@ -25,6 +26,7 @@
   (let [summaries [(test/run-tests 'pokemon.tests.lote-b-mechanics-a6-test)
                    (test/run-tests 'pokemon.tests.move-mechanics-a6-test)
                    (test/run-tests 'pokemon.tests.move-consistency-a6-test)
+                   (test/run-tests 'pokemon.tests.attack-slot-a6-test)
                    (test/run-tests 'pokemon.tests.capture-rarity-frambo-a6-test)
                    (test/run-tests 'pokemon.tests.explosion-autodesmaio-a6-test)
                    (test/run-tests 'pokemon.tests.explosion-win-persist-a6-test)
