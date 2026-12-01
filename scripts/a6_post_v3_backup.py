@@ -30,6 +30,9 @@ COUNTS = ("playerCount", "saveCount", "pokemonCount", "eggCount", "incubatorCoun
           "inventoryCount", "coinsTotal", "receiptCount")
 CHECKS = ("requiredSchemaVerified", "pokemonIdentityVerified",
           "historicalReceiptVerified", "historicalProvenanceVerified")
+# 1g esgotou o heap em Arrays/copyOf na cópia isolada; 2g concluiu o processo.
+AUDIT_MEMORY = "2g"
+_REASON = re.compile(r"^[a-z][A-Za-z0-9]*(-[a-z0-9]+)*$")
 
 
 def canonical(value):
@@ -86,6 +89,38 @@ def _write(path, value):
         os.unlink(temporary)
 
 
+def _audit_document(stdout):
+    for line in reversed((stdout or "").splitlines()):
+        if not line.startswith("{"):
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "status" in value:
+            return value
+    return None
+
+
+def semantic_audit_failure(audit):
+    """Causa curta, só com motivos já enumerados. Sem ids, hashes ou registros."""
+    reasons = audit.get("blockedReasons") if isinstance(audit, dict) else None
+    blocked = audit.get("blocked") if isinstance(audit, dict) else None
+    if not isinstance(reasons, dict) or not reasons or type(blocked) is not int:
+        return "post_v3_semantic_audit_failed"
+    parts = []
+    for key in sorted(reasons):
+        count = reasons[key]
+        if (not isinstance(key, str) or len(key) > 40 or re.search(r"[0-9a-f]{16,}", key)
+                or _REASON.fullmatch(key) is None
+                or type(count) is not int or not 0 < count <= 100000):
+            return "post_v3_semantic_audit_failed"
+        parts.append("%s=%d" % (key, count))
+    if blocked != sum(reasons.values()):
+        return "post_v3_semantic_audit_failed"
+    return "post_v3_semantic_audit_failed:" + ",".join(parts)
+
+
 def validate_audit(audit):
     if (not isinstance(audit, dict) or audit.get("status") != "PASS"
             or type(audit.get("blocked")) is not int or audit["blocked"] != 0
@@ -93,6 +128,8 @@ def validate_audit(audit):
             or any(type(audit.get(key)) is not int or audit[key] < 0 for key in COUNTS)
             or audit["pokemonCount"] < 1
             or not re.fullmatch(r"[0-9a-f]{64}", str(audit.get("fullSha256") or ""))):
+        if isinstance(audit, dict) and audit.get("status") == "BLOCKED":
+            raise ProductionBackupError(semantic_audit_failure(audit))
         raise ProductionBackupError("post_v3_semantic_audit_failed")
     return audit
 
@@ -127,12 +164,18 @@ def plan(window):
 def _run(args, timeout=240):
     try:
         result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise ProductionBackupError("post_v3_process_timeout") from exc
+    except OSError as exc:
         raise ProductionBackupError("post_v3_process_failed") from exc
-    if result.returncode:
-        # Não imprimir stdout/stderr de imagens ou conteúdo dos registros.
-        raise ProductionBackupError("post_v3_process_failed")
-    return result.stdout
+    if result.returncode == 0:
+        return result.stdout
+    # Código 2 com JSON BLOCKED é resultado da auditoria, não falha de processo.
+    document = _audit_document(result.stdout)
+    if (result.returncode == 2 and isinstance(document, dict)
+            and document.get("status") == "BLOCKED"):
+        return result.stdout
+    raise ProductionBackupError("post_v3_process_failed")
 
 
 def verify_images(value):
@@ -230,7 +273,7 @@ def _audit_image(value, image, restored, work_parent):
         )
         command = ["docker", "run", "--rm", "--pull=never", "--network=none",
                    "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                   "--user=0:0", "--memory=1g", "--pids-limit=256",
+                   "--user=0:0", "--memory=" + AUDIT_MEMORY, "--pids-limit=256",
                    "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                    "--workdir=/tmp",
                    "--env=POKEMON_PROGRESSIVE_XP_V3=true",

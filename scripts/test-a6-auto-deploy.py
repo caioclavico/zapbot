@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fluxo automático do A6 em memória. Não abre SSH, Docker nem GitHub."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -49,7 +50,7 @@ from a6_auto_deploy import (
     ssh_argv,
     cli,
 )
-from a6_operational_window import CONFIRM, MemoryHold, cli as window_cli, close_before_authorization, execute_window, recover_hold
+from a6_operational_window import CONFIRM, MemoryHold, abort_before_cutover, cli as window_cli, close_before_authorization, execute_window, recover_hold
 from a6_window_journal import JOURNAL, WindowJournal, WindowLock, binding_mismatch, load
 from a6_production_deploy import DeployError
 
@@ -633,6 +634,37 @@ class AutoDeployTests(unittest.TestCase):
         with self.assertRaises(DeployError):
             measure_datomic(lambda args: Result(1, "") if args[0] == "du" else Result(0, "0\t/data/datomic-local\n"), ["docker"])
 
+    def test_stopped_jvm_is_measured_from_a_readonly_mount(self):
+        class Result:
+            def __init__(self, code, out=""):
+                self.returncode = code
+                self.stdout = out
+
+        image = "sha256:" + "a" * 64
+        seen = []
+
+        def runner(args):
+            seen.append(list(args))
+            if args[0] == "du":
+                return Result(1, "")
+            if args[1:3] == ["exec", "odisseu-a6-jvm"]:
+                return Result(1, "container is not running")
+            if args[1:3] == ["inspect", "--format"]:
+                return Result(0, image + "\n")
+            if args[1] == "run":
+                return Result(0, "112350089\n")
+            return Result(1, "")
+
+        self.assertEqual(measure_datomic(runner, ["docker"]), 112350089)
+        mount = next(command for command in seen if command[1] == "run")
+        self.assertIn("--rm", mount)
+        self.assertIn("--pull=never", mount)
+        self.assertIn("--read-only", mount)
+        self.assertIn("type=volume,source=odisseu-a6-cutover-datomic,target=/data/datomic-local,readonly", mount)
+        self.assertNotIn("-v", mount)
+        self.assertEqual(mount[-4], image)
+        self.assertNotIn("odisseu-a6-jvm-previous", mount)
+
     def test_workflow_triggers_on_master_and_keeps_one_window(self):
         workflow = (ROOT / ".github/workflows/a6-auto-deploy.yml").read_text(encoding="utf-8")
         self.assertIn("branches: [master]", workflow)
@@ -695,6 +727,17 @@ class AutoDeployTests(unittest.TestCase):
         with self.assertRaises(ProductionBackupError) as caught:
             validate_audit({"status": "FAIL", "blocked": 0})
         self.assertEqual(str(caught.exception), "post_v3_semantic_audit_failed")
+        blocked = {"status": "BLOCKED", "blocked": 1, "blockedReasons": {"partial-v3-progress": 1}}
+        with self.assertRaises(ProductionBackupError) as reason:
+            validate_audit(blocked)
+        self.assertEqual(str(reason.exception), "post_v3_semantic_audit_failed:partial-v3-progress=1")
+        wire = {"status": "BLOCKED", "blocked": 1, "blockedReasons": {"partialV3Progress": 1}}
+        with self.assertRaises(ProductionBackupError) as camel:
+            validate_audit(wire)
+        self.assertEqual(str(camel.exception), "post_v3_semantic_audit_failed:partialV3Progress=1")
+        with self.assertRaises(ProductionBackupError) as hidden:
+            validate_audit({"status": "BLOCKED", "blocked": 1, "blockedReasons": {"partial-" + "ab" * 8: 1}})
+        self.assertEqual(str(hidden.exception), "post_v3_semantic_audit_failed")
 
     def test_plan_digest_must_match_the_window_binding(self):
         from a6_production_backup import ProductionBackupError
@@ -718,6 +761,117 @@ class AutoDeployTests(unittest.TestCase):
         changed = dict(binding)
         changed["nodeDigest"] = "sha256:" + "8" * 64
         self.assertEqual(binding_mismatch({"binding": binding}, changed), "nodeDigest")
+
+    def test_audit_exit_codes_stay_distinct_and_two_gib_is_the_budget(self):
+        from subprocess import CompletedProcess, TimeoutExpired
+        import a6_post_v3_backup as backup
+
+        self.assertEqual(backup.AUDIT_MEMORY, "2g")
+        source = Path(backup.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("--memory=1g", source)
+        self.assertIn('"--memory=" + AUDIT_MEMORY', source)
+        document = json.dumps({
+            "status": "BLOCKED", "blocked": 1,
+            "blockedReasons": {"partial-v3-progress": 1},
+        })
+
+        def completed(code, out=""):
+            return CompletedProcess((), code, out, "")
+
+        with patch("a6_post_v3_backup.subprocess.run", return_value=completed(2, document + "\n")):
+            self.assertEqual(backup._run(["docker", "run"]).splitlines()[-1][:1], "{")
+        with patch("a6_post_v3_backup.subprocess.run", return_value=completed(1, "OutOfMemoryError")):
+            with self.assertRaises(backup.ProductionBackupError) as failed:
+                backup._run(["docker", "run"])
+        self.assertEqual(str(failed.exception), "post_v3_process_failed")
+        with patch("a6_post_v3_backup.subprocess.run", side_effect=TimeoutExpired("docker", 240)):
+            with self.assertRaises(backup.ProductionBackupError) as expired:
+                backup._run(["docker", "run"])
+        self.assertEqual(str(expired.exception), "post_v3_process_timeout")
+        with patch("a6_post_v3_backup.subprocess.run", return_value=completed(0, document + "\n")):
+            parsed = json.loads(backup._run(["docker", "run"]))
+        with self.assertRaises(backup.ProductionBackupError) as still_blocked:
+            backup.validate_audit(parsed)
+        self.assertEqual(str(still_blocked.exception), "post_v3_semantic_audit_failed:partial-v3-progress=1")
+
+    def test_abort_before_cutover_archives_without_completing_or_deleting_backup(self):
+        from a6_production_contract import CURRENT
+        lab_spec = importlib.util.spec_from_file_location(
+            "abort_world", Path(__file__).with_name("test-a6-supervised-deploy.py"))
+        lab = importlib.util.module_from_spec(lab_spec)
+        lab_spec.loader.exec_module(lab)
+
+        def prepared(directory, steps):
+            root = directory / "odisseu-a6"
+            window = root / "gha-202611302334"
+            (window / "restore-isolated").mkdir(parents=True)
+            (window / "restore-isolated" / "storage").write_text("copy", encoding="utf-8")
+            (window / "backup-manifest.txt").write_text("manifest\n", encoding="utf-8")
+            (root / "gha-202611302334.post-v3-intent.json").write_text("{}\n", encoding="utf-8")
+            binding = {"vmHostname": "odisseu-core", "imageSha": SHA,
+                       "jvmDigest": JVM, "nodeDigest": NODE,
+                       "destination": str(window / "data"), "v3Protocol": "POST_V3_UPGRADE"}
+            journal = WindowJournal(directory, "gha-202611302334", binding)
+            journal.note("window_opened")
+            for name in steps:
+                journal.step({"step": name})
+            journal.update(next="restore_isolated", blocked=["post_v3_process_failed"])
+            return window
+
+        plan = {"rollbackJvmDigest": CURRENT["jvm"]["imageId"],
+                "rollbackNodeDigest": CURRENT["node"]["imageId"]}
+        steps = ["authorization", "preflight", "images", "node_maintenance", "jvm_drain",
+                 "quiescence", "stop_jvm", "exclusive", "backup", "manifest"]
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        window = prepared(directory, steps + ["update_jvm"])
+        world = lab.World()
+        with self.assertRaises(DeployError) as refused:
+            abort_before_cutover(directory, "gha-202611302334", world.runner, plan)
+        self.assertEqual(str(refused.exception), "window_abort_refused")
+        self.assertTrue((directory / JOURNAL).exists())
+        self.assertTrue((window / "backup-manifest.txt").is_file())
+
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        window = prepared(directory, steps)
+        world = lab.World()
+        world.health = "unhealthy"
+        with self.assertRaises(DeployError) as closed:
+            abort_before_cutover(directory, "gha-202611302334", world.runner, plan)
+        self.assertEqual(str(closed.exception), "abort_origin_not_open")
+        self.assertTrue((directory / JOURNAL).exists())
+        self.assertTrue(world.jvm_running)
+
+        directory = Path(tempfile.mkdtemp())
+        os.chmod(directory, 0o700)
+        window = prepared(directory, steps)
+        world = lab.World()
+        result = abort_before_cutover(directory, "gha-202611302334", world.runner, plan)
+        self.assertTrue(result["archived"])
+        self.assertFalse(result["deleted"])
+        self.assertFalse(result["deployComplete"])
+        self.assertFalse(result["containersTouched"])
+        self.assertFalse(result["holdChanged"])
+        self.assertTrue(result["backupPreserved"])
+        self.assertFalse((directory / JOURNAL).exists())
+        self.assertTrue((window / "backup-manifest.txt").is_file())
+        self.assertTrue((window / "restore-isolated" / "storage").is_file())
+        self.assertTrue((window.parent / "gha-202611302334.post-v3-intent.json").is_file())
+        archived = json.loads((directory / "a6-window-gha-202611302334.aborted-before-cutover.json").read_text())
+        self.assertTrue(archived["abortedBeforeCutover"])
+        self.assertFalse(archived["deployComplete"])
+        self.assertEqual(archived["lastCompleted"], "manifest")
+        self.assertNotIn("update_jvm", archived["steps"])
+        self.assertIsNone(load(directory))
+        opened = WindowJournal(directory, "gha-new", {
+            "vmHostname": "odisseu-core", "imageSha": SHA, "jvmDigest": JVM, "nodeDigest": NODE,
+            "destination": str(window / "data"), "v3Protocol": "POST_V3_UPGRADE"})
+        self.assertEqual(opened.data["windowId"], "gha-new")
+        self.assertFalse(opened.data["deployComplete"])
+        self.assertTrue(world.jvm_running)
+        self.assertEqual(world.jvm_phase, "open")
+        self.assertEqual(world.node_phase, "open")
 
     def test_unstarted_window_can_be_closed_without_deleting_the_journal(self):
         directory = Path(tempfile.mkdtemp())

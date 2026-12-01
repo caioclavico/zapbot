@@ -566,11 +566,31 @@ _FILE_BYTES = (
 )
 
 
+def _readonly_volume_bytes(runner, prefix, volume, destination):
+    """Lê o volume parado sem `docker exec` e sem um segundo holder gravável.
+
+    O container é efêmero, `--rm` e monta o volume somente leitura. A imagem
+    é a que já está no container original, para não puxar nem trocar digest.
+    """
+    image = runner(list(prefix) + ["inspect", "--format", "{{.Image}}", "odisseu-a6-jvm"])
+    image_id = str(getattr(image, "stdout", "") or "").strip()
+    if getattr(image, "returncode", 1) != 0 or not DIGEST.fullmatch(image_id):
+        return None
+    mount = "type=volume,source=%s,target=%s,readonly" % (volume, destination)
+    return runner(list(prefix) + [
+        "run", "--rm", "--pull=never", "--network=none", "--read-only",
+        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=0:0",
+        "--memory=256m", "--pids-limit=64", "--mount", mount,
+        "--entrypoint", "/usr/bin/python3", image_id, "-c", _FILE_BYTES, destination,
+    ])
+
+
 def measure_datomic(runner, prefix):
     """Mede o volume do writer. O du do host não atravessa /var/lib/docker.
 
     A soma dos arquivos no mount do JVM reproduz o `du -sb` do host. O du
-    da imagem conta o metadado dos diretórios e inflaria o gate.
+    da imagem conta o metadado dos diretórios e inflaria o gate. Com a JVM
+    parada, a leitura usa um container efêmero somente leitura.
     """
     from a6_production_contract import DATOMIC_SOURCE, DATOMIC_VOLUME, JVM_MOUNTS
 
@@ -583,6 +603,8 @@ def measure_datomic(runner, prefix):
             raise DeployError("datomic_size_unobserved")
         host = runner(list(prefix) + [
             "exec", "odisseu-a6-jvm", "/usr/bin/python3", "-c", _FILE_BYTES, destination])
+        if getattr(host, "returncode", 1) != 0:
+            host = _readonly_volume_bytes(runner, prefix, DATOMIC_VOLUME, destination)
     size = observed_du_bytes(host)
     if size is None:
         raise DeployError("datomic_size_unobserved")
