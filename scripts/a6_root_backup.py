@@ -199,6 +199,7 @@ def _receipt(window, report, reused=False):
         'volume': DATOMIC_VOLUME,
         'files': int(report.get('files') or 0),
         'manifestSha256': report.get('manifestSha256'),
+        'intentPreserved': report.get('intentPreserved') is True,
     }
 
 
@@ -257,9 +258,14 @@ def status(window):
     _no_symlinks(backup); _no_symlinks(restore)
     attestation = _attestation(destination, window, destination / 'backup-manifest.txt')
     _verify(backup, restore, manifest)
+    intent = BACKUP_ROOT / (window + '.post-v3-intent.json')
+    intent_info = intent.lstat() if intent.exists() else None
+    intent_ok = (intent_info is not None and not stat.S_ISLNK(intent_info.st_mode)
+                 and stat.S_ISREG(intent_info.st_mode))
     return _receipt(window, {'manifestVerified': True, 'sourcePreserved': True,
                              'restoreIsolated': True, 'files': len(manifest),
-                             'manifestSha256': attestation['manifestSha256']}, reused=True)
+                             'manifestSha256': attestation['manifestSha256'],
+                             'intentPreserved': intent_ok}, reused=True)
 
 
 def _signature(collection):
