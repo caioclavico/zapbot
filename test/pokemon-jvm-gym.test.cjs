@@ -134,3 +134,16 @@ test('formatUnavailable aponta a ajuda da categoria', () => {
   assert.match(present.formatUnavailable('batalhar'), /ajuda pvp/);
   assert.match(present.formatUnavailable('gym'), /ajuda ginasio/);
 });
+
+test('ajuda da liga anuncia comandos que o catálogo resolve', () => {
+  for (const topic of ['ginasio', 'insignias', 'temporada', 'elite', 'campeao']) {
+    const text = present.formatHelp(topic);
+    assert.match(text, /!pk /);
+    const comandos = [...text.matchAll(/`!pk ([^`]+)`/g)].map((m) => m[1].trim().split(/\s+/)[0]);
+    assert.ok(comandos.length >= 1, topic);
+    for (const cmd of comandos) {
+      const resolved = present.resolveCommand([cmd]);
+      assert.ok(resolved, `${topic} anuncia !pk ${cmd} sem rota`);
+    }
+  }
+});

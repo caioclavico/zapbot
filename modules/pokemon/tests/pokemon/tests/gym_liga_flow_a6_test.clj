@@ -198,6 +198,41 @@
         (is (= (:hp (first (filter #(= id0 (:id-pokemon %)) depois)))
                (:hp-atual (first (filter #(= id0 (:id-pokemon %)) depois)))))))))
 
+(deftest joy-nao-invalida-a-defesa
+  (let [s (fresh-store!)
+        chat "chat-joy-def"
+        agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id "ash"})
+    (trainer/create-trainer! s {:chat-id chat :player-id "misty"})
+    (doseq [p ["ash" "misty"]]
+      (doseq [n ["A" "B" "C"]]
+        (collection/adicionar-pokemon! s chat p (mon n ["rock"]) 80 nil)))
+    (ocupar! s chat "ash" "joydef-ocupa" agora)
+    (collection/atualizar-hp-status! s chat "ash" 0 10 nil)
+    (let [antes (gym-app/get-occupation s chat "pedra")]
+      (with-redefs [joy/tempo-tratamento-atual-ms (constantly (* 60 60 1000))]
+        (joy-app/send! s chat "ash" {:operation-id "joydef-envia" :idx 0 :agora agora}))
+      (gym-app/set-gym-team! s chat "misty" [0 1 2])
+      (let [inicio (gym-app/start-challenge!
+                    s chat "misty"
+                    {:operation-id "joydef-desafio"
+                     :gym-id "pedra"
+                     :modo "territorio"
+                     :nome "Misty"
+                     :dia "2026-12-01"
+                     :agora (+ agora (* 31 60 1000))
+                     :candidates []})]
+        (is (some? (:battle-id inicio)))
+        (is (= (:desde antes) (:desde (gym-app/get-occupation s chat "pedra"))))
+        (is (= (:motivacao antes) (:motivacao (gym-app/get-occupation s chat "pedra"))))
+        (tx/leave-battle!
+         s {:chat-id chat :player-id "misty" :save-id "a"
+            :fence-generation (long (:fence-generation (ports/get-player s chat "misty") 0))
+            :operation-id "joydef-sai"
+            :battle-id (:battle-id inicio)
+            :agora-ms (+ agora (* 31 60 1000))})))))
+
 (deftest defesa-credita-cinco-e-teto-segura-o-dia
   (let [s (fresh-store!)
         chat "chat-def"

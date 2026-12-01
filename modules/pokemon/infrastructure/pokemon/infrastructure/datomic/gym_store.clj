@@ -919,15 +919,18 @@
                  db save-key))))
 
 (defn ids-na-enfermaria
-  "Pokémon em tratamento continuam do mesmo treinador."
+  "Pokémon em tratamento continuam do mesmo treinador.
+   O leito pode estar em EDN compactado."
   [db save-key]
-  (set (mapcat ids-de-edn
-               (map first
-                    (d/q '[:find ?edn :in $ ?sk
-                           :where
-                           [?b :enfermaria-bed/save-key ?sk]
-                           [?b :enfermaria-bed/pokemon-edn ?edn]]
-                         db save-key)))))
+  (set (keep (fn [[raw]]
+               (let [v (try (battle/decode-compact-edn raw) (catch Exception _ nil))]
+                 (when (map? v)
+                   (some-> (or (:id-pokemon v) (get v "id-pokemon")) str))))
+             (d/q '[:find ?edn :in $ ?sk
+                    :where
+                    [?b :enfermaria-bed/save-key ?sk]
+                    [?b :enfermaria-bed/pokemon-edn ?edn]]
+                  db save-key))))
 
 (defn assert-defesa-ainda-e-dele!
   "Snapshot só sai de combate se a identidade foi transferida ou sumiu.
