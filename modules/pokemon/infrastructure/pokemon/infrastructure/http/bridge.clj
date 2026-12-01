@@ -1541,7 +1541,8 @@
                           nome (g body "nome" "name")
                           battle-id (g body "battleId" "battle-id")
                           agora (long-or-nil (g body "agoraMs" "agora"))
-                          dia (g body "dia" "day")]
+                          dia (g body "dia" "day")
+                          modo (g body "modo" "mode")]
                       (when (or (str/blank? chat-id) (str/blank? player-id)
                                 (str/blank? save-id) (nil? fence)
                                 (str/blank? operation-id) (str/blank? gym-id))
@@ -1561,7 +1562,66 @@
                                           nome (assoc :nome nome)
                                           battle-id (assoc :battle-id battle-id)
                                           (some? agora) (assoc :agora-ms agora)
+                                          modo (assoc :modo modo)
                                           dia (assoc :dia dia)))))))
+
+                (= path "/v1/gyms/abandon")
+                (do (require-method! ex #{"POST"})
+                    (let [body (read-body ex)
+                          chat-id (g body "chatId")
+                          player-id (g body "playerId")
+                          save-id (g body "saveId")
+                          fence (long-or-nil (g body "fenceGeneration" "fence-generation"))
+                          operation-id (g body "operationId")
+                          gym-id (g body "gymId" "gym-id")
+                          nome (g body "nome" "name")]
+                      (when (or (str/blank? chat-id) (str/blank? player-id)
+                                (str/blank? save-id) (nil? fence)
+                                (str/blank? operation-id) (str/blank? gym-id))
+                        (throw (err/error :invalid_query
+                                          {:required ["chatId" "playerId" "saveId"
+                                                      "fenceGeneration" "operationId" "gymId"]})))
+                      (ok! ex (with-operation! operation-id
+                                #(tx/abandon-gym!
+                                  store {:chat-id chat-id :player-id player-id
+                                         :save-id save-id :fence-generation fence
+                                         :operation-id operation-id :gym-id gym-id
+                                         :nome nome})))))
+
+                (= path "/v1/league/status")
+                (do (require-method! ex #{"GET"})
+                    (let [chat-id (g qs "chatId")
+                          player-id (g qs "playerId")
+                          agora (long-or-nil (g qs "agoraMs" "agora"))]
+                      (when (or (str/blank? chat-id) (str/blank? player-id))
+                        (throw (err/error :invalid_query {:required ["chatId" "playerId"]})))
+                      (ok! ex (reads/league-status store chat-id player-id {:agora-ms agora}))))
+
+                (= path "/v1/champion/resign")
+                (do (require-method! ex #{"POST"})
+                    (let [body (read-body ex)
+                          chat-id (g body "chatId")
+                          player-id (g body "playerId")
+                          save-id (g body "saveId")
+                          fence (long-or-nil (g body "fenceGeneration" "fence-generation"))
+                          operation-id (g body "operationId")]
+                      (when (or (str/blank? chat-id) (str/blank? player-id)
+                                (str/blank? save-id) (nil? fence)
+                                (str/blank? operation-id))
+                        (throw (err/error :invalid_query
+                                          {:required ["chatId" "playerId" "saveId"
+                                                      "fenceGeneration" "operationId"]})))
+                      (ok! ex (with-operation! operation-id
+                                #(tx/resign-championship!
+                                  store {:chat-id chat-id :player-id player-id
+                                         :save-id save-id :fence-generation fence
+                                         :operation-id operation-id})))))
+
+                (= path "/v1/gym-seasons/tick")
+                (do (require-method! ex #{"POST"})
+                    (let [body (read-body ex)
+                          agora (long-or-nil (g body "agoraMs" "agora"))]
+                      (ok! ex (tx/tick-gym-seasons! store {:agora-ms agora}))))
 
                 (= path "/v1/gyms/npc-roll")
                 (do (require-method! ex #{"GET"})

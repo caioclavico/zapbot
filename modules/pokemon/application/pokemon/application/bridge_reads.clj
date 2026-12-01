@@ -4,6 +4,7 @@
   (:require [clojure.string :as str]
             [pokemon.application.adventure :as adv]
             [pokemon.application.gym :as gym-app]
+            [pokemon.application.league :as league]
             [pokemon.application.hunt :as hunt-app]
             [pokemon.application.joy :as joy-app]
             [pokemon.application.ports :as ports]
@@ -590,6 +591,7 @@
                   :save-id (:save-id battle)
                   :kind (name (:kind battle :wild))
                   :gym-id (:gym-id battle)
+                  :modo (some-> (:modo battle) name)
                   :gym-nome (:gym-nome battle)
                   :lider-nome (:lider-nome battle)
                   :active (boolean (:active? battle))
@@ -640,8 +642,9 @@
     (let [mots (gym/motivacoes ocup agora)
           time (gym/time-defensor ocup agora)
           dur (gym/duracao-ms ocup agora)
-          bruta (gym/permanencia-bruta-moedas dur)
-          enabled? (gym/permanence-rewards-enabled?)]
+          bruta (gym/permanencia-bruta-moedas dur (:politica ocup))
+          enabled? (gym/permanence-rewards-enabled?)
+          prot (gym/protecao-restante-ms ocup agora)]
       (cond-> {:gym-id (:gym-id ocup)
                :player-id (:pid ocup)
                :save-id (:save-id ocup)
@@ -652,6 +655,8 @@
                :motivacao-em (:motivacao-em ocup)
                :tempo-defesa-ms dur
                :tempo-defesa (format-duracao-curta dur)
+               :protecao-restante-ms prot
+               :protecao (when (pos? prot) (format-duracao-curta prot))
                :time (mapv #(-> (encounter-pokemon-dto %)
                                 (assoc :motivacao-ginasio (:motivacao-ginasio %)))
                            time)}
@@ -707,6 +712,45 @@
                                   :fence-generation :gym-defense-count
                                   :insignias :desafio-habilitado :desafio-bloqueio])
            {:gym row})))
+
+(defn league-status
+  "Insígnias, Elite, temporada e campeão a partir do save persistido."
+  [store chat-id player-id {:keys [agora-ms]}]
+  (let [player (require-player! store chat-id player-id)
+        slot (:active-save-id player)
+        save (when slot (ports/get-save store chat-id player-id slot))
+        insignias (or (:ginasios save) {})
+        progresso (vec (or (:elite-progress save) []))
+        agora (long (or agora-ms (System/currentTimeMillis)))
+        prox (gym/proximo-elite progresso)
+        season (league/season store chat-id agora)
+        camp (league/champion store chat-id)
+        ranking (gym/ranking-ordenado (:estado season))]
+    {:chat-id chat-id
+     :player-id player-id
+     :active-save-id slot
+     :fence-generation (:fence-generation player 0)
+     :nome (:display-name player)
+     :insignias insignias
+     :badges (count (filter #(contains? insignias (:id %)) gym/ginasios))
+     :elite-progresso progresso
+     :proximo-elite (when prox (select-keys prox [:id :nome :especialidade :nivel]))
+     :elite-species (vec (take 3 (or (:pool prox) [])))
+     :elite-completa? (gym/elite-completa? progresso)
+     :regras gym/regras-elite
+     :campeao (when camp
+                {:nome (:nome camp)
+                 :defesas (:defesas camp)
+                 :desde (:desde camp)
+                 :protecao-ate (:protecao-ate camp)
+                 :player-key (:player-key camp)})
+     :champion-species (if camp [] (vec (take 3 (:pool gym/campeao-npc))))
+     :temporada {:week (:week season)
+                 :fim-ms (or (:fim-ms (:estado season))
+                             (:fim-ms (gym/semana-campo-grande agora)))
+                 :ranking (mapv #(select-keys % [:nome :pontos :conquistas :defesas :player-key])
+                                ranking)}
+     :titulos (vec (or (:gym-titles save) []))}))
 
 (defn gym-npc-roll
   "Sorteio determinístico de 3 espécies NPC (puro). Seed tipicamente = operationId.

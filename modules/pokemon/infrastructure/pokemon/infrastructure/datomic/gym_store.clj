@@ -1,6 +1,7 @@
 (ns pokemon.infrastructure.datomic.gym-store
   "Montagem de TX de ginásio (fora do store monolítico)."
   (:require [clojure.edn :as edn]
+            [datomic.client.api :as d]
             [pokemon.domain.battle :as battle]
             [pokemon.domain.collection :as coll]
             [pokemon.domain.errors :as err]
@@ -8,6 +9,8 @@
             [pokemon.domain.identities :as id]
             [pokemon.domain.xp :as xp]
             [pokemon.infrastructure.datomic.economy-store :as economy-store]))
+
+(declare territorial-followup-tx)
 
 (defn statistics-key [chat-id gym-id]
   (str chat-id "|" gym-id))
@@ -23,7 +26,7 @@
 
 (defn build-statistics-tx
   "Registra um desafio dentro da mesma transação de resolução."
-  [{:keys [statistics-entity chat-id gym-id agora venceu? ocupacao challenger-id challenger-name]}]
+  [{:keys [statistics-entity chat-id gym-id agora venceu? ocupacao challenger-id challenger-name evento]}]
   (let [key (statistics-key chat-id gym-id)
         stats (statistics->map statistics-entity edn/read-string some?)
         leaders (or (:leaders stats) {})
@@ -32,6 +35,13 @@
         old-name (some-> ocupacao :nome)
         challenger-id (str challenger-id)
         leaders (cond
+                  (= evento :abandono)
+                  (let [old (or (get leaders old-pid) {})
+                        permanencia (max 0 (- (long agora) (long (:desde ocupacao agora))))]
+                    (assoc leaders (or old-pid "npc")
+                           (merge old {:nome (or (:nome old) old-name old-pid)
+                                       :defesas (long (:defesas old 0))
+                                       :tempo-ms (+ (long (:tempo-ms old 0)) permanencia)})))
                   (and (not venceu?) old-pid)
                   (let [old (or (get leaders old-pid) {})]
                     (assoc leaders old-pid
@@ -48,7 +58,8 @@
                   :else leaders)
         event {:quando (long agora) :desafiante challenger-id
                :nome (or challenger-name challenger-id)
-               :lider (or old-name old-pid "Líder NPC") :venceu (boolean venceu?)}
+               :lider (or old-name old-pid "Líder NPC") :venceu (boolean venceu?)
+               :evento (when evento (name evento))}
         next-history (->> (conj (vec history) event) (take-last 50) vec)
         next-rev (inc (long (:revision stats 0)))
         entity {:gym-statistics/key key :gym-statistics/chat-id chat-id
@@ -82,6 +93,8 @@
      :motivacao (or (edn-read (:gym-occupation/motivacao-edn e)) [100 100 100])
      :motivacao-em (:gym-occupation/motivacao-em e)
      :time (or (edn-read (:gym-occupation/team-edn e)) [])
+     :politica (:gym-occupation/politica e)
+     :protecao-ate (:gym-occupation/protecao-ate e)
      :revision (long (:gym-occupation/revision e 0))}))
 
 (defn- registro-retorno
@@ -131,7 +144,7 @@
                           (:nivel poke)
                           1))})
 
-(defn build-resolve-tx
+(defn build-resolve-gym-tx
   "Retorna {:tx :result} para resolve-gym-challenge!.
   slot-revision: revisão atual do stub/ocupação (0 se vazio).
   omit-receipt?: quando true (fim de batalha 3×3), o recibo já veio do turno.
@@ -154,12 +167,17 @@
         gk (id/gym-occupation-key chat-id gym-id)
         actual-rev (long (or slot-revision (:revision ocupacao 0)))
         insignias (or (:ginasios request) {})
+        modo (gym/modo-desafio (:modo request))
         _ (when-not (gym/desbloqueado? insignias gym-id)
             (throw (err/error :gym_locked {:gym-id gym-id})))
         venceu? (boolean (:venceu? request))
         dia (or (:dia request) "1970-01-01")
         agora (long (or (:agora request) (System/currentTimeMillis)))
-        premio (when venceu? (gym/registrar-insignia insignias gym-id dia))
+        premio (when (and venceu? (not= modo :territorio))
+                 (gym/registrar-insignia insignias gym-id dia))
+        conquista-forcada? (and (= modo :territorio)
+                                venceu?
+                                (gym/conquista-territorial? ocupacao pk))
         vit-rew (when premio (gym/recompensa-vitoria premio (:pedra-roll request)))
         participacao-raw (or (:participacao request) {})
         colecao-size (count colecao)
@@ -170,7 +188,8 @@
                 :premio premio
                 :ocupacao ocupacao
                 :desafiante-player-key pk
-                :collection-size colecao-size})
+                :collection-size colecao-size
+                :conquista-forcada? conquista-forcada?})
         parts (:participacao plano)
         pe-delta (long (:pe-desafiante plano 0))
         coins-delta (long (:moedas vit-rew 0))
@@ -185,7 +204,9 @@
                     (economy-store/apply-delta-tx
                      {:sk sk :save save :delta coins-delta
                       :operation-id operation-id :source "gym" :role "primary"}))
-        occupy-indices (when (and venceu? (seq (:indices request)))
+        occupy-indices (when (and venceu?
+                                   (not= modo :insignia)
+                                   (seq (:indices request)))
                          (set (map long (:indices request))))
         expected-rev (when occupy-indices
                        (long (or (:expected-revision request) 0)))
@@ -257,7 +278,11 @@
                   (:vitoria-treinador? vit-rew)
                   (conj [:db/add [:save/key sk] :save/vitorias-treinador (inc vitorias)])
                   (and (:pedra? vit-rew) (:item g))
-                  (into (inventory-adjust-tx db sk (:item g) 1)))
+                  (into (inventory-adjust-tx db sk (:item g) 1))
+                  (and premio
+                       (= 8 (count insignias'))
+                       (< (count insignias) 8))
+                  (into (inventory-adjust-tx db sk gym/recompensa-liga-completa 1)))
         wear-tx (when (and (not venceu?) ocupacao (not occupy-indices))
                   (let [worn (gym/desgastar-motivacao ocupacao agora)]
                     [[:db/add [:gym-occupation/key gk]
@@ -288,6 +313,14 @@
                 registros (mapv :registro occupy-built)
                 occupy-reward-rows (vec (keep :reward occupy-built))
                 _ (gym/validar-time-ocupacao! indices registros)
+                _ (when (= modo :territorio)
+                    (when (gym/protegido? ocupacao agora)
+                      (throw (err/error :gym_protected
+                                        {:gym-id gym-id
+                                         :restante-ms (gym/protecao-restante-ms ocupacao agora)})))
+                    (gym/assert-limite-territorial!
+                     (remove #(= gym-id %) (:territorios-atuais request)))
+                    (gym/validar-especializacao! g registros))
                 _ (when (and ocupacao
                              (= (:player-key ocupacao) pk)
                              (= (:save-id ocupacao) save-id))
@@ -307,6 +340,7 @@
                         already (long (get daily day 0))]
                     (assoc (gym/plano-recompensa-permanencia
                             {:duration-ms (gym/duracao-ms ocupacao agora)
+                             :politica (:politica ocupacao)
                              :already-today already
                              :economy-enabled? (gym/permanence-rewards-enabled?)})
                            :day day
@@ -320,7 +354,9 @@
                 nova (gym/nova-ocupacao
                       {:player-id player-id :save-id save-id
                        :nome (or (:nome request) player-id)
-                       :time registros :agora agora})
+                       :time registros :agora agora
+                       :politica (when (= modo :territorio) "v2")
+                       :protecao? (= modo :territorio)})
                 removed-ids (set (map :id-pokemon registros))
                 remaining (vec (remove #(contains? removed-ids (:id-pokemon %)) colecao))
                 remove-tx (mapcat (fn [i]
@@ -366,17 +402,21 @@
                                     [[:db/cas [:save/key prev-sk]
                                       :save/gym-permanence-daily-edn old-daily (pr-str daily')]])]
                     (into (vec coin-tx) daily-cas)))
-                occ-entity {:gym-occupation/key gk
-                            :gym-occupation/chat-id chat-id
-                            :gym-occupation/gym-id gym-id
-                            :gym-occupation/player-key pk
-                            :gym-occupation/save-id save-id
-                            :gym-occupation/nome (:nome nova)
-                            :gym-occupation/desde agora
-                            :gym-occupation/motivacao-edn (pr-str (:motivacao nova))
-                            :gym-occupation/motivacao-em agora
-                            :gym-occupation/team-edn
-                            (battle/encode-gym-team-edn (:time nova))}
+                occ-entity (cond-> {:gym-occupation/key gk
+                                    :gym-occupation/chat-id chat-id
+                                    :gym-occupation/gym-id gym-id
+                                    :gym-occupation/player-key pk
+                                    :gym-occupation/save-id save-id
+                                    :gym-occupation/nome (:nome nova)
+                                    :gym-occupation/desde agora
+                                    :gym-occupation/motivacao-edn (pr-str (:motivacao nova))
+                                    :gym-occupation/motivacao-em agora
+                                    :gym-occupation/team-edn
+                                    (battle/encode-gym-team-edn (:time nova))}
+                             (:politica nova)
+                             (assoc :gym-occupation/politica (:politica nova))
+                             (:protecao-ate nova)
+                             (assoc :gym-occupation/protecao-ate (:protecao-ate nova)))
                 occ-tx [occ-entity
                         [:db/cas [:gym-occupation/key gk]
                          :gym-occupation/revision expected-rev (inc expected-rev)]]
@@ -399,6 +439,12 @@
                     :permanencia-bruta (long (:gross permanence-plan 0))
                     :permanencia-teto (long (:capped permanence-plan 0))}
              :pokemon-rewards occupy-reward-rows}))
+        follow (when (= modo :territorio)
+                 (territorial-followup-tx
+                  {:db db :chat-id chat-id :agora agora :venceu? venceu?
+                   :pk pk :player-id player-id :save-id save-id
+                   :nome (or (:nome request) player-id)
+                   :ocupacao ocupacao :sk sk :save save}))
         stats-part (build-statistics-tx
                     {:statistics-entity statistics-entity
                      :chat-id chat-id :gym-id gym-id :agora agora
@@ -406,8 +452,9 @@
                      :challenger-id player-id :challenger-name (:nome request)})
         pokemon-rewards (into (vec pokemon-rewards-coll)
                               (or (:pokemon-rewards occupy-tx) []))
-        tx (into (into (into base-tx (concat (or xp-txs []) (or wear-tx [])))
-                       (or (:tx occupy-tx) []))
+        tx (into (into (into (into base-tx (concat (or xp-txs []) (or wear-tx [])))
+                             (or (:tx occupy-tx) []))
+                       (or (:tx follow) []))
                  (:tx stats-part))]
     {:tx tx
      :result {:operation-id operation-id
@@ -429,6 +476,7 @@
               :pokemon-rewards pokemon-rewards
               :occupied? (boolean occupy-tx)
               :statistics (:statistics stats-part)
+              :temporada (or (:meta follow) {})
               :permanencia (or (:meta occupy-tx) {})}}))
 
 (defn build-heal-tx
@@ -473,3 +521,376 @@
               :duplicate false
               :antes (:antes healed)
               :depois (:depois healed)}}))
+
+(defn- season-loaded
+  [db chat-id agora]
+  (let [semana (gym/semana-campo-grande agora)
+        k (str chat-id "|" (:week semana))
+        e (d/pull db '[*] [:gym-season/key k])
+        presente? (some? (:gym-season/key e))]
+    {:key k
+     :semana semana
+     :entity (when presente? e)
+     :estado (if presente?
+               (or (try (edn/read-string (:gym-season/state-edn e))
+                        (catch Exception _ nil))
+                   (gym/nova-temporada chat-id agora))
+               (gym/nova-temporada chat-id agora))}))
+
+(defn- season-write
+  [loaded estado']
+  (let [k (:key loaded)
+        e (:entity loaded)
+        semana (:semana loaded)]
+    (if e
+      [[:db/cas [:gym-season/key k] :gym-season/revision
+        (long (:gym-season/revision e 0))
+        (inc (long (:gym-season/revision e 0)))]
+       [:db/add [:gym-season/key k] :gym-season/state-edn (pr-str estado')]]
+      [{:gym-season/key k
+        :gym-season/chat-id (:chat-id estado')
+        :gym-season/week (:week semana)
+        :gym-season/state-edn (pr-str estado')
+        :gym-season/revision 1
+        :gym-season/closed? false}])))
+
+(defn- daily-map [save]
+  (or (some-> (:save/gym-permanence-daily-edn save) edn/read-string) {}))
+
+(defn credit-daily-tx
+  [{:keys [sk save delta operation-id source agora]}]
+  (when (and sk (pos? (long (or delta 0))))
+    (let [day (gym/day-key agora)
+          daily (daily-map save)
+          already (long (get daily day 0))
+          daily' (assoc daily day (+ already (long delta)))
+          old (:save/gym-permanence-daily-edn save)
+          coins (:tx (economy-store/apply-delta-tx
+                      {:sk sk :save save :delta (long delta)
+                       :operation-id operation-id :source source :role source
+                       :agora agora}))
+          cas (if (some? old)
+                [[:db/cas [:save/key sk] :save/gym-permanence-daily-edn old (pr-str daily')]]
+                [[:db/cas [:save/key sk] :save/gym-permanence-daily-edn nil (pr-str daily')]])]
+      (into (vec coins) cas))))
+
+(defn territorial-followup-tx
+  "Pontos de temporada e moedas v2 (flag) na mesma TX da batalha territorial."
+  [{:keys [db chat-id agora venceu? pk player-id save-id nome ocupacao sk save]}]
+  (let [loaded (season-loaded db chat-id agora)
+        estado (:estado loaded)
+        defensor (:player-key ocupacao)
+        elegivel? (gym/pontuacao-elegivel?
+                   {:modo :territorio
+                    :pares (:pares estado)
+                    :desafiante pk
+                    :defensor defensor
+                    :agora agora})
+        tipo (cond
+               (and venceu? (gym/conquista-territorial? ocupacao pk)) :conquista
+               (and (not venceu?) defensor) :defesa
+               (not venceu?) :derrota
+               :else nil)
+        pontos (if-not elegivel?
+                 0
+                 (gym/pontos-resultado
+                  {:outcome (if venceu? :win :lose)
+                   :conquista? (= tipo :conquista)
+                   :defesa? (= tipo :defesa)
+                   :elegivel? true}))
+        estado1 (gym/registrar-tentativa-par
+                 estado {:desafiante pk :defensor defensor :agora agora})
+        estado' (if (pos? pontos)
+                  (gym/registrar-pontos-temporada
+                   estado1 {:player-key (if (= tipo :defesa) defensor pk)
+                            :nome (if (= tipo :defesa) (:nome ocupacao) nome)
+                            :pontos pontos
+                            :tipo (if (= tipo :derrota) :participacao tipo)
+                            :agora agora
+                            :defensor defensor
+                            :save-id (if (= tipo :defesa) (:save-id ocupacao) save-id)})
+                  estado1)
+        enabled? (gym/permanence-rewards-enabled?)
+        plano (when (and elegivel? (#{:conquista :defesa} tipo))
+                (let [alvo-save (if (= tipo :defesa)
+                                  (let [prev (id/parse-player-key defensor)]
+                                    {:sk (id/save-key (:chat-id prev) (:player-id prev)
+                                                      (:save-id ocupacao))
+                                     :save (d/pull db '[*] [:save/key
+                                                            (id/save-key (:chat-id prev)
+                                                                         (:player-id prev)
+                                                                         (:save-id ocupacao))])})
+                                  {:sk sk :save save})
+                      already (long (get (daily-map (:save alvo-save))
+                                         (gym/day-key agora) 0))]
+                  (assoc (gym/plano-moedas-evento
+                          {:tipo tipo
+                           :already-today already
+                           :economy-enabled? enabled?})
+                         :sk (:sk alvo-save)
+                         :save (:save alvo-save))))
+        coins (long (:payable plano 0))
+        coin-tx (when (pos? coins)
+                  (credit-daily-tx
+                   {:sk (:sk plano) :save (:save plano) :delta coins
+                    :operation-id (str "gym-moedas|" chat-id "|" (or (:desde ocupacao) agora)
+                                       "|" pk "|" tipo)
+                    :source (name tipo) :agora agora}))]
+    {:tx (concat (season-write loaded estado') (or coin-tx []))
+     :meta {:pontos pontos :tipo tipo :moedas coins :elegivel? elegivel?}}))
+
+(defn return-team-tx
+  [db ocupacao xp-ant query-collection pokemon-entity-map]
+  (when (and ocupacao (seq (:time ocupacao)))
+    (let [prev (id/parse-player-key (:player-key ocupacao))
+          prev-sk (id/save-key (:chat-id prev) (:player-id prev) (:save-id ocupacao))
+          start (count (query-collection db prev-sk))]
+      (map-indexed
+       (fn [i reg]
+         (pokemon-entity-map prev-sk (registro-retorno reg xp-ant) (+ start i)))
+       (:time ocupacao)))))
+
+(def ^:private occupation-clear-attrs
+  [:gym-occupation/player-key
+   :gym-occupation/save-id
+   :gym-occupation/nome
+   :gym-occupation/desde
+   :gym-occupation/motivacao-edn
+   :gym-occupation/motivacao-em
+   :gym-occupation/team-edn
+   :gym-occupation/politica
+   :gym-occupation/protecao-ate])
+
+(defn clear-occupation-tx
+  [slot next-rev]
+  (let [gk (:gym-occupation/key slot)
+        rev (long (:gym-occupation/revision slot 0))]
+    (into [[:db/cas [:gym-occupation/key gk] :gym-occupation/revision rev next-rev]]
+          (for [a occupation-clear-attrs
+                :let [v (get slot a)]
+                :when (some? v)]
+            [:db/retract [:gym-occupation/key gk] a v]))))
+
+(defn build-abandon-tx
+  [{:keys [db save writer-ctx request ocupacao slot
+           query-collection pokemon-entity-map player-entity statistics-entity]}]
+  (let [chat-id (:chat-id writer-ctx)
+        player-id (:player-id writer-ctx)
+        save-id (:save-id writer-ctx)
+        gym-id (:gym-id request)
+        pk (id/player-key chat-id player-id)
+        sk (id/save-key chat-id player-id save-id)
+        agora (long (or (:agora request) (System/currentTimeMillis)))
+        _ (when-not ocupacao (throw (err/error :gym_empty {:gym-id gym-id})))
+        _ (when-not (and (= (:player-key ocupacao) pk)
+                         (= (:save-id ocupacao) save-id))
+            (throw (err/error :not_gym_leader {:gym-id gym-id})))
+        gk (id/gym-occupation-key chat-id gym-id)
+        duration (gym/duracao-ms ocupacao agora)
+        day (gym/day-key agora)
+        daily (daily-map save)
+        already (long (get daily day 0))
+        plano (gym/plano-recompensa-permanencia
+               {:duration-ms duration
+                :politica (:politica ocupacao)
+                :already-today already
+                :economy-enabled? (gym/permanence-rewards-enabled?)})
+        moedas (long (:payable plano 0))
+        coin-tx (when (pos? moedas)
+                  (credit-daily-tx
+                   {:sk sk :save save :delta moedas
+                    :operation-id (gym/occupation-reward-id gk (or (:desde ocupacao) agora))
+                    :source "gym-permanence" :agora agora}))
+        pontos (gym/pontos-dominio duration)
+        loaded (season-loaded db chat-id agora)
+        estado' (if (pos? pontos)
+                  (gym/registrar-pontos-temporada
+                   (:estado loaded)
+                   {:player-key pk :nome (:nome ocupacao) :pontos pontos
+                    :tipo :permanencia :agora agora :save-id save-id})
+                  (:estado loaded))
+        n (long (:player/gym-defense-count
+                 (player-entity db chat-id player-id) 0))
+        stats (build-statistics-tx
+               {:statistics-entity statistics-entity
+                :chat-id chat-id :gym-id gym-id :agora agora
+                :venceu? false :ocupacao ocupacao
+                :challenger-id player-id :challenger-name (:nome request)
+                :evento :abandono})
+        rev (long (:save/revision save 0))]
+    {:tx (concat
+          (return-team-tx db ocupacao (gym/xp-permanencia ocupacao agora)
+                          query-collection pokemon-entity-map)
+          (clear-occupation-tx slot (inc (long (:gym-occupation/revision slot 0))))
+          [[:db/cas [:player/key pk] :player/gym-defense-count n (max 0 (dec n))]
+           [:db/cas [:save/key sk] :save/revision rev (inc rev)]]
+          (or coin-tx [])
+          (season-write loaded estado')
+          (:tx stats)
+          [{:operation-receipt/id (:operation-id request)
+            :operation-receipt/kind "gym-abandon"
+            :operation-receipt/channel "gameplay"
+            :operation-receipt/payload-hash (:payload-hash request)
+            :operation-receipt/player-key pk
+            :operation-receipt/save-id save-id
+            :operation-receipt/summary
+            (pr-str {:gym-id gym-id :moedas moedas :pontos pontos})}])
+     :result {:operation-id (:operation-id request)
+              :duplicate false
+              :gym-id gym-id
+              :moedas moedas
+              :pontos-permanencia pontos
+              :permanencia-bruta (long (:gross plano 0))}}))
+
+(defn build-league-resolve-tx
+  [{:keys [db save writer-ctx request colecao apply-pokemon-xp-tx omit-receipt?]}]
+  (let [chat-id (:chat-id writer-ctx)
+        player-id (:player-id writer-ctx)
+        save-id (:save-id writer-ctx)
+        modo (gym/modo-desafio (:modo request))
+        gym-id (str (:gym-id request))
+        membro (when (= modo :elite) (gym/obter-elite gym-id))
+        g (or membro gym/campeao-npc)
+        pk (id/player-key chat-id player-id)
+        sk (id/save-key chat-id player-id save-id)
+        agora (long (or (:agora request) (System/currentTimeMillis)))
+        venceu? (boolean (:venceu? request))
+        progresso (or (try (edn/read-string (:save/elite-progress-edn save))
+                           (catch Exception _ nil))
+                      [])
+        _ (when (and (= modo :elite)
+                     (not (gym/oito-insignias? (or (:ginasios request) {}))))
+            (throw (err/error :elite_locked {:insignias (count (or (:ginasios request) {}))})))
+        plano (gym/plano-recompensa-batalha
+               {:venceu? venceu?
+                :participacao (or (:participacao request) {})
+                :collection-size (count colecao)})
+        parts (:participacao plano)
+        pe-delta (long (:pe-desafiante plano 0))
+        xp-opts {:unidade :atividade :atividade :ginasio
+                 :nivel-adversario (long (:nivel g 75))}
+        xp-txs (mapcat
+                (fn [[idx nocautes]]
+                  (let [i (long idx)
+                        poke (nth colecao i nil)
+                        atividade (gym/atividade-participante venceu? nocautes)]
+                    (when (and poke (pos? atividade))
+                      (:tx (apply-pokemon-xp-tx poke atividade xp-opts)))))
+                parts)
+        rev (long (:save/revision save 0))
+        pe (long (:save/pe-ginasios save 0))
+        progresso' (if (= modo :elite)
+                     (gym/registrar-elite progresso gym-id venceu?)
+                     progresso)
+        camp-e (d/pull db '[*] [:gym-champion/key chat-id])
+        camp (when (:gym-champion/key camp-e)
+               {:player-key (:gym-champion/player-key camp-e)
+                :save-id (:gym-champion/save-id camp-e)
+                :nome (:gym-champion/nome camp-e)
+                :desde (:gym-champion/desde camp-e)
+                :defesas (long (:gym-champion/defesas camp-e 0))
+                :protecao-ate (:gym-champion/protecao-ate camp-e)
+                :revision (long (:gym-champion/revision camp-e 0))
+                :history (or (try (edn/read-string (:gym-champion/history-edn camp-e))
+                                  (catch Exception _ nil)) [])
+                :equipe (or (try (edn/read-string (:gym-champion/team-edn camp-e))
+                                 (catch Exception _ nil)) [])})
+        indices (mapv long (or (:indices request) []))
+        equipe (when (and (= modo :campeao) venceu? (seq colecao) (seq indices))
+                 (mapv #(nth colecao %) indices))
+        titulo (when (= modo :campeao)
+                 (gym/transferir-titulo
+                  {:campeao (when (:player-key camp) camp)
+                   :desafiante pk
+                   :venceu? venceu?
+                   :agora agora
+                   :equipe (or equipe [])
+                   :nome (or (:nome request) player-id)
+                   :save-id save-id}))
+        hist (when titulo
+               (->> (conj (vec (or (:history camp) []))
+                          {:quando agora :desafiante pk
+                           :venceu venceu? :transferiu (:transferiu? titulo)})
+                    (take-last 40) vec))
+        camp' (:campeao titulo)
+        camp-tx (when (and (= modo :campeao) camp')
+                  (let [entity (cond-> {:gym-champion/key chat-id
+                                        :gym-champion/chat-id chat-id
+                                        :gym-champion/player-key (:player-key camp')
+                                        :gym-champion/save-id (or (:save-id camp') save-id)
+                                        :gym-champion/nome (or (:nome camp') player-id)
+                                        :gym-champion/desde (long (or (:desde camp') agora))
+                                        :gym-champion/team-edn (battle/encode-gym-team-edn
+                                                                (or (:equipe camp') []))
+                                        :gym-champion/defesas (long (:defesas camp' 0))
+                                        :gym-champion/protecao-ate (long (or (:protecao-ate camp') 0))
+                                        :gym-champion/history-edn (pr-str (or hist []))}
+                                 (not camp) (assoc :gym-champion/revision 1))]
+                    (if camp
+                      [entity
+                       [:db/cas [:gym-champion/key chat-id]
+                        :gym-champion/revision (:revision camp) (inc (:revision camp))]]
+                      [entity])))
+        operation-id (:operation-id request)]
+    {:tx (cond-> (into (vec (or xp-txs []))
+                       [[:db/cas [:save/key sk] :save/revision rev (inc rev)]])
+           (pos? pe-delta)
+           (conj [:db/add [:save/key sk] :save/pe-ginasios (+ pe pe-delta)])
+           (= modo :elite)
+           (conj [:db/add [:save/key sk] :save/elite-progress-edn (pr-str progresso')])
+           camp-tx (into camp-tx)
+           (not omit-receipt?)
+           (conj {:operation-receipt/id operation-id
+                  :operation-receipt/kind "league-resolve"
+                  :operation-receipt/channel "gameplay"
+                  :operation-receipt/payload-hash (:payload-hash request)
+                  :operation-receipt/player-key pk
+                  :operation-receipt/save-id save-id
+                  :operation-receipt/summary
+                  (pr-str {:modo (name modo) :gym-id gym-id :venceu? venceu?})}))
+     :result {:operation-id operation-id
+              :duplicate false
+              :venceu? venceu?
+              :pe-delta pe-delta
+              :pe-batalha (long (:pe-batalha plano 0))
+              :pe-nocautes (long (:pe-nocautes plano 0))
+              :pe-conquista 0
+              :pe-defesa 0
+              :pe-defensor 0
+              :premio nil
+              :occupied? false
+              :elite-progresso progresso'
+              :elite-completa? (gym/elite-completa? progresso')
+              :campeao (when camp' {:nome (:nome camp') :transferiu? (:transferiu? titulo)})}}))
+
+(defn build-resolve-tx
+  "Despacha ginásio, Elite ou campeonato sem um segundo motor de combate."
+  [m]
+  (if (#{:elite :campeao} (gym/modo-desafio (:modo (:request m))))
+    (build-league-resolve-tx m)
+    (build-resolve-gym-tx m)))
+
+(defn season->map
+  [e]
+  (when (:gym-season/key e)
+    {:key (:gym-season/key e)
+     :chat-id (:gym-season/chat-id e)
+     :week (:gym-season/week e)
+     :closed? (boolean (:gym-season/closed? e))
+     :revision (long (:gym-season/revision e 0))
+     :estado (try (edn/read-string (:gym-season/state-edn e))
+                  (catch Exception _ {}))}))
+
+(defn champion->map
+  [e]
+  (when (and (:gym-champion/key e) (:gym-champion/player-key e))
+    {:chat-id (:gym-champion/chat-id e)
+     :player-key (:gym-champion/player-key e)
+     :save-id (:gym-champion/save-id e)
+     :nome (:gym-champion/nome e)
+     :desde (:gym-champion/desde e)
+     :defesas (long (:gym-champion/defesas e 0))
+     :protecao-ate (:gym-champion/protecao-ate e)
+     :revision (long (:gym-champion/revision e 0))
+     :equipe (or (try (edn/read-string (:gym-champion/team-edn e)) (catch Exception _ [])) [])
+     :history (or (try (edn/read-string (:gym-champion/history-edn e)) (catch Exception _ [])) [])}))

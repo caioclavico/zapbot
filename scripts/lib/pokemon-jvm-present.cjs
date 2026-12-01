@@ -1715,14 +1715,23 @@ function formatError(err) {
     HUNT_NO_CANDIDATES: '❌ Não consegui buscar um pokémon selvagem agora. Tente de novo.',
     POKEAPI_HTTP: '❌ A PokeAPI falhou ao buscar espécies. Tente de novo.',
     POKEAPI_EMPTY: '❌ Não consegui buscar um pokémon selvagem agora. Tente de novo.',
-    GYM_LOCKED: '🔒 Vença os ginásios anteriores primeiro.',
-    GYM_DAILY_LIMIT: '⏳ Você já venceu este ginásio hoje. A revanche abre à meia-noite de São Paulo.',
+    GYM_LOCKED: '🔒 Você ainda não pode desafiar este ginásio.\n\nRequisito: conquistar a insígnia anterior.\n\nPróximo comando:\n`!pk gym`',
+    GYM_PROTECTED: '🛡️ Este ginásio está protegido.\n\nEnquanto isso, você pode disputar a insígnia contra o NPC, se estiver elegível: `!pk gym npc <tipo>`.',
+    ELITE_LOCKED: '🔒 A Elite dos Quatro pede as oito insígnias.\n\n📌 `!pk insignias`',
+    ELITE_SEQUENCE: 'A Elite é em sequência. Derrota volta para Lorelei.\n\n📌 `!pk elite`',
+    CHAMPION_LOCKED: '🔒 O campeonato abre depois da Elite.\n\n📌 `!pk elite`',
+    GYM_TERRITORY_LIMIT: '🏰 Você já domina dois ginásios.\n\nPara conquistar outro, primeiro libere um território com `!pk gym abandonar <tipo>`.',
+    GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nUtilize `!pk gym defender <tipo>`.',
+    GYM_SWITCH_LIMIT: '🔄 Você já usou as três trocas voluntárias desta batalha de ginásio.',
+    GYM_SWITCH_ONLY: '🔄 Troca voluntária só existe na batalha de ginásio: `!pk gym trocar <n>`.',
+    GYM_SWITCH_INDEX: '❓ Esse número não está na reserva. Veja o painel com `!pk gym batalha`.',
+    GYM_DAILY_LIMIT: '⏳ Você já recebeu a recompensa deste ginásio hoje. A revanche da insígnia abre à meia-noite de São Paulo.',
     CANNOT_CHALLENGE_OWN_GYM: '🏛️ Você já lidera este ginásio.',
-    INVALID_GYM_TEAM: '❓ Escale três Pokémon saudáveis: !pk gin time auto ou !pk gin time 1,2,3.',
-    GYM_TEAM_UNHEALTHY: '❓ Escale três Pokémon saudáveis: !pk gin time auto ou !pk gin time 1,2,3.',
+    INVALID_GYM_TEAM: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo> 1 2 3.',
+    GYM_TEAM_UNHEALTHY: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo>.',
     GYM_CHALLENGES_DISABLED: '🚧 Desafios de ginásio temporariamente suspensos para manutenção. Consultas e outros comandos seguem normais.',
     INVALID_GYM_NPC_TEAM: '❌ Não consegui montar o time do líder. Tente de novo.',
-    UNKNOWN_GYM: '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta ou fogo.',
+    UNKNOWN_GYM: '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta, venenoso, psiquico, fogo ou terrestre.',
     RAID_NOT_FOUND: '❓ Nenhuma raid ativa neste chat.',
     RAID_NOT_OPEN: '❓ As inscrições desta raid não estão abertas.',
     RAID_ALREADY_STARTED: '⚔️ Esta raid já está em andamento.',
@@ -1930,7 +1939,9 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
     barraHp(hpO.atual, hpO.max),
     reservas,
     '',
-    `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
+    gym
+      ? `Escolha: ${prefix} gym atk <1-${nGolpes}> · ${prefix} gym trocar · ${prefix} gym desistir`
+      : `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
     golpes,
     '',
     `📖 Ações: ${prefix} atacar ajuda · ${prefix} defender · ${prefix} pocao · ${prefix} sair`
@@ -2617,13 +2628,49 @@ function formatCaptureResult(data, prefix = '!pk') {
   ].join('\n');
 }
 
+const GYM_CATALOG = [
+  { id: 'pedra', nome: 'Pedra', lider: 'Brock' },
+  { id: 'agua', nome: 'Agua', lider: 'Misty' },
+  { id: 'eletrico', nome: 'Eletrico', lider: 'Lt. Surge' },
+  { id: 'planta', nome: 'Planta', lider: 'Erika' },
+  { id: 'venenoso', nome: 'Venenoso', lider: 'Koga' },
+  { id: 'psiquico', nome: 'Psiquico', lider: 'Sabrina' },
+  { id: 'fogo', nome: 'Fogo', lider: 'Blaine' },
+  { id: 'terrestre', nome: 'Terrestre', lider: 'Giovanni' }
+];
+
+const GYM_ID_ALIASES = {
+  pedra: 'pedra', rock: 'pedra', brock: 'pedra',
+  agua: 'agua', water: 'agua', misty: 'agua',
+  eletrico: 'eletrico', electric: 'eletrico', surge: 'eletrico',
+  planta: 'planta', grama: 'planta', grass: 'planta', erika: 'planta',
+  venenoso: 'venenoso', veneno: 'venenoso', poison: 'venenoso', koga: 'venenoso',
+  psiquico: 'psiquico', psychic: 'psiquico', sabrina: 'psiquico',
+  fogo: 'fogo', fire: 'fogo', blaine: 'fogo',
+  terrestre: 'terrestre', terra: 'terrestre', ground: 'terrestre', giovanni: 'terrestre'
+};
+
+function resolveGymId(token) {
+  const norm = normalizeGymToken(token);
+  if (!norm) return null;
+  return GYM_ID_ALIASES[norm] || null;
+}
+
 const GYM_SUB = {
   des: 'desafiar', dsf: 'desafiar', desafiar: 'desafiar',
+  npc: 'npc', insignia: 'npc', insígnia: 'npc',
   tm: 'time', time: 'time',
+  defender: 'defender', defesa: 'defender',
+  abandonar: 'abandonar', deixar: 'abandonar',
+  atk: 'atk', atacar: 'atk', ataque: 'atk',
+  trocar: 'trocar', troca: 'trocar',
+  desistir: 'desistir', render: 'desistir',
+  batalha: 'batalha', painel: 'batalha',
   pot: 'pocao', pocao: 'pocao', 'poção': 'pocao',
   fru: 'fruta', fruta: 'fruta', 'fruta-dourada': 'fruta-dourada', dourada: 'fruta-dourada',
   ran: 'ranking', ranking: 'ranking',
-  hist: 'historico', historico: 'historico', 'histórico': 'historico'
+  hist: 'historico', historico: 'historico', 'histórico': 'historico',
+  temporadas: 'temporadas', temporada: 'temporadas'
 };
 
 function resolveGymSubcommand(token) {
@@ -2632,25 +2679,55 @@ function resolveGymSubcommand(token) {
 }
 
 function formatGymsOverview(data, prefix = '!pk') {
+  const gyms = data.gyms || [];
+  const badges = gyms.filter((g) => g.insignia).length;
+  const terr = Number(data.gymDefenseCount || 0);
   const lines = [
-    '🏛️ *Ginásios do Odisseu*',
-    data.desafioHabilitado === false
-      ? `🚧 Desafio 3×3 ainda bloqueado no adaptador JVM. ${data.desafioBloqueio || ''}`.trim()
-      : `Desafiar: ${prefix} gin desafiar <id>`,
+    '🏟️ *LIGA POKÉMON DE KANTO*',
+    `🎖️ Suas insígnias: ${badges}/8`,
+    `🏰 Seus territórios: ${terr}/2`,
     ''
   ];
-  for (const g of data.gyms || []) {
-    const lock = g.desbloqueado ? '✅' : '🔒';
+  if (data.desafioHabilitado === false) {
+    lines.push(`🚧 Desafios temporariamente suspensos. ${data.desafioBloqueio || ''}`.trim());
+    lines.push('');
+  }
+  let proximo = null;
+  for (const g of gyms) {
     const lider = g.ocupacao
-      ? `líder *${g.ocupacao.nome || g.ocupacao.playerId}*`
-      : `NPC *${g.liderNpc}*`;
-    const badge = g.insignia ? ` · insígnia ${g.insignia}` : '';
-    lines.push(`${lock} ${g.nome} (nv.${g.nivel}) — ${lider}${badge}`);
+      ? `Líder territorial: ${g.ocupacao.nome || g.ocupacao.playerId}`
+      : `Líder territorial: ${g.liderNpc}`;
+    if (g.insignia) {
+      lines.push(`✅ ${g.nome}`);
+      lines.push(lider);
+    } else if (g.desbloqueado) {
+      lines.push(`🔓 ${g.nome}`);
+      lines.push('Disponível para conquistar insígnia.');
+      if (!proximo) proximo = g;
+    } else {
+      lines.push(`🔒 ${g.nome}`);
+      if (!proximo) {
+        lines.push('Requer a insígnia anterior.');
+        proximo = g;
+      }
+    }
   }
   lines.push('');
-  lines.push(`Detalhe: ${prefix} gin <pedra|agua|eletrico|planta|fogo>`);
-  lines.push(`Time: ${prefix} gin time · Recuperar: ${prefix} gin pocao <id> <1-3>`);
-  return lines.filter(v => v !== null).join('\n');
+  lines.push('🎯 *Seu próximo objetivo*');
+  lines.push(proximo
+    ? `Conquistar a insígnia do ginásio ${String(proximo.nome || '').replace(/^[^ ]+ /, '')}.`
+    : 'Você já tem as oito insígnias. A Elite dos Quatro é o próximo passo.');
+  lines.push('');
+  lines.push('📌 *Próximos comandos*');
+  if (proximo) {
+    lines.push(`\`${prefix} gym ${proximo.id}\` — Ver detalhes.`);
+    lines.push(`\`${prefix} gym npc ${proximo.id}\` — Desafiar o NPC.`);
+  } else {
+    lines.push(`\`${prefix} gym fogo\` — Ver um ginásio.`);
+  }
+  lines.push(`\`${prefix} gym ranking\` — Ver classificação.`);
+  lines.push(`\`${prefix} ajuda gym\` — Diferença entre insígnia e território.`);
+  return lines.join('\n');
 }
 
 function barraMotivacao(pct) {
@@ -2661,7 +2738,7 @@ function barraMotivacao(pct) {
 
 function formatGymDetail(data, prefix = '!pk') {
   const g = data.gym || {};
-  if (!g.id) return '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta ou fogo.';
+  if (!g.id) return '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta, venenoso, psiquico, fogo ou terrestre.';
   const ocup = g.ocupacao;
   const lines = [
     `🏟️ *GINÁSIO* ${g.nome} — Nv.${g.nivel}`,
@@ -2672,7 +2749,13 @@ function formatGymDetail(data, prefix = '!pk') {
     `Insígnia / pedra: ${g.item}`,
     data.desafioHabilitado === false
       ? `🚧 Desafiar bloqueado: ${data.desafioBloqueio || 'combate 3×3 pendente no JVM.'}`
-      : `Desafiar: ${prefix} gin desafiar ${g.id}`
+      : null,
+    `Nível efetivo máximo: ${g.nivel}. Quem passa disso luta com os atributos reduzidos a esse nível, sem perder o nível real.`,
+    g.desbloqueado
+      ? `Insígnia (não muda o líder): \`${prefix} gym npc ${g.id}\``
+      : null,
+    `Território (não dá insígnia): \`${prefix} gym desafiar ${g.id}\``,
+    `Equipe defensora: \`${prefix} gym defender ${g.id}\``
   ];
   if (ocup && Array.isArray(ocup.time) && ocup.time.length) {
     lines.push('');
@@ -2691,10 +2774,18 @@ function formatGymDetail(data, prefix = '!pk') {
         lines.push(`   ${barraMotivacao(mot)}`);
       }
     });
+    if (ocup.protecao) {
+      lines.push(`🛡️ Proteção: ${ocup.protecao}. Nesse período dá para disputar a insígnia contra o NPC, se você estiver elegível.`);
+    }
     if (ocup.economiaPermanenciaAtiva && ocup.recompensaEstimada != null) {
-      lines.push(`💰 Recompensa estimada: ${ocup.recompensaEstimada} moedas`);
+      lines.push(`💰 Permanência estimada: ${ocup.recompensaEstimada} moedas`);
     }
   }
+  lines.push('');
+  lines.push('📌 *Próximos comandos*');
+  lines.push(`\`${prefix} gym npc ${g.id}\``);
+  lines.push(`\`${prefix} gym desafiar ${g.id}\``);
+  lines.push(`\`${prefix} gym defender ${g.id}\``);
   return lines.filter(Boolean).join('\n');
 }
 
@@ -4915,7 +5006,11 @@ const HELP_TOPICS = {
         itens: [
           ['cacar', 'Caçadas e captura'],
           ['batalha', 'Combate selvagem'],
-          ['ginasio', 'Ginásios e líderes'],
+          ['ginasio', 'Ginásios e territórios'],
+          ['insignias', 'Álbum das oito insígnias'],
+          ['temporada', 'Ranking semanal'],
+          ['elite', 'Elite dos Quatro'],
+          ['campeao', 'Campeão do grupo'],
           ['raid', 'Raids cooperativas'],
           ['pvp', 'Desafios PvP']
         ]
@@ -5021,33 +5116,85 @@ const HELP_TOPICS = {
       `Ajuda rápida: \`${p} ajuda raid\``
     ].join('\n')
   },
+  insignias: {
+    aliases: ['insígnias', 'insignia'],
+    titulo: '🏅 *Ajuda — Insígnias*',
+    corpo: (p) => [
+      'Cada ginásio tem uma insígnia. Ela é sua e não muda quando o território muda de mãos.',
+      '',
+      `\`${p} insignias\` — álbum com as oito`,
+      `\`${p} gym npc <tipo>\` — desafiar o líder NPC`,
+      '',
+      'Com as oito, a Elite abre: \`' + p + ' elite\`.'
+    ].join('\n')
+  },
+  temporada: {
+    aliases: ['temporadas', 'ranking'],
+    titulo: '📅 *Ajuda — Temporadas*',
+    corpo: (p) => [
+      'Cada grupo tem uma temporada que fecha na segunda, 00:00, horário de Campo Grande.',
+      '',
+      'Conquista 25, defesa 10, derrota com participação 3, permanência 2 pontos por hora (até 8 horas).',
+      'Desafio de insígnia não pontua. O mesmo par não farmar dentro de 12 horas.',
+      '',
+      `\`${p} temporada\` — ranking`,
+      'No fechamento os territórios voltam aos NPCs. Insígnias, Pokémon, moedas e o campeão ficam.'
+    ].join('\n')
+  },
+  elite: {
+    aliases: [],
+    titulo: '❄️ *Ajuda — Elite dos Quatro*',
+    corpo: (p) => [
+      'Lorelei, Bruno, Agatha e Lance, nessa ordem. Batalha 3×3 de verdade.',
+      'Derrota ou desistência volta para Lorelei. Não há cura automática entre os membros.',
+      '',
+      `\`${p} elite\` · \`${p} elite desafiar\``,
+      `\`${p} elite atk 1\` · \`${p} elite trocar 1\` · \`${p} elite desistir\``,
+      '',
+      'Requisito: oito insígnias e três Pokémon saudáveis.'
+    ].join('\n')
+  },
+  campeao: {
+    aliases: ['campeão'],
+    titulo: '👑 *Ajuda — Campeonato*',
+    corpo: (p) => [
+      'Um campeão por grupo. O primeiro enfrenta o NPC. Os seguintes enfrentam a equipe registrada, mesmo com o campeão offline.',
+      'A temporada territorial não tira o título.',
+      '',
+      `\`${p} campeao\` · \`${p} campeao desafiar\` · \`${p} campeao historico\``,
+      `\`${p} campeao atk 1\` · \`${p} campeao trocar 1\` · \`${p} campeao desistir\``,
+      `\`${p} campeao renunciar\` — devolve o título ao NPC, sem moedas`
+    ].join('\n')
+  },
   ginasio: {
     aliases: ['ginasios', 'gin', 'gym'],
-    titulo: '🏛️ *Ajuda — Ginásios*',
+    titulo: '🏟️ *Ajuda — Ginásios e Liga*',
     corpo: (p) => [
-      'Desafie líderes NPC ou jogadores e dispute a ocupação.',
+      'Insígnia e território são coisas diferentes.',
+      'A insígnia é sua, contra o líder NPC, e não tira o ginásio de ninguém.',
+      'O território é do grupo: você enfrenta quem está defendendo e, se vencer, assume a liderança. Isso não entrega insígnia.',
       '',
-      '*Consultar*',
-      `\`${p} ginasio\` — visão geral`,
-      `\`${p} ginasio pedra|agua|eletrico|planta|fogo\``,
-      `\`${p} ginasio ranking [ginasio]\` · \`${p} ginasio historico [ginasio]\``,
+      '*Começar*',
+      `\`${p} gym\` — suas insígnias, territórios e o próximo objetivo`,
+      `\`${p} gym fogo\` — detalhe de um ginásio`,
+      `\`${p} gym npc fogo\` — conquistar ou revanche da insígnia`,
+      `\`${p} gym desafiar fogo\` — disputar o território`,
       '',
-      '*Desafiar*',
-      `\`${p} ginasio time\` — monta/vê time de 3`,
-      `\`${p} ginasio time 1,2,3\` — escolhe pelos números da coleção`,
-      `\`${p} ginasio desafiar <ginasio>\` — inicia o combate`,
-      `\`${p} atacar 1\` … — na sua vez`,
+      '*Equipe e batalha*',
+      'O território pede três Pokémon, com pelo menos dois do tipo do ginásio.',
+      `\`${p} gym defender fogo\` · \`${p} gym defender fogo 1 2 4\``,
+      'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym desistir\`',
+      'Caça, raid e PvP não andam o turno do ginásio.',
       '',
-      '*Líder (ocupação)*',
-      `\`${p} ginasio pocao <ginasio> <n>\` · \`${p} ginasio fruta <ginasio> <n>\``,
-      'Moedas de defesa vêm do *tempo* defendendo (não da vitória).',
+      '*Regras*',
+      '• Oito ginásios: Pedra, Água, Elétrico, Planta, Venenoso, Psíquico, Fogo, Terrestre',
+      '• Quem já tem a insígnia de Fogo continua com ela',
+      '• No território, o nível efetivo não passa do nível do ginásio',
+      '• No máximo dois territórios por treinador no grupo',
+      '• 30 minutos de proteção depois da conquista',
+      '• \`' + p + ' gym abandonar fogo\` explica; \`' + p + ' gym abandonar fogo sim\` confirma',
       '',
-      '*Notas*',
-      '• Raridade da espécie ≠ dificuldade do ginásio',
-      '• Defensores de jogadores não são substituídos pelo sorteio NPC',
-      '• Desbloqueie ginásios na ordem das insígnias',
-      '',
-      `Também: \`${p} gin ajuda\``
+      `Também: \`${p} gym ranking\` · \`${p} ajuda gym\``
     ].join('\n')
   },
   pokemon: {
@@ -5413,7 +5560,11 @@ const ALIASES = {
   defender: 'defender', defesa: 'defender', def: 'defender',
   esquivar: 'defender', evasiva: 'defender',
   ginasio: 'ginasio', ginásio: 'ginasio', ginasios: 'ginasio', ginásios: 'ginasio',
-  gin: 'ginasio',
+  gin: 'ginasio', gym: 'ginasio',
+  insignias: 'insignias', 'insígnias': 'insignias', insignia: 'insignias',
+  elite: 'elite',
+  campeao: 'campeao', campeão: 'campeao',
+  temporada: 'temporada', temporadas: 'temporada',
   raid: 'raid', raide: 'raid', raides: 'raid', raids: 'raid',
   joy: 'joy', enfermeira: 'joy', enfermaria: 'joy', hospital: 'joy',
   ovos: 'ovos', ovo: 'ovos',
@@ -5755,6 +5906,112 @@ function resolveCommand(tokens) {
   return ALIASES[raw] || null;
 }
 
+function baseComandoGolpe(scope, prefix) {
+  if (scope === 'gym' || scope === 'ginasio') return `${prefix} gym atk`;
+  if (scope === 'raid') return `${prefix} raid atacar`;
+  return `${prefix} atacar`;
+}
+
+function slotGolpeDisponivel(golpe, scope) {
+  if (!golpe || typeof golpe !== 'object' || Array.isArray(golpe)) return false;
+  if (golpe.indisponivel === true || golpe.disabled === true || golpe.desabilitado) return false;
+  if (scope !== 'raid') return true;
+  const poder = Number(golpe.poder != null ? golpe.poder : (golpe.power != null ? golpe.power : 0));
+  const classeRaw = golpe.classe != null ? golpe.classe : golpe.class;
+  const classe = String(classeRaw != null ? classeRaw : (poder > 0 ? 'fisico' : 'status'))
+    .toLowerCase()
+    .replace(/^:/, '');
+  const ofensivo = (classe === 'fisico' || classe === 'especial'
+    || classe === 'physical' || classe === 'special') && poder > 0;
+  const familia = String(golpe.familia || golpe.family || '');
+  return ofensivo || familia === 'protecao';
+}
+
+function comandosGolpeValidos(scope, moves, prefix) {
+  const base = baseComandoGolpe(scope, prefix);
+  const lista = Array.isArray(moves) ? moves : [];
+  if (!lista.length) return [];
+  const cmds = [];
+  for (let i = 0; i < lista.length && i < 4; i += 1) {
+    if (slotGolpeDisponivel(lista[i], scope)) cmds.push(`${base} ${i + 1}`);
+  }
+  return cmds;
+}
+
+function mensagemRecusaGolpe(motivo, commands) {
+  const lista = commands && commands.length
+    ? commands.map((c) => `\`${c}\``).join(' · ')
+    : 'nenhum golpe disponível neste turno.';
+  return [
+    `❓ ${motivo}`,
+    'Nenhum golpe foi executado e a vez foi preservada.',
+    `Próximos comandos: ${lista}`
+  ].join('\n');
+}
+
+/**
+ * Número do menu → índice 0-based do mesmo slot.
+ * Slot ausente, inválido ou indisponível não vira o golpe 1.
+ * tokens: o que o jogador digitou depois de !pk, ou só o número.
+ */
+function resolveAttackChoice(tokens, opts = {}) {
+  const prefix = opts.prefix || '!pk';
+  const raw = (tokens || []).map((t) => normalizar(t)).filter(Boolean);
+  const scopeMap = {
+    cacar: 'cacar', cac: 'cacar', hunt: 'cacar',
+    pvp: 'pvp',
+    raid: 'raid', raide: 'raid',
+    gym: 'gym', gin: 'gym', ginasio: 'gym'
+  };
+  let scope = opts.scope || null;
+  let rest = raw.slice();
+  if (!opts.scope && scopeMap[rest[0]]) {
+    scope = scopeMap[rest[0]];
+    rest = rest.slice(1);
+  } else if (opts.scope && scopeMap[rest[0]] === opts.scope) {
+    rest = rest.slice(1);
+  }
+  if (['atacar', 'atk', 'ataque'].includes(rest[0])) rest = rest.slice(1);
+  const moves = Array.isArray(opts.moves) ? opts.moves : null;
+  const commands = comandosGolpeValidos(scope, moves, prefix);
+  const fail = (reason, motivo) => ({
+    ok: false,
+    reason,
+    scope,
+    slot: null,
+    moveIndex: null,
+    commands,
+    message: mensagemRecusaGolpe(motivo, commands)
+  });
+  if (rest.length > 1) return fail('invalid', 'O comando tem tokens a mais.');
+  const token = rest[0];
+  if (!token) return fail('missing', 'Faltou o número do golpe.');
+  if (!/^[1-9]$/.test(token)) return fail('invalid', `\`${token}\` não é um número de golpe.`);
+  const slot = Number(token);
+  const limite = moves ? Math.min(moves.length, 4) : 4;
+  if (slot < 1 || slot > limite) {
+    return fail('invalid', `O slot ${slot} não existe neste Pokémon.`);
+  }
+  if (moves) {
+    const golpe = moves[slot - 1];
+    if (!golpe || typeof golpe !== 'object' || Array.isArray(golpe)) {
+      return fail('empty', `O slot ${slot} está vazio.`);
+    }
+    if (!slotGolpeDisponivel(golpe, scope)) {
+      return fail('unavailable', `O golpe ${slot} está indisponível.`);
+    }
+  }
+  return {
+    ok: true,
+    reason: null,
+    scope,
+    slot,
+    moveIndex: slot - 1,
+    commands,
+    message: null
+  };
+}
+
 module.exports = {
   formatDurationPt,
   barraXp,
@@ -5933,6 +6190,7 @@ module.exports = {
   formatCaptureResult,
   formatReleaseResult,
   resolveCommand,
+  resolveAttackChoice,
   resolveScopedCommand,
   battleContextHeader,
   ambiguousBattlePrompt,
@@ -5941,6 +6199,8 @@ module.exports = {
   raidCombatEligibleForPlayer,
   maxPotionTokenCount,
   resolveGymSubcommand,
+  resolveGymId,
+  GYM_CATALOG,
   formatGymsOverview,
   formatGymDetail,
   formatGymTeam,

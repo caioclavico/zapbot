@@ -162,7 +162,7 @@
 (defn gym-challenge-start-payload
   "Início de desafio 3×3. Candidatos NPC entram no hash (idempotência);
   time do desafiante e ocupação vêm do save/slot no servidor."
-  [{:keys [gym-id candidates expected-revision]}]
+  [{:keys [gym-id candidates expected-revision modo]}]
   (reward/canonicalize
    (cond-> {:gym-id (str gym-id)
             :candidates
@@ -174,7 +174,9 @@
                                      :imagem-shiny :status])))
                   (or candidates []))}
      (some? expected-revision)
-     (assoc :expected-revision (long expected-revision)))))
+     (assoc :expected-revision (long expected-revision))
+     (some? modo)
+     (assoc :modo (str modo)))))
 
 (defn gym-resolve-payload
   [{:keys [gym-id venceu? participacao dia pedra-roll indices]}]

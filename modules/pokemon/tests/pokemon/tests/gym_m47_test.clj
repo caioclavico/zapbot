@@ -49,7 +49,7 @@
     (let [ov (reads/gyms-overview s chat player {})]
       ;; M4.8 habilitou o desafio; M4.7 cobria leituras/time/heal.
       (is (true? (:desafio-habilitado ov)))
-      (is (= 5 (count (:gyms ov))))
+      (is (= 8 (count (:gyms ov))))
       (is (true? (:desbloqueado (first (:gyms ov)))))
       (is (false? (:desbloqueado (second (:gyms ov))))))))
 
@@ -132,6 +132,6 @@
       (is (= :gym_defense_pending code))
       (is (= "a" (ports/active-save-id s chat player))))))
 (deftest catalogo-legado
-  (is (= 5 (count gym/ginasios)))
+  (is (= 8 (count gym/ginasios)))
   (is (true? (gym/desbloqueado? #{} "pedra")))
   (is (false? (gym/desbloqueado? #{} "agua"))))

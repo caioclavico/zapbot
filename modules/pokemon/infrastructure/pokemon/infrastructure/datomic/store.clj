@@ -4,6 +4,7 @@
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [datomic.client.api :as d]
+            [pokemon.application.league :as league]
             [pokemon.application.ports :as ports]
             [pokemon.domain.battle :as battle]
             [pokemon.domain.battle-idle :as battle-idle]
@@ -223,6 +224,8 @@
              :favorito-id-pokemon (:save/favorito-id-pokemon e)
              :title (:save/title e)
              :ginasios (or (edn-read (:save/ginasios-edn e)) {})
+             :elite-progress (or (edn-read (:save/elite-progress-edn e)) [])
+             :gym-titles (or (edn-read (:save/gym-titles-edn e)) [])
              :time-ginasio (or (edn-read (:save/time-ginasio-edn e)) [])
              :times-prontos (or (edn-read (:save/times-prontos-edn e)) {})
              :time-liga (or (edn-read (:save/time-liga-edn e)) [])
@@ -3547,6 +3550,7 @@
                                    :participacao (or (get-in next-state [:participacao :x]) {})
                                    :ginasios (:ginasios save-m {})
                                    :indices (when venceu? (:team-x-indices next-state))
+                                   :modo (some-> (:modo next-state) name)
                                    :expected-revision (:expected-revision next-state 0)}
                          :ocupacao ocup :colecao colecao'
                          :statistics-entity statistics
@@ -3812,24 +3816,36 @@
     (let [payload (ops/gym-challenge-start-payload request)
           phash (ops/payload-hash payload)
           operation-id (:operation-id request)
-          gym-id (str (:gym-id request))
+          modo0 (gym/modo-desafio (:modo request))
+          gym-id (cond
+                   (= modo0 :elite)
+                   (or (:id (gym/obter-elite (:gym-id request)))
+                       (throw (err/error :unknown_gym {:gym-id (:gym-id request)})))
+                   (= modo0 :campeao) "campeao"
+                   :else (or (:id (gym/obter-ginasio (:gym-id request)))
+                             (str (:gym-id request))))
           chat-id (:chat-id writer-ctx)
           gk (id/gym-occupation-key chat-id gym-id)
-          _ (let [e (d/pull (d/db conn) '[*] [:gym-occupation/key gk])]
-              (when-not (present? e)
-                (try
-                  (d/transact conn {:tx-data [{:gym-occupation/key gk
-                                              :gym-occupation/chat-id chat-id
-                                              :gym-occupation/gym-id gym-id
-                                              :gym-occupation/revision 0}]})
-                  (catch Exception _))))
+          _ (when-not (#{:elite :campeao} modo0)
+              (let [e (d/pull (d/db conn) '[*] [:gym-occupation/key gk])]
+                (when-not (present? e)
+                  (try
+                    (d/transact conn {:tx-data [{:gym-occupation/key gk
+                                                :gym-occupation/chat-id chat-id
+                                                :gym-occupation/gym-id gym-id
+                                                :gym-occupation/revision 0}]})
+                    (catch Exception _)))))
           existing (receipt-entity (d/db conn) operation-id)]
       (or (resolve-receipt existing phash operation-id)
           (try
             (transact-with-writer!
              conn writer-ctx
              (fn [db save]
-               (let [g (or (gym/obter-ginasio gym-id)
+               (let [modo (gym/modo-desafio (:modo request))
+                     g (or (case modo
+                             :elite (gym/obter-elite gym-id)
+                             :campeao gym/campeao-npc
+                             (gym/obter-ginasio gym-id))
                            (throw (err/error :unknown_gym {:gym-id gym-id})))
                      player-id (:player-id writer-ctx)
                      save-id (:save-id writer-ctx)
@@ -3840,8 +3856,31 @@
                      agora (long (or (:agora request) (System/currentTimeMillis)))
                      dia (or (:dia request)
                              (mundo/dia-atual (java.time.Instant/ofEpochMilli agora)))
-                     _ (when-not (gym/desbloqueado? insignias gym-id)
-                         (throw (err/error :gym_locked {:gym-id gym-id})))
+                     progresso (or (try (edn/read-string (:save/elite-progress-edn save))
+                                        (catch Exception _ []))
+                                   [])
+                     camp (gym-store/champion->map
+                           (d/pull db '[*] [:gym-champion/key chat-id]))
+                     _ (when (= modo :elite)
+                         (when-not (gym/oito-insignias? insignias)
+                           (throw (err/error :elite_locked {:insignias (count insignias)})))
+                         (when-not (= gym-id (:id (gym/proximo-elite progresso)))
+                           (throw (err/error :elite_sequence
+                                             {:esperado (:id (gym/proximo-elite progresso))
+                                              :pedido gym-id}))))
+                     _ (when (= modo :campeao)
+                         (when-not (gym/elite-completa? progresso)
+                           (throw (err/error :champion_locked {})))
+                         (when (= (:player-key camp) pk)
+                           (throw (err/error :cannot_challenge_own_gym {:gym-id "campeao"})))
+                         (when (and camp (< agora (long (:protecao-ate camp 0))))
+                           (throw (err/error :gym_protected
+                                             {:gym-id "campeao"
+                                              :restante-ms (- (long (:protecao-ate camp)) agora)}))))
+                     _ (when-not (#{:elite :campeao} modo)
+                         (when-not (gym/desbloqueado? insignias gym-id)
+                           (throw (err/error :gym_locked {:gym-id gym-id
+                                                         :requisito (:id (last (take-while #(not= gym-id (:id %)) gym/ginasios)))}))))
                      prev (active-battle-id-for db chat-id player-id)
                      _ (when prev
                          (let [st (->battle (battle-entity db prev))]
@@ -3849,14 +3888,32 @@
                              (throw (err/error :battle_already_active {:battle-id prev})))))
                      slot (d/pull db '[*] [:gym-occupation/key gk])
                      ocup (gym-store/occupation->map slot edn-read present?)
-                     _ (when (and ocup (= (:player-key ocup) pk)
+                     _ (when (and (not= modo :insignia)
+                                  ocup (= (:player-key ocup) pk)
                                   (= (:save-id ocup) save-id))
                          (throw (err/error :cannot_challenge_own_gym
                                            {:gym-id gym-id :save-id save-id})))
-                     _ (when (and (nil? ocup)
+                     _ (when (and (= modo :legado)
+                                  (nil? ocup)
                                   (= dia (get insignias gym-id)))
                          (throw (err/error :gym_daily_limit
                                            {:gym-id gym-id :dia dia})))
+                     _ (when (and (= modo :territorio)
+                                  (gym/protegido? ocup agora))
+                         (throw (err/error :gym_protected
+                                           {:gym-id gym-id
+                                            :restante-ms (gym/protecao-restante-ms ocup agora)})))
+                     held-ids (when (= modo :territorio)
+                                (->> (d/q '[:find ?gid
+                                            :in $ ?pk
+                                            :where
+                                            [?g :gym-occupation/player-key ?pk]
+                                            [?g :gym-occupation/gym-id ?gid]]
+                                          db pk)
+                                     (mapv first)
+                                     (remove #(= gym-id %))))
+                     _ (when (= modo :territorio)
+                         (gym/assert-limite-territorial! held-ids))
                      idxs (vec (or (:time-ginasio save-m) []))
                      colecao (query-collection db sk)
                      _ (when-not (and (= 3 (count idxs)) (= 3 (count (set idxs))))
@@ -3867,17 +3924,28 @@
                                      idxs)
                      _ (when-not (every? #(pos? (long (:hp-atual % 0))) team-regs)
                          (throw (err/error :gym_team_unhealthy {:indices idxs})))
+                     _ (when (= modo :territorio)
+                         (gym/validar-especializacao! g team-regs))
                      team-x (mapv (fn [i poke]
-                                    (assoc poke :collection-index (long i)))
+                                    (assoc (if (= modo :territorio)
+                                             (gym/normalizar-combate poke (:nivel g))
+                                             poke)
+                                           :collection-index (long i)))
                                   idxs team-regs)
-                     team-o (if ocup
-                              (gym/time-defensor ocup agora)
+                     team-o (cond
+                              (and (= modo :campeao) (seq (:equipe camp)))
+                              (mapv #(gym/normalizar-combate % (:nivel g)) (:equipe camp))
+                              (and ocup (not (#{:insignia :elite :campeao} modo)))
+                              (gym/time-defensor ocup agora
+                                                (when (= modo :territorio) (:nivel g)))
+                              :else
                               (let [cands (or (:candidates request) [])]
                                 (when-not (= 3 (count cands))
                                   (throw (err/error :invalid_gym_npc_team
                                                     {:count (count cands)
                                                      :expected (:time g)})))
-                                (scale-npc-team cands g)))
+                                (mapv #(gym/normalizar-combate % (:nivel g))
+                                      (scale-npc-team cands g))))
                      expected-rev (long (:gym-occupation/revision slot 0))
                      battle-id (or (:battle-id request) operation-id)
                      state (battle/create-gym-battle
@@ -3892,6 +3960,7 @@
                              :desafiante-nome (or (:nome request) player-id)
                              :team-x team-x
                              :team-o team-o
+                             :modo modo
                              :expected-revision expected-rev})
                      agora (long (or (:agora request) (System/currentTimeMillis)))
                      idle (battle-idle-store/touch-attrs agora)
@@ -5557,7 +5626,233 @@
     (battle-idle-store/list-pending-notifications (d/db conn) (or opts {})))
 
   (ack-battle-idle-notification! [_ notify-id]
-    (battle-idle-store/ack-notification! conn notify-id)))
+    (battle-idle-store/ack-notification! conn notify-id))
+
+  pokemon.application.league/LeagueStore
+  (abandon-gym! [_ writer-ctx request]
+    (let [payload (reward/canonicalize
+                   {:gym-id (str (:gym-id request)) :acao "abandonar"})
+          phash (ops/payload-hash payload)
+          operation-id (:operation-id request)
+          existing (receipt-entity (d/db conn) operation-id)]
+      (or (resolve-receipt existing phash operation-id)
+          (try
+            (transact-with-writer!
+             conn writer-ctx
+             (fn [db save]
+               (let [chat-id (:chat-id writer-ctx)
+                     player-id (:player-id writer-ctx)
+                     gym-id (str (:gym-id request))
+                     prev (active-battle-id-for db chat-id player-id)
+                     _ (when prev
+                         (let [st (->battle (battle-entity db prev))]
+                           (when (and st (:active? st))
+                             (throw (err/error :battle_already_active
+                                               {:battle-id prev :gym-id gym-id})))))
+                     gk (id/gym-occupation-key chat-id gym-id)
+                     slot (d/pull db '[*] [:gym-occupation/key gk])
+                     ocup (gym-store/occupation->map slot edn-read present?)
+                     stats (d/pull db '[*] [:gym-statistics/key
+                                            (gym-store/statistics-key chat-id gym-id)])]
+                 (gym-store/build-abandon-tx
+                  {:db db :save save :writer-ctx writer-ctx
+                   :request (assoc request :payload-hash phash)
+                   :ocupacao ocup :slot slot
+                   :query-collection query-collection
+                   :pokemon-entity-map pokemon-entity-map
+                   :player-entity player-entity
+                   :statistics-entity stats}))))
+            (catch Exception ex
+              (let [dup (receipt-entity (d/db conn) operation-id)]
+                (if (present? dup)
+                  (resolve-receipt dup phash operation-id)
+                  (throw ex))))))))
+
+  (resign-championship! [_ writer-ctx request]
+    (let [payload (reward/canonicalize {:acao "renunciar-campeao"})
+          phash (ops/payload-hash payload)
+          operation-id (:operation-id request)
+          existing (receipt-entity (d/db conn) operation-id)]
+      (or (resolve-receipt existing phash operation-id)
+          (try
+            (transact-with-writer!
+             conn writer-ctx
+             (fn [db save]
+               (let [chat-id (:chat-id writer-ctx)
+                     player-id (:player-id writer-ctx)
+                     pk (id/player-key chat-id player-id)
+                     sk (id/save-key chat-id player-id (:save-id writer-ctx))
+                     e (d/pull db '[*] [:gym-champion/key chat-id])
+                     camp (gym-store/champion->map e)
+                     _ (when-not (= (:player-key camp) pk)
+                         (throw (err/error :not_gym_leader {:gym-id "campeao"})))
+                     rev (long (:save/revision save 0))
+                     crev (long (:revision camp 0))
+                     hist (->> (conj (vec (:history camp))
+                                     {:quando (System/currentTimeMillis)
+                                      :evento "renuncia" :player-key pk})
+                               (take-last 40) vec)]
+                 {:tx [[:db/retract [:gym-champion/key chat-id]
+                        :gym-champion/player-key (:player-key camp)]
+                       [:db/retract [:gym-champion/key chat-id]
+                        :gym-champion/save-id (:save-id camp)]
+                       [:db/retract [:gym-champion/key chat-id]
+                        :gym-champion/nome (:nome camp)]
+                       [:db/retract [:gym-champion/key chat-id]
+                        :gym-champion/team-edn (:gym-champion/team-edn e)]
+                       [:db/add [:gym-champion/key chat-id]
+                        :gym-champion/history-edn (pr-str hist)]
+                       [:db/cas [:gym-champion/key chat-id]
+                        :gym-champion/revision crev (inc crev)]
+                       [:db/cas [:save/key sk] :save/revision rev (inc rev)]
+                       {:operation-receipt/id operation-id
+                        :operation-receipt/kind "champion-resign"
+                        :operation-receipt/channel "gameplay"
+                        :operation-receipt/payload-hash phash
+                        :operation-receipt/player-key pk
+                        :operation-receipt/save-id (:save-id writer-ctx)
+                        :operation-receipt/summary (pr-str {:renunciou true})}]
+                  :result {:operation-id operation-id :duplicate false
+                           :renunciou true}})))
+            (catch Exception ex
+              (let [dup (receipt-entity (d/db conn) operation-id)]
+                (if (present? dup)
+                  (resolve-receipt dup phash operation-id)
+                  (throw ex))))))))
+
+  (tick-gym-seasons! [_ agora-ms]
+    (let [agora (long (or agora-ms (System/currentTimeMillis)))
+          db0 (d/db conn)
+          abertas (mapv first (d/q '[:find ?e
+                                     :where [?e :gym-season/closed? false]]
+                                   db0))
+          fechar (fn [eid]
+                   (let [e (d/pull (d/db conn) '[*] eid)
+                         estado (try (edn/read-string (:gym-season/state-edn e))
+                                     (catch Exception _ nil))
+                         fim (long (or (:fim-ms estado) Long/MAX_VALUE))
+                         chat (:gym-season/chat-id e)
+                         week (:week estado)
+                         op (str "season-close|" chat "|" week)]
+                     (cond
+                       (or (nil? estado) (< agora fim) (:closed? estado)) nil
+                       (present? (receipt-entity (d/db conn) op))
+                       {:chat-id chat :week week :duplicate true}
+                       :else
+                       (let [db (d/db conn)
+                             occs (mapv (fn [[id]] (d/pull db '[*] id))
+                                        (d/q '[:find ?o :in $ ?chat
+                                               :where
+                                               [?o :gym-occupation/chat-id ?chat]
+                                               [?o :gym-occupation/player-key]]
+                                             db chat))
+                             estado1 (reduce
+                                      (fn [st slot]
+                                        (let [ocup (gym-store/occupation->map slot edn-read present?)
+                                              pts (gym/pontos-dominio (gym/duracao-ms ocup agora))]
+                                          (if (pos? pts)
+                                            (gym/registrar-pontos-temporada
+                                             st {:player-key (:player-key ocup)
+                                                 :nome (:nome ocup)
+                                                 :pontos pts
+                                                 :tipo :permanencia
+                                                 :agora agora
+                                                 :save-id (:save-id ocup)})
+                                            st)))
+                                      estado occs)
+                             fechada (gym/encerrar-temporada estado1)
+                             prox (gym/nova-temporada chat agora)
+                             ranking (gym/ranking-ordenado fechada)
+                             premios (mapv (fn [i row]
+                                             (merge row (or (gym/premio-lugar
+                                                             (inc i)
+                                                             (gym/permanence-rewards-enabled?))
+                                                            {})))
+                                           (range) (take 3 ranking))
+                             texto (str "🏁 Temporada " week " encerrada.\n"
+                                        (or (some->> premios first :nome (str "Vencedor: "))
+                                            "Ninguém pontuou.")
+                                        "\nOs territórios voltaram aos líderes NPC."
+                                        "\n📌 `!pk temporada`")
+                             titulo-tx (mapcat
+                                        (fn [p]
+                                          (when (and (:titulo p) (:save-id p) (:player-key p))
+                                            (let [prev (id/parse-player-key (:player-key p))
+                                                  sk (id/save-key (:chat-id prev) (:player-id prev)
+                                                                  (:save-id p))
+                                                  atual (d/pull db '[*] [:save/key sk])
+                                                  titles (or (edn-read (:save/gym-titles-edn atual)) [])]
+                                              [[:db/add [:save/key sk] :save/gym-titles-edn
+                                                (pr-str (vec (distinct (conj (vec titles)
+                                                                             (:titulo p)))))]])))
+                                        premios)
+                             libera-tx (mapcat
+                                        (fn [slot]
+                                          (let [ocup (gym-store/occupation->map slot edn-read present?)
+                                                prev (id/parse-player-key (:player-key ocup))
+                                                n (long (:player/gym-defense-count
+                                                         (player-entity db (:chat-id prev)
+                                                                        (:player-id prev)) 0))]
+                                            (concat
+                                             (gym-store/return-team-tx
+                                              db ocup (gym/xp-permanencia ocup agora)
+                                              query-collection pokemon-entity-map)
+                                             (gym-store/clear-occupation-tx
+                                              slot (inc (long (:gym-occupation/revision slot 0))))
+                                             [[:db/cas [:player/key (:player-key ocup)]
+                                               :player/gym-defense-count n (max 0 (dec n))]])))
+                                        occs)]
+                         (d/transact
+                          conn
+                          {:tx-data
+                           (concat
+                            libera-tx
+                            titulo-tx
+                            [[:db/add [:gym-season/key (:gym-season/key e)]
+                              :gym-season/state-edn (pr-str (assoc fechada :premios premios))]
+                             [:db/add [:gym-season/key (:gym-season/key e)]
+                              :gym-season/closed? true]
+                             [:db/cas [:gym-season/key (:gym-season/key e)]
+                              :gym-season/revision
+                              (long (:gym-season/revision e 0))
+                              (inc (long (:gym-season/revision e 0)))]
+                             {:gym-season/key (str chat "|" (:week prox))
+                              :gym-season/chat-id chat
+                              :gym-season/week (:week prox)
+                              :gym-season/state-edn (pr-str prox)
+                              :gym-season/revision 1
+                              :gym-season/closed? false}
+                             {:pokemon-outbox/id (str "outbox|" op)
+                              :pokemon-outbox/chat-id chat
+                              :pokemon-outbox/kind "season-close"
+                              :pokemon-outbox/texto texto
+                              :pokemon-outbox/created-at agora}
+                             {:operation-receipt/id op
+                              :operation-receipt/kind "season-close"
+                              :operation-receipt/channel "scheduler"
+                              :operation-receipt/payload-hash op
+                              :operation-receipt/player-key (str chat "|sistema")
+                              :operation-receipt/save-id "a"
+                              :operation-receipt/summary (pr-str {:week week})}])})
+                         {:chat-id chat :week week :premios premios :duplicate false}))))]
+      {:processed (vec (keep fechar abertas))}))
+
+  (get-gym-champion [_ chat-id]
+    (gym-store/champion->map
+     (d/pull (d/db conn) '[*] [:gym-champion/key chat-id])))
+
+  (get-gym-season [_ chat-id agora-ms]
+    (let [agora (long (or agora-ms (System/currentTimeMillis)))
+          semana (gym/semana-campo-grande agora)
+          e (d/pull (d/db conn) '[*] [:gym-season/key (str chat-id "|" (:week semana))])]
+      (or (gym-store/season->map e)
+          {:chat-id chat-id
+           :week (:week semana)
+           :closed? false
+           :estado (gym/nova-temporada chat-id agora)})))
+
+  )
+
 
 (defn make-store
   "Constrói store a partir de uma conexão Datomic já aberta."

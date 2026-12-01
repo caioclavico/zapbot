@@ -7,6 +7,9 @@ const present = require('../scripts/lib/pokemon-jvm-present.cjs');
 test('aliases ginasio/gin e subcomandos', () => {
   assert.equal(present.resolveCommand(['ginasio']), 'ginasio');
   assert.equal(present.resolveCommand(['gin']), 'ginasio');
+  assert.equal(present.resolveCommand(['gym']), 'ginasio');
+  assert.equal(present.resolveGymId('psíquico'), 'psiquico');
+  assert.equal(present.resolveGymId('Giovanni'), 'terrestre');
   assert.equal(present.resolveGymSubcommand('des'), 'desafiar');
   assert.equal(present.resolveGymSubcommand('tm'), 'time');
   assert.equal(present.resolveGymSubcommand('pot'), 'pocao');
@@ -126,6 +129,7 @@ test('formatGymHeal e time salvo apontam desafiar', () => {
   assert.match(present.formatGymTeamSaved({ indices: [0, 1, 2] }), /desafiar/i);
 });
 
-test('formatUnavailable lista gin', () => {
-  assert.match(present.formatUnavailable('batalhar'), /ginasio|gin/);
+test('formatUnavailable aponta a ajuda da categoria', () => {
+  assert.match(present.formatUnavailable('batalhar'), /ajuda pvp/);
+  assert.match(present.formatUnavailable('gym'), /ajuda ginasio/);
 });

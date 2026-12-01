@@ -65,7 +65,8 @@
    id-pokemon é obrigatório em raide: liquidação de XP do mon participante."
   #{:id-pokemon :species :nome :shiny :nivel :level :hp :hp-atual :status
     :ataque :defesa :atq-esp :def-esp :veloc :tipos :habilidade :golpes :item
-    :taxa-captura :raridade :imagem :imagem-shiny :altura :motivacao-ginasio})
+    :taxa-captura :raridade :imagem :imagem-shiny :altura :motivacao-ginasio
+    :nivel-real :nivel-efetivo :nivel-limitado?})
 
 (defn- kw-status [s] (status/->kw s))
 
@@ -410,7 +411,7 @@
       (seq extras) (update :mensagem #(str % (when (and % (seq %)) "\n")
                                            (str/join "\n" extras))))))
 
-(declare forcar-troca resolve-faint)
+(declare forcar-troca resolve-faint battle-start-hp)
 
 (defn- executar-golpe-status
   [battle golpe ator alvo rng]
@@ -1034,6 +1035,50 @@
         (mechanics/limpar-contador-veneno :x)
         (assoc :last-item {:item-id id :status-cleared (name st)}))))
 
+(defn- trocar-voluntaria-gym
+  "Troca estratégica no ginásio. Não consome a cota no desmaio automático
+   (`enviar-proximo`). O oponente age em seguida."
+  [battle reserve-index rng]
+  (let [usadas (long (or (:trocas-voluntarias battle) 0))
+        maximo (long (or (:trocas-voluntarias-max battle) 3))
+        reservas (vec (get-in battle [:reservas :x] []))
+        idx (long (or reserve-index 0))]
+    (when (>= usadas maximo)
+      (throw (err/error :gym_switch_limit {:max maximo :usadas usadas})))
+    (when (mechanics/preso? battle :x)
+      (throw (err/error :preso {})))
+    (when-not (< -1 idx (count reservas))
+      (throw (err/error :gym_switch_index {:idx idx :count (count reservas)})))
+    (let [entrada (nth reservas idx)
+          atual-poke (assoc (get-in battle [:pokemons :x])
+                            :hp-atual (get-in battle [:hp :x])
+                            :status (get-in battle [:status :x]))
+          atual {:collection-index (get-in battle [:indices-ativos :x])
+                 :pokemon atual-poke}
+          novas (assoc reservas idx atual)
+          poke (:pokemon entrada)
+          ci (:collection-index entrada)
+          b (-> battle
+                (assoc-in [:pokemons :x] poke)
+                (assoc-in [:hp :x] (battle-start-hp poke))
+                (assoc-in [:status :x] (kw-status (:status poke)))
+                (assoc-in [:estagios :x] {})
+                (mechanics/limpar-volatil :x)
+                (assoc-in [:defendendo :x] false)
+                (assoc-in [:itens-usados :x] {})
+                (assoc-in [:indices-ativos :x] ci)
+                (assoc-in [:reservas :x] novas)
+                (update :trocas-voluntarias (fnil inc 0))
+                (cond-> (and ci (nil? (get-in battle [:participacao :x ci])))
+                  (assoc-in [:participacao :x ci] 0)))
+          b (wild-response b false (or rng {}))]
+      (-> b
+          (update :turn-index inc)
+          (assoc :last-action {:action :switch
+                               :reserve-index idx
+                               :pokemon-nome (:nome poke)
+                               :restantes (max 0 (- maximo (long (:trocas-voluntarias b 0))))})))))
+
 (defn apply-player-turn
   "Aplica :attack | :defend | :item do jogador e a resposta do selvagem.
   Incrementa turn-index. Exige phase=:active.
@@ -1077,6 +1122,12 @@
             (-> b
                 (update :turn-index inc)
                 (assoc :last-action (merge {:action :item :item-id id} last-item))))))
+
+      :switch
+      (do
+        (when-not (= :gym (:kind battle))
+          (throw (err/error :gym_switch_only {})))
+        (trocar-voluntaria-gym battle move-index rng))
 
       :attack
       (let [golpes (vec (or (get-in battle [:pokemons :x :golpes]) []))
@@ -1221,7 +1272,7 @@
   `team-o` = 3 Pokémon (NPC ou ocupação já com motivação)."
   [{:keys [battle-id chat-id player-id save-id fence-generation
            gym-id gym-nome team-x team-o expected-revision lider-nome
-           desafiante-nome]}]
+           desafiante-nome modo]}]
   (when-not battle-id
     (throw (err/error :missing_battle_id {})))
   (when-not (and (= 3 (count team-x)) (= 3 (count team-o)))
@@ -1244,6 +1295,9 @@
               :kind :gym
               :gym-id gym-id
               :gym-nome gym-nome
+              :modo (or modo :legado)
+              :trocas-voluntarias 0
+              :trocas-voluntarias-max 3
               :expected-revision (long (or expected-revision 0))
               :lider-nome lider-nome
               :desafiante-nome (or desafiante-nome player-id)

@@ -138,7 +138,8 @@
 (defn scheduler-tick-path?
   "Paths that advance raid/thematic schedulers — always mutations."
   [path]
-  (contains? #{"/v1/raids/auto/tick" "/v1/thematic-events/tick"} (str path)))
+  (contains? #{"/v1/raids/auto/tick" "/v1/thematic-events/tick"
+               "/v1/gym-seasons/tick"} (str path)))
 
 (defn acquire-write!
   "Admit a durable mutation. Increments the write counter before returning true

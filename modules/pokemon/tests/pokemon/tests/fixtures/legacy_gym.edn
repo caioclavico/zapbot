@@ -4,7 +4,7 @@
   {:id "agua" :nivel 20 :item "pedra-agua"}
   {:id "eletrico" :nivel 30 :item "pedra-trovao"}
   {:id "planta" :nivel 40 :item "pedra-folha"}
-  {:id "fogo" :nivel 50 :item "pedra-fogo"}]
+  {:id "fogo" :nivel 60 :item "pedra-fogo"}]
 
  :unlock
  [{:insignias #{} :gym "pedra" :ok true}
