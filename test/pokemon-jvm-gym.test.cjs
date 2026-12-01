@@ -77,7 +77,8 @@ test('formatGymChallengeStart e resolve vitória', () => {
   }, { gymNome: '🪨 Pedra' });
   assert.match(lose, /DERROTA NO GINÁSIO/);
   assert.match(lose, /\+4 PE — Participação/);
-  assert.match(lose, /Continue treinando/);
+  assert.match(lose, /Próximos comandos/);
+  assert.match(lose, /!pk joy/);
   assert.match(present.formatGymDefenderReturn({
     pokemonNome: 'Charizard', tempoDefesa: '4h', moedasRecebidas: 50
   }), /50/);

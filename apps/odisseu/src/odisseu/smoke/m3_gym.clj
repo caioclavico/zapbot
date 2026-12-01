@@ -40,7 +40,8 @@
 (defn -main
   [& _]
   (let [mem-before (assoc (heap-stats) :rss-mb (rss-mb) :at (str (Instant/now)))
-        summaries [(test/run-tests 'pokemon.tests.gym-kanto-liga-a6-test)
+        summaries [(test/run-tests 'pokemon.tests.gym-liga-flow-a6-test)
+                   (test/run-tests 'pokemon.tests.gym-kanto-liga-a6-test)
                    (test/run-tests 'pokemon.tests.gym-m35-test)
                    (test/run-tests 'pokemon.tests.gym-immediate-rewards-a6-test)
                    (test/run-tests 'pokemon.tests.battle-m34-test)

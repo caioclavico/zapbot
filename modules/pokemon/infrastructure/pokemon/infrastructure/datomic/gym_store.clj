@@ -10,7 +10,7 @@
             [pokemon.domain.xp :as xp]
             [pokemon.infrastructure.datomic.economy-store :as economy-store]))
 
-(declare territorial-followup-tx)
+(declare territorial-followup-tx return-team-tx)
 
 (defn statistics-key [chat-id gym-id]
   (str chat-id "|" gym-id))
@@ -95,7 +95,13 @@
      :time (or (edn-read (:gym-occupation/team-edn e)) [])
      :politica (:gym-occupation/politica e)
      :protecao-ate (:gym-occupation/protecao-ate e)
+     :custodia (:gym-occupation/custodia e)
      :revision (long (:gym-occupation/revision e 0))}))
+
+(defn snapshot?
+  "Ocupação nova: o original continua na coleção. Ausência = retirada legada."
+  [ocupacao]
+  (= "snapshot" (some-> (:custodia ocupacao) str)))
 
 (defn- registro-retorno
   [reg xp-ant]
@@ -357,30 +363,10 @@
                        :time registros :agora agora
                        :politica (when (= modo :territorio) "v2")
                        :protecao? (= modo :territorio)})
-                removed-ids (set (map :id-pokemon registros))
-                remaining (vec (remove #(contains? removed-ids (:id-pokemon %)) colecao))
-                remove-tx (mapcat (fn [i]
-                                    [[:db/retractEntity
-                                      [:pokemon/id-pokemon (:id-pokemon (nth colecao i))]]])
-                                  (sort > indices))
-                reindex-tx (map-indexed
-                            (fn [i poke]
-                              [:db/add [:pokemon/id-pokemon (:id-pokemon poke)]
-                               :pokemon/collection-index (long i)])
-                            remaining)
+                ;; Snapshot: o original fica na coleção. Só a retirada legada devolve.
                 return-tx
-                (when ocupacao
-                  (let [prev (id/parse-player-key (:player-key ocupacao))
-                        prev-sk (id/save-key (:chat-id prev) (:player-id prev)
-                                             (:save-id ocupacao))
-                        prev-colecao (query-collection db prev-sk)
-                        start (count prev-colecao)]
-                    (map-indexed
-                     (fn [i reg]
-                       (pokemon-entity-map prev-sk
-                                           (registro-retorno reg xp-ant)
-                                           (+ start i)))
-                     (:time ocupacao))))
+                (when (and ocupacao (not (snapshot? ocupacao)))
+                  (return-team-tx db ocupacao xp-ant query-collection pokemon-entity-map))
                 prev-coins-tx
                 (when (and permanence-plan (pos? moedas-ant))
                   (let [prev (:prev-parsed permanence-plan)
@@ -412,7 +398,8 @@
                                     :gym-occupation/motivacao-edn (pr-str (:motivacao nova))
                                     :gym-occupation/motivacao-em agora
                                     :gym-occupation/team-edn
-                                    (battle/encode-gym-team-edn (:time nova))}
+                                    (battle/encode-gym-team-edn (:time nova))
+                                    :gym-occupation/custodia "snapshot"}
                              (:politica nova)
                              (assoc :gym-occupation/politica (:politica nova))
                              (:protecao-ate nova)
@@ -431,7 +418,7 @@
                               (player-entity db chat-id player-id) 0))
                 challenger-defense
                 [[:db/cas [:player/key pk] :player/gym-defense-count n-chal (inc n-chal)]]]
-            {:tx (concat remove-tx reindex-tx (or return-tx [])
+            {:tx (concat (or return-tx [])
                          (or prev-coins-tx []) occ-tx
                          (or prev-defense-tx []) challenger-defense)
              :meta {:moedas-permanencia moedas-ant
@@ -640,8 +627,9 @@
      :meta {:pontos pontos :tipo tipo :moedas coins :elegivel? elegivel?}}))
 
 (defn return-team-tx
+  "Devolve Pokémon só de ocupação legada (retirada). Snapshot não duplica."
   [db ocupacao xp-ant query-collection pokemon-entity-map]
-  (when (and ocupacao (seq (:time ocupacao)))
+  (when (and ocupacao (seq (:time ocupacao)) (not (snapshot? ocupacao)))
     (let [prev (id/parse-player-key (:player-key ocupacao))
           prev-sk (id/save-key (:chat-id prev) (:player-id prev) (:save-id ocupacao))
           start (count (query-collection db prev-sk))]
@@ -659,7 +647,8 @@
    :gym-occupation/motivacao-em
    :gym-occupation/team-edn
    :gym-occupation/politica
-   :gym-occupation/protecao-ate])
+   :gym-occupation/protecao-ate
+   :gym-occupation/custodia])
 
 (defn clear-occupation-tx
   [slot next-rev]
@@ -894,3 +883,96 @@
      :revision (long (:gym-champion/revision e 0))
      :equipe (or (try (edn/read-string (:gym-champion/team-edn e)) (catch Exception _ [])) [])
      :history (or (try (edn/read-string (:gym-champion/history-edn e)) (catch Exception _ [])) [])}))
+
+(defn- ids-de-edn [s]
+  (keep #(some-> (or (:id-pokemon %) (get % "id-pokemon")) str)
+        (try (edn/read-string s) (catch Exception _ []))))
+
+(defn ids-em-defesa
+  "Identidades canônicas presas a território ou título deste treinador."
+  [db player-key]
+  (let [teams (d/q '[:find ?team :in $ ?pk
+                     :where
+                     [?o :gym-occupation/player-key ?pk]
+                     [?o :gym-occupation/team-edn ?team]]
+                   db player-key)
+        champ (d/q '[:find ?team :in $ ?pk
+                     :where
+                     [?c :gym-champion/player-key ?pk]
+                     [?c :gym-champion/team-edn ?team]]
+                   db player-key)]
+    (set (mapcat (fn [[edn]] (ids-de-edn edn)) (concat teams champ)))))
+
+(defn assert-nao-defensor!
+  "Troca, Joy e transferência não levam um defensor embora."
+  [db player-key pokemon-id]
+  (when (contains? (ids-em-defesa db player-key) (str pokemon-id))
+    (throw (err/error :gym_defender_locked {:id-pokemon (str pokemon-id)}))))
+
+(defn ids-na-colecao
+  [db save-key]
+  (set (map first
+            (d/q '[:find ?id :in $ ?sk
+                   :where
+                   [?p :pokemon/save ?sk]
+                   [?p :pokemon/id-pokemon ?id]]
+                 db save-key))))
+
+(defn assert-defesa-ainda-e-dele!
+  "Snapshot cujo dono não tem mais o Pokémon não entra em combate."
+  [db ocupacao]
+  (when (and ocupacao (snapshot? ocupacao))
+    (let [prev (id/parse-player-key (:player-key ocupacao))
+          sk [:save/key (id/save-key (:chat-id prev) (:player-id prev) (:save-id ocupacao))]
+          presentes (ids-na-colecao db sk)
+          usados (set (keep #(some-> (or (:id-pokemon %) (get % "id-pokemon")) str)
+                            (:time ocupacao)))]
+      (when-let [faltando (seq (remove presentes usados))]
+        (throw (err/error :gym_defender_missing
+                          {:ids (vec faltando)
+                           :gym-id (:gym-id ocupacao)}))))))
+
+(defn snapshot-refresh-tx
+  "Atualiza o snapshot dos ginásios que este time ainda pode defender.
+   Não mexe em motivação, início da ocupação nem proteção."
+  [db chat-id player-key save-id registros]
+  (let [rows (d/q '[:find (pull ?o [:gym-occupation/key :gym-occupation/gym-id])
+                    :in $ ?chat ?pk ?sid
+                    :where
+                    [?o :gym-occupation/chat-id ?chat]
+                    [?o :gym-occupation/player-key ?pk]
+                    [?o :gym-occupation/save-id ?sid]]
+                  db chat-id player-key save-id)]
+    (vec (keep (fn [[e]]
+                 (let [g (gym/obter-ginasio (:gym-occupation/gym-id e))]
+                   (when (and g (>= (gym/contar-especialidade g registros) 2))
+                     [:db/add [:gym-occupation/key (:gym-occupation/key e)]
+                      :gym-occupation/team-edn
+                      (battle/encode-gym-team-edn registros)])))
+               rows))))
+
+(defn plano-reconciliacao
+  "Não inventa XP nem HP. Se o original sumiu e o snapshot não tem esses campos,
+   a ocupação fica bloqueada e nada é gravado."
+  [ocupacao ids-presentes]
+  (let [usados (vec (keep #(some-> (or (:id-pokemon %) (get % "id-pokemon")) str)
+                          (:time ocupacao)))
+        faltando (vec (remove ids-presentes usados))
+        sem-evidencia (filter (fn [id]
+                                (let [reg (some #(when (= id (str (or (:id-pokemon %)
+                                                                      (get % "id-pokemon"))))
+                                                   %)
+                                                (:time ocupacao))]
+                                  (not (and (:hp reg) (or (:nivel reg) (:level reg))))))
+                              faltando)]
+    (cond
+      (and (snapshot? ocupacao) (empty? faltando))
+      {:status :ok :acao :nenhuma :faltando []}
+      (and (snapshot? ocupacao) (seq faltando))
+      {:status :blocked :acao :nenhuma :faltando faltando
+       :motivo "defensor snapshot ausente da coleção; nada foi apagado nem recriado"}
+      (seq sem-evidencia) {:status :blocked :acao :nenhuma :faltando (vec sem-evidencia)
+                           :motivo "snapshot sem nível ou HP; reconciliação não inventa atributo"}
+      (seq faltando) {:status :blocked :acao :nenhuma :faltando faltando
+                      :motivo "Pokémon ausente da coleção; restauração exige o registro original"}
+      :else {:status :ok :acao :marcar-snapshot :faltando []})))

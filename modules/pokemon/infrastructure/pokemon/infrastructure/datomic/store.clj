@@ -3668,9 +3668,14 @@
                  (throw (err/error :invalid_gym_team {:indices idxs})))
              colecao (query-collection db sk)
              _ (doseq [i idxs] (coll/validate-index! i (count colecao)))
+             registros (mapv #(nth colecao %) idxs)
+             pk (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
              rev (long (:save/revision save 0))]
-         {:tx [[:db/add [:save/key sk] :save/time-ginasio-edn (pr-str idxs)]
-               [:db/cas [:save/key sk] :save/revision rev (inc rev)]]
+         {:tx (concat
+               [[:db/add [:save/key sk] :save/time-ginasio-edn (pr-str idxs)]
+                [:db/cas [:save/key sk] :save/revision rev (inc rev)]]
+               (gym-store/snapshot-refresh-tx
+                db (:chat-id writer-ctx) pk (:save-id writer-ctx) registros))
           :result {:time-ginasio idxs}}))))
 
   (list-named-teams [_ chat-id player-id save-id]
@@ -3932,6 +3937,8 @@
                                              poke)
                                            :collection-index (long i)))
                                   idxs team-regs)
+                     _ (when (and ocup (not (#{:insignia :elite :campeao} modo)))
+                         (gym-store/assert-defesa-ainda-e-dele! db ocup))
                      team-o (cond
                               (and (= modo :campeao) (seq (:equipe camp)))
                               (mapv #(gym/normalizar-combate % (:nivel g)) (:equipe camp))
@@ -4768,7 +4775,8 @@
                                      (:player-id writer-ctx)
                                      (:save-id writer-ctx))]
                  (adventure-store/build-joy-send-tx
-                  {:writer-ctx writer-ctx
+                  {:db db
+                   :writer-ctx writer-ctx
                    :request (assoc request :payload-hash phash)
                    :save save
                    :colecao (query-collection db sk)
@@ -5850,6 +5858,38 @@
            :week (:week semana)
            :closed? false
            :estado (gym/nova-temporada chat-id agora)})))
+
+  (reconcile-gym-custody! [_ chat-id]
+    (let [db (d/db conn)
+          rows (map first
+                    (d/q '[:find (pull ?o [*])
+                           :in $ ?chat
+                           :where [?o :gym-occupation/chat-id ?chat]]
+                         db chat-id))]
+      (reduce
+       (fn [acc e]
+         (let [occ (gym-store/occupation->map e edn-read present?)]
+           (if-not occ
+             acc
+             (let [prev (id/parse-player-key (:player-key occ))
+                   sk [:save/key (id/save-key (:chat-id prev) (:player-id prev)
+                                              (:save-id occ))]
+                   plano (gym-store/plano-reconciliacao
+                          occ (gym-store/ids-na-colecao db sk))]
+               (cond
+                 (= :marcar-snapshot (:acao plano))
+                 (do (d/transact conn {:tx-data
+                                       [[:db/add [:gym-occupation/key (:key occ)]
+                                         :gym-occupation/custodia "snapshot"]]})
+                     (update acc :marcados inc))
+                 (= :blocked (:status plano))
+                 (update acc :bloqueios conj
+                         {:gym-id (:gym-id occ)
+                          :faltando (:faltando plano)
+                          :motivo (:motivo plano)})
+                 :else acc)))))
+       {:marcados 0 :bloqueios []}
+       rows)))
 
   )
 

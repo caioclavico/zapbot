@@ -9,7 +9,8 @@
             [pokemon.domain.errors :as err]
             [pokemon.domain.identities :as id]
             [pokemon.domain.joy :as joy]
-            [pokemon.domain.ops :as ops]))
+            [pokemon.domain.ops :as ops]
+            [pokemon.infrastructure.datomic.gym-store :as gym-store]))
 (defn- egg->entity
   [account-key o]
   (cond-> {:egg/id (:egg-id o)
@@ -360,7 +361,7 @@
               :pi-granted (:pi-granted applied)}}))
 
 (defn build-joy-send-tx
-  [{:keys [writer-ctx request save colecao enfermaria pokemon-entity-map]}]
+  [{:keys [db writer-ctx request save colecao enfermaria pokemon-entity-map]}]
   (let [chat-id (:chat-id writer-ctx)
         player-id (:player-id writer-ctx)
         save-id (:save-id writer-ctx)
@@ -370,6 +371,9 @@
         out (joy/enviar colecao enfermaria idx agora)
         removed (:registro out)
         rem-id (:id-pokemon removed)
+        _ (when db
+            (gym-store/assert-nao-defensor!
+             db (id/player-key chat-id player-id) rem-id))
         remaining (:colecao out)
         ativo (:save/ativo-index save 0)
         novo-ativo (if (= idx ativo) 0 (if (< idx ativo) (dec ativo) ativo))

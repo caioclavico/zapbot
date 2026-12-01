@@ -45,7 +45,8 @@
    "migrations/pokemon/038-adventure-receipts.edn"
    "migrations/pokemon/039-raid-release-turn-timeout.edn"
    "migrations/pokemon/040-gym-league.edn"
-   "migrations/pokemon/041-kanto-league.edn"])
+   "migrations/pokemon/041-kanto-league.edn"
+   "migrations/pokemon/042-gym-snapshot.edn"])
 
 (def schema-meta-attr
   {:db/ident       :odisseu.schema/migration-id

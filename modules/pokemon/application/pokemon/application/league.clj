@@ -7,7 +7,8 @@
   (resign-championship! [this writer-ctx request])
   (tick-gym-seasons! [this agora-ms])
   (get-gym-champion [this chat-id])
-  (get-gym-season [this chat-id agora-ms]))
+  (get-gym-season [this chat-id agora-ms])
+  (reconcile-gym-custody! [this chat-id]))
 
 (defn abandon!
   [store writer-ctx request]
@@ -36,3 +37,7 @@
 (defn season
   [store chat-id agora-ms]
   (get-gym-season store chat-id (or agora-ms (System/currentTimeMillis))))
+
+(defn reconcile!
+  [store chat-id]
+  (reconcile-gym-custody! store chat-id))
