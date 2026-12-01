@@ -377,6 +377,15 @@ def _window_env(spec):
 
 def official_starter(spec, hold, env, state):
     from a6_operational_window import CONFIRM, execute_window
+    from a6_production_deploy import _prefix
+    from a6_runtime_materialize import Materializer
+
+    runner = spec["runner"]
+    direct = runner(["docker", "info"]).returncode == 0
+    profiles = {
+        "node": (env["A6_NODE_SECCOMP_PATH"], env["A6_NODE_SECCOMP_SHA256"]),
+    }
+    materializer = Materializer(_prefix(direct), profiles=profiles)
 
     def confirm(_prompt):
         return CONFIRM
@@ -384,7 +393,7 @@ def official_starter(spec, hold, env, state):
     return execute_window(
         spec["runner"], hold, confirm, spec["sha"], spec["jvmDigest"], spec["nodeDigest"],
         env, env["A6_BACKUP_DESTINATION"], None, window_id=spec["windowId"], state=state,
-        held_lock=spec.get("heldLock"),
+        materialize=materializer, held_lock=spec.get("heldLock"),
     )
 
 
@@ -408,6 +417,26 @@ def _live(report, hold):
         "next": report.get("next"),
     })
     return live
+
+
+def bound_post_v3_plan(spec):
+    """O helper root confirma o plano antes de qualquer diário operacional."""
+    from a6_admin_backup_client import post_v3
+    from a6_production_backup import ProductionBackupError
+
+    destination = "/var/backups/odisseu-a6/" + str(spec.get("windowId") or "") + "/data"
+    try:
+        report = post_v3(destination, "preflight")
+    except ProductionBackupError as exc:
+        raise DeployError(str(exc)) from exc
+    value = report.get("plan") if isinstance(report, dict) else None
+    if (not isinstance(value, dict)
+            or value.get("windowId") != spec.get("windowId")
+            or value.get("imageSha") != spec.get("sha")
+            or value.get("jvmDigest") != spec.get("jvmDigest")
+            or value.get("nodeDigest") != spec.get("nodeDigest")):
+        raise DeployError("post_v3_plan_binding_mismatch")
+    return value
 
 
 def on_vm(spec, hold, lock_dir, head, prepare_images, starter):
@@ -447,6 +476,11 @@ def on_vm(spec, hold, lock_dir, head, prepare_images, starter):
         armed = True
         if hold.read() != "true":
             raise DeployError("hold_restore_unconfirmed")
+        try:
+            bound_post_v3_plan(spec)
+        except DeployError as exc:
+            decision.update(action="block", reason=str(exc), hold=hold.read(), productionChanged=False)
+            return decision
         env = _window_env(spec)
         active = dict(spec)
         active["heldLock"] = lock
