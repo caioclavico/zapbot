@@ -904,7 +904,7 @@
     (set (mapcat (fn [[edn]] (ids-de-edn edn)) (concat teams champ)))))
 
 (defn assert-nao-defensor!
-  "Troca, Joy e transferência não levam um defensor embora."
+  "Troca e transferência não levam um defensor embora. A Joy pode curá-lo."
   [db player-key pokemon-id]
   (when (contains? (ids-em-defesa db player-key) (str pokemon-id))
     (throw (err/error :gym_defender_locked {:id-pokemon (str pokemon-id)}))))
@@ -918,13 +918,26 @@
                    [?p :pokemon/id-pokemon ?id]]
                  db save-key))))
 
+(defn ids-na-enfermaria
+  "Pokémon em tratamento continuam do mesmo treinador."
+  [db save-key]
+  (set (mapcat ids-de-edn
+               (map first
+                    (d/q '[:find ?edn :in $ ?sk
+                           :where
+                           [?b :enfermaria-bed/save-key ?sk]
+                           [?b :enfermaria-bed/pokemon-edn ?edn]]
+                         db save-key)))))
+
 (defn assert-defesa-ainda-e-dele!
-  "Snapshot cujo dono não tem mais o Pokémon não entra em combate."
+  "Snapshot só sai de combate se a identidade foi transferida ou sumiu.
+   Enfermaria não é transferência: a cura não invalida a defesa."
   [db ocupacao]
   (when (and ocupacao (snapshot? ocupacao))
     (let [prev (id/parse-player-key (:player-key ocupacao))
-          sk [:save/key (id/save-key (:chat-id prev) (:player-id prev) (:save-id ocupacao))]
-          presentes (ids-na-colecao db sk)
+          sk (id/save-key (:chat-id prev) (:player-id prev) (:save-id ocupacao))
+          presentes (into (ids-na-colecao db [:save/key sk])
+                          (ids-na-enfermaria db sk))
           usados (set (keep #(some-> (or (:id-pokemon %) (get % "id-pokemon")) str)
                             (:time ocupacao)))]
       (when-let [faltando (seq (remove presentes usados))]
@@ -950,6 +963,79 @@
                       :gym-occupation/team-edn
                       (battle/encode-gym-team-edn registros)])))
                rows))))
+
+(declare plano-reconciliacao casar-retirada)
+
+(defn ids-retraidos-na-tx
+  [db tx]
+  (mapv first
+        (d/q '[:find ?id :in $ ?tx
+               :where [?e :pokemon/id-pokemon ?id ?tx false]]
+             (d/history db) tx)))
+
+(defn txs-do-snapshot
+  [db occupation-key]
+  (mapv first
+        (d/q '[:find ?tx :in $ ?k
+               :where
+               [?o :gym-occupation/key ?k]
+               [?o :gym-occupation/team-edn _ ?tx true]]
+             (d/history db) occupation-key)))
+
+(defn pull-antes-da-retirada
+  [db tx id]
+  (let [e (d/pull (d/as-of db (dec (long tx)))
+                  '[*] [:pokemon/id-pokemon id])]
+    (when (:pokemon/id-pokemon e) (dissoc e :db/id))))
+
+(defn decidir-reconciliacao
+  "Restaura só com o histórico da transação que gravou o snapshot.
+   Espécies ambíguas ou atributos ausentes bloqueiam, sem gravar."
+  [db ocupacao ids-presentes]
+  (let [usados (vec (keep #(some-> (or (:id-pokemon %) (get % "id-pokemon")) str)
+                          (:time ocupacao)))]
+    (cond
+      (snapshot? ocupacao)
+      (plano-reconciliacao ocupacao ids-presentes)
+      (and (seq usados) (every? ids-presentes usados))
+      {:status :ok :acao :marcar-snapshot :faltando []}
+      (seq usados)
+      {:status :blocked :acao :nenhuma :faltando (vec (remove ids-presentes usados))
+       :motivo "identidade conhecida ausente; o histórico não foi usado para substituir o id"}
+      :else
+      (let [txs (txs-do-snapshot db (:key ocupacao))]
+        (if (not= 1 (count txs))
+          {:status :blocked :acao :nenhuma :faltando []
+           :motivo "snapshot sem identidade canônica e sem uma única transação de origem"
+           :txs txs}
+          (let [tx (first txs)
+                ids (ids-retraidos-na-tx db tx)
+                ents (mapv #(pull-antes-da-retirada db tx %) ids)
+                ja (filter #(ids-presentes (:pokemon/id-pokemon %)) ents)]
+            (cond
+              (and (seq ents) (= (count ja) (count ents)))
+              {:status :ok :acao :marcar-snapshot :faltando []}
+              (not (every? #(and (:pokemon/species %) (:pokemon/level %) (:pokemon/hp %)
+                                 (some? (:pokemon/hp-atual %)) (:pokemon/id-pokemon %))
+                           ents))
+              {:status :blocked :acao :nenhuma :faltando ids
+               :motivo "histórico sem espécie, nível, HP ou HP atual"}
+              (not (casar-retirada (:time ocupacao) ents))
+              {:status :blocked :acao :nenhuma :faltando ids
+               :motivo "espécies retiradas nessa transação não fecham com o snapshot"}
+              :else
+              {:status :ok :acao :restaurar :entidades ents :tx tx})))))))
+
+(defn casar-retirada
+  "Só casa quando o multiconjunto de espécies fecha. Não escolhe entre homônimos."
+  [time-snapshot entidades]
+  (let [esp (fn [p] (or (:species p) (get p "species") (:nome p) (:pokemon/species p)))
+        snap (frequencies (map esp time-snapshot))
+        got (frequencies (map esp entidades))]
+    (when (and (seq time-snapshot)
+               (= (count time-snapshot) (count entidades))
+               (= snap got))
+      (vec entidades))))
 
 (defn plano-reconciliacao
   "Não inventa XP nem HP. Se o original sumiu e o snapshot não tem esses campos,

@@ -4775,8 +4775,7 @@
                                      (:player-id writer-ctx)
                                      (:save-id writer-ctx))]
                  (adventure-store/build-joy-send-tx
-                  {:db db
-                   :writer-ctx writer-ctx
+                  {:writer-ctx writer-ctx
                    :request (assoc request :payload-hash phash)
                    :save save
                    :colecao (query-collection db sk)
@@ -5777,11 +5776,42 @@
                                                              (gym/permanence-rewards-enabled?))
                                                             {})))
                                            (range) (take 3 ranking))
+                             pagos (mapv
+                                    (fn [p]
+                                      (if-not (and (pos? (long (:moedas p 0)))
+                                                   (:save-id p) (:player-key p))
+                                        0
+                                        (let [prev (id/parse-player-key (:player-key p))
+                                              sk (id/save-key (:chat-id prev) (:player-id prev)
+                                                              (:save-id p))
+                                              atual (d/pull db '[*] [:save/key sk])
+                                              day (gym/day-key agora)
+                                              daily (or (edn-read (:save/gym-permanence-daily-edn atual)) {})]
+                                          (gym/aplicar-teto-diario (:moedas p)
+                                                                   (long (get daily day 0))))))
+                                    premios)
                              texto (str "🏁 Temporada " week " encerrada.\n"
                                         (or (some->> premios first :nome (str "Vencedor: "))
                                             "Ninguém pontuou.")
                                         "\nOs territórios voltaram aos líderes NPC."
+                                        (let [moedas (reduce + 0 pagos)]
+                                          (when (pos? moedas)
+                                            (str "\nPremiação sazonal creditada: " moedas " moedas.")))
                                         "\n📌 `!pk temporada`")
+                             premio-coins (mapcat
+                                           (fn [p pay]
+                                             (when (pos? (long pay))
+                                               (let [prev (id/parse-player-key (:player-key p))
+                                                     sk (id/save-key (:chat-id prev)
+                                                                     (:player-id prev)
+                                                                     (:save-id p))
+                                                     atual (d/pull db '[*] [:save/key sk])]
+                                                 (gym-store/credit-daily-tx
+                                                  {:sk sk :save atual :delta pay
+                                                   :operation-id (str "season-prize|" chat "|" week
+                                                                      "|" (:lugar p))
+                                                   :source "season-prize" :agora agora}))))
+                                           premios pagos)
                              titulo-tx (mapcat
                                         (fn [p]
                                           (when (and (:titulo p) (:save-id p) (:player-key p))
@@ -5815,6 +5845,7 @@
                           {:tx-data
                            (concat
                             libera-tx
+                            premio-coins
                             titulo-tx
                             [[:db/add [:gym-season/key (:gym-season/key e)]
                               :gym-season/state-edn (pr-str (assoc fechada :premios premios))]
@@ -5872,11 +5903,34 @@
            (if-not occ
              acc
              (let [prev (id/parse-player-key (:player-key occ))
-                   sk [:save/key (id/save-key (:chat-id prev) (:player-id prev)
-                                              (:save-id occ))]
-                   plano (gym-store/plano-reconciliacao
-                          occ (gym-store/ids-na-colecao db sk))]
+                   sk (id/save-key (:chat-id prev) (:player-id prev) (:save-id occ))
+                   presentes (gym-store/ids-na-colecao db [:save/key sk])
+                   plano (gym-store/decidir-reconciliacao db occ presentes)
+                   colecao (query-collection db sk)
+                   limite (capacity/capacidade-pokemon-save (->save (save-entity db (:chat-id prev) (:player-id prev) (:save-id occ))))
+                   cabe? (<= (+ (count colecao) (count (:entidades plano))) limite)]
                (cond
+                 (and (= :restaurar (:acao plano)) (not cabe?))
+                 (update acc :bloqueios conj
+                         {:gym-id (:gym-id occ)
+                          :motivo "restauração ultrapassaria a capacidade da coleção"
+                          :faltando (mapv :pokemon/id-pokemon (:entidades plano))})
+                 (= :restaurar (:acao plano))
+                 (do (d/transact conn
+                                 {:tx-data
+                                  (conj (vec (map-indexed
+                                              (fn [i ent]
+                                                (-> ent
+                                                    (dissoc :pokemon/save)
+                                                    (assoc :pokemon/save [:save/key sk]
+                                                           :pokemon/collection-index
+                                                           (+ (count colecao) i))))
+                                              (:entidades plano)))
+                                        [:db/add [:gym-occupation/key (:key occ)]
+                                         :gym-occupation/custodia "snapshot"])})
+                     (-> acc
+                         (update :marcados inc)
+                         (update :restaurados (fnil + 0) (count (:entidades plano)))))
                  (= :marcar-snapshot (:acao plano))
                  (do (d/transact conn {:tx-data
                                        [[:db/add [:gym-occupation/key (:key occ)]
@@ -5888,7 +5942,7 @@
                           :faltando (:faltando plano)
                           :motivo (:motivo plano)})
                  :else acc)))))
-       {:marcados 0 :bloqueios []}
+       {:marcados 0 :bloqueios [] :restaurados 0}
        rows)))
 
   )

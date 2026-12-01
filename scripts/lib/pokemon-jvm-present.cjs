@@ -1722,7 +1722,7 @@ function formatError(err) {
     CHAMPION_LOCKED: '🔒 O campeonato abre depois da Elite.\n\n📌 `!pk elite`',
     GYM_TERRITORY_LIMIT: '🏰 Você já domina dois ginásios.\n\nPara conquistar outro, primeiro libere um território com `!pk gym abandonar <tipo>`.',
     GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nUtilize `!pk gym defender <tipo>`.',
-    GYM_DEFENDER_LOCKED: '❌ Esse Pokémon está registrado como defensor.\n\nTroque a equipe com `!pk gym defender` antes de negociar ou enviar à Joy.',
+    GYM_DEFENDER_LOCKED: '❌ Esse Pokémon está registrado como defensor.\n\nA Joy pode curá-lo. Para troca ou transferência, atualize a equipe com `!pk gym defender`.',
     GYM_DEFENDER_MISSING: '❌ A equipe defensora não pertence mais a este treinador.\n\nO líder precisa atualizar o time com `!pk gym defender`.',
     GYM_SWITCH_LIMIT: '🔄 Você já usou as três trocas voluntárias desta batalha de ginásio.',
     GYM_SWITCH_ONLY: '🔄 Troca voluntária só existe na batalha de ginásio: `!pk gym trocar <n>`.',

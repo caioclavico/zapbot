@@ -1840,7 +1840,7 @@ function escaparXml(s) {
 
 async function renderBadgeAlbum({ nome, conquistadas, total, proximo } = {}) {
   const nomes = ['Pedra', 'Água', 'Elétrico', 'Planta', 'Venenoso', 'Psíquico', 'Fogo', 'Terra'];
-  const cores = ['#78716c', '#0284c7', '#eab308', '#16a34a', '#7e22ce', '#db2777', '#ea580c', '#ca8a04'];
+  const cores = ['#d6d3d1', '#0284c7', '#eab308', '#16a34a', '#7e22ce', '#db2777', '#ea580c', '#ca8a04'];
   const tem = new Set((conquistadas || []).map((id) => String(id)));
   const ids = ['pedra', 'agua', 'eletrico', 'planta', 'venenoso', 'psiquico', 'fogo', 'terrestre'];
   const cells = nomes.map((n, i) => {
