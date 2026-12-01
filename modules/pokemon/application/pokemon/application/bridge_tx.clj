@@ -1043,7 +1043,13 @@
                          :raid-id (:raid-id raid)
                          :expected-turn-index (long (or expected-turn-index
                                                         (:turn-index raid 0)))
-                         :move-index (long (or move-index 0))
+                         :move-index (if (integer? move-index)
+                                       (long move-index)
+                                       (throw (err/error :invalid_raid_move
+                                                         {:reason :missing
+                                                          :texto (battle/texto-recusa-golpe
+                                                                  "Faltou o número do golpe."
+                                                                  [])})))
                          :agora (or agora-ms (System/currentTimeMillis))}
                   (map? rng) (assoc :rng (keywordize-keys rng))))
         level-ups (public-trainer-level-ups result)]

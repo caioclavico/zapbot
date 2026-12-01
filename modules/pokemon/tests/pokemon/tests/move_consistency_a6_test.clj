@@ -338,15 +338,21 @@
         vivo (pvp x o)
         usou (turno-pvp vivo :x 0)
         des (turno-pvp usou :o 0)
-        bloqueado (turno-pvp des :x 0)
         outro (turno-pvp des :x 1)]
     (is (re-find #"desabilitado" (:mensagem (:last-action des))))
-    (is (re-find #"desabilitado" (:mensagem (:last-action bloqueado))))
+    (let [idx (:turn-index des)
+          bloqueio (try (turno-pvp des :x 0) nil (catch clojure.lang.ExceptionInfo e e))]
+      (is (= :move_unavailable (err/error-code bloqueio)))
+      (is (= idx (:turn-index des)))
+      (is (re-find #"desabilitado" (or (:texto (ex-data bloqueio)) ""))))
     (is (not (re-find #"desabilitado" (:mensagem (:last-action outro)))))
     (let [tor (turno-pvp (turno-pvp vivo :x 0) :o 1)
-          repete (turno-pvp tor :x 0)]
+          idx (:turn-index tor)
+          repete (try (turno-pvp tor :x 0) nil (catch clojure.lang.ExceptionInfo e e))]
       (is (re-find #"tormento" (:mensagem (:last-action tor))))
-      (is (re-find #"tormento" (:mensagem (:last-action repete)))))
+      (is (= :move_unavailable (err/error-code repete)))
+      (is (= idx (:turn-index tor)))
+      (is (re-find #"tormento" (or (:texto (ex-data repete)) ""))))
     (let [canto (turno-pvp (turno-pvp vivo :x 0) :o 2)]
       (is (= 3 (get-in canto [:volatil :x :perecer])))
       (is (= 2 (get-in canto [:volatil :o :perecer]))))

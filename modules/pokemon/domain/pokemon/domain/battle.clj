@@ -1034,6 +1034,77 @@
         (mechanics/limpar-contador-veneno :x)
         (assoc :last-item {:item-id id :status-cleared (name st)}))))
 
+(defn texto-recusa-golpe
+  "Explica por que o slot não foi usado e lista os próximos comandos.
+   A vez continua com o jogador."
+  [motivo comandos]
+  (str "❓ " motivo
+       "\nNenhum golpe foi executado e a vez foi preservada."
+       "\nPróximos comandos: "
+       (if (seq comandos)
+         (str/join " · " (map #(str "`" % "`") comandos))
+         "nenhum golpe disponível neste turno.")))
+
+(defn- prefixo-comando-golpe
+  [battle]
+  (if (= :gym (:kind battle)) "!pk gym atk" "!pk atacar"))
+
+(defn- slot-golpe-disponivel?
+  [battle marca golpe]
+  (let [v (get-in battle [:volatil marca] {})
+        slug (:slug golpe)]
+    (and (map? golpe)
+         (not (and (get-in v [:desabilitado :slug])
+                   (= slug (get-in v [:desabilitado :slug]))))
+         (not (and (:tormento? v) (= slug (:ultimo-slug v)))))))
+
+(defn- exigir-golpe
+  "Resolve o slot 0-based. Não muta a batalha e não cai no golpe 1."
+  [battle marca move-index]
+  (let [golpes (vec (or (get-in battle [:pokemons marca :golpes]) []))
+        n (count golpes)
+        prefixo (prefixo-comando-golpe battle)
+        enriquecido (fn [g]
+                      (when (map? g)
+                        (move-effects/enriquecer (golpe-normalizado g))))
+        comandos (into []
+                       (keep-indexed
+                        (fn [i g]
+                          (when (slot-golpe-disponivel? battle marca (enriquecido g))
+                            (str prefixo " " (inc i)))))
+                       golpes)
+        recusar! (fn [motivo code data]
+                   (throw (err/error code
+                                     (assoc data :texto (texto-recusa-golpe motivo comandos)))))]
+    (cond
+      (not (integer? move-index))
+      (recusar! "Faltou o número do golpe."
+                :invalid_move_index {:reason :missing :count n})
+
+      (not (and (<= 0 (long move-index) 3) (< (long move-index) n)))
+      (recusar! (str "O slot " (inc (long move-index)) " não existe neste Pokémon.")
+                :invalid_move_index {:reason :invalid :idx move-index :count n})
+
+      (not (map? (nth golpes (long move-index))))
+      (recusar! (str "O slot " (inc (long move-index)) " está vazio.")
+                :invalid_move_index {:reason :empty :idx (long move-index) :count n})
+
+      :else
+      (let [idx (long move-index)
+            golpe (enriquecido (nth golpes idx))
+            v (get-in battle [:volatil marca] {})]
+        (cond
+          (and (get-in v [:desabilitado :slug])
+               (= (:slug golpe) (get-in v [:desabilitado :slug])))
+          (recusar! (str "O golpe " (inc idx) " está desabilitado.")
+                    :move_unavailable {:reason :disabled :idx idx :slug (:slug golpe)})
+
+          (and (:tormento? v) (= (:slug golpe) (:ultimo-slug v)))
+          (recusar! (str "O tormento impede repetir o golpe " (inc idx) ".")
+                    :move_unavailable {:reason :torment :idx idx :slug (:slug golpe)})
+
+          :else [idx golpe])))))
+
 (defn apply-player-turn
   "Aplica :attack | :defend | :item do jogador e a resposta do selvagem.
   Incrementa turn-index. Exige phase=:active.
@@ -1079,13 +1150,10 @@
                 (assoc :last-action (merge {:action :item :item-id id} last-item))))))
 
       :attack
-      (let [golpes (vec (or (get-in battle [:pokemons :x :golpes]) []))
-            idx (long (or move-index 0))]
-        (when-not (< -1 idx (count golpes))
-          (throw (err/error :invalid_move_index {:idx idx :count (count golpes)})))
+      (let [[idx golpe-escolhido] (exigir-golpe battle :x move-index)]
         (let [pre (mechanics/preparar-acao
                    battle :x
-                   (move-effects/enriquecer (golpe-normalizado (nth golpes idx)))
+                   golpe-escolhido
                    rng)]
           (if (:pular? pre)
             (let [alt (if (seq (:alteracoes-carga pre))
@@ -1594,13 +1662,10 @@
                                              last-item))))))
 
         :attack
-        (let [golpes (vec (or (get-in battle [:pokemons actor-side :golpes]) []))
-              idx (long (or move-index 0))]
-          (when-not (< -1 idx (count golpes))
-            (throw (err/error :invalid_move_index {:idx idx :count (count golpes)})))
+        (let [[idx golpe-escolhido] (exigir-golpe battle actor-side move-index)]
           (let [pre (mechanics/preparar-acao
                      battle actor-side
-                     (move-effects/enriquecer (golpe-normalizado (nth golpes idx)))
+                     golpe-escolhido
                      rng)]
             (if (:pular? pre)
               (let [alt (if (seq (:alteracoes-carga pre))

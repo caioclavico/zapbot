@@ -13,7 +13,13 @@ assert.equal(process.env.ZAPBOT_SHUTDOWN_FIXTURE,'yes');
 assert.ok(['default','managed','legacy'].includes(mode));
 assert.ok(['SIGTERM','SIGINT'].includes(signal));
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'zapbot-browser-fixture-'));
-if(mode==='legacy')fs.mkdirSync('/app/.wwebjs_auth'); // Refuse any existing profile.
+if(mode==='legacy'){
+  // A imagem cria o diretório vazio para o UID 1000. Qualquer conteúdo é perfil.
+  const auth='/app/.wwebjs_auth';
+  if(fs.existsSync(auth)){
+    if(fs.readdirSync(auth).length)throw new Error('existing profile refused');
+  }else fs.mkdirSync(auth);
+}
 const profile=mode==='legacy'?'/app/.wwebjs_auth/session':path.join(root,'session');fs.mkdirSync(profile);
 fs.writeFileSync(path.join(profile,'auth-sentinel'),'fixture-session-must-survive');
 const client=new EventEmitter();let browser,logouts=0;

@@ -22,6 +22,28 @@ deployment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deployment)
 
 
+def container_can_write(base_image, target):
+    mount = target if target.is_dir() else target.parent
+    inner = "/probe" if target.is_dir() else "/probe/" + target.name
+    result = subprocess.run(
+        ["docker", "run", "--rm", "--user", "1000:1000", "--entrypoint", "node",
+         "-v", str(mount) + ":/probe", base_image, "-e",
+         "require('node:fs').accessSync(" + json.dumps(inner) + ", require('node:fs').constants.W_OK)"],
+        capture_output=True, text=True)
+    return result.returncode == 0
+
+
+def ensure_container_writer(base_image, target):
+    if container_can_write(base_image, target):
+        return
+    mode = "u:1000:rwx" if target.is_dir() else "u:1000:rw"
+    result = subprocess.run(["setfacl", "-m", mode, str(target)], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError("setfacl do fixture falhou: " + result.stderr.strip())
+    if not container_can_write(base_image, target):
+        raise RuntimeError("UID 1000 continua sem escrita em " + str(target))
+
+
 def command(*args):
     result = subprocess.run(["docker", *args], capture_output=True, text=True)
     if result.returncode:
@@ -189,6 +211,12 @@ def main():
                 (session / 'SingletonLock').symlink_to('old-fixture-host-999')
                 (session / 'SingletonSocket').symlink_to('/tmp/fixture-orphan-socket')
                 (session / 'SingletonCookie').symlink_to('orphan-cookie')
+            if args.service == "odisseu":
+                # A imagem entra como UID 1000 e o runner cria o arquivo com
+                # outro UID. ACL concede a escrita sem mudar o dono, para o
+                # snapshot do perfil continuar pertencendo a quem executa o teste.
+                for target in (app / "data", app / ".wwebjs_auth" / "fixture-session"):
+                    ensure_container_writer(args.base_image, target)
             engine.start(old_id)
             before = engine.inspect(old_id)
 
