@@ -928,29 +928,27 @@ def _abortable_before_cutover(record, window_id):
             and not post.get("proof"))
 
 
-def _backup_evidence(record):
+def _backup_evidence(record, evidence=None):
+    """Confere o backup pelo helper root. O operador não lê /var/backups."""
     binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
     destination = binding.get("destination")
     window = str(record.get("windowId") or "")
-    if (not isinstance(destination, str) or not destination.startswith("/")
-            or ".." in Path(destination).parts):
+    root = "/var/backups/odisseu-a6"
+    if destination != root + "/" + window + "/data" or ".." in window:
         raise DeployError("abort_backup_missing")
-    window_dir = Path(destination).resolve().parent
-    root = window_dir.parent
-    if root.name != "odisseu-a6" or window_dir.name != window:
+    if evidence is None:
+        from a6_admin_backup_client import status as evidence
+    try:
+        report = evidence(destination)
+    except Exception as exc:
+        raise DeployError("abort_backup_missing") from exc
+    if (not isinstance(report, dict) or report.get("manifestVerified") is not True
+            or report.get("sourcePreserved") is not True
+            or report.get("restoreIsolated") is not True
+            or report.get("intentPreserved") is not True):
         raise DeployError("abort_backup_missing")
-    manifest = window_dir / "backup-manifest.txt"
-    restored = window_dir / "restore-isolated"
-    intent = root / (window + ".post-v3-intent.json")
-    for path in (manifest, intent):
-        info = path.lstat() if path.exists() else None
-        if info is None or stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            raise DeployError("abort_backup_missing")
-    restored_info = restored.lstat() if restored.exists() else None
-    if (restored_info is None or stat.S_ISLNK(restored_info.st_mode)
-            or not stat.S_ISDIR(restored_info.st_mode)):
-        raise DeployError("abort_backup_missing")
-    return {"manifest": manifest.name, "restoreIsolated": restored.name, "intent": intent.name}
+    return {"manifest": "backup-manifest.txt", "restoreIsolated": "restore-isolated",
+            "intent": window + ".post-v3-intent.json"}
 
 
 def _confirm_origin_open(runner, rollback_jvm, rollback_node):
@@ -997,7 +995,7 @@ def _confirm_origin_open(runner, rollback_jvm, rollback_node):
         raise DeployError("abort_origin_not_open")
 
 
-def abort_before_cutover(state, window_id, runner, plan):
+def abort_before_cutover(state, window_id, runner, plan, evidence=None):
     """Arquiva a janela depois do manifesto e antes da troca. Não apaga o backup.
 
     deployComplete permanece false. O diário ativo sai do caminho para outra
@@ -1014,7 +1012,7 @@ def abort_before_cutover(state, window_id, runner, plan):
         record = load(directory)
         if not _abortable_before_cutover(record, window_id):
             raise DeployError("window_abort_refused")
-        evidence = _backup_evidence(record)
+        evidence_report = _backup_evidence(record, evidence)
         _confirm_origin_open(runner, plan["rollbackJvmDigest"], plan["rollbackNodeDigest"])
         binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
         journal = WindowJournal(directory, window_id, binding, data=record)
@@ -1028,7 +1026,7 @@ def abort_before_cutover(state, window_id, runner, plan):
             raise DeployError("checkpoint_write_failed")
     return {"windowId": window_id, "archived": True, "deleted": False,
             "deployComplete": False, "containersTouched": False, "holdChanged": False,
-            "journal": target.name, "backupPreserved": True, "evidence": evidence}
+            "journal": target.name, "backupPreserved": True, "evidence": evidence_report}
 
 
 def close_before_authorization(state):

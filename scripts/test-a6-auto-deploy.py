@@ -810,13 +810,22 @@ class AutoDeployTests(unittest.TestCase):
             (root / "gha-202611302334.post-v3-intent.json").write_text("{}\n", encoding="utf-8")
             binding = {"vmHostname": "odisseu-core", "imageSha": SHA,
                        "jvmDigest": JVM, "nodeDigest": NODE,
-                       "destination": str(window / "data"), "v3Protocol": "POST_V3_UPGRADE"}
+                       "destination": "/var/backups/odisseu-a6/gha-202611302334/data",
+                       "v3Protocol": "POST_V3_UPGRADE"}
             journal = WindowJournal(directory, "gha-202611302334", binding)
             journal.note("window_opened")
             for name in steps:
                 journal.step({"step": name})
             journal.update(next="restore_isolated", blocked=["post_v3_process_failed"])
             return window
+
+        def evidence(_destination, root):
+            manifest = root / "backup-manifest.txt"
+            restored = root / "restore-isolated"
+            intent = root.parent / "gha-202611302334.post-v3-intent.json"
+            return {"manifestVerified": manifest.is_file(), "sourcePreserved": True,
+                    "restoreIsolated": restored.is_dir(),
+                    "intentPreserved": intent.is_file()}
 
         plan = {"rollbackJvmDigest": CURRENT["jvm"]["imageId"],
                 "rollbackNodeDigest": CURRENT["node"]["imageId"]}
@@ -827,7 +836,8 @@ class AutoDeployTests(unittest.TestCase):
         window = prepared(directory, steps + ["update_jvm"])
         world = lab.World()
         with self.assertRaises(DeployError) as refused:
-            abort_before_cutover(directory, "gha-202611302334", world.runner, plan)
+            abort_before_cutover(directory, "gha-202611302334", world.runner, plan,
+                                 lambda destination: evidence(destination, window))
         self.assertEqual(str(refused.exception), "window_abort_refused")
         self.assertTrue((directory / JOURNAL).exists())
         self.assertTrue((window / "backup-manifest.txt").is_file())
@@ -838,7 +848,8 @@ class AutoDeployTests(unittest.TestCase):
         world = lab.World()
         world.health = "unhealthy"
         with self.assertRaises(DeployError) as closed:
-            abort_before_cutover(directory, "gha-202611302334", world.runner, plan)
+            abort_before_cutover(directory, "gha-202611302334", world.runner, plan,
+                                 lambda destination: evidence(destination, window))
         self.assertEqual(str(closed.exception), "abort_origin_not_open")
         self.assertTrue((directory / JOURNAL).exists())
         self.assertTrue(world.jvm_running)
@@ -847,7 +858,8 @@ class AutoDeployTests(unittest.TestCase):
         os.chmod(directory, 0o700)
         window = prepared(directory, steps)
         world = lab.World()
-        result = abort_before_cutover(directory, "gha-202611302334", world.runner, plan)
+        result = abort_before_cutover(directory, "gha-202611302334", world.runner, plan,
+                                      lambda destination: evidence(destination, window))
         self.assertTrue(result["archived"])
         self.assertFalse(result["deleted"])
         self.assertFalse(result["deployComplete"])
@@ -866,7 +878,8 @@ class AutoDeployTests(unittest.TestCase):
         self.assertIsNone(load(directory))
         opened = WindowJournal(directory, "gha-new", {
             "vmHostname": "odisseu-core", "imageSha": SHA, "jvmDigest": JVM, "nodeDigest": NODE,
-            "destination": str(window / "data"), "v3Protocol": "POST_V3_UPGRADE"})
+            "destination": "/var/backups/odisseu-a6/gha-202611302334/data",
+            "v3Protocol": "POST_V3_UPGRADE"})
         self.assertEqual(opened.data["windowId"], "gha-new")
         self.assertFalse(opened.data["deployComplete"])
         self.assertTrue(world.jvm_running)
