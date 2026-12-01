@@ -101,6 +101,25 @@
     (is (< (get-in slot-1 [:hp :o]) (get-in antes [:hp :o])))
     (golpe-3-rosnar antes slot-3)))
 
+(deftest elite-e-campeao-usam-o-mesmo-indice
+  (doseq [modo ["elite" "campeao"]]
+    (let [antes (battle/create-gym-battle
+                 {:battle-id (str "slot-" modo) :chat-id "c" :player-id "p"
+                  :save-id "s" :fence-generation 1 :gym-id modo
+                  :gym-nome modo :lider-nome "Lorelei" :modo modo
+                  :team-x [(assoc (mon "Charmeleon" golpes-jogador) :collection-index 0)
+                           (reserva "Reserva A" 1)
+                           (reserva "Reserva B" 2)]
+                  :team-o [(mon "Onix" [(golpe "ember" "Brasa" "fire" 40 :especial)]
+                               :ataque 10 :hp 200)
+                           (mon "R1" [(golpe "ember" "Brasa" "fire" 40 :especial)] :ataque 10 :hp 80)
+                           (mon "R2" [(golpe "ember" "Brasa" "fire" 40 :especial)] :ataque 10 :hp 80)]})
+          slot-3 (battle/apply-player-turn antes {:action :attack :move-index 2} rng)
+          recusa-ex (recusa #(battle/apply-player-turn antes {:action :attack :move-index nil} rng))]
+      (golpe-3-rosnar antes slot-3)
+      (is (re-find (re-pattern (str modo " atk")) (:texto (ex-data recusa-ex))))
+      (is (not (re-find #"gym atk" (:texto (ex-data recusa-ex))))))))
+
 (deftest caca-e-pvp-usam-o-mesmo-indice
   (let [cac (selvagem)
         pvp (duelo)]

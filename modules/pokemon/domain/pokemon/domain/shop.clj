@@ -77,7 +77,10 @@
    "pedra-trovao" {:nome "Pedra do Trovão" :emoji "⚡" :nao-venda :ginasio}
    "pedra-fogo" {:nome "Pedra do Fogo" :emoji "🔥" :nao-venda :ginasio}
    "pedra-folha" {:nome "Pedra da Folha" :emoji "🍃" :nao-venda :ginasio}
-   "pedra-lua" {:nome "Pedra da Lua" :emoji "🌙" :nao-venda :ginasio}})
+   "pedra-lua" {:nome "Pedra da Lua" :emoji "🌙" :nao-venda :ginasio}
+   "cristal-venenoso" {:nome "Cristal Venenoso" :emoji "☠️" :nao-venda :ginasio}
+   "cristal-psiquico" {:nome "Cristal Psíquico" :emoji "🔮" :nao-venda :ginasio}
+   "cristal-terrestre" {:nome "Cristal Terrestre" :emoji "🏜️" :nao-venda :ginasio}})
 
 (def status-cura
   {"atadura" "queimado"

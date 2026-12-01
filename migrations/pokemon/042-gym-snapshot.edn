@@ -1,0 +1,8 @@
+;; Custódia do território. "snapshot" = o Pokémon original permanece na coleção.
+;; Ausente = ocupação antiga, que retirou o Pokémon (reconciliação separada).
+[
+ {:db/ident       :gym-occupation/custodia
+  :db/valueType   :db.type/string
+  :db/cardinality :db.cardinality/one
+  :db/doc         "snapshot = time defensivo sem retirar a coleção. Ausente = retirada legada."}
+]

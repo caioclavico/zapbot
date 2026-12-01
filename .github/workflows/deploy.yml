@@ -201,7 +201,9 @@ jobs:
       - name: Exercise health failure and rollback with isolated Docker fixtures
         env:
           SERVICE: ${{ matrix.service }}
-        run: python3 scripts/test-deploy-docker.py --service "$SERVICE" --base-image "zapbot-$SERVICE:ci"
+        run: |
+          if ! command -v setfacl >/dev/null; then sudo apt-get update && sudo apt-get install -y acl; fi
+          python3 scripts/test-deploy-docker.py --service "$SERVICE" --base-image "zapbot-$SERVICE:ci"
 
   publish:
     name: Publish immutable ${{ matrix.service }} commit image

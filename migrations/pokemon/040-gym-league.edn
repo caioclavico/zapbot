@@ -1,0 +1,13 @@
+;; Liga 2.0 — proteção territorial e política econômica da ocupação.
+;; Atributos aditivos. Ocupações antigas ficam sem :politica e seguem a fórmula v1.
+[
+ {:db/ident       :gym-occupation/politica
+  :db/valueType   :db.type/string
+  :db/cardinality :db.cardinality/one
+  :db/doc         "v2 = permanência 5 moedas/hora, teto 40. Ausente = fórmula v1."}
+
+ {:db/ident       :gym-occupation/protecao-ate
+  :db/valueType   :db.type/long
+  :db/cardinality :db.cardinality/one
+  :db/doc         "Epoch ms até quando o território recusa novos desafios."}
+]

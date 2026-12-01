@@ -9,6 +9,7 @@
             [pokemon.application.capture :as capture-app]
             [pokemon.application.evolution :as evo-app]
             [pokemon.application.gym :as gym-app]
+            [pokemon.application.league :as league]
             [pokemon.application.hunt :as hunt-app]
             [pokemon.application.joy :as joy-app]
             [pokemon.application.moves :as moves-app]
@@ -683,7 +684,7 @@
 (defn start-gym-challenge!
   "Inicia desafio 3×3. NPC: candidates da PokeAPI; ocupado: time do slot."
   [store {:keys [chat-id player-id save-id fence-generation operation-id
-                 gym-id candidates nome agora-ms dia battle-id]
+                 gym-id candidates nome agora-ms dia battle-id modo]
           :as _req}]
   (when (or (nil? operation-id) (empty? (str operation-id)))
     (throw (err/error :missing_operation_id {})))
@@ -708,6 +709,7 @@
                          :candidates cands
                          :nome (or nome player-id)}
                   battle-id (assoc :battle-id battle-id)
+                  modo (assoc :modo modo)
                   (some? agora-ms) (assoc :agora agora-ms)
                   (some? dia) (assoc :dia dia)))
         battle (:battle result)
@@ -1817,3 +1819,36 @@
                        (present-battle (:battle result))))
       (:raid result)
       (assoc :raid (raid-summary (:raid result))))))
+
+(defn abandon-gym!
+  [store req]
+  (let [writer (require-writer! req)
+        result (league/abandon! store writer
+                                 {:operation-id (str (:operation-id req))
+                                  :gym-id (str (:gym-id req))
+                                  :agora (or (:agora-ms req) (System/currentTimeMillis))
+                                  :nome (:nome req)})]
+    {:operation-id (:operation-id result)
+     :duplicate (boolean (:duplicate result))
+     :gym-id (:gym-id result)
+     :moedas (long (:moedas result 0))
+     :pontos-permanencia (long (:pontos-permanencia result 0))
+     :save-id (:save-id req)
+     :fence-generation (long (:fence-generation req))}))
+
+(defn resign-championship!
+  [store req]
+  (let [writer (require-writer! req)
+        result (league/resign!
+                store writer {:operation-id (str (:operation-id req))})]
+    {:operation-id (:operation-id result)
+     :duplicate (boolean (:duplicate result))
+     :renunciou (boolean (:renunciou result))
+     :save-id (:save-id req)
+     :fence-generation (long (:fence-generation req))}))
+
+(defn tick-gym-seasons!
+  [store {:keys [agora-ms]}]
+  (if (gym/challenges-enabled?)
+    (league/tick! store (or agora-ms (System/currentTimeMillis)))
+    {:processed [] :suspended true}))

@@ -433,8 +433,8 @@
         (grind-until-done! s chat player "fat-pedra-w")
         (is (nil? (ports/active-battle s chat player)))
         (is (= "2026-10-17" (get (:ginasios (ports/get-save s chat player "recovery-v1")) "pedra")))
-        ;; Vitória move o time 3×3 para a ocupação — coleção do save fica vazia.
-        (is (zero? (count (ports/list-collection s chat player "recovery-v1"))))
+        ;; Vitória grava snapshot. A coleção original permanece.
+        (is (= 3 (count (ports/list-collection s chat player "recovery-v1"))))
         (let [ocup (ports/get-gym-occupation s chat "pedra")
               team-edn (battle/encode-gym-team-edn (:time ocup))]
           (is (= 3 (count (:time ocup))))

@@ -521,6 +521,29 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite') {
   }
 }
 
+function temaGinasio(gymId) {
+  const id = String(gymId || '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase();
+  const temas = {
+    pedra: { ceu: '#a8a29e', chao: '#44403c' },
+    agua: { ceu: '#38bdf8', chao: '#0c4a6e' },
+    eletrico: { ceu: '#fde047', chao: '#713f12' },
+    planta: { ceu: '#86efac', chao: '#14532d' },
+    venenoso: { ceu: '#c084fc', chao: '#3b0764' },
+    psiquico: { ceu: '#f9a8d4', chao: '#831843' },
+    fogo: { ceu: '#fb923c', chao: '#7c2d12' },
+    terrestre: { ceu: '#fcd34d', chao: '#a16207' },
+    lorelei: { ceu: '#e0f2fe', chao: '#155e75' },
+    bruno: { ceu: '#fdba74', chao: '#7c2d12' },
+    agatha: { ceu: '#6d28d9', chao: '#1e1b4b' },
+    lance: { ceu: '#7dd3fc', chao: '#1e3a8a' },
+    campeao: { ceu: '#fde68a', chao: '#854d0e' }
+  };
+  return temas[id] ? { id, ...temas[id] } : null;
+}
+
 function idCenario(area) {
   const raw = (area && (area.id || area.nome || area)) || '';
   const id = String(raw)
@@ -566,6 +589,32 @@ function svgCenario(id) {
         + "<g fill='#65a30d' stroke='#365314' stroke-width='3'><ellipse cx='115' cy='263' rx='40' ry='14'/>"
         + "<ellipse cx='630' cy='255' rx='48' ry='16'/></g>"
         + "<g stroke='#166534' stroke-width='7'><path d='M46 260v-82m28 82v-105m640 105v-90m-31 90v-70'/></g></g>";
+    case 'pedra':
+      return "<g fill='#57534e'><circle cx='120' cy='200' r='64'/><circle cx='210' cy='230' r='40'/><circle cx='620' cy='190' r='88'/></g>";
+    case 'agua':
+      return "<g><path d='M0 180Q180 140 360 180T760 170V280H0Z' fill='#0369a1'/></g>";
+    case 'eletrico':
+      return "<g stroke='#facc15' stroke-width='8' fill='none'><path d='M80 80h180v90H80zM500 70h200v110H500z'/><path d='M140 40l-20 50h40l-24 55'/></g>";
+    case 'planta':
+      return "<g fill='#166534'><circle cx='90' cy='150' r='50'/><circle cx='160' cy='170' r='36'/><circle cx='650' cy='150' r='58'/><circle cx='400' cy='120' r='18' fill='#f472b6'/></g>";
+    case 'venenoso':
+      return "<g fill='#4c1d95'><path d='M40 240l80-140 80 140zM560 240l90-160 90 160z'/></g>";
+    case 'psiquico':
+      return "<g fill='#f9a8d4' opacity='.85'><circle cx='140' cy='90' r='36'/><circle cx='620' cy='80' r='48'/><circle cx='380' cy='60' r='20'/></g>";
+    case 'fogo':
+      return "<g><path d='M180 250L360 70l40 50 30-20 140 150z' fill='#7c2d12'/><path d='M360 90l30 40-20 30z' fill='#f97316'/></g>";
+    case 'terrestre':
+      return "<g fill='#d6a35c'><path d='M0 210Q200 150 400 210T760 200V300H0Z'/></g>";
+    case 'lorelei':
+      return "<g fill='#e0f2fe'><circle cx='120' cy='120' r='40'/><path d='M500 230l40-80 40 80z'/></g>";
+    case 'bruno':
+      return "<g fill='#9a3412'><rect x='80' y='120' width='70' height='120'/><rect x='600' y='100' width='80' height='140'/></g>";
+    case 'agatha':
+      return "<g fill='#312e81'><path d='M80 240l40-120 40 120zM600 240l50-140 50 140z'/></g>";
+    case 'lance':
+      return "<g fill='#1d4ed8'><path d='M200 240L380 60l180 180z'/></g>";
+    case 'campeao':
+      return "<g fill='#fbbf24'><circle cx='380' cy='70' r='34'/><path d='M300 250l80-90 80 90z'/></g>";
     case 'vulcao':
       return "<g id='cenario-vulcao'><path d='M166 249L355 53l52 58 42-26 154 164Z' fill='#3f3f46' stroke='#18181b' stroke-width='8'/>"
         + "<path d='M355 53l52 58 42-26 35 37-54 27-41-17-51 28-48-28Z' fill='#f97316'/>"
@@ -779,6 +828,7 @@ function nomeCurtoPokemon(p) {
 
 async function renderHuntArena({
   area,
+  gymId = null,
   pokemonX,
   pokemonO,
   fugiu = false,
@@ -821,7 +871,9 @@ async function renderHuntArena({
         blend: 'over'
       });
     }
-    let base = await sharp(Buffer.from(svgArenaCacada(area || {}, fugiu)))
+    const tema = temaGinasio(gymId);
+    const areaVisual = tema ? { ...(area || {}), ...tema } : (area || {});
+    let base = await sharp(Buffer.from(svgArenaCacada(areaVisual, fugiu)))
       .composite(layers)
       .png()
       .toBuffer();
@@ -1779,8 +1831,41 @@ async function renderPokemonPortraitCard(pokemon, {
   }
 }
 
+function escaparXml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+async function renderBadgeAlbum({ nome, conquistadas, total, proximo } = {}) {
+  const nomes = ['Pedra', 'Água', 'Elétrico', 'Planta', 'Venenoso', 'Psíquico', 'Fogo', 'Terra'];
+  const cores = ['#d6d3d1', '#0284c7', '#eab308', '#16a34a', '#7e22ce', '#db2777', '#ea580c', '#ca8a04'];
+  const tem = new Set((conquistadas || []).map((id) => String(id)));
+  const ids = ['pedra', 'agua', 'eletrico', 'planta', 'venenoso', 'psiquico', 'fogo', 'terrestre'];
+  const cells = nomes.map((n, i) => {
+    const on = tem.has(ids[i]);
+    const x = 40 + (i % 4) * 180;
+    const y = 140 + Math.floor(i / 4) * 150;
+    return `<g><circle cx="${x + 60}" cy="${y + 36}" r="46" fill="${on ? cores[i] : '#1e293b'}" stroke="${on ? '#f8fafc' : '#475569'}" stroke-width="6"/>`
+      + `<text x="${x + 60}" y="${y + 108}" text-anchor="middle" fill="#e2e8f0" font-size="18" font-family="sans-serif">${n}</text></g>`;
+  }).join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="480">`
+    + `<rect width="760" height="480" rx="28" fill="#0f172a"/>`
+    + `<text x="40" y="58" fill="#f8fafc" font-size="32" font-family="sans-serif">${escaparXml(nome || 'Treinador')}</text>`
+    + `<text x="40" y="96" fill="#94a3b8" font-size="20" font-family="sans-serif">${total || 0}/8 insígnias${proximo ? ' · próxima: ' + escaparXml(proximo) : ''}</text>`
+    + cells + `</svg>`;
+  const buffer = await sharp(Buffer.from(svg)).png().toBuffer();
+  return {
+    base64: buffer.toString('base64'),
+    mimeType: 'image/png',
+    filename: 'insignias.png'
+  };
+}
+
 module.exports = {
   renderHuntArena,
+  renderBadgeAlbum,
   renderCaptureBall,
   renderSpriteCard,
   renderPokemonPortraitCard,
