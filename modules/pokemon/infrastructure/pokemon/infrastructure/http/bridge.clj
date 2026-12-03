@@ -15,6 +15,7 @@
             [pokemon.application.recovery-catalog :as recovery-catalog]
             [pokemon.application.ports :as ports]
             [pokemon.infrastructure.http.maintenance-gate :as maintenance-gate]
+            [pokemon.infrastructure.datomic.pokemometro :as pokemometro]
             [pokemon.infrastructure.datomic.xp-reconciliation :as xp-reconciliation]
             [pokemon.domain.events :as events]
             [pokemon.domain.errors :as err]
@@ -491,7 +492,8 @@
    :platform-hooks mapa M8.7 (set-bot-blocked! / block-commands! / …)"
   [store token allow-test-rng? platform-store
    & [{:keys [credit-coins! score-point! platform-hooks recovery-catalog
-              raid-auto-tick-enabled? maintenance-gate maintenance-token gym-audit! gym-audit-run!]
+              raid-auto-tick-enabled? maintenance-gate maintenance-token gym-audit! gym-audit-run!
+              pokemometro-cache]
        :or {credit-coins! tx/credit-coins!
             platform-hooks {}
             raid-auto-tick-enabled? false}}]]
@@ -558,6 +560,8 @@
                                        (= "true" (some-> (System/getenv "POKEMON_BATTLE_LEAVE_ENABLED")
                                                          str/lower-case str/trim))
                                        (conj "battle-leave")
+                                       pokemometro-cache
+                                       (conj "pokemometro-snapshot")
                                        platform-store
                                        (into ["platform-blocks" "platform-admins"]))}))
 
@@ -587,6 +591,13 @@
                                                                      [:phase :active-writes :active-reads])}})
                 (try
                   (cond
+                (= path pokemometro/path)
+                (do (require-method! ex #{"GET"})
+                    (if-let [snapshot (when pokemometro-cache ((:read! pokemometro-cache)))]
+                      (ok! ex snapshot)
+                      (send-json! ex 503 {:ok false :error {:code "snapshot_unavailable"
+                                                            :message "Snapshot indisponível."}})))
+
                 (str/starts-with? path "/v1/platform")
                 (if-not platform-store
                   (send-json! ex 503
@@ -2868,7 +2879,7 @@
   [{:keys [host port token store platform-store allow-test-rng allow-private-bind
            credit-coins! score-point! platform-hooks recovery-catalog
            raid-auto-tick-enabled? maintenance-dir maintenance-token gym-audit!
-           gym-audit-timeout-ms]
+           gym-audit-timeout-ms pokemometro-sample! pokemometro-cache-opts]
     :or {host "127.0.0.1" port 18090 allow-test-rng false allow-private-bind false
          raid-auto-tick-enabled? false}}]
   (let [allowed (cond-> loopback-hosts
@@ -2898,9 +2909,20 @@
                            (fn [gate audit-fn]
                              (bounded-gym-audit! gate audit-executor audit-slot
                                                  audit-fn audit-timeout)))
+          pokemometro-cache
+          (when pokemometro-sample!
+            (pokemometro/make-cache
+             (fn []
+               (when (or (nil? maintenance-gate) (maintenance-gate/acquire-read! maintenance-gate))
+                 (try (pokemometro-sample!)
+                      (finally
+                        (when maintenance-gate
+                          (maintenance-gate/release-read! maintenance-gate))))))
+             pokemometro-cache-opts))
           handler (make-handler store token (boolean allow-test-rng) platform-store
                                 (cond-> {:raid-auto-tick-enabled?
                                          (boolean raid-auto-tick-enabled?)}
+                                  pokemometro-cache (assoc :pokemometro-cache pokemometro-cache)
                                   maintenance-gate (assoc :maintenance-gate maintenance-gate)
                                   maintenance-token (assoc :maintenance-token maintenance-token)
                                   gym-audit! (assoc :gym-audit! gym-audit!)
@@ -2930,6 +2952,7 @@
          :idle-sweeper sweeper
          :maintenance-gate maintenance-gate
          :stop! (fn []
+                  (when pokemometro-cache ((:close! pokemometro-cache)))
                   (try (.shutdownNow sweeper) (catch Exception _))
                   (try (.awaitTermination sweeper 2 TimeUnit/SECONDS) (catch Exception _))
                   (.stop server 1)

@@ -5,6 +5,7 @@
 const http = require('node:http');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const { getTelemetry } = require('./odisseu-telemetry.cjs');
 
 function failure(code, message, status, details) {
   return Object.assign(new Error(message), { code, status, details });
@@ -68,12 +69,14 @@ function createClient(config = {}) {
         reject(failure('LIMIT', 'Requisição platform JVM excedeu o limite.'));
         return;
       }
+      const bridgeObservation = getTelemetry()?.beginBridge();
       let finished = false;
       let connectionTimer;
       let totalTimer;
       const finish = (error, value) => {
         if (finished) return;
         finished = true;
+        bridgeObservation?.(!!error);
         clearTimeout(connectionTimer);
         clearTimeout(totalTimer);
         if (error) reject(error); else resolve(value);

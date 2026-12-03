@@ -11,7 +11,8 @@
   (:require [promesa.core :as p]
             [clojure.string :as str]
             [zapbot.armazenamento :as armazenamento]
-            [zapbot.platform-jvm :as platform]))
+            [zapbot.platform-jvm :as platform]
+            [zapbot.telemetria :as telemetria]))
 
 (def ^:private limite-por-chat 1000)
 
@@ -66,9 +67,9 @@
   registra quem mandou como participante conhecido do chat."
   [message]
   (when-not (str/blank? (.-body message))
-    (let [registro (-> @fila-registros
+    (let [registro (-> (telemetria/medir! "historyQueue" #(identity @fila-registros))
                        (p/catch (fn [_] nil))
-                       (p/then (fn [_] (rotulo-autor message)))
+                       (p/then (fn [_] (telemetria/medir! "historyContact" #(rotulo-autor message))))
                        (p/then (fn [autor]
                                  (let [id (chat-id message)
                                        item {:id (some-> message .-id .-_serialized)
@@ -77,7 +78,8 @@
                                           (fn [msgs] (vec (take-last limite-por-chat (conj (or msgs []) item)))))
                                    (if (.-fromMe message)
                                      true
-                                     (persistir-participante! id (participante-id message) autor message)))))
+                                     (telemetria/medir! "historyPersist"
+                                       #(persistir-participante! id (participante-id message) autor message))))))
                        (p/catch (fn [_] nil)))]
       (reset! fila-registros registro)
       registro)))
