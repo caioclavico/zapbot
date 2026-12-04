@@ -60,22 +60,22 @@ class ImagePreparationTest(unittest.TestCase):
                                 "{{.Names}}", check=True).stdout.strip(), "")
         ids = []
         try:
-            node = docker("run", "-d", "--name", "odisseu-a6-node", "--network=none",
-                          "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                          "-e", "WHATSAPP_TRANSPORT=disabled",
-                          "-e", "ODISSEU_NODE_MAINTENANCE_FILE=/app/data/a6-maintenance.json",
-                          "-e", "ODISSEU_NODE_MAINTENANCE_TOKEN=fixture-token",
-                          image_tag("node", sha), check=True).stdout.strip()
-            ids.append(node)
             program = """
-              (require '[odisseu.persistence.datomic :as p]
+              (require '[datomic.client.api :as d]
+                       '[odisseu.persistence.datomic :as p]
                        '[pokemon.infrastructure.datomic.store :as s]
                        '[pokemon.infrastructure.datomic.schema :as schema]
+                       '[pokemon.infrastructure.datomic.pokemometro :as meter]
                        '[pokemon.infrastructure.http.bridge :as bridge])
               (let [client (p/client {:system "http-fixture" :storage-dir "/tmp/http-datomic"})
                     conn (p/ensure-db! client "fixture")]
                 (schema/install! conn)
+                (d/transact conn {:tx-data
+                  [{:operation-receipt/id "fixture-retained-capture"
+                    :operation-receipt/kind "capture"
+                    :operation-receipt/summary "{:capturou? true}"}]})
                 (bridge/start! {:store (s/make-store conn) :port 18090 :token "fixture"
+                  :pokemometro-sample! #(meter/summarize (d/db conn))
                   :maintenance-dir "/tmp/maintenance"
                   :maintenance-token (System/getenv "ODISSEU_BRIDGE_MAINTENANCE_TOKEN")}))
               @(promise)
@@ -86,6 +86,20 @@ class ImagePreparationTest(unittest.TestCase):
                          "--entrypoint=clojure", image_tag("jvm", sha),
                          "-M", "-e", program, check=True).stdout.strip()
             ids.append(jvm)
+            # A JVM continua sem rede. O Node compartilha somente o loopback
+            # dessa JVM descartável; nenhuma porta, volume ou sessão live.
+            node = docker("run", "-d", "--name", "odisseu-a6-node", "--network=container:" + jvm,
+                          "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                          "-e", "WHATSAPP_TRANSPORT=disabled",
+                          "-e", "POKEMON_ADAPTER=jvm",
+                          "-e", "POKEMON_JVM_URL=http://127.0.0.1:18090",
+                          "-e", "POKEMON_JVM_TOKEN=fixture",
+                          "-e", "ODISSEU_DASHBOARD_ENABLED=true",
+                          "-e", "ODISSEU_DASHBOARD_ADMIN_TOKEN=fixture-dashboard-token-32-chars-only",
+                          "-e", "ODISSEU_NODE_MAINTENANCE_FILE=/app/data/a6-maintenance.json",
+                          "-e", "ODISSEU_NODE_MAINTENANCE_TOKEN=fixture-token",
+                          image_tag("node", sha), check=True).stdout.strip()
+            ids.append(node)
             admin = SimpleNamespace(_run=lambda args: subprocess.run(
                 args, capture_output=True, text=True, timeout=20))
             for service in ("node", "jvm"):
@@ -103,9 +117,52 @@ class ImagePreparationTest(unittest.TestCase):
                                        "command -v curl").returncode, 0)
             self.assertEqual(docker("exec", "odisseu-a6-node", "sh", "-c",
                                     "test ! -e /app/.wwebjs_auth/session").returncode, 0)
+            dashboard_probe = r"""
+              const assert = require('node:assert/strict');
+              const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+              const dashboard = 'http://127.0.0.1:3002';
+              const bridge = 'http://127.0.0.1:18090/v1/pokemometro/snapshot';
+              const token = process.env.ODISSEU_DASHBOARD_ADMIN_TOKEN;
+              async function probe() {
+                assert.equal((await fetch(bridge)).status, 401);
+                // O primeiro polling pode ver cache frio. Aguarde a renovação
+                // real da aplicação; não faça fallback para uma chamada fake.
+                let data;
+                for (let i=0; i<75; i++) {
+                  let response;
+                  try { response = await fetch(dashboard + '/api/public/pokemometro', {
+                    signal: AbortSignal.timeout(1500)
+                  }); } catch {}
+                  if (response?.ok) { data = await response.json(); break; }
+                  if (response) await response.body.cancel();
+                  await delay(1000);
+                }
+                assert.equal(data?.captures, 1);
+                assert.equal(data.coverage.captures, 'confirmed-retained-only');
+                assert.equal(data.stale, false);
+                assert.doesNotMatch(JSON.stringify(data), /fixture-retained-capture|playerId|phone/);
+                const page = await fetch(dashboard + '/pokemometro');
+                assert.equal(page.status, 200);
+                assert.match(await page.text(), /Pokemômetro/);
+                assert.equal((await fetch(dashboard + '/dashboard-assets/dashboard.js')).status, 200);
+                const admin = dashboard + '/api/admin/metrics';
+                assert.equal((await fetch(admin)).status, 401);
+                assert.equal((await fetch(admin, {headers:{Authorization:'Bearer wrong'}})).status, 403);
+                const accepted = await fetch(admin, {headers:{Authorization:'Bearer ' + token}});
+                assert.equal(accepted.status, 200);
+                assert.equal(accepted.headers.get('cache-control'), 'no-store');
+                assert.equal((await accepted.json()).pokemon.captures, 1);
+                assert.equal((await fetch(dashboard + '/diagnostics')).status, 404);
+                assert.equal((await fetch(dashboard + '/v1/pokemometro/snapshot')).status, 404);
+              }
+              probe().catch(error => { console.error(error); process.exitCode = 1; });
+            """
+            verified = docker("exec", node, "node", "-e", dashboard_probe)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
             print("HTTP_EVIDENCE Node/JVM oficiais PASS; WhatsApp disabled, sem READY")
+            print("DASHBOARD_EVIDENCE Node/JVM oficiais PASS; captura sintética, auth, sem portas live")
         finally:
-            for identity in ids:
+            for identity in reversed(ids):
                 docker("rm", "-f", "-v", identity, check=True)
 
 
