@@ -50,8 +50,8 @@
         r2 (ports/upsert-participant! s "c@g.us" "u1@c.us" "Ash" "op-p1")
         _ (ports/upsert-participant! s "c@g.us" "u2@c.us" "Misty" "op-p2")
         _ (ports/upsert-participant! s "d@g.us" "u1@c.us" "Ash-B" "op-p3")]
-    (is (false? (:duplicate r1)))
-    (is (true? (:duplicate r2)))
+    (is (= {:duplicate false :name "Ash"} r1))
+    (is (= {:duplicate true :name "Ash"} r2))
     (is (= {"u1@c.us" "Ash" "u2@c.us" "Misty"}
            (ports/get-chat-participants s "c@g.us")))
     (is (= {"u1@c.us" "Ash-B"}
@@ -61,6 +61,8 @@
   (let [s (fresh! "rename")
         _ (ports/upsert-participant! s "c@g.us" "u@c.us" "Ash" "op-a")
         _ (ports/upsert-participant! s "c@g.us" "u@c.us" "Ash Ketchum" "op-b")]
+    (is (= {:duplicate true :name "Ash Ketchum"}
+           (ports/upsert-participant! s "c@g.us" "u@c.us" "Ash" "op-a")))
     (is (= "Ash Ketchum" (get (ports/get-chat-participants s "c@g.us") "u@c.us")))))
 
 (deftest persistencia-reopen

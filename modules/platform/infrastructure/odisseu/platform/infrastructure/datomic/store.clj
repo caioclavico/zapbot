@@ -1239,8 +1239,9 @@
 
         (receipt-dup? dup)
         {:duplicate true
-         :name (get (ports/get-chat-participants this cid) pid)
-         :state (ports/get-participant-state this)}
+         :name (:platform.participant/name
+                (d/pull (d/db conn) [:platform.participant/name]
+                        [:platform.participant/key (parts/participant-key cid pid)]))}
 
         :else
         (do
@@ -1250,9 +1251,10 @@
                                       [{:platform.op/id op
                                         :platform.op/domain "participantes"
                                         :platform.op/payload-hash hash}])})
+          ;; HTTP callers need only this participant, never all chats. Keep
+          ;; state loading in the explicit read/hydration operations.
           {:duplicate false
-           :name nome
-           :state (ports/get-participant-state this)})))))
+           :name nome})))))
 
 (defn make-store
   [conn]

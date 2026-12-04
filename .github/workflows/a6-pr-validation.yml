@@ -211,6 +211,9 @@ jobs:
       - name: M2 saves
         run: clojure -M:test-m2-trainer
 
+      - name: Participantes, bugs e contrato HTTP da plataforma
+        run: clojure -M:test-m7-6-platform
+
       - name: M3.3 captura
         run: clojure -M:test-m3-capture
 
