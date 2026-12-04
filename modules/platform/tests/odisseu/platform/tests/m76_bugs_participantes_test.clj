@@ -3,6 +3,7 @@
    Sem produção, sem WhatsApp, sem dados reais."
   (:require [clojure.test :refer [deftest is testing]]
             [odisseu.platform.application.ports :as ports]
+            [odisseu.platform.infrastructure.http.handlers :as handlers]
             [odisseu.platform.infrastructure.migration.pipeline :as pipe]
             [odisseu.persistence.datomic :as persistence]))
 
@@ -55,7 +56,11 @@
     (is (= {"u1@c.us" "Ash" "u2@c.us" "Misty"}
            (ports/get-chat-participants s "c@g.us")))
     (is (= {"u1@c.us" "Ash-B"}
-           (ports/get-chat-participants s "d@g.us")))))
+           (ports/get-chat-participants s "d@g.us")))
+    (is (= {} (ports/get-chat-participants s "missing@g.us")))
+    (is (= {"c@g.us" {"u1@c.us" "Ash" "u2@c.us" "Misty"}
+            "d@g.us" {"u1@c.us" "Ash-B"}}
+           (ports/get-participant-state s)))))
 
 (deftest participantes-renomeia-com-novo-op
   (let [s (fresh! "rename")
@@ -64,6 +69,18 @@
     (is (= {:duplicate true :name "Ash Ketchum"}
            (ports/upsert-participant! s "c@g.us" "u@c.us" "Ash" "op-a")))
     (is (= "Ash Ketchum" (get (ports/get-chat-participants s "c@g.us") "u@c.us")))))
+
+(deftest consulta-http-por-chat-nao-le-estado-global
+  (let [seen (atom [])
+        s (reify ports/ParticipantStore
+            (get-participant-state [_] (throw (ex-info "unexpected_global_read" {})))
+            (put-participant-state! [_ _state] (throw (ex-info "unexpected_write" {})))
+            (get-chat-participants [_ cid] (swap! seen conj cid) {"u@c.us" "Ash"})
+            (upsert-participant! [_ _cid _pid _name _op] (throw (ex-info "unexpected_write" {}))))
+        r (handlers/handle s "GET" "/v1/platform/participants" {"chatId" "c@g.us"} nil)]
+    (is (= 200 (:status r)))
+    (is (= ["c@g.us"] @seen))
+    (is (= "Ash" (get-in r [:data "players" 0 "name"])))))
 
 (deftest persistencia-reopen
   (let [db "reopen"

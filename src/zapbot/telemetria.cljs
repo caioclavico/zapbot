@@ -63,6 +63,10 @@
     (.measureStage telemetry etapa executar)
     (executar)))
 
+(defn observar-duracao [etapa]
+  (when-let [^js telemetry (ativo)]
+    (fn [ms] (.latencyStage telemetry etapa ms))))
+
 (defn medir-resposta! [executar]
   (if-let [^js telemetry (ativo)]
     (.trackReply telemetry executar)

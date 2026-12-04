@@ -411,6 +411,19 @@
       :platform.participant/player-id pid
       :platform.participant/name (str name)}]))
 
+(defn- load-chat-participants
+  [db chat-id]
+  ;; Resolve the chat's unique identity first; follow only its incoming
+  ;; participant refs rather than reading every chat's member set.
+  (into {} (d/q '[:find ?pid ?nome
+                 :in $ ?cid
+                 :where
+                 [?chat :platform.chat/id ?cid]
+                 [?member :platform.participant/chat ?chat]
+                 [?member :platform.participant/player-id ?pid]
+                 [?member :platform.participant/name ?nome]]
+               db (str chat-id))))
+
 (defn- load-blocks
   [db]
   (let [rows (d/q '[:find ?cid ?bot ?cmd
@@ -1219,8 +1232,8 @@
       (ensure-chat! conn cid)
       (d/transact conn {:tx-data (participant-put-tx cid pid nome)}))
     (ports/get-participant-state this))
-  (get-chat-participants [this chat-id]
-    (get (ports/get-participant-state this) (str chat-id) {}))
+  (get-chat-participants [_ chat-id]
+    (load-chat-participants (d/db conn) chat-id))
   (upsert-participant! [this chat-id player-id name operation-id]
     (let [cid (str chat-id)
           pid (str player-id)
