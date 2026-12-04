@@ -1,0 +1,81 @@
+# Issue #165: Control Center e Pokemômetro
+
+O dashboard usa um listener dedicado no processo Node existente. Não cria outro contêiner,
+sessão WhatsApp, banco de jogo ou writer Datomic. A única leitura de Pokémon é o snapshot
+periódico autenticado do bridge JVM; abrir ou atualizar uma página nunca dispara consulta ao
+Datomic, descoberta de grupos nem acesso ao WhatsApp.
+
+## Endpoints
+
+| Rota | Acesso | Fonte |
+| --- | --- | --- |
+| `/admin` | Página; dados exigem credencial dedicada | Node |
+| `/api/admin/metrics?period=24h\|7d\|30d` | Bearer; `401` ausente, `403` incorreto | Agregados da telemetria; amostras do monitor de recursos; snapshot Pokémon |
+| `/pokemometro` | Público | HTML leve, sem código/serviços de terceiros |
+| `/api/public/pokemometro` | Público, somente agregados | Snapshot JVM filtrado novamente no Node |
+| `/v1/pokemometro/snapshot` | Apenas ponte privada; Bearer da JVM | Leitura canônica do Datomic |
+
+Use `!pk pokemometro` com `ODISSEU_POKEMOMETRO_URL=https://seu-dominio/pokemometro`.
+Sem URL HTTPS configurada, o comando informa indisponibilidade. O comando não faz I/O
+para obter o resumo e não altera o jogo. A versão inicialmente identifica o pacote Node.
+
+## Segurança e disponibilidade
+
+- O listener é desligado por padrão. Em contêiner, bind interno só com configuração explícita
+  de proxy TLS e publicação em loopback no host. Não exponha 3001, 3002 ou 18090 na Internet.
+  O proxy publica **somente** as rotas da tabela, exceto a rota JVM, e assets estáticos conhecidos.
+  Use o proxy TLS já existente, com HTTPS obrigatório no cliente e operações administrativas
+  restritas por firewall/rede privada adicional quando disponível.
+- Guarde tokens de administração, ponte e manutenção separadamente. Não passe tokens no URL,
+  nem persista no navegador; o frontend mantém o token administrativo só em memória. Não
+  coloque eventos, telefones, ids, nomes de grupos ou conteúdo de mensagens em logs ou labels.
+- O portão do dashboard aplica limites globais em memória, sem registrar IPs. No proxy
+  existente pode-se aplicar proteção adicional por IP conforme a política de privacidade.
+- `null` significa ausência de cobertura, não zero. `lastUpdated` é o horário da coleta,
+  `stale=true` sinaliza amostra fora da janela ou falha do bridge. Sem amostra útil ou em
+  expiração prolongada, a API pública devolve `503` com campos indisponíveis. Contagem de
+  capturas reconhece somente eventos canônicos retidos; não é uma estimativa histórica.
+- Snapshots não devem ser comparados a contagens de processo se a janela, as entradas do comando
+  ou as flags de instrumentação forem diferentes. O uso de CPU de processo tem 100% por núcleo.
+
+## Homologação e migração
+
+Use `deploy/dashboard/compose.staging.example.yml` em **ambiente separado** e em conjunto
+com o processo oficial de laboratório. Antes de subir, valide nomes, imagem por digest,
+volumes e mounts de staging, sem reaproveitar diretório de sessão WhatsApp live. Não
+aplique este overlay na VM produtiva. Na promoção, incorpore as opções ao processo oficial
+com hold, backup quiescente, restore auditado, homologação e rollback. Nunca altere o
+runner de produção para expor `/diagnostics` ou a ponte JVM.
+
+O volume de telemetria é independente do estado canônico no sentido lógico, mas permanece
+no mesmo disco se o provisionamento não o separar. Para migrar, copie-o como parte de um
+backup quiescente, protegendo a chave de pseudonimização fora do repositório. Sem a mesma
+chave e sem o snapshot de telemetria, não declare continuidade de cobertura. O jogo deve ser
+recuperado pelo procedimento de Datomic e sessão existente, nunca por esses agregados.
+Consulte também [a auditoria e o plano de migração](odisseu-165-latency-migration.md).
+
+## Verificação isolada
+
+```sh
+node --test test/odisseu-dashboard.test.cjs apps/odisseu-dashboard/dashboard.test.cjs
+```
+
+O teste de concorrência local usa respostas controladas para provar que 48 visualizações não
+criam chamadas adicionais à ponte. Isso não é uma medição antes/depois do Odisseu em produção.
+
+### Cobertura da telemetria
+
+Usuários ativos são pessoas com identidade telefônica normalizável que acionaram uma rota
+de comando reconhecida e autorizada, mesmo se um argumento foi rejeitado pelo módulo.
+Identidades não resolvidas, como LIDs sem equivalente confirmado, reduzem a cobertura.
+O total histórico observado é estimado e acompanha o início da coleta. Grupos conectados e
+alcance são estimativas a partir do cache WhatsApp, com data e limites da cobertura; a soma
+de membros pode incluir sobreposições e não é alcance único. A coleta não força sincronização.
+O RPS interno conta requisições Node de saúde/ops separadamente do RPS de comandos. O tráfego
+de ida ao bridge é outro contador. Os subtempos separados de leitura/transação JVM e as séries
+de GC da VM não estão demonstrados por essas métricas.
+
+`node scripts/benchmark-odisseu-telemetry.cjs 100000` mede overhead local de instrumentação
+por lote. O ambiente inicial (Node 24) mediu cerca de 9,6 µs na mediana, 30,8 µs no p95 e 49,0 µs
+no p99 de overhead pareado por comando sintético; os percentis são entre médias dos lotes.
+Não é um benchmark do WhatsApp, do Datomic ou da VM.

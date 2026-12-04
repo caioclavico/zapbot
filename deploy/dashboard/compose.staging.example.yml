@@ -1,0 +1,21 @@
+# Overlay APENAS para laboratório com docker-compose.odisseu-core.yml.
+# Exige uma configuração de staging descartável, nunca volumes/sessão live.
+services:
+  odisseu-jvm:
+    environment:
+      ODISSEU_DASHBOARD_ENABLED: "true"
+
+  odisseu-node:
+    environment:
+      ODISSEU_DASHBOARD_ENABLED: "true"
+      ODISSEU_DASHBOARD_PORT: "3002"
+      ODISSEU_DASHBOARD_BIND: "0.0.0.0"
+      ODISSEU_DASHBOARD_BEHIND_TLS_PROXY: "true"
+      ODISSEU_DASHBOARD_ADMIN_TOKEN: ${ODISSEU_DASHBOARD_ADMIN_TOKEN:?Forneça um token dedicado de 32 ou mais caracteres}
+      ODISSEU_POKEMOMETRO_URL: ${ODISSEU_POKEMOMETRO_URL:-}
+      ODISSEU_TELEMETRY_ENABLED: "true"
+      ODISSEU_TELEMETRY_FILE: /app/data/dashboard-telemetry/aggregates.json
+      ODISSEU_TELEMETRY_RETENTION_DAYS: "30"
+      ODISSEU_TELEMETRY_HMAC_KEY: ${ODISSEU_TELEMETRY_HMAC_KEY:?Forneça uma chave de identidade separada}
+    ports:
+      - "127.0.0.1:3002:3002"

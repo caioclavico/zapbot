@@ -17,6 +17,7 @@
             [pokemon.application.trainer :as trainer]
             [pokemon.infrastructure.datomic.store :as store]
             [pokemon.infrastructure.datomic.gym-audit :as gym-audit]
+            [pokemon.infrastructure.datomic.pokemometro :as pokemometro]
             [pokemon.infrastructure.http.bridge :as bridge])
   (:import [java.lang.management ManagementFactory]
            [java.nio.channels FileChannel FileLock]
@@ -193,6 +194,8 @@
                              ;; The route is maintenance-token protected and never creates a client.
                              :gym-audit! #(gym-audit/summarize (d/db conn)
                                                                (some-> (env "A6_P0_HOTFIX_AT_MS") Long/parseLong))
+                             :pokemometro-sample! (when (env-bool "ODISSEU_DASHBOARD_ENABLED" false)
+                                                    #(pokemometro/summarize (d/db conn)))
                              :raid-auto-tick-enabled? raid-auto-tick?})
         stopped (atom false)
         stop! (fn []

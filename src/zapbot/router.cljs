@@ -3,6 +3,7 @@
   (:require [promesa.core :as p]
             [clojure.string :as str]
             [zapbot.config :as config]
+            [zapbot.telemetria :as telemetria]
             [zapbot.piadas :as piadas]
             [zapbot.curiosidades :as curiosidades]
             [zapbot.noticias :as noticias]
@@ -56,6 +57,7 @@
    {:emoji "📊" :uso "status"             :desc "Mostra versão, últimas mudanças, consumo de recursos e uptime da VM"}
    {:emoji "🧩" :uso "quiz [letra|sair]"  :desc "Pergunta de múltipla escolha: responda com a letra (a/b/c/d) ou cancele com 'sair'"}
    {:emoji "⚡" :uso "pokemon [inicial|cacar [area]|clima|treinador|titulo|amizade|pokedex [n|descobertas]|ginasio|liga|time|mochila|saves|save <nome|n>|novo save [nome]|renomear save <nome|n> <novo>|recuperar [v1|v2|ambos]|atacar|sair]" :desc "Batalhe, explore áreas com clima e complete sua Pokédex"}
+   {:emoji "📊" :uso "pk pokemometro" :desc "Abre as estatísticas públicas do jogo"}
    {:emoji "🐛" :uso "pk bug" :desc "Registra no Cassandra a mensagem respondida ou a anterior, junto da versão atual"}
    {:emoji "📖" :uso "pokedex [nome|numero]" :desc "Mostra tipo, altura, peso, habilidades e status de um Pokémon em português (sem args, sorteia um)"}
    {:emoji "📚" :uso "pokemon ajuda [batalhas|ginasios|cacadas|ligas|time|evolucao|shiny|semanais|raid]" :desc "Guias de como jogar, com passos, regras e exemplos; também aceita pokemon <módulo> ajuda"}
@@ -96,8 +98,12 @@
 (defn- tokenizar [texto]
   (-> texto str/trim (subs (count config/prefix)) (str/split #"\s+")))
 
+(def ^:private dashboard (js/require "../scripts/lib/odisseu-dashboard.cjs"))
+
 (defn- despachar [message cmd args]
-  (case cmd
+  (let [reconhecido? (volatile! true)]
+    (try
+      (case cmd
     "piada"     (piadas/piada-aleatoria (str/join " " args))
     "curiosidade" (curiosidades/curiosidade-aleatoria (str/join " " args))
     "noticias"  (noticias/buscar-noticias)
@@ -142,7 +148,10 @@
     "ban"       (moderacao/banir message)
     "status"    (status/status-vm)
     "quiz"      (quiz/jogar message (str/join " " args))
-    ("pokemon" "pk") (pokemon/jogar message (str/join " " args))
+    ("pokemon" "pk") (if (and (= 1 (count args))
+                              (= "pokemometro" (str/lower-case (first args))))
+                       (.reply message (.commandMessage dashboard))
+                       (pokemon/jogar message (str/join " " args)))
     ("pokedex" "dex" "pdx") (pokemon/executar message "pokedex" (str/join " " args))
     ("presente" "presentes") (pokemon/jogar message (str "presente " (str/join " " args)))
     ("missoes" "missões") (pokemon/jogar message (str "missoes " (str/join " " args)))
@@ -153,9 +162,14 @@
                                  "\n\nAdicione esse valor em ADMIN_NUMBERS no .env (separado por vírgula, "
                                  "se já tiver outros) pra virar admin do bot."))
     "ajuda"     (p/resolved texto-ajuda)
-    (p/resolved (str "❌ Por que invocou um comando que nem o próprio tio "
-                     config/bot-name " reconhece? Digite " config/prefix
-                     "ajuda e ilumine-se."))))
+    (do
+      (vreset! reconhecido? false)
+      (p/resolved (str "❌ Por que invocou um comando que nem o próprio tio "
+                       config/bot-name " reconhece? Digite " config/prefix
+                       "ajuda e ilumine-se."))))
+      (finally
+        (when @reconhecido?
+          (telemetria/comando-valido! message cmd))))))
 
 (defn processar
   "Recebe a mensagem do whatsapp-web.js e retorna uma promise com a resposta
@@ -170,7 +184,8 @@
             cid          (bloqueio/chat-id message)]
         (cond
           (contains? #{"bloquear" "desbloquear"} cmd)
-          (bloqueio/processar-comando message cmd (str/join " " args))
+          (do (telemetria/comando-valido! message cmd)
+              (bloqueio/processar-comando message cmd (str/join " " args)))
 
           (bloqueio/bot-bloqueado? cid)
           nil

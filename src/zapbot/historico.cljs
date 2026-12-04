@@ -11,7 +11,8 @@
   (:require [promesa.core :as p]
             [clojure.string :as str]
             [zapbot.armazenamento :as armazenamento]
-            [zapbot.platform-jvm :as platform]))
+            [zapbot.platform-jvm :as platform]
+            [zapbot.telemetria :as telemetria]))
 
 (def ^:private limite-por-chat 1000)
 
@@ -20,7 +21,8 @@
   (atom (or (when-not (platform/enabled?)
               (armazenamento/obter "participantes"))
             {})))
-(defonce ^:private fila-registros (atom (p/resolved nil)))
+(def ^:private ^js filas (js/require "../scripts/lib/odisseu-history-queue.cjs"))
+(defonce ^:private ^js fila-registros (.createHistoryQueue filas))
 
 (when-not (platform/enabled?)
   (armazenamento/registrar! "participantes" participantes))
@@ -66,21 +68,23 @@
   registra quem mandou como participante conhecido do chat."
   [message]
   (when-not (str/blank? (.-body message))
-    (let [registro (-> @fila-registros
-                       (p/catch (fn [_] nil))
-                       (p/then (fn [_] (rotulo-autor message)))
-                       (p/then (fn [autor]
-                                 (let [id (chat-id message)
-                                       item {:id (some-> message .-id .-_serialized)
-                                             :autor autor :corpo (.-body message) :em (.now js/Date)}]
-                                   (swap! historicos update id
-                                          (fn [msgs] (vec (take-last limite-por-chat (conj (or msgs []) item)))))
-                                   (if (.-fromMe message)
-                                     true
-                                     (persistir-participante! id (participante-id message) autor message)))))
-                       (p/catch (fn [_] nil)))]
-      (reset! fila-registros registro)
-      registro)))
+    (let [id (chat-id message)
+          registrar-no-chat
+          (fn []
+            (-> (telemetria/medir! "historyContact" #(rotulo-autor message))
+                (p/then
+                  (fn [autor]
+                    (let [item {:id (some-> message .-id .-_serialized)
+                                :autor autor :corpo (.-body message) :em (.now js/Date)}]
+                      (swap! historicos update id
+                             (fn [msgs] (vec (take-last limite-por-chat (conj (or msgs []) item)))))
+                      (if (.-fromMe message)
+                        true
+                        (telemetria/medir! "historyPersist"
+                          #(persistir-participante! id (participante-id message) autor message))))))))]
+      (-> (.enqueue fila-registros id registrar-no-chat
+                    (telemetria/observar-duracao "historyQueue"))
+          (p/catch (fn [_] nil))))))
 
 
 (defn obter

@@ -9,6 +9,11 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
+const {tmpdir} = require('node:os');
+const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
+
+const battleSprites = createSpriteCache(process.env.ODISSEU_SPRITE_CACHE_DIR ||
+  path.join(tmpdir(), `odisseu-sprites-v1-${process.getuid?.() ?? 'local'}`));
 
 // HEIF/AVIF não entram no pipeline A6 (sprites PNG/WebP + SVG interno).
 // Bloqueia o decoder vulnerável herdado em sharp<0.35.4 mesmo se o bump falhar.
@@ -462,10 +467,36 @@ async function ensurePokemonSprite(pokemon) {
  * JPEG/artwork sem alpha: NÃO força ensureAlpha (evita quadrado preto/branco
  * no padding); sai PNG com padding alpha 0 sobre a arena.
  */
-async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite') {
+function battleSpriteKey(pokemon) {
+  const species = String(pokemon?.species || pokemon?.speciesId || '').trim().toLowerCase();
+  const form = String(pokemon?.formId || pokemon?.form || '').trim().toLowerCase();
+  if (!species || species.length > 120 || form.length > 120) return null;
+  return JSON.stringify(['battle-front-v1', species, form, isShiny(pokemon)]);
+}
+
+function battleSpriteUrl(pokemon) {
+  return isShiny(pokemon) ? (pokemon?.imagemShiny || pokemon?.['imagem-shiny']) : pokemon?.imagem;
+}
+
+async function loadBattleSprite(pokemon, key, localOnly) {
+  const cached = await battleSprites.read(key);
+  if (cached) return cached;
+  const download = async () => baixarBuffer(battleSpriteUrl(await ensurePokemonSprite(pokemon)));
+  if (localOnly) {
+    battleSprites.writeInBackground(key, download);
+    return null;
+  }
+  const buffer = await download();
+  if (buffer) battleSprites.writeInBackground(key, () => buffer);
+  return buffer;
+}
+
+async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleMode = null) {
   const tamanho = tamanhoVisual(pokemon, maximo);
   const url = spriteUrl(pokemon);
-  const buf = await baixarBuffer(url);
+  const buf = battleMode === null
+    ? await baixarBuffer(url)
+    : await loadBattleSprite(pokemon, battleSpriteKey(pokemon), battleMode === 'local');
   if (!buf) {
     const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
     logSpriteDiag(diagPhase, {
@@ -846,13 +877,12 @@ async function renderHuntArena({
     const mostrarMeu = !captura;
     const centroMeu = 165;
     const centroSelvagem = captura ? 380 : 595;
-    const [px, po] = await Promise.all([
-      mostrarMeu && pokemonX ? ensurePokemonSprite(pokemonX) : null,
-      !fugiu && pokemonO ? ensurePokemonSprite(pokemonO) : null
-    ]);
+    const px = mostrarMeu ? pokemonX : null;
+    const po = !fugiu ? pokemonO : null;
+    const mode = mostrarEntrada ? 'opening' : 'local';
     const [meu, selvagem] = await Promise.all([
-      px ? spriteProporcional(px, SPRITE_CACADA) : null,
-      po ? spriteProporcional(po, SPRITE_CACADA) : null
+      px ? spriteProporcional(px, SPRITE_CACADA, 'hunt-sprite', mode) : null,
+      po ? spriteProporcional(po, SPRITE_CACADA, 'hunt-sprite', mode) : null
     ]);
     const layers = [];
     if (meu) {
@@ -1526,18 +1556,13 @@ async function renderRaidBattleCard({
   try {
     const SPRITE = 220;
     const phase = String(renderPhase || 'raid-battle');
-    // Paridade caça: rehidrata sprites ausentes no 1º frame (slim/legado sem URL).
-    const [chefeHydrated, atkHydrated] = await Promise.all([
-      chefe && (chefe.nome || chefe.species || chefe.imagem || chefe['imagem-shiny'])
-        ? ensurePokemonSprite(chefe)
-        : null,
-      atacante && (atacante.nome || atacante.species || atacante.imagem || atacante['imagem-shiny'])
-        ? ensurePokemonSprite(atacante)
-        : null
-    ]);
+    // Aberturas podem hidratar ativos ausentes; ações não aguardam a rede.
+    const chefeHydrated = chefe && (chefe.nome || chefe.species || chefe.imagem || chefe['imagem-shiny']) ? chefe : null;
+    const atkHydrated = atacante && (atacante.nome || atacante.species || atacante.imagem || atacante['imagem-shiny']) ? atacante : null;
+    const mode = phase === 'raid-attack' || phase === 'raid-item' ? 'local' : 'opening';
     const [bossSp, atkSp] = await Promise.all([
-      chefeHydrated ? spriteProporcional(chefeHydrated, SPRITE, `${phase}:chefe`) : null,
-      atkHydrated ? spriteProporcional(atkHydrated, SPRITE, `${phase}:atacante`) : null
+      chefeHydrated ? spriteProporcional(chefeHydrated, SPRITE, `${phase}:chefe`, mode) : null,
+      atkHydrated ? spriteProporcional(atkHydrated, SPRITE, `${phase}:atacante`, mode) : null
     ]);
     logSpriteDiag(phase, {
       formatter: 'renderRaidBattleCard',

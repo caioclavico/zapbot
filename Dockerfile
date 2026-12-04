@@ -55,6 +55,7 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/target/main.js ./target/main.js
 COPY package*.json ./
 COPY assets ./assets
+COPY apps/odisseu-dashboard ./apps/odisseu-dashboard
 COPY scripts/lib ./scripts/lib
 # O drain de produção tem de viajar com a imagem. Falha o build se sumir
 # ou se o bundle voltar a desligar o sandbox do Chromium.
