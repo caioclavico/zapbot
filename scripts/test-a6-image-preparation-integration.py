@@ -133,7 +133,12 @@ class ImagePreparationTest(unittest.TestCase):
                 for (let i=0; i<20; i++) {
                   const source = await fetch(bridge, {headers:bridgeHeaders, signal:AbortSignal.timeout(1500)});
                   sourceStatus = source.status;
-                  if (source.ok) { assert.equal((await source.json()).captures, 1); break; }
+                  if (source.ok) {
+                    const envelope = await source.json();
+                    assert.equal(envelope.ok, true);
+                    assert.equal(envelope.data?.captures, 1);
+                    break;
+                  }
                   await source.body.cancel();
                   await delay(1000);
                 }
