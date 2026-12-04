@@ -125,19 +125,33 @@ class ImagePreparationTest(unittest.TestCase):
               const token = process.env.ODISSEU_DASHBOARD_ADMIN_TOKEN;
               async function probe() {
                 assert.equal((await fetch(bridge)).status, 401);
-                // O primeiro polling pode ver cache frio. Aguarde a renovação
-                // real da aplicação; não faça fallback para uma chamada fake.
+                // Confirme a fonte autenticada e aqueça o cache lazy da JVM.
+                // O Node pode ter iniciado antes da JVM e a próxima leitura
+                // periódica deve observar o snapshot real, sem fallback.
+                const bridgeHeaders = {Authorization:'Bearer ' + process.env.POKEMON_JVM_TOKEN};
+                let sourceStatus;
+                for (let i=0; i<20; i++) {
+                  const source = await fetch(bridge, {headers:bridgeHeaders, signal:AbortSignal.timeout(1500)});
+                  sourceStatus = source.status;
+                  if (source.ok) { assert.equal((await source.json()).captures, 1); break; }
+                  await source.body.cancel();
+                  await delay(1000);
+                }
+                assert.equal(sourceStatus, 200, 'snapshot autenticado da JVM não ficou disponível');
                 let data;
-                for (let i=0; i<75; i++) {
+                let dashboardStatus = 'unreachable';
+                for (let i=0; i<80; i++) {
                   let response;
                   try { response = await fetch(dashboard + '/api/public/pokemometro', {
                     signal: AbortSignal.timeout(1500)
                   }); } catch {}
+                  if (response) dashboardStatus = response.status;
                   if (response?.ok) { data = await response.json(); break; }
                   if (response) await response.body.cancel();
                   await delay(1000);
                 }
-                assert.equal(data?.captures, 1);
+                assert.ok(data, `snapshot público não ficou disponível (status: ${dashboardStatus})`);
+                assert.equal(data.captures, 1);
                 assert.equal(data.coverage.captures, 'confirmed-retained-only');
                 assert.equal(data.stale, false);
                 assert.doesNotMatch(JSON.stringify(data), /fixture-retained-capture|playerId|phone/);
