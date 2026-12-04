@@ -150,3 +150,22 @@ medidas aprovadas.
   restore live pelo script de coleta. Se a migração falhar após começar
   a aceitar escrita, planeje reconciliação dos commits e sessão antes de
   reabrir o ambiente antigo; não faça reativação cega nem permita split-brain.
+
+### Sprites de combate fora do caminho do turno
+
+Hunt/ginásio/PvP em quadros de turno e respostas de ataque/item de raid usam
+memória primeiro, depois o índice local. Se não houver sprite, renderizam a
+silhueta e pedem preenchimento em segundo plano, sem aguardar rede.
+Aberturas mantêm a busca original em caso de falta, mas reaproveitam o
+mesmo índice. Não há alteração na gravação do turno, regras, sessão ou Datomic.
+
+O índice usa espécie canônica, forma, variante normal/shiny e versão da
+representação. É cache descartável, não é autoridade de jogo. O volume
+opcional `ODISSEU_SPRITE_CACHE_DIR` precisa ser privado (0700), gravável
+pelo Node e separado dos saves e da sessão do WhatsApp. Sem a variável,
+usa armazenamento temporário do container, não persiste em recriação e
+pode ser apagado sem migração ou restore. São 128 slots de até 128 KiB
+(16 MiB de dados estáveis; no máximo o dobro contando arquivos
+intermediários), 32 entradas em RAM para esse índice e até dois
+preenchimentos em paralelo, sem backlog ilimitado. Falta de espaço ou
+corrompimento produzem cache miss; não bloqueiam regra de jogo.
