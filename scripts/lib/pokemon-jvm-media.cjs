@@ -11,9 +11,11 @@ const path = require('path');
 const sharp = require('sharp');
 const {tmpdir} = require('node:os');
 const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
+const {createSilhouetteStore} = require('./pokemon-silhouettes.cjs');
 
 const battleSprites = createSpriteCache(process.env.ODISSEU_SPRITE_CACHE_DIR ||
   path.join(tmpdir(), `odisseu-sprites-v1-${process.getuid?.() ?? 'local'}`));
+const battleSilhouettes = createSilhouetteStore(process.env.ODISSEU_SILHOUETTE_DIR || '/app/data/pokemon-silhouettes');
 
 // HEIF/AVIF não entram no pipeline A6 (sprites PNG/WebP + SVG interno).
 // Bloqueia o decoder vulnerável herdado em sharp<0.35.4 mesmo se o bump falhar.
@@ -521,25 +523,29 @@ async function loadBattleSprite(pokemon, key, localOnly) {
   return compact || buffer;
 }
 
+async function silhouetteFallback(pokemon, tamanho, diagPhase, details) {
+  const silhouette = await battleSilhouettes.read(pokemon);
+  let out;
+  if (silhouette) {
+    try {
+      out = await sharp(silhouette, SHARP_REMOTE_OPTS).resize(tamanho, tamanho, {
+        fit: 'contain', background: {r:0,g:0,b:0,alpha:0}
+      }).png().toBuffer();
+    } catch (_) { /* a damaged pack must not break battle messages */ }
+  }
+  const source = out ? 'pokemon_silhouette' : 'silhouette_fallback';
+  if (!out) out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
+  logSpriteDiag(diagPhase, {source, ...details, width:tamanho, height:tamanho, hasAlpha:true, placeholder:true});
+  return {buffer:out, tamanho, placeholder:true, source};
+}
+
 async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleMode = null) {
   const tamanho = tamanhoVisual(pokemon, maximo);
   const url = spriteUrl(pokemon);
   const buf = battleMode === null
     ? await baixarBuffer(url)
     : await loadBattleSprite(pokemon, battleSpriteKey(pokemon), battleMode === 'local');
-  if (!buf) {
-    const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
-    logSpriteDiag(diagPhase, {
-      source: 'silhouette_fallback',
-      cache: url ? 'miss' : 'no_url',
-      width: tamanho,
-      height: tamanho,
-      hasAlpha: true,
-      placeholder: true,
-      species: pokemon && (pokemon.species || pokemon.nome) || null
-    });
-    return { buffer: out, tamanho, placeholder: true, source: 'silhouette_fallback' };
-  }
+  if (!buf) return silhouetteFallback(pokemon, tamanho, diagPhase, {cache: url ? 'miss' : 'no_url'});
   try {
     const meta = await sharp(buf, SHARP_REMOTE_OPTS).metadata();
     let pipeline = sharp(buf, SHARP_REMOTE_OPTS);
@@ -572,13 +578,9 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleM
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn('[pokemon-jvm-media] sprite inválido, placeholder:', err.message || err);
-    const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
-    logSpriteDiag(diagPhase, {
-      source: 'silhouette_fallback',
-      error: String(err && err.message || err).slice(0, 120),
-      placeholder: true
+    return silhouetteFallback(pokemon, tamanho, diagPhase, {
+      error: String(err && err.message || err).slice(0, 120)
     });
-    return { buffer: out, tamanho, placeholder: true, source: 'silhouette_fallback' };
   }
 }
 

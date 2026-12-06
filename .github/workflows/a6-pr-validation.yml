@@ -69,7 +69,7 @@ jobs:
       - name: Unificação multigrupo A6 (emoji, descrições, PNG 960x540)
         run: npm run test:multigroup-a6
       - name: Precisão e apresentação de combate
-        run: node --test test/pokemon-jvm-move-accuracy.test.cjs test/pokemon-jvm-battle-ui.test.cjs test/pokemon-jvm-present.test.cjs test/pokemon-jvm-raid.test.cjs test/pokemon-sprite-cache.test.cjs test/pokemon-jvm-media-security.test.cjs
+        run: node --test test/pokemon-jvm-move-accuracy.test.cjs test/pokemon-jvm-battle-ui.test.cjs test/pokemon-jvm-present.test.cjs test/pokemon-jvm-raid.test.cjs test/pokemon-sprite-cache.test.cjs test/pokemon-silhouettes.test.cjs test/pokemon-jvm-media-security.test.cjs
       - name: Progressive XP v3 — presenter/compatibilidade
         run: node --test test/pokemon-a6-progressive-xp-v3.test.cjs
       - name: PNG de chocagem e entrega automática
