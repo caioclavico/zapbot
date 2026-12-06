@@ -47,7 +47,9 @@ test('rejects expiry, name change and mismatched historical snapshots', async t 
   const x = fixture(t);
   await x.run();
   x.advance();
-  a.equal((await x.run({ confirm: true })).status, 'no_request');
+  a.equal((await x.run({ confirm: true })).status, 'expired');
+  a.equal(f.existsSync(x.claimFile), false);
+  a.equal((await x.run({ confirm: true, author: '222@lid' })).status, 'no_request');
   await x.run();
   a.equal((await x.run({ confirm: true, contactName: async () => 'Outro' })).status, 'no_request');
   a.equal(await x.run({ liveCut: 3000 }), null);

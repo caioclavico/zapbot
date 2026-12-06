@@ -9,6 +9,7 @@ const GROUP = /^[0-9]+(?:-[0-9]+)?@g\.us$/;
 const HEX = /^[a-f0-9]{64}$/;
 const YEAR = '2026';
 const TTL = 10 * 60 * 1000;
+const EXPIRED_NOTICE_TTL = 24 * 60 * 60 * 1000;
 const MAX_BYTES = 512 * 1024;
 const MAX_PENDING = 500;
 const sha = x => createHash('sha256').update(x, 'utf8').digest('hex');
@@ -83,7 +84,7 @@ function create({ now = Date.now } = {}) {
     if (Object.keys(card.pessoas || {}).some(id => !Object.values(index.reserved).includes(id))) return null;
 
     const key = group + '\0' + author;
-    for (const [k, x] of pending) if (x.until <= now()) pending.delete(k);
+    for (const [k, x] of pending) if (x.until + EXPIRED_NOTICE_TTL <= now()) pending.delete(k);
     const state = () => {
       const value = read(file, {});
       if (!value || Array.isArray(value) || typeof value !== 'object') throw Error('claims_state_invalid');
@@ -95,7 +96,11 @@ function create({ now = Date.now } = {}) {
     const entry = digest => HEX.test(digest || '') && validAggregate(get(index.entries, digest)) ? index.entries[digest] : null;
     if (own && entry(own) && !get(index.reserved, own)) return { status: 'linked', aggregate: entry(own) };
     if (own) return { status: 'unavailable' };
-    if (confirm && !pending.has(key)) return { status: 'no_request' };
+    if (confirm) {
+      const request = pending.get(key);
+      if (!request) return { status: 'no_request' };
+      if (request.until <= now()) return { status: 'expired' };
+    }
     const name = normalize(await contactName());
     let digest = name && aliasKey(group, name);
     if (name && index.variants && typeof index.variants === 'object') {
@@ -117,12 +122,17 @@ function create({ now = Date.now } = {}) {
     if (get(current, author) && get(current, author) !== digest) return { status: 'conflict' };
     const proof = sha(JSON.stringify(index));
     if (!confirm) {
-      if (pending.size >= MAX_PENDING && !pending.has(key)) return null;
+      if (pending.size >= MAX_PENDING && !pending.has(key)) {
+        const expired = [...pending].find(([, x]) => x.until <= now());
+        if (!expired) return null;
+        pending.delete(expired[0]);
+      }
       pending.set(key, { digest, proof, until: now() + TTL });
       return { status: 'offer', name };
     }
     const request = pending.get(key);
-    if (!request || request.until <= now() || request.digest !== digest || request.proof !== proof) {
+    if (request && request.until <= now()) return { status: 'expired' };
+    if (!request || request.digest !== digest || request.proof !== proof) {
       pending.delete(key);
       return { status: 'no_request' };
     }

@@ -246,6 +246,7 @@
                                          (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data))
                         "linked" (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data)
                         "already" (str "Seu histórico já está vinculado.\n\n" (normal))
+                        "expired" (str "O prazo de 10 minutos expirou. Envie `" prefixo "retrospectiva 2026` para pedir uma nova confirmação.")
                         "conflict" (if confirmar?
                                      "Não vinculei o histórico: esse nome já está associado a outra conta."
                                      (parcial))
