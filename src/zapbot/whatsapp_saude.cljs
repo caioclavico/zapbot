@@ -202,7 +202,11 @@
   ([saude client] (servir! saude client nil))
   ([saude ^js client opts]
    (let [host (or (:bind-host opts) "127.0.0.1")
-         server (.createServer http #(atender! saude client %1 %2 opts))
+         private-dash (atom nil)
+         server (.createServer http (fn [req res]
+                                      (when-not (when-let [dash @private-dash]
+                                                  (.handlePrivate dash req res))
+                                        (atender! saude client req res opts))))
          snapshot-client (delay (.createClient bridge
                                   #js {:baseUrl config/pokemon-jvm-url
                                        :token config/pokemon-jvm-token
@@ -216,6 +220,7 @@
                        :readInfra recursos/amostra
                        :readHealth #(clj->js (resposta saude client))
                        :version dashboard-version}))]
+     (when (and dash (fn? (.-handlePrivate dash))) (reset! private-dash dash))
      (when dash (.once server "close" #(.close dash)))
      (.on server "error" #(log! (str "Healthcheck indisponível: " (.-message %))))
      (.listen server 3001 host)

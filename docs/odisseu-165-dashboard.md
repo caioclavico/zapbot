@@ -27,6 +27,22 @@ identifica o pacote Node.
 
 ## Segurança e disponibilidade
 
+### Operação privada, sem publicar site
+
+No modo administrativo exclusivo, o Node atende apenas painel, assets e API
+administrativa no listener existente publicado em loopback (3003 no host).
+Acesse via encaminhamento local do SSH; não abra porta no firewall. O comando
+no WhatsApp continua retornando os agregados sem URL, e as duas rotas públicas
+web retornam 404. O token administrativo não vai em URL.
+
+A janela manual oficial aceita `A6_PRIVATE_DASHBOARD_PROFILE` apontando apenas
+para `$HOME/.odisseu-private-dashboard/config.json` (diretório 0700, arquivo
+0600, sem links). O JSON comporta duas chaves de 32 bytes em hex, diferentes:
+`adminToken` e `telemetryKey`. A entrada materializa apenas as configurações
+permitidas em tmpfs; não altera portas, volumes ou sessão WhatsApp. Não comite
+o perfil ou os tokens. A telemetria nova mantém agregados por 30 dias e não
+reconstitui períodos anteriores à ativação.
+
 - O listener é desligado por padrão. Em contêiner, bind interno só com configuração explícita
   de proxy TLS e publicação em loopback no host. Não exponha 3001, 3002 ou 18090 na Internet.
   O proxy publica **somente** as rotas da tabela, exceto a rota JVM, e assets estáticos conhecidos.

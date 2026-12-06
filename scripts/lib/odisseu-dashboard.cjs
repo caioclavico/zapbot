@@ -86,12 +86,12 @@ function limiter({rate, burst, now}) {
 
 function createDashboard({
   readPokemon, readTelemetry = () => null, readInfra = () => null, readHealth = () => null,
-  version = null, adminToken = '', publicUrl, now = Date.now, refreshMs = 60_000,
+  version = null, adminToken = '', publicUrl, adminOnly = false, now = Date.now, refreshMs = 60_000,
   staleAfterMs = 420_000, expiresMs = 30 * 60_000,
   assetRoot = path.join(__dirname, '../../apps/odisseu-dashboard'),
   publicRate = 16, adminRate = 8
 } = {}) {
-  const url = readPublicUrl(publicUrl);
+  const url = adminOnly ? null : readPublicUrl(publicUrl);
   const expected = typeof adminToken === 'string' && /^[\x21-\x7e]{32,512}$/.test(adminToken) ? hash(adminToken) : null;
   const takePublic = limiter({rate: publicRate, burst: publicRate * 2, now});
   const takeAdmin = limiter({rate: adminRate, burst: adminRate * 2, now});
@@ -101,7 +101,11 @@ function createDashboard({
 
   async function loadAssets() {
     for (const [route, [file, type]] of ASSETS) {
-      const bytes = await fs.readFile(path.join(assetRoot, file));
+      if (adminOnly && route === '/pokemometro') continue;
+      let bytes = await fs.readFile(path.join(assetRoot, file));
+      if (adminOnly && route === '/admin') {
+        bytes = Buffer.from(bytes.toString('utf8').replace(/<nav aria-label="Painéis">[^]*?<\/nav>/, ''));
+      }
       if (bytes.length > 256 * 1024) throw Error('dashboard asset limit');
       assets.set(route, {bytes, type});
     }
@@ -169,7 +173,7 @@ function createDashboard({
         });
         return res.end(asset.bytes);
       }
-      if (target.pathname === '/api/public/pokemometro') {
+      if (!adminOnly && target.pathname === '/api/public/pokemometro') {
         if (!takePublic()) return reply(res, 429, {error:'rate_limit'}, {'Retry-After':'1'});
         const publicData = snapshot();
         return reply(res, publicData.lastUpdated ? 200 : 503, publicData,
@@ -225,13 +229,34 @@ let active = null;
 function startFromEnv({readPokemon, readTelemetry, readInfra, readHealth, version} = {}) {
   const env = process.env;
   if (env.ODISSEU_DASHBOARD_ENABLED !== 'true' || active) return null;
+  const adminOnly = env.ODISSEU_DASHBOARD_ADMIN_ONLY === 'true';
+  if (adminOnly && !/^[\x21-\x7e]{32,512}$/.test(env.ODISSEU_DASHBOARD_ADMIN_TOKEN || '')) return null;
   const port = Number(env.ODISSEU_DASHBOARD_PORT || 3002);
   const host = env.ODISSEU_DASHBOARD_BIND || '127.0.0.1';
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 3001 ||
       !['127.0.0.1', '0.0.0.0'].includes(host)) return null;
-  if (host === '0.0.0.0' && env.ODISSEU_DASHBOARD_BEHIND_TLS_PROXY !== 'true') return null;
+  if (!adminOnly && host === '0.0.0.0' && env.ODISSEU_DASHBOARD_BEHIND_TLS_PROXY !== 'true') return null;
   const dashboard = createDashboard({readPokemon, readTelemetry, readInfra, readHealth,
-    version, adminToken:env.ODISSEU_DASHBOARD_ADMIN_TOKEN, publicUrl:env.ODISSEU_POKEMOMETRO_URL});
+    version, adminOnly, adminToken:env.ODISSEU_DASHBOARD_ADMIN_TOKEN, publicUrl:env.ODISSEU_POKEMOMETRO_URL});
+  if (adminOnly) {
+    const owned = new Set(['/admin', '/dashboard-assets/dashboard.js',
+      '/dashboard-assets/dashboard.css', '/api/admin/metrics']);
+    active = dashboard;
+    let closed = false;
+    const close = () => {
+      closed = true;
+      dashboard.stop();
+      if (active === dashboard) active = null;
+    };
+    const ready = dashboard.load().then(() => {
+      if (!closed && active === dashboard) dashboard.start();
+    }).catch(() => { close(); console.warn('[DashboardOdisseu] assets indisponíveis'); });
+    return {close, ready, handlePrivate(req, res) {
+      if (closed || typeof req.url !== 'string' || !owned.has(req.url.split('?')[0])) return false;
+      dashboard.handler(req, res);
+      return true;
+    }};
+  }
   const server = http.createServer({requestTimeout:6000, headersTimeout:4000, maxHeaderSize:4096},
     dashboard.handler);
   server.maxConnections = 64;

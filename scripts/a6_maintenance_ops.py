@@ -32,6 +32,10 @@ HTTP_TIMEOUT_MS = 15000
 
 def request_timeout_ms(path):
     url = urlsplit(path)
+    # Esta auditoria em leitura calcula o hash completo do Datomic congelado.
+    # Concede prazo adicional só à checagem pós-v3; nenhuma regra da prova muda.
+    if url.path == "/ops/maintenance/a6-v3-xp-post-audit":
+        return 90000
     if url.path != "/ops/maintenance/enter":
         return HTTP_TIMEOUT_MS
     values = parse_qs(url.query).get("timeoutMs", [TIMEOUT_MS])

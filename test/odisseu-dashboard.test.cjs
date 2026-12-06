@@ -126,3 +126,61 @@ test('chat shows a valid link last and does not invent missing counts', async ()
     assert.doesNotMatch(invalid.message(), /https?:\/\//);
   }
 });
+
+test('admin-only blocks public web routes, keeps authenticated admin and WhatsApp summary', async () => {
+  const adminToken = 'private-admin-test-token-only-12345';
+  const dashboard = createDashboard({
+    adminOnly: true, adminToken, publicUrl: 'https://example.test/pokemometro'
+  });
+  await dashboard.load();
+  const server = createServer(dashboard.handler);
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const admin = await fetch(base + '/admin');
+    assert.equal(admin.status, 200);
+    assert.doesNotMatch(await admin.text(), /href="\/pokemometro"/);
+    for (const route of ['/pokemometro', '/api/public/pokemometro']) {
+      assert.equal((await fetch(base + route)).status, 404);
+    }
+    assert.equal((await fetch(base + '/api/admin/metrics')).status, 401);
+    assert.equal((await fetch(base + '/api/admin/metrics', {
+      headers: {Authorization: 'Bearer ' + adminToken}
+    })).status, 200);
+    assert.match(dashboard.message(), /Pokemômetro/);
+    assert.doesNotMatch(dashboard.message(), /https?:/);
+  } finally {
+    dashboard.stop();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('private mode attaches only admin routes to the existing listener', async () => {
+  const {startFromEnv, commandMessage} = require('../scripts/lib/odisseu-dashboard.cjs');
+  const keys = ['ODISSEU_DASHBOARD_ENABLED','ODISSEU_DASHBOARD_ADMIN_ONLY','ODISSEU_DASHBOARD_ADMIN_TOKEN','ODISSEU_POKEMOMETRO_URL'];
+  const previous = keys.map(k => process.env[k]);
+  const token = 'private-only-test-token-1234567890';
+  let d, server;
+  try {
+    Object.assign(process.env, {[keys[0]]:'true',[keys[1]]:'true',[keys[2]]:token,[keys[3]]:'https://example.test/pokemometro'});
+    d = startFromEnv({readPokemon: async () => ({...game, lastUpdated: new Date().toISOString(), captures:7})});
+    await d.ready;
+    server = createServer((q,r)=>{ if (!d.handlePrivate(q,r)) { r.writeHead(404); r.end(); }});
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    assert.equal((await fetch(origin+'/admin')).status,200);
+    assert.equal((await fetch(origin+'/api/admin/metrics',{headers:{Authorization:'Bearer '+token}})).status,200);
+    for (const p of ['/pokemometro','/api/public/pokemometro','/diagnostics','/v1/pokemometro/snapshot']) {
+      assert.equal((await fetch(origin+p)).status,404);
+    }
+    assert.match(commandMessage(), /Total de Pokémon capturados: 7/);
+    assert.doesNotMatch(commandMessage(),/https?:/);
+  } finally {
+    d?.close();
+    if (server) { server.closeAllConnections(); await new Promise(r=>server.close(r)); }
+    keys.forEach((k,i)=>{if(previous[i]===undefined) delete process.env[k];else process.env[k]=previous[i]});
+  }
+});
