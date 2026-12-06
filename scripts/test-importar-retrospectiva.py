@@ -88,6 +88,22 @@ class RetrospectivaTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             modulo.gerar_cartao(TXT, 2023, {})
 
+    def test_indice_confere_totais_e_nao_persiste_nomes(self):
+        fonte = "[01/01/2026, 10:00:00] Ana: !ajuda\n[01/01/2026, 10:00:02] Bruno: oi\n"
+        corte = 1796000000000
+        card = modulo.gerar_cartao(fonte, 2026, {"111@lid": {"autores": ["Ana"]}}, timezone="UTC")
+        raw = json.dumps(card).encode()
+        reservas = {"111@lid": {"autores": ["Ana"]}}
+        indice = modulo.montar_indice_vinculos(raw, "123@g.us", fonte, corte, "UTC", reservas=reservas)
+        self.assertEqual(len(indice["entries"]), 1)
+        self.assertEqual(next(iter(indice["entries"].values()))["mensagens"], 1)
+        self.assertEqual(list(indice["reserved"].values()), ["111@lid"])
+        self.assertNotIn("Bruno", json.dumps(indice))
+        with self.assertRaises(ValueError):
+            modulo.montar_indice_vinculos(raw, "123@g.us", fonte, corte, "UTC")
+        with self.assertRaises(ValueError):
+            modulo.montar_indice_vinculos(raw, "123@g.us", fonte.splitlines()[0], corte, "UTC", reservas=reservas)
+
     def test_cli_nao_sobrescreve_outro_ano(self):
         with tempfile.TemporaryDirectory() as d:
             raiz = Path(d)

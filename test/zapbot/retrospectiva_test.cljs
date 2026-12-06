@@ -137,6 +137,70 @@
                                           (fs/rmSync dir #js {:recursive true :force true})
                                           (done)))))))))))
 
+(deftest comando-confirma-historico-sem-revelar-dados-antes
+  (async done
+    (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "odisseu-retro-vinculo-"))
+          grupo "789@g.us"
+          membro "222@lid"
+          env (.-env js/process)
+          chave "ODISSEU_TELEMETRY_HMAC_KEY"
+          flag "RETROSPECTIVA_LIVE_GROUP"
+          saved (mapv #(aget env %) [chave flag])
+          lib (js/require "../scripts/lib/odisseu-retrospective-live.cjs")
+          claims (js/require "../scripts/lib/odisseu-retrospective-claims.cjs")
+          crypto (js/require "node:crypto")
+          tz config/retrospectiva-timezone
+          start (.parse js/Date "2026-12-06T16:00:00Z")
+          aggregate {:entrada nil :primeiroRegistro "2026-12-05" :mensagens 9 :comandos 3
+                     :dias 1 :diasRegistrados ["2026-12-05"]}
+          msg (fn [body id chat] #js {:body body :from chat :author id
+                                      :getContact #(p/resolved #js {:pushname "Ana"})})]
+      (aset env chave (apply str (repeat 64 "f")))
+      (aset env flag grupo)
+      (let [collector (.createCollector lib #js {:group grupo :key (aget env chave) :directory dir
+                                                   :timezone tz :now (constantly start)})
+            raw (js/JSON.stringify (clj->js {:schema 2 :ano 2026 :pessoas {}
+                                               :coberturaGrupo {:timezone tz :fimEventoEpochMs (- start 1000)}
+                                               :grupo {:mensagens 9 :comandos 3 :mensagensPorDia {"2026-12-05" 9}}}))
+            k (.aliasKey claims grupo "Ana")
+            index {:schema 1 :group grupo :year 2026 :timezone tz :cut start
+                   :cardSha (.digest (.update (.createHash crypto "sha256") raw) "hex")
+                   :reserved {} :entries {k aggregate}}
+            call (fn [body id chat]
+                   (with-redefs [config/prefix "!" config/retrospectiva-diretorio dir
+                                 bloqueio/bot-bloqueado? (constantly false)
+                                 bloqueio/comando-bloqueado? (constantly false)]
+                     (router/processar (msg body id chat))))]
+        (fs/writeFileSync (path/join dir (str grupo "-2026.json")) raw #js {:mode 384})
+        (fs/writeFileSync (path/join dir (str grupo "-2026-candidatos.json"))
+                          (js/JSON.stringify (clj->js index)) #js {:mode 384})
+        (-> (.-initialized collector)
+            (p/then (fn [_]
+                      (is (.observe collector #js {:from grupo :author membro :type "chat" :body "oi"
+                                                    :id "evento-vinculo" :timestamp (/ start 1000)}))
+                      (.close collector)))
+            (p/then (fn [_] (with-redefs [config/retrospectiva-diretorio dir] (retro/iniciar!))))
+            (p/then (fn [_] (call "!retrospectiva 2026" membro grupo)))
+            (p/then (fn [offer]
+                      (is (re-find #"Você confirma que o nome apresentado" offer))
+                      (is (re-find #"!retrospectiva confirmar" offer))
+                      (is (not (re-find #"10 mensagens vinculadas" offer)))
+                      (call "!retrospectiva confirmar" "333@lid" grupo)))
+            (p/then (fn [outro]
+                      (is (re-find #"Nenhuma confirmação válida" outro))
+                      (call "!retrospectiva confirmar" membro grupo)))
+            (p/then (fn [ok]
+                      (is (re-find #"Histórico vinculado" ok))
+                      (is (re-find #"10 mensagens vinculadas" ok))))
+            (p/catch (fn [erro] (is false (str erro))))
+            (p/finally (fn []
+                         (-> (p/resolved (retro/parar!))
+                             (p/finally (fn []
+                                          (doseq [[k v] (map vector [chave flag] saved)]
+                                            (if (some? v) (aset env k v) (js-delete env k)))
+                                          (fs/rmSync dir #js {:recursive true :force true})
+                                          (done)))))))))))
+
 (deftest soma-so-fontes-com-corte-exato-sem-duplicar-dias
   (let [r {:grupo {:mensagens 4 :comandos 2 :mensagensPorDia {"2026-12-06" 4}}
            :pessoas {"1@lid" {:mensagens 4 :comandos 2 :diasRegistrados ["2026-12-06"]}}

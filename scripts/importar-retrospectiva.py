@@ -1,5 +1,6 @@
 """Gera apenas agregados de uma exportação de grupo autorizada, sem mídia."""
 import argparse
+import hashlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -252,6 +253,77 @@ def completar_cartao(cartao, zip_path, ano, timezone, corte, prefixo="!"):
     return cartao
 
 
+def montar_indice_vinculos(cartao_raw, grupo_id, primario, corte, timezone, prefixo="!",
+                         extra=None, base_ate=None, reservas=None, bot_autores=()):
+    """Agrega autoria sem persistir nomes, mensagens ou identificadores não verificados."""
+    cartao = json.loads(cartao_raw)
+    atual = cartao["coberturaGrupo"]
+    if (not ID_GRUPO.fullmatch(grupo_id) or cartao["schema"] != 2 or cartao["ano"] != 2026
+            or atual["timezone"] != timezone or atual["fimEventoEpochMs"] >= corte
+            or bool(extra is not None) != bool(base_ate is not None)
+            or (base_ate is not None and not 0 < base_ate < corte)):
+        raise ValueError("Cartão ou cortes incompatíveis com o grupo.")
+    fontes = [(primario, corte if base_ate is None else base_ate + 1, None)]
+    if extra is not None:
+        fontes.append((extra, corte, base_ate))
+    # Exact author label, no fuzzy matching; NFC collisions stay ineligible.
+    formas = defaultdict(set)
+    for texto, _, _ in fontes:
+        for linha in io.StringIO(texto):
+            m = MARCADORES[0].match(linha) or MARCADORES[1].match(linha)
+            if not m:
+                continue
+            autor, sep, _ = m[3].partition(": ")
+            autor = autor.strip("\u200e\u200f ")
+            nome = unicodedata.normalize("NFC", autor.strip())
+            if sep and nome and len(nome.encode("utf-16-le")) <= 200 and not any(
+                    unicodedata.category(c) in ("Cc", "Cf") for c in nome):
+                formas[nome].add(autor)
+    if len(formas) > 2000:
+        raise ValueError("Muitos nomes para o piloto de confirmação.")
+    bot_autores = {n.strip("\u200e\u200f ") for n in bot_autores}
+    reservas = reservas or {}
+    validar_vinculos(reservas)
+    if set(reservas) != set(cartao["pessoas"]):
+        raise ValueError("Cada vínculo já existente precisa de reserva explícita.")
+    chave = lambda nome: hashlib.sha256("\0".join(("retro-claims-v1", grupo_id, nome)).encode()).hexdigest()
+    reservados = {}
+    for id_pessoa, vinculo in reservas.items():
+        for a in vinculo["autores"]:
+            k = chave(unicodedata.normalize("NFC", a.strip("\u200e\u200f ")))
+            if k in reservados:
+                raise ValueError("Reserva de nome ambígua.")
+            reservados[k] = id_pessoa
+    escolhidos = sorted((n, next(iter(f))) for n, f in formas.items() if len(f) == 1
+                        and next(iter(f)) not in bot_autores and chave(n) not in reservados)
+    sinteticos = {f"{i}@lid": {"autores": [autor], "entrada": "2026-01-01"}
+                  for i, (_, autor) in enumerate(escolhidos, 1)}
+    por_dia, comandos, pessoas = Counter(), 0, {}
+    for texto, antes, depois in fontes:
+        parte = gerar_cartao(texto, 2026, sinteticos, prefixo, bot_autores=bot_autores,
+                             timezone=timezone, antes_epoch_ms=antes, depois_epoch_ms=depois)
+        por_dia.update(parte["grupo"]["mensagensPorDia"])
+        comandos += parte["grupo"]["comandos"]
+        for i, item in parte["pessoas"].items():
+            a = pessoas.setdefault(i, [0, 0, set()])
+            a[0] += item["mensagens"]
+            a[1] += item["comandos"]
+            a[2].update(item["diasRegistrados"])
+    if dict(por_dia) != cartao["grupo"]["mensagensPorDia"] or comandos != cartao["grupo"]["comandos"]:
+        raise ValueError("As fontes não reproduzem o total diário do cartão instalado.")
+    entries = {}
+    for i, (nome, _) in enumerate(escolhidos, 1):
+        registro = pessoas.get(f"{i}@lid")
+        if registro:
+            mensagens, comandos, dias = registro
+            dias = sorted(dias)
+            entries[chave(nome)] = {"entrada": None, "primeiroRegistro": dias[0],
+                                    "mensagens": mensagens, "comandos": comandos, "dias": len(dias),
+                                    "diasRegistrados": dias}
+    return {"schema": 1, "group": grupo_id, "year": 2026, "cut": corte, "timezone": timezone,
+            "cardSha": hashlib.sha256(cartao_raw).hexdigest(), "entries": entries, "reserved": reservados}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exportacao", type=Path, help="TXT ou ZIP exportado sem mídia")
@@ -265,6 +337,9 @@ def main():
     parser.add_argument("--completar-cartao", type=Path, help="Cartão agregado existente; complementa só fora da sobreposição")
     parser.add_argument("--autor-bot", action="append", default=[], help="Nome de autor exportado e confirmado como o bot")
     parser.add_argument("--diretorio", type=Path, default=Path("data/retrospectiva"))
+    parser.add_argument("--indice-confirmacao", type=Path, help="Cartão de produção exato para preparar o índice de 2026")
+    parser.add_argument("--historico-extra", type=Path, help="Segundo arquivo usado para completar o cartão")
+    parser.add_argument("--base-ate", type=int, help="Último timestamp inclusivo da primeira fonte")
     args = parser.parse_args()
     if not ID_GRUPO.fullmatch(args.grupo) or not 2000 <= args.ano <= 9999:
         parser.error("Informe um ID de grupo válido e um ano a partir de 2000.")
@@ -276,7 +351,17 @@ def main():
             if len(raw) > MAX_VINCULOS:
                 raise ValueError("Arquivo de vínculos excede 512 KiB.")
             vinculos = json.loads(raw)
-        if args.completar_cartao:
+        if args.indice_confirmacao:
+            if args.ano != 2026 or args.completar_cartao or not args.antes_epoch_ms:
+                raise ValueError("O índice requer ano 2026, cartão exato e corte de ativação.")
+            raw_card = args.indice_confirmacao.read_bytes()
+            if len(raw_card) > MAX_VINCULOS:
+                raise ValueError("Cartão-base grande demais.")
+            cartao = montar_indice_vinculos(raw_card, args.grupo, ler_exportacao(args.exportacao),
+                       args.antes_epoch_ms, args.timezone, args.prefixo,
+                       ler_exportacao(args.historico_extra) if args.historico_extra else None,
+                       args.base_ate, vinculos, args.autor_bot)
+        elif args.completar_cartao:
             if args.vinculos or args.autor_bot or args.exportacao.suffix.lower() != ".zip":
                 raise ValueError("Complementação de grupo exige ZIP e não adiciona vínculos.")
             if type(args.antes_epoch_ms) is not int or not 1_000_000_000_000 <= args.antes_epoch_ms <= 4_102_444_800_000:
@@ -289,7 +374,8 @@ def main():
         else:
             cartao = gerar_cartao(ler_exportacao(args.exportacao), args.ano, vinculos, args.prefixo, args.autor_bot, args.timezone, args.antes_epoch_ms)
         args.diretorio.mkdir(mode=0o700, parents=True, exist_ok=True)
-        destino = args.diretorio / f"{args.grupo}-{args.ano}.json"
+        sufixo = "-candidatos" if args.indice_confirmacao else ""
+        destino = args.diretorio / f"{args.grupo}-{args.ano}{sufixo}.json"
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.diretorio, delete=False) as f:
             temporario = Path(f.name)
             try:

@@ -83,3 +83,29 @@ são acrescentadas. Os tipos de mídia são identificados pelos nomes dos
 anexos referenciados no TXT até esse corte, sem abrir os anexos; sem vínculo
 verificado, nenhum número antigo é atribuído a uma pessoa. Guarde somente o
 novo agregado e uma cópia do cartão anterior no volume privado.
+
+### Confirmação do histórico de 2026
+
+Prepare um índice privado a partir das fontes autorizadas e do cartão de 2026
+já instalado, com o mesmo fuso e corte da coleta. O importador só aceita se
+reproduzir exatamente as mensagens por dia e o total de comandos do cartão.
+
+    python3 scripts/importar-retrospectiva.py exportacao.zip --grupo 123@g.us --ano 2026 --antes-epoch-ms CORTE --indice-confirmacao CARTAO --diretorio DIRETORIO_PRIVADO
+
+Se o cartão foi completado com uma segunda exportação, passe também
+`--historico-extra` e `--base-ate` (último timestamp da primeira fonte, inclusivo).
+Se há vínculos manuais no cartão, `--vinculos` deve reservar explicitamente os
+nomes já confirmados. Não envie os TXT, ZIP nem o mapa de reservas ao bot.
+Instale apenas o arquivo `*-2026-candidatos.json` (permissão 0600) no volume
+privado, além do cartão que já está em uso. Qualquer mudança no cartão exige
+verificação e regeneração do índice. O piloto usa um único processo escritor.
+
+O comando compara o nome que o WhatsApp retorna para a conta do solicitante com
+a autoria exata do índice (NFC, sem aproximação ou busca por nome informado no
+comando). Candidatos não recebem números históricos antes de confirmar.
+A confirmação dura 10 minutos e vale só para a conta, grupo e versão do índice.
+Um nome reservado ou já confirmado por outra conta não pode ser reaproveitado.
+O arquivo durável de vínculos guarda apenas o ID e o digest do nome, sem texto
+das conversas. O índice também não contém nomes em texto. Sem índice, o comando
+continua funcionando sem atribuir o histórico a quem não tem vínculo.
+A identidade de um homônimo histórico não pode ser provada pelo TXT.

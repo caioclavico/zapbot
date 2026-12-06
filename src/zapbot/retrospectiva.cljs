@@ -7,6 +7,8 @@
             ["node:path" :as path]))
 
 (def ^:private ^js live-lib (js/require "../scripts/lib/odisseu-retrospective-live.cjs"))
+(def ^:private ^js vinculador
+  (.create (js/require "../scripts/lib/odisseu-retrospective-claims.cjs")))
 (defonce ^:private live (atom nil))
 
 (defn iniciar! []
@@ -207,9 +209,58 @@
     1 (when (re-matches #"[2-9][0-9]{3}" (or (first args) "")) (first args))
     nil))
 
+(defn- convite-vinculo [nome prefixo]
+  (str "📊 *Confirme seu nome na Retrospectiva 2026*"
+       "\n\nPara incluir mensagens de antes de o Odisseu começar a contar, usamos o histórico das conversas deste grupo exportado do WhatsApp. Ele pode não incluir todas as mensagens do período. O Odisseu guarda só as contagens, não o texto das mensagens."
+       "\n\nSe você mudou de nome, algumas mensagens antigas podem ficar de fora. Se outra pessoa usava o mesmo nome, a contagem pode incluir mensagens dela. Se não tiver certeza, não confirme."
+       "\n\nIsso vale só para o histórico importado de 2026. Daqui pra frente, o Odisseu conta as mensagens pelo ID da sua conta, mesmo se você mudar de nome."
+       "\n\n*Nome identificado:* " (str/replace nome #"[*_~`]" "")
+       "\n\n*Você confirma que o nome apresentado é o seu no histórico deste grupo?*"
+       "\n\nSe sim, envie `" prefixo "retrospectiva confirmar` neste grupo em até 10 minutos."))
+
+(defn- nome-whatsapp [^js message]
+  (if (fn? (.-getContact message))
+    (-> (p/let [^js contato (.getContact message)]
+          (when contato (.-pushname contato)))
+        (p/timeout 2500)
+        (p/catch (constantly nil)))
+    (p/resolved nil)))
+
+(defn- renderizar-com-vinculo [^js message grupo ano autor raw cartao live-data confirmar? diretorio prefixo]
+  (let [normal #(formatar cartao autor live-data)
+        somente-atual? (and (:pessoa live-data) (not (get-in cartao [:pessoas autor])))
+        parcial #(str (normal)
+                      (when somente-atual?
+                        "\n\n🔎 Seu resumo pessoal inclui só mensagens desde o início da contagem automática."))]
+    (if (and (= ano "2026") (consolidar cartao autor live-data))
+      (-> (.run vinculador
+                #js {:directory diretorio :group grupo :year ano
+                     :author autor :rawCard raw :card (clj->js cartao)
+                     :liveCut (:inicioEventoEpochMs live-data) :timezone (:timezone live-data)
+                     :confirm confirmar? :contactName #(nome-whatsapp message)})
+          (p/then (fn [resultado]
+                    (let [{:keys [status aggregate name]} (js->clj resultado :keywordize-keys true)]
+                      (case status
+                        "offer" (str (parcial) "\n\n" (convite-vinculo name prefixo))
+                        "confirmed" (str "✅ Histórico vinculado.\n\n"
+                                         (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data))
+                        "linked" (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data)
+                        "already" (str "Seu histórico já está vinculado.\n\n" (normal))
+                        "conflict" (if confirmar?
+                                     "Não vinculei o histórico: esse nome já está associado a outra conta."
+                                     (parcial))
+                        (if confirmar?
+                          (str "Nenhuma confirmação válida. Envie `" prefixo "retrospectiva 2026` para conferir se há histórico disponível.")
+                          (parcial))))))
+          (p/catch (fn [_] (if confirmar? "Não consegui confirmar seu histórico agora." (parcial)))))
+      (p/resolved (if confirmar? "Este grupo não tem uma confirmação de histórico disponível." (parcial))))))
+
 (defn executar [^js message args]
   (let [grupo (bloqueio/chat-id message)
-        ano (selecionar-ano args (ano-atual (js/Date.) config/retrospectiva-timezone))
+        diretorio config/retrospectiva-diretorio
+        prefixo config/prefix
+        confirmar? (= ["confirmar"] (vec args))
+        ano (if confirmar? "2026" (selecionar-ano args (ano-atual (js/Date.) config/retrospectiva-timezone)))
         autor-campo (.-author message)
         autor (if (string? autor-campo) autor-campo (some-> autor-campo (aget "_serialized")))
         live-data (when ano (automatico grupo autor ano))]
@@ -218,17 +269,19 @@
       (not (and (string? grupo) (re-matches #"[0-9]+(?:-[0-9]+)?@g\.us" grupo)))
       (p/resolved "A retrospectiva está disponível dentro do grupo.")
       :else
-      (-> (fs/readFile (path/join config/retrospectiva-diretorio (str grupo "-" ano ".json")) "utf8")
-          (p/then (fn [texto]
-                    (let [r (js->clj (js/JSON.parse texto) :keywordize-keys true)
-                          ;; JSON keys may contain @; never derive identity from the display name.
+      (-> (fs/readFile (path/join diretorio (str grupo "-" ano ".json")) "utf8")
+          (p/then (fn [raw]
+                    (let [r (js->clj (js/JSON.parse raw) :keywordize-keys true)
                           cartao (update r :pessoas (fn [xs] (into {} (map (fn [[id v]] [(name id) v])) xs)))]
                       (if (= ano (str (:ano cartao)))
-                        (formatar cartao autor live-data)
+                        (renderizar-com-vinculo message grupo ano autor raw cartao live-data confirmar? diretorio prefixo)
                         "Não consegui carregar a retrospectiva agora."))))
           (p/catch (fn [erro]
                      (if (= "ENOENT" (.-code erro))
-                       (if live-data
-                         (formatar-automatico ano live-data)
-                         (str "Este grupo ainda não tem uma retrospectiva para " ano ".\n\n" aviso-registros))
+                       (cond
+                         confirmar? "Este grupo não tem uma confirmação de histórico disponível."
+                         live-data (str (formatar-automatico ano live-data)
+                                        (when (:pessoa live-data)
+                                          "\n\n🔎 Seu resumo pessoal inclui só mensagens desde o início da contagem automática."))
+                         :else (str "Este grupo ainda não tem uma retrospectiva para " ano ".\n\n" aviso-registros))
                        "Não consegui carregar a retrospectiva agora.")))))))
