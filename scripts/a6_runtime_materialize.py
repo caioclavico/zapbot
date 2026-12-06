@@ -41,12 +41,18 @@ def _tmpfs(path):
 
 class Materializer:
     def __init__(self, prefix, root='/dev/shm', profiles=None, v3_release=False,
-                 private_dashboard_profile=None):
+                 private_dashboard_profile=None, raid_text_pilot_group=None):
         self.prefix = list(prefix)
         self.v3_release = v3_release is True
         self.root = Path(root) / ('odisseu-a6-runtime-' + str(os.geteuid()))
         self.profiles = profiles or {}
         self.private_dashboard_profile = private_dashboard_profile
+        if raid_text_pilot_group is not None and not (
+            isinstance(raid_text_pilot_group, str)
+            and re.fullmatch(r'[0-9]+(?:-[0-9]+)?@g\.us', raid_text_pilot_group)
+        ):
+            raise DeployError('raid_text_pilot_group_invalid')
+        self.raid_text_pilot_group = raid_text_pilot_group
         self.lock = None
 
     def prepare(self):
@@ -197,6 +203,11 @@ class Materializer:
             env = [item for item in env if item.split('=', 1)[0] not in overrides]
             env += [key + '=' + val for key, val in overrides.items()]
         overrides = self._private_dashboard(service)
+        pilot_key = 'POKEMON_RAID_TEXT_EXPERIMENT_GROUPS'
+        if service == 'node' and (self.raid_text_pilot_group or
+                                  any(item.startswith(pilot_key + '=') for item in env)):
+            # Each supervised window opts in explicitly; never inherit a previous pilot.
+            overrides[pilot_key] = self.raid_text_pilot_group or ''
         if overrides:
             env = [item for item in env if item.split('=', 1)[0] not in overrides]
             env += [key + '=' + value for key, value in overrides.items()]

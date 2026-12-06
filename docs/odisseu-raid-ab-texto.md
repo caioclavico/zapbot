@@ -1,6 +1,6 @@
 # Medir entrega de ataque de raid: imagem vs. texto
 
-Fora dos grupos autorizados, o modo de teste está desligado. Em um ambiente separado ou janela autorizada, configure no Node POKEMON_RAID_TEXT_EXPERIMENT_GROUPS com os IDs exatos dos grupos piloto, separados por vírgula. Não publique esses IDs no Git ou nos relatórios.
+Fora dos grupos autorizados, o modo de teste está desligado. Em um ambiente separado ou janela autorizada, configure no Node POKEMON_RAID_TEXT_EXPERIMENT_GROUPS com os IDs exatos dos grupos piloto, separados por vírgula. Não publique esses IDs no Git ou nos relatórios. Na janela oficial A6, use A6_RAID_TEXT_PILOT_GROUP com somente um ID exato. Uma janela sem essa opção não reaproveita o piloto anterior.
 
 - Controle: **!pk raid atacar 1** envia a imagem normal com a legenda.
 - Variante: **!pk raid atacar 1 --texto** executa o mesmo golpe, envia o mesmo resultado em texto e não renderiza nem envia a imagem de combate ou de ovo.
