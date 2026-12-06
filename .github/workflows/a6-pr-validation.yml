@@ -245,6 +245,14 @@ jobs:
       - name: M3.6 raids e Datomic temporário
         run: clojure -M:test-m3-raid
 
+      - name: Validar golpe final de raid com ofertas acima do limite EDN
+        run: >-
+          clojure -M -e "(require 'clojure.test 'pokemon.tests.raid-defeat-rewards-fase1283-test)
+          (binding [clojure.test/*report-counters* (ref clojure.test/*initial-report-counters*)]
+          (clojure.test/test-vars [#'pokemon.tests.raid-defeat-rewards-fase1283-test/golpe-final-preserva-ofertas-acima-do-limite-de-edn])
+          (let [{:keys [fail error test]} @clojure.test/*report-counters*]
+          (System/exit (if (and (= 1 test) (zero? (+ fail error))) 0 1))))"
+
       - name: Raid entrar auto — counters e revide canônico
         run: clojure -M:test-raid-counter-selection-a6
 

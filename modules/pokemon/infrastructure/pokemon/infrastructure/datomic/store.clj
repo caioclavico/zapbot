@@ -525,7 +525,7 @@
          oferta-tx (when (not= (or (:ofertas-golpes r) (:golpes-oferecidos r) [])
                                (or (:ofertas-golpes poke) (:golpes-oferecidos poke) []))
                      [[:db/add lookup :pokemon/ofertas-golpes-edn
-                       (pr-str (or (:ofertas-golpes r) (:golpes-oferecidos r) []))]])
+                       (battle/encode-value-edn :pokemon/ofertas-golpes-edn (or (:ofertas-golpes r) (:golpes-oferecidos r) []))]])
          golpes-tx (when (not= (or (:golpes r) []) (or (:golpes poke) []))
                      [[:db/add lookup :pokemon/golpes-edn (pr-str (or (:golpes r) []))]])
          evo-tx (when prepared (evolution-tx-fragments lookup poke r))]
@@ -2924,7 +2924,7 @@
                                   :operation-receipt/summary (pr-str summary)}]))
                            oferta?
                            (conj [:db/add lookup :pokemon/ofertas-golpes-edn
-                                  (pr-str (or (:ofertas-golpes atualizado)
+                                  (battle/encode-value-edn :pokemon/ofertas-golpes-edn (or (:ofertas-golpes atualizado)
                                               (:golpes-oferecidos atualizado) []))]))]
                  {:tx tx
                   :result {:operation-id operation-id
@@ -3140,7 +3140,7 @@
                          [:db/add lookup :pokemon/golpes-removidos-edn
                           (pr-str (or (:golpes-removidos atualizado) []))]
                          [:db/add lookup :pokemon/ofertas-golpes-edn
-                          (pr-str (or (:ofertas-golpes atualizado)
+                          (battle/encode-value-edn :pokemon/ofertas-golpes-edn (or (:ofertas-golpes atualizado)
                                       (:golpes-oferecidos atualizado) []))]
                          {:operation-receipt/id operation-id
                           :operation-receipt/kind "offer-move"
@@ -3188,7 +3188,7 @@
                      lookup [:pokemon/id-pokemon (:id-pokemon poke)]
                      tx [[:db/cas [:save/key sk] :save/revision rev (inc rev)]
                          [:db/add lookup :pokemon/ofertas-golpes-edn
-                          (pr-str (or (:ofertas-golpes atualizado) []))]
+                          (battle/encode-value-edn :pokemon/ofertas-golpes-edn (or (:ofertas-golpes atualizado) []))]
                          {:operation-receipt/id operation-id
                           :operation-receipt/kind "refuse-offer"
                           :operation-receipt/channel "gameplay"
