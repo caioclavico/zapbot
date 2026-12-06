@@ -3408,7 +3408,6 @@
                      pk (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
                      sk (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))
                      rev (long (:save/revision save 0))
-                     colecao (query-collection db sk)
                      gym? (= :gym (:kind next-state))
                      gym-finished? (and gym? (not (:active? next-state)))
                      idx (long (or (get-in next-state [:indices-ativos :x])
@@ -3417,7 +3416,17 @@
                      ;; divergir da posição no vetor ordenado (gaps/releases).
                      id-fighter (or (get-in next-state [:pokemons :x :id-pokemon])
                                     (get-in next-state [:pokemons :x "id-pokemon"]))
-                     poke (or (when id-fighter
+                     ;; Ataque comum só persiste HP/status do combatente. Vitória,
+                     ;; derrota, captura, ginásio e snapshots sem ID mantêm o fluxo anterior.
+                     poke-direto (when (and (= :attack action)
+                                            (= :wild (:kind next-state))
+                                            (:active? next-state)
+                                            (not (:aguardando-captura? next-state))
+                                            id-fighter)
+                                   (get (query-party-hp db sk [id-fighter]) id-fighter))
+                     colecao (when-not poke-direto (query-collection db sk))
+                     poke (or poke-direto
+                              (when id-fighter
                                 (some #(when (= (:id-pokemon %) id-fighter) %)
                                       colecao))
                               (when (and (seq colecao) (< idx (count colecao)))

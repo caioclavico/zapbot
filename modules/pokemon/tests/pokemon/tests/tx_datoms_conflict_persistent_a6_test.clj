@@ -56,6 +56,48 @@
   (trainer/create-trainer! s {:chat-id chat :player-id player})
   (collection/adicionar-pokemon! s chat player poke (:hp-atual poke) nil))
 
+(deftest ataque-comum-le-apenas-o-combatente-com-id
+  (doseq [com-id? [true false]]
+    (testing (if com-id? "Busca direta por ID" "Snapshot legado cai na leitura por posição")
+      (let [tag (if com-id? "id" "legacy")
+            s (fresh-store! (str "hunt-read-" tag))
+            chat "hunt-read" player "ash"
+            f (fighter-near-level)
+            _ (boot! s chat player f)
+            _ (collection/adicionar-pokemon! s chat player (magikarp-weak) 20 nil)
+            [alvo reserva] (ports/list-collection s chat player "a")
+            snapshot (cond-> f com-id? (assoc :id-pokemon (:id-pokemon alvo)))
+            wild (assoc (magikarp-weak) :hp 500 :hp-atual 500 :defesa 400 :def-esp 400
+                        :species-hp-skip? true)
+            t0 5000000000000
+            battle-id (str "hunt-" tag)
+            _ (ports/start-wild-battle!
+               s (wctx s chat player)
+               {:operation-id (str "start-" tag) :battle-id battle-id
+                :pokemon-x snapshot :pokemon-o wild
+                :hp-x (:hp-atual alvo) :hp-o 500
+                ;; Com ID, uma posição divergente não deve escrever na reserva.
+                :collection-index (if com-id? 1 0) :agora t0})
+            request {:operation-id (str "attack-" tag) :battle-id battle-id
+                     :expected-turn-index 0 :action :attack :move-index 0
+                     :agora (+ t0 100) :rng rng-hit}
+            scans (atom 0)
+            scan @#'store/query-collection
+            [result retry] (with-redefs-fn
+                             {#'store/query-collection
+                              (fn [& args] (swap! scans inc) (apply scan args))}
+                             #(mapv (fn [_]
+                                      (ports/confirm-battle-turn! s (wctx s chat player) request))
+                                    (range 2)))
+            [alvo-depois reserva-depois] (ports/list-collection s chat player "a")]
+        (is (:active? (:battle result)))
+        (is (= 1 (get-in result [:battle :turn-index])))
+        (is (true? (:duplicate retry)))
+        (is (= (if com-id? 0 1) @scans))
+        (is (= (get-in result [:battle :hp :x]) (:hp-atual alvo-depois)))
+        (is (= (:xp alvo) (:xp alvo-depois)))
+        (is (= reserva reserva-depois))))))
+
 (deftest vitoria-xp-hp-parcial-sem-datoms-conflict
   (let [s (fresh-store! "txc-win")
         chat "c-win" player "ash"
