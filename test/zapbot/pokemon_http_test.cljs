@@ -667,3 +667,39 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest sair-do-ginasio-nao-sai-da-raid
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          encontro (atom #js {:kind "gym" :modo "insignia" :active true :battleId "npc-teste"})
+          calls (atom [])
+          respostas (atom [])
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))}
+                      "pk" comando))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getEncounter (fn [_] (p/resolved #js {:encounter @encontro}))
+                   :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
+                   :leaveBattle (fn [req]
+                                  (swap! calls conj [:gym (.-battleId req)])
+                                  (p/resolved #js {:status "left"}))
+                   :leaveRaid (fn [_] (swap! calls conj [:raid]) (p/resolved #js {}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "gym-sair" "gym sair")
+                     _ (executar "gym-desistir" "gym desistir")
+                     _ (reset! encontro nil)
+                     _ (executar "sem-gym" "gym sair")
+                     _ (executar "raid-sair" "raid sair")]
+               (is (= [[:gym "npc-teste"] [:gym "npc-teste"] [:raid]] @calls))
+               (is (re-find #"Não há batalha de ginásio" (nth @respostas 2))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
