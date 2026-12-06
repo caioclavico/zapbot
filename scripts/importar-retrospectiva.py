@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 import zipfile
+import unicodedata
 
 MARCADORES = (
     re.compile(r"^[\u200e\u200f]?\[(\d{1,2}/\d{1,2}/\d{2,4}), (\d{1,2}:\d{2}(?::\d{2})?)\] (.*)$"),
@@ -75,7 +76,7 @@ def validar_vinculos(vinculos):
     return autoria, pessoas
 
 
-def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=(), timezone="America/Campo_Grande", antes_epoch_ms=None):
+def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=(), timezone="America/Campo_Grande", antes_epoch_ms=None, depois_epoch_ms=None):
     if antes_epoch_ms is not None and (type(antes_epoch_ms) is not int or not 1_000_000_000_000 <= antes_epoch_ms <= 4_102_444_800_000):
         raise ValueError("Corte de ativação inválido.")
     tz = ZoneInfo(timezone)
@@ -110,6 +111,9 @@ def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=(), timezone="Am
         # Quando existe uma exportação nova, retire a parte já coberta pelo
         # contador. O minuto impreciso que encosta no corte não é importado.
         if antes_epoch_ms is not None and ate_ms >= antes_epoch_ms:
+            continue
+        if depois_epoch_ms is not None and min(int(instante.replace(tzinfo=tz, fold=f).timestamp() * 1000)
+                                              for f in (0, 1)) <= depois_epoch_ms:
             continue
         # A retrospectiva de um ano passado não incorpora atividade de anos seguintes.
         if int(dia[:4]) > ano:
@@ -159,6 +163,95 @@ def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=(), timezone="Am
             "grupo": agregado, "pessoas": cartoes}
 
 
+# Use the export's type tag as well as its extension. A document with a
+# .jpg suffix and an unreferenced ZIP member are not photo messages.
+MIDIAS_EXPORTADAS = {
+    "photo": ("fotos", {"jpg", "jpeg", "png", "heic"}),
+    "image": ("fotos", {"jpg", "jpeg", "png", "heic"}),
+    "video": ("videos", {"mp4", "mov", "3gp"}),
+    "sticker": ("figurinhas", {"webp"}),
+    "audio": ("audios", {"opus", "ogg", "m4a", "mp3", "aac"}),
+    "ptt": ("audios", {"opus", "ogg", "m4a", "mp3", "aac"}),
+}
+ARQ_MIDIA = re.compile(r"(?<![\w-])(\d+-(photo|image|video|sticker|audio|ptt)-[\w.-]+\.([a-z0-9]+))\b")
+
+
+def midias_referenciadas(zip_path, texto, ano, timezone, corte):
+    tz = ZoneInfo(timezone)
+    with zipfile.ZipFile(zip_path) as z:
+        nomes = Counter(Path(i.filename).name.casefold() for i in z.infolist() if not i.is_dir())
+    achados = defaultdict(set)
+    categorias = {}
+    # First line and continuation lines can carry the generated filename.
+    # Never read the bytes of the files to classify them.
+    atual = None
+    for linha in texto.splitlines():
+        m = MARCADORES[0].match(linha) or MARCADORES[1].match(linha)
+        if m:
+            data, hora, conteudo = m.groups()
+            atual = None
+            autor, sep, corpo = conteudo.partition(": ")
+            if not sep or not autor.strip("\u200e\u200f ") or (corpo.startswith("\u200e") and AVISO.search(corpo)):
+                continue
+            try:
+                formato = "%d/%m/%Y" if len(data.rsplit("/", 1)[-1]) == 4 else "%d/%m/%y"
+                segundos = hora.count(":") == 2
+                instante = datetime.strptime(data + " " + hora, formato + (" %H:%M:%S" if segundos else " %H:%M"))
+                ate = instante if segundos else instante + timedelta(seconds=59, milliseconds=999)
+                ms = max(int(ate.replace(tzinfo=tz, fold=f).timestamp() * 1000) for f in (0, 1))
+                atual = (instante.year, ms)
+            except ValueError:
+                continue
+            linha = corpo
+        if atual is None:
+            continue
+        linha = "".join(c for c in unicodedata.normalize("NFC", linha.casefold())
+                        if unicodedata.category(c) != "Cf")
+        for nome, rotulo, ext in ARQ_MIDIA.findall(linha):
+            campo, permitidos = MIDIAS_EXPORTADAS[rotulo]
+            if ext in permitidos and nomes[nome] == 1:
+                achados[nome].add(atual)
+                categorias[nome] = campo
+    return dict(Counter(categorias[n] for n, datas in achados.items()
+                        if len(datas) == 1 and any(y == ano and ms < corte for y, ms in datas)))
+
+
+def completar_cartao(cartao, zip_path, ano, timezone, corte, prefixo="!"):
+    if cartao.get("schema") != 2 or cartao.get("ano") != ano:
+        raise ValueError("Cartão-base de outro ano ou formato.")
+    if "coberturaMidias" in cartao:
+        raise ValueError("Use o cartão-base anterior à complementação.")
+    cobertura = cartao["coberturaGrupo"]
+    ultimo = cobertura["fimEventoEpochMs"]
+    if cobertura["timezone"] != timezone or not isinstance(ultimo, int) or ultimo >= corte:
+        raise ValueError("Cartão-base sem limite seguro para completar.")
+    texto = ler_exportacao(zip_path)
+    grupo = cartao["grupo"]
+    # Keep existing history. The new archive may omit older rows due to export limits.
+    try:
+        extra = gerar_cartao(texto, ano, {}, prefixo, timezone=timezone,
+                             antes_epoch_ms=corte, depois_epoch_ms=ultimo)
+    except ValueError as exc:
+        if str(exc) != "Não há mensagens de participantes no ano escolhido.":
+            raise
+        extra = None
+    if extra:
+        dias = Counter(grupo["mensagensPorDia"]) + Counter(extra["grupo"]["mensagensPorDia"])
+        pico = min(dias, key=lambda d: (-dias[d], d))
+        grupo.update(mensagens=sum(dias.values()), comandos=grupo["comandos"] + extra["grupo"]["comandos"],
+                     mensagensPorDia=dict(sorted(dias.items())), diaPico=pico, mensagensPico=dias[pico])
+        for key in ("fim", "fimEventoEpochMs"):
+            cobertura[key] = max(cobertura[key], extra["coberturaGrupo"][key])
+        cartao["coberturaExportacao"]["fim"] = max(cartao["coberturaExportacao"]["fim"],
+                                                  extra["coberturaExportacao"]["fim"])
+        # The old personal peak is not evidence for the newly selected group peak.
+        for pessoa in cartao["pessoas"].values():
+            pessoa.pop("mensagensDiaPicoGrupo", None)
+    grupo["midias"] = midias_referenciadas(zip_path, texto, ano, timezone, corte)
+    cartao["coberturaMidias"] = {"timezone": timezone, "antesEventoEpochMs": corte}
+    return cartao
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exportacao", type=Path, help="TXT ou ZIP exportado sem mídia")
@@ -169,6 +262,7 @@ def main():
     parser.add_argument("--prefixo", default="!")
     parser.add_argument("--timezone", default="America/Campo_Grande", help="Fuso local dos horários no TXT")
     parser.add_argument("--antes-epoch-ms", type=int, help="Corte exclusivo, a partir da ativação verificada do contador")
+    parser.add_argument("--completar-cartao", type=Path, help="Cartão agregado existente; complementa só fora da sobreposição")
     parser.add_argument("--autor-bot", action="append", default=[], help="Nome de autor exportado e confirmado como o bot")
     parser.add_argument("--diretorio", type=Path, default=Path("data/retrospectiva"))
     args = parser.parse_args()
@@ -182,7 +276,18 @@ def main():
             if len(raw) > MAX_VINCULOS:
                 raise ValueError("Arquivo de vínculos excede 512 KiB.")
             vinculos = json.loads(raw)
-        cartao = gerar_cartao(ler_exportacao(args.exportacao), args.ano, vinculos, args.prefixo, args.autor_bot, args.timezone, args.antes_epoch_ms)
+        if args.completar_cartao:
+            if args.vinculos or args.autor_bot or args.exportacao.suffix.lower() != ".zip":
+                raise ValueError("Complementação de grupo exige ZIP e não adiciona vínculos.")
+            if type(args.antes_epoch_ms) is not int or not 1_000_000_000_000 <= args.antes_epoch_ms <= 4_102_444_800_000:
+                raise ValueError("A complementação exige o corte de ativação.")
+            with args.completar_cartao.open("rb") as f:
+                raw = f.read(MAX_VINCULOS + 1)
+            if len(raw) > MAX_VINCULOS:
+                raise ValueError("Cartão-base grande demais.")
+            cartao = completar_cartao(json.loads(raw), args.exportacao, args.ano, args.timezone, args.antes_epoch_ms, args.prefixo)
+        else:
+            cartao = gerar_cartao(ler_exportacao(args.exportacao), args.ano, vinculos, args.prefixo, args.autor_bot, args.timezone, args.antes_epoch_ms)
         args.diretorio.mkdir(mode=0o700, parents=True, exist_ok=True)
         destino = args.diretorio / f"{args.grupo}-{args.ano}.json"
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.diretorio, delete=False) as f:

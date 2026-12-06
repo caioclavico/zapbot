@@ -53,6 +53,34 @@ class RetrospectivaTest(unittest.TestCase):
         self.assertEqual(r["grupo"]["mensagens"], 1)
         self.assertEqual(r["coberturaGrupo"]["fimEventoEpochMs"], int(active.timestamp() * 1000) - 2000)
 
+    def test_complementa_zip_sem_recontar_historico_ou_eventos_automaticos(self):
+        from datetime import datetime
+        import zipfile
+        tz = modulo.ZoneInfo("America/Campo_Grande")
+        corte = int(datetime(2026, 12, 6, 11, 33, 50, tzinfo=tz).timestamp()*1000)
+        base = modulo.gerar_cartao("[06/12/2026, 10:00:01] Ana: histórico\n", 2026, {})
+        txt = ("[06/12/2026, 10:00:01] Ana: 00001-PHOTO-antiga.jpg\n"
+               "[06/12/2026, 10:10:03] Bruno: !pk cac\n"
+               "[06/12/2026, 10:11:14] Bruno: arquivo\n00002-STICKER-anexo.webp\n"
+               "06/12/2026, 11:33 - Bruno: 00003-PHOTO-incerta.jpg\n"
+               "[06/12/2026, 11:33:50] Ana: 00004-VIDEO-jacontado.mp4\n")
+        with tempfile.TemporaryDirectory() as path:
+            zpath = Path(path) / "m.zip"
+            with zipfile.ZipFile(zpath, "w") as z:
+                z.writestr("_chat.txt", txt)
+                for n in ("00001-PHOTO-antiga.jpg", "00002-STICKER-anexo.webp",
+                          "00003-PHOTO-incerta.jpg", "00004-VIDEO-jacontado.mp4",
+                          "00005-PHOTO-sem-referencia.jpg"):
+                    z.writestr(n, b"nao interpretar estes bytes")
+            r = modulo.completar_cartao(base, zpath, 2026, "America/Campo_Grande", corte)
+            self.assertEqual(r["grupo"]["mensagens"], 3)
+            self.assertEqual(r["grupo"]["comandos"], 1)
+            self.assertEqual(r["grupo"]["midias"], {"fotos": 1, "figurinhas": 1})
+            self.assertEqual(r["pessoas"], {})
+            self.assertNotIn("PHOTO", json.dumps(r))
+            with self.assertRaises(ValueError):
+                modulo.completar_cartao(r, zpath, 2026, "America/Campo_Grande", corte)
+
     def test_autoria_explicita_nao_aceita_conflito(self):
         with self.assertRaises(ValueError):
             modulo.gerar_cartao(TXT, 2025, {"111@c.us": {"autores": ["Ana"]}, "222@lid": {"autores": ["Ana"]}})

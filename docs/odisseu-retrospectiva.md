@@ -74,3 +74,12 @@ enquetes, alterações de escolha substituem o voto anterior e múltiplas escolh
 contam como um votante. O bot guarda só o título e as opções exibidas de forma
 abreviada, com totais agregados; identidades e votos individuais não são salvos.
 O bot não recupera enquetes antigas do arquivo de exportação nem faz varredura.
+
+Para complementar um cartão existente com um ZIP **já autorizado**, use
+`--completar-cartao` apontando para o cartão anterior e `--antes-epoch-ms`
+com o início verificado do coletor. O histórico existente não é substituído:
+somente mensagens estritamente posteriores ao cartão e anteriores ao coletor
+são acrescentadas. Os tipos de mídia são identificados pelos nomes dos
+anexos referenciados no TXT até esse corte, sem abrir os anexos; sem vínculo
+verificado, nenhum número antigo é atribuído a uma pessoa. Guarde somente o
+novo agregado e uma cópia do cartão anterior no volume privado.

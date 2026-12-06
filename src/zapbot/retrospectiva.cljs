@@ -59,9 +59,18 @@
 (defn- numero [n]
   (.replace (str n) (js/RegExp. "\\B(?=(\\d{3})+(?!\\d))" "g") "."))
 
+(defn- totais-midia [historico automatico cobertura inicio timezone]
+  (cond
+    (not (seq historico)) automatico
+    (and (number? inicio) (= timezone (:timezone cobertura))
+         (number? (:antesEventoEpochMs cobertura))
+         (<= (:antesEventoEpochMs cobertura) inicio))
+    (merge-with + historico automatico)
+    :else historico))
+
 (defn consolidar
   "Não soma fontes antigas ou sobrepostas sem um corte verificável."
-  [{:keys [grupo pessoas coberturaGrupo]} autor
+  [{:keys [grupo pessoas coberturaGrupo coberturaMidias]} autor
    {:keys [inicioEventoEpochMs timezone incompleto] live-grupo :grupo live-pessoa :pessoa}]
   (let [corte (:fimEventoEpochMs coberturaGrupo)
         historico (:mensagensPorDia grupo)
@@ -84,7 +93,7 @@
         {:mensagens (+ (:mensagens grupo) (:mensagens live-grupo))
          :comandos (+ (:comandos grupo) (:comandos live-grupo))
          :diaPico (some-> pico first name) :mensagensPico (second pico)
-         :pessoa pessoa :midias (:midias live-grupo) :enquetes (:enquetes live-grupo) :incompleto incompleto}))))
+         :pessoa pessoa :midias (totais-midia (:midias grupo) (:midias live-grupo) coberturaMidias inicioEventoEpochMs timezone) :enquetes (:enquetes live-grupo) :incompleto incompleto}))))
 
 (defn- quantidade [n singular plural]
   (str (numero n) " " (if (= n 1) singular plural)))
@@ -164,7 +173,8 @@
                     (and anterior total) (-> anterior (dissoc :mensagensDiaPicoGrupo) (assoc :midias (:midias (:pessoa live))))
                     anterior anterior
                     :else (:pessoa live))]
-      (texto ano (or total (merge grupo (select-keys (:grupo live) [:midias :enquetes]))) pessoal))))
+      (texto ano (or total (cond-> (merge grupo (select-keys (:grupo live) [:enquetes]))
+                               (not (seq (:midias grupo))) (assoc :midias (get-in live [:grupo :midias])))) pessoal))))
 
 (defn formatar-automatico [ano {:keys [grupo pessoa]}]
   (texto ano grupo pessoa))

@@ -175,3 +175,18 @@
     (is (re-find #"Sábado · 8 votos" s))
     (is (re-find #"Os números podem estar incompletos" s))
     (is (not (re-find #"quem votou|!enquete" s)))))
+
+(deftest midia-historica-soma-so-com-corte-confirmado
+  (let [r (-> (cartao 2026 4)
+              (assoc-in [:grupo :mensagensPorDia] {"2026-11-14" 4})
+              (assoc-in [:grupo :midias] {:fotos 4 :figurinhas 2})
+              (assoc :coberturaGrupo {:fimEventoEpochMs 1000 :timezone "America/Campo_Grande"}
+                     :coberturaMidias {:antesEventoEpochMs 2000 :timezone "America/Campo_Grande"}))
+        a {:inicioEventoEpochMs 2000 :timezone "America/Campo_Grande"
+           :grupo {:mensagens 3 :comandos 1 :mensagensPorDia {"2026-12-06" 3}
+                   :midias {:fotos 1 :videos 2}}}]
+    (is (= {:fotos 5 :figurinhas 2 :videos 2} (:midias (retro/consolidar r "1@lid" a))))
+    (is (= {:fotos 4 :figurinhas 2}
+           (:midias (retro/consolidar r "1@lid" (assoc a :inicioEventoEpochMs 1999)))))
+    (is (re-find #"5 fotos" (retro/formatar r nil a)))
+    (is (re-find #"4 fotos" (retro/formatar r nil)))))
