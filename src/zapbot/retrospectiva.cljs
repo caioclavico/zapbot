@@ -241,7 +241,7 @@
           (p/then (fn [resultado]
                     (let [{:keys [status aggregate name]} (js->clj resultado :keywordize-keys true)]
                       (case status
-                        "offer" {:respostas-texto [(convite-vinculo name prefixo) (parcial)]}
+                        "offer" (convite-vinculo name prefixo)
                         "confirmed" (str "✅ Histórico vinculado.\n\n"
                                          (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data))
                         "linked" (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data)

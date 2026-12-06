@@ -192,14 +192,11 @@
             (p/then (fn [_] (with-redefs [config/retrospectiva-diretorio dir] (retro/iniciar!))))
             (p/then (fn [_] (call "!retrospectiva 2026" membro grupo)))
             (p/then (fn [offer]
-                      (let [[aviso resumo] (:respostas-texto offer)]
-                        (is (= 2 (count (:respostas-texto offer))))
-                        (is (re-find #"Você confirma que o nome apresentado" aviso))
-                        (is (re-find #"!retrospectiva confirmar" aviso))
-                        (is (not (re-find #"Você confirma" resumo)))
-                        (is (re-find #"1 mensagem vinculada a você" resumo))
-                        (is (re-find #"Média: 1 mensagem por dia ativo" resumo))
-                        (is (not (re-find #"10 mensagens vinculadas" resumo))))
+                      (is (string? offer))
+                      (when (string? offer)
+                        (is (re-find #"Você confirma que o nome apresentado" offer))
+                        (is (re-find #"!retrospectiva confirmar" offer))
+                        (is (not (re-find #"O ano do grupo|Sua participação|mensagens? vinculadas? a você" offer))))
                       (call "!retrospectiva confirmar" "333@lid" grupo)))
             (p/then (fn [outro]
                       (is (re-find #"Nenhuma confirmação válida" outro))
@@ -207,7 +204,12 @@
                       (call "!retrospectiva confirmar" membro grupo)))
             (p/then (fn [ok]
                       (is (re-find #"Histórico vinculado" ok))
-                      (is (re-find #"10 mensagens vinculadas" ok))))
+                      (is (re-find #"10 mensagens vinculadas" ok))
+                      (is (re-find #"O ano do grupo" ok))
+                      (call "!retrospectiva 2026" membro grupo)))
+            (p/then (fn [vinculado]
+                      (is (re-find #"10 mensagens vinculadas" vinculado))
+                      (is (not (re-find #"Você confirma" vinculado)))))
             (p/catch (fn [erro] (is false (str erro))))
             (p/finally (fn []
                          (-> (p/resolved (retro/parar!))
