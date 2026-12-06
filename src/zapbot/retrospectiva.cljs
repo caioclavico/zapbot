@@ -246,12 +246,12 @@
                                          (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data))
                         "linked" (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data)
                         "already" (str "Seu histórico já está vinculado.\n\n" (normal))
-                        "expired" (str "O prazo de 10 minutos expirou. Envie `" prefixo "retrospectiva 2026` para pedir uma nova confirmação.")
+                        "expired" (str "O prazo de 10 minutos expirou. Envie `" prefixo "retrospectiva` para pedir uma nova confirmação.")
                         "conflict" (if confirmar?
                                      "Não vinculei o histórico: esse nome já está associado a outra conta."
                                      (parcial))
                         (if confirmar?
-                          (str "Nenhuma confirmação válida. Envie `" prefixo "retrospectiva 2026` para conferir se há histórico disponível.")
+                          (str "Nenhuma confirmação válida. Envie `" prefixo "retrospectiva` para conferir se há histórico disponível.")
                           (parcial))))))
           (p/catch (fn [_] (if confirmar? "Não consegui confirmar seu histórico agora." (parcial)))))
       (p/resolved (if confirmar? "Este grupo não tem uma confirmação de histórico disponível." (parcial))))))

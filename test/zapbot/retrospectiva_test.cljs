@@ -195,6 +195,7 @@
                       (call "!retrospectiva confirmar" "333@lid" grupo)))
             (p/then (fn [outro]
                       (is (re-find #"Nenhuma confirmação válida" outro))
+                      (is (re-find #"Envie `!retrospectiva`" outro))
                       (call "!retrospectiva confirmar" membro grupo)))
             (p/then (fn [ok]
                       (is (re-find #"Histórico vinculado" ok))
