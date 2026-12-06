@@ -14,6 +14,7 @@
             [zapbot.dicionario :as dicionario]
             [zapbot.traduza :as traduza]
             [zapbot.resumo :as resumo]
+            [zapbot.retrospectiva :as retrospectiva]
             [zapbot.lembretes :as lembretes]
             [zapbot.enquetes :as enquetes]
             [zapbot.apuracao :as apuracao]
@@ -43,6 +44,7 @@
    {:emoji "🏅" :uso "oscar [ano]"         :desc "Filme vencedor do Oscar de Melhor Filme daquele ano + concorrentes (sem ano, sorteia um vencedor)"}
    {:emoji "🎭" :uso "genero [nome|listar]" :desc "Indica um filme popular de um gênero (ex.: acao, terror, comedia; 'listar' mostra as opções)"}   {:emoji "📚" :uso "defina <palavra>"    :desc "Mostra o significado de uma palavra (também funciona como !definir)"}   {:emoji "�🌐" :uso "traduza <frase>"    :desc "Traduz uma frase para português"}
    {:emoji "📝" :uso "resuma [30m|8h|hoje|ontem]" :desc "Resume as mensagens do período (sem período, resume todo o histórico disponível)"}
+   {:emoji "🎉" :uso "retrospectiva [ano]" :desc "Mostra o ano do grupo e a sua participação"}
    {:emoji "⏰" :uso "lembrete <tempo> <texto>" :desc "Cria um lembrete, ex.: !lembrete 10s caçar ou !lembrete 30m reunião; use !lembretes para listar"}
    {:emoji "📊" :uso "enquete <pergunta> | <opção 1> | <opção 2>" :desc "Cria uma enquete; vote com !votar <número> e encerre com !enquete fechar"}
     {:emoji "🗳️" :uso "apuracao [UF]" :desc "Apuração oficial 2026 pelo TSE: sem UF, o presidente no Brasil; com UF (ex.: SP), presidente, governador, senadores e deputados do estado"}
@@ -127,6 +129,7 @@
     ("defina" "definir") (dicionario/buscar-definicao (str/join " " args))
     "traduza"   (traduza/traduzir-frase (str/join " " args))
     ("resuma" "resumo" "resumir" "resume") (resumo/resumir-chat message (str/join " " args))
+    "retrospectiva" (retrospectiva/executar message args)
     "lembrete" (lembretes/criar! message (str/join " " args))
     "lembretes" (lembretes/listar message)
     "cancelarlembrete" (lembretes/cancelar! message (str/join " " args))

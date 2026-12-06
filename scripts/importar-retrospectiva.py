@@ -1,0 +1,183 @@
+"""Gera apenas agregados de uma exportação de grupo autorizada, sem mídia."""
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime
+import io
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import zipfile
+
+MARCADORES = (
+    re.compile(r"^[\u200e\u200f]?\[(\d{1,2}/\d{1,2}/\d{2,4}), (\d{1,2}:\d{2}(?::\d{2})?)\] (.*)$"),
+    re.compile(r"^[\u200e\u200f]?(\d{1,2}/\d{1,2}/\d{2,4}),? (\d{1,2}:\d{2}(?::\d{2})?) - (.*)$"),
+)
+AVISO = re.compile(r"entrou usando|saiu do grupo|adicionou|removeu|mudou|alterou|foi adicionado|"
+                   r"agora é admin|foi removid|solicitou|código de segurança|criou o grupo|"
+                   r"grupo a partir da comunidade", re.IGNORECASE)
+ID_GRUPO = re.compile(r"[0-9]+(?:-[0-9]+)?@g\.us")
+ID_PESSOA = re.compile(r"[0-9]+@(?:c\.us|lid)")
+MAX_EXPORTACAO = 64 * 1024 * 1024
+MAX_VINCULOS = 512 * 1024
+
+
+def ler_exportacao(arquivo):
+    if arquivo.suffix.lower() != ".zip":
+        with arquivo.open("rb") as f:
+            dados = f.read(MAX_EXPORTACAO + 1)
+    else:
+        with zipfile.ZipFile(arquivo) as z:
+            membros = [i for i in z.infolist() if not i.is_dir() and i.filename.lower().endswith(".txt")]
+            if len(membros) != 1 or membros[0].file_size > MAX_EXPORTACAO:
+                raise ValueError("Exporte sem mídia, com um único TXT de até 64 MiB.")
+            with z.open(membros[0]) as f:
+                dados = f.read(MAX_EXPORTACAO + 1)
+    if len(dados) > MAX_EXPORTACAO:
+        raise ValueError("A exportação excede 64 MiB.")
+    return dados.decode("utf-8-sig")
+
+
+@dataclass
+class Atividade:
+    mensagens: int = 0
+    comandos: int = 0
+    dias: Counter = field(default_factory=Counter)
+
+    def registrar(self, dia, comando):
+        self.mensagens += 1
+        self.comandos += bool(comando)
+        self.dias[dia] += 1
+
+
+def validar_vinculos(vinculos):
+    if not isinstance(vinculos, dict):
+        raise ValueError("Os vínculos precisam ser um objeto JSON.")
+    autoria, pessoas = {}, {}
+    for uid, vinculo in vinculos.items():
+        if not isinstance(uid, str) or not ID_PESSOA.fullmatch(uid) or not isinstance(vinculo, dict):
+            raise ValueError("Informe apenas vínculos verificados por ID do WhatsApp.")
+        autores = vinculo.get("autores")
+        if not isinstance(autores, list) or not autores or not all(isinstance(n, str) and n.strip() for n in autores):
+            raise ValueError("Cada vínculo precisa listar nomes de autor verificados.")
+        entrada = vinculo.get("entrada")
+        if entrada is not None and (not isinstance(entrada, str) or date.fromisoformat(entrada).isoformat() != entrada):
+            raise ValueError("Use AAAA-MM-DD para a data de entrada confirmada.")
+        for autor in autores:
+            autor = autor.strip("\u200e\u200f ")
+            if autor in autoria or not autor:
+                raise ValueError("O mesmo nome exportado não pode aparecer em dois vínculos ou ser repetido.")
+            autoria[autor] = uid
+        pessoas[uid] = (entrada, Atividade())
+    return autoria, pessoas
+
+
+def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=()):
+    autoria, pessoas = validar_vinculos(vinculos)
+    if not prefixo or len(prefixo) > 8 or any(c.isspace() for c in prefixo):
+        raise ValueError("Prefixo de comando inválido.")
+    comandos = re.compile(r"^\s*" + re.escape(prefixo) + r"[^\W\d_]", re.UNICODE)
+    bots = {a.strip("\u200e\u200f ") for a in bot_autores}
+    if bots & autoria.keys():
+        raise ValueError("O autor do bot não pode ser vinculado a um participante.")
+    grupo = Atividade()
+    respostas_bot = 0
+    cobertura_ano, inicio_exportacao, fim_exportacao = set(), None, None
+    for linha in io.StringIO(texto):
+        m = MARCADORES[0].match(linha) or MARCADORES[1].match(linha)
+        if not m:
+            continue
+        data, hora, conteudo = m.groups()
+        try:
+            formato = "%d/%m/%Y" if len(data.rsplit("/", 1)[-1]) == 4 else "%d/%m/%y"
+            dia = datetime.strptime(data + " " + hora, formato + (" %H:%M:%S" if hora.count(":") == 2 else " %H:%M")).date().isoformat()
+        except ValueError:
+            continue
+        # A retrospectiva de um ano passado não incorpora atividade de anos seguintes.
+        if int(dia[:4]) > ano:
+            continue
+        inicio_exportacao = min(inicio_exportacao or dia, dia)
+        fim_exportacao = max(fim_exportacao or dia, dia)
+        no_ano = dia[:4] == str(ano)
+        if no_ano:
+            cobertura_ano.add(dia)
+        autor, sep, corpo = conteudo.partition(": ")
+        if not sep or (corpo.startswith("\u200e") and AVISO.search(corpo)):
+            continue
+        autor = autor.strip("\u200e\u200f ")
+        if not autor:
+            continue
+        if autor in bots:
+            if no_ano:
+                respostas_bot += 1
+            continue
+        comando = comandos.match(corpo.lstrip("\u200e\u200f")) is not None
+        if no_ano:
+            grupo.registrar(dia, comando)
+        if autor in autoria:
+            entrada, pessoal = pessoas[autoria[autor]]
+            if entrada is None or dia >= entrada:
+                pessoal.registrar(dia, comando)
+    if not grupo.mensagens:
+        raise ValueError("Não há mensagens de participantes no ano escolhido.")
+    pico = min(grupo.dias, key=lambda d: (-grupo.dias[d], d))
+    cartoes = {}
+    for uid, (entrada, a) in pessoas.items():
+        if a.mensagens:
+            cartoes[uid] = {"entrada": entrada, "primeiroRegistro": min(a.dias),
+                            "mensagens": a.mensagens, "dias": len(a.dias),
+                            "comandos": a.comandos, "mensagensDiaPicoGrupo": a.dias[pico]}
+    agregado = {"mensagens": grupo.mensagens, "diaPico": pico,
+                "mensagensPico": grupo.dias[pico], "comandos": grupo.comandos}
+    if bots:
+        agregado["mensagensBot"] = respostas_bot
+    return {"schema": 2, "ano": ano,
+            "coberturaGrupo": {"inicio": min(cobertura_ano), "fim": max(cobertura_ano)},
+            "coberturaExportacao": {"inicio": inicio_exportacao, "fim": fim_exportacao},
+            "grupo": agregado, "pessoas": cartoes}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exportacao", type=Path, help="TXT ou ZIP exportado sem mídia")
+    parser.add_argument("--grupo", required=True, help="ID do grupo terminado em @g.us")
+    parser.add_argument("--nome", help=argparse.SUPPRESS)  # Compatibilidade com o importador inicial.
+    parser.add_argument("--ano", type=int, required=True)
+    parser.add_argument("--vinculos", type=Path, help="JSON privado com vínculos verificados")
+    parser.add_argument("--prefixo", default="!")
+    parser.add_argument("--autor-bot", action="append", default=[], help="Nome de autor exportado e confirmado como o bot")
+    parser.add_argument("--diretorio", type=Path, default=Path("data/retrospectiva"))
+    args = parser.parse_args()
+    if not ID_GRUPO.fullmatch(args.grupo) or not 2000 <= args.ano <= 9999:
+        parser.error("Informe um ID de grupo válido e um ano a partir de 2000.")
+    try:
+        vinculos = {}
+        if args.vinculos:
+            with args.vinculos.open("rb") as f:
+                raw = f.read(MAX_VINCULOS + 1)
+            if len(raw) > MAX_VINCULOS:
+                raise ValueError("Arquivo de vínculos excede 512 KiB.")
+            vinculos = json.loads(raw)
+        cartao = gerar_cartao(ler_exportacao(args.exportacao), args.ano, vinculos, args.prefixo, args.autor_bot)
+        args.diretorio.mkdir(mode=0o700, parents=True, exist_ok=True)
+        destino = args.diretorio / f"{args.grupo}-{args.ano}.json"
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.diretorio, delete=False) as f:
+            temporario = Path(f.name)
+            try:
+                json.dump(cartao, f, ensure_ascii=False, separators=(",", ":"))
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+                f.close()
+                os.replace(temporario, destino)
+            finally:
+                temporario.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+        parser.exit(1, "Falha na importação. Verifique a exportação, o ano e os vínculos autorizados.\n")
+    print("Cartão agregado gravado, sem armazenar conteúdo de mensagens.")
+
+
+if __name__ == "__main__":
+    main()
