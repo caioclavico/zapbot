@@ -11,6 +11,8 @@
             [zapbot.config :as config]
             [zapbot.desempenho :as desempenho]
             [zapbot.recursos :as recursos]
+            [zapbot.telemetria :as telemetria]
+            [zapbot.retrospectiva :as retrospectiva]
             [zapbot.whatsapp-saude :as saude]
             [zapbot.armazenamento :as armazenamento]
             [zapbot.historico :as historico]
@@ -48,7 +50,7 @@
                                   #js {}
                                   (or opcoes #js {})
                                   #js {:sendSeen false})]
-              (enviar-original chat-id conteudo opcoes-seguras))))
+              (telemetria/medir-resposta! #(enviar-original chat-id conteudo opcoes-seguras)))))
     client))
 
 (defn- on-qr [qr]
@@ -356,6 +358,7 @@
       (js/console.log "[bootstrap] Re-descobrir: POST http://127.0.0.1:3001/bootstrap/discover-groups")
       (descobrir-grupos! client {:reason "ready"}))
     (do
+      (telemetria/whatsapp-pronto!)
       (pokemon/iniciar! client)
       (lembretes/iniciar! client)
       ;; READY é só gate operacional. Announcer exige intent confirmado + piloto + gates.
@@ -440,8 +443,8 @@
     (adedonha/capturar-resposta! message)
     ;; Aguarda a fila do histórico: assim !pk bug sempre encontra exatamente
     ;; a mensagem anterior, mesmo quando os eventos chegam muito próximos.
-    (-> (p/resolved (desempenho/medir! ctx "historico" #(historico/registrar! message)))
-        (p/then (fn [_] (desempenho/medir! ctx "processamento" #(router/processar message))))
+    (-> (p/resolved (telemetria/medir! "history" #(desempenho/medir! ctx "historico" (fn [] (historico/registrar! message)))))
+        (p/then (fn [_] (telemetria/medir! "dispatch" #(desempenho/medir! ctx "processamento" (fn [] (router/processar message))))))
         (p/then (fn [resposta]
                   (desempenho/medir! ctx "envio"
                     (fn []
@@ -484,19 +487,24 @@
                         (string? resposta) (.reply message resposta)
                         :else (.reply message (:texto resposta) nil #js {:mentions (clj->js (:mentions resposta))}))))))
         (p/catch (fn [err]
+                   (telemetria/registrar-erro!)
                    (if (= "MAINTENANCE_ACTIVE" (some-> err .-code str/upper-case))
                      (.reply message "O Odisseu está em manutenção operacional. Tente novamente quando o serviço for retomado.")
                      (js/console.error "Erro ao processar mensagem:" (clj->js (err-diag err)))))))))
 
 (defn- on-message [message]
-  (let [despachar (fn [is-group?]
+  (telemetria/recebido! message)
+  (let [prefixado? (str/starts-with? (str/trim (or (.-body message) "")) config/prefix)
+        despachar (fn [is-group?]
                     (when (permitido-pelo-ambiente? message is-group?)
+                      (when is-group? (retrospectiva/observar! message))
                       (let [executar #(if (and (desempenho/pokemon? (.-body message)))
                                        (desempenho/acompanhar-mensagem!
                                         message (fn [ctx] (processar-mensagem message ctx is-group?)))
                                        (processar-mensagem message nil is-group?))]
-                        (if (str/starts-with? (str/trim (or (.-body message) "")) config/prefix)
-                          (recursos/medir-comando! executar)
+                        (if prefixado?
+                          (do (telemetria/aceitar-comando! message)
+                              (recursos/medir-comando! executar))
                           (executar)))))
         executar #(let [tipo (tipo-grupo-do-chat message (chat-id message))]
                     (if (and tipo (fn? (.-then ^js tipo)))
@@ -506,7 +514,7 @@
         ;; somente rejeições já tratadas evita unhandledRejection no processo.
         executar-seguro #(if-not (.begin node-maintenance)
                            (when (and (not (.shuttingDown node-maintenance))
-                                      (str/starts-with? (str/trim (or (.-body message) "")) config/prefix))
+                                      prefixado?)
                              (-> (js/Promise.resolve
                                   (.reply message "O Odisseu está em manutenção operacional. Tente novamente quando o serviço for retomado."))
                                  (p/catch (fn [err]
@@ -518,6 +526,7 @@
                                (if (and resultado (fn? (.-then ^js resultado)))
                                  (-> (js/Promise.resolve resultado)
                                      (p/catch (fn [err]
+                                                (telemetria/registrar-erro!)
                                                 (js/console.error
                                                  "[dispatch] rejeição de comando isolada:"
                                                  (clj->js (err-diag err)))
@@ -525,12 +534,13 @@
                                      (p/finally (fn [] (.end node-maintenance))))
                                  (do (.end node-maintenance) resultado)))
                              (catch :default err
+                               (telemetria/registrar-erro!)
                                (.end node-maintenance)
                                (js/console.error
                                 "[dispatch] exceção de comando isolada:"
                                 (clj->js (err-diag err)))
                                nil))) ]
-    (executar-seguro)))
+    (telemetria/acompanhar! message prefixado? executar-seguro)))
 
 (defn opcoes-puppeteer []
   (cond-> {:protocolTimeout 300000
@@ -592,7 +602,9 @@
                          :stopAdmissionSources (or stop-sources (fn []
                                                                   (pokemon/parar!)
                                                                   (lembretes/parar!)))
-                         :stopResources (fn [] (recursos/parar!))
+                         :stopResources (fn []
+                                          (recursos/parar!)
+                                          (p/all [(telemetria/parar!) (retrospectiva/parar!)]))
                          :updateHealth (fn []
                                          (saude/atualizar! diagnostico "DISCONNECTED"
                                                            "Encerramento coordenado; sessão preservada."))
@@ -653,6 +665,7 @@
   []
   (js/console.log "[boot] WHATSAPP_TRANSPORT=disabled — sem QR, sem LocalAuth, sem Chromium.")
   (js/console.log "[boot] POKEMON_RAID_AUTO_TICK=" config/pokemon-raid-auto-tick?)
+  (telemetria/iniciar! nil)
   (let [diagnostico (saude/criar)
         _ (saude/atualizar! diagnostico "DISABLED"
                             "Transporte WhatsApp desativado (homolog HTTP-only).")
@@ -773,7 +786,9 @@
       (configurar-envio-seguro! client)
       (saude/acompanhar! diagnostico client)
       (when-not config/staging-bootstrap-group?
-        (recursos/iniciar! client))
+        (recursos/iniciar! client)
+        (telemetria/iniciar! client)
+        (retrospectiva/iniciar!))
       (encerrar-com-sessao! recovery diagnostico server)
       (.on client "qr" (fn [qr] (when (.acceptingQR recovery) (on-qr qr))))
       (.on client "ready" (fn [] (when (.acceptingReady recovery) (on-ready client release-coordinator))))

@@ -9,6 +9,13 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
+const {tmpdir} = require('node:os');
+const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
+const {createSilhouetteStore} = require('./pokemon-silhouettes.cjs');
+
+const battleSprites = createSpriteCache(process.env.ODISSEU_SPRITE_CACHE_DIR ||
+  path.join(tmpdir(), `odisseu-sprites-v1-${process.getuid?.() ?? 'local'}`));
+const battleSilhouettes = createSilhouetteStore(process.env.ODISSEU_SILHOUETTE_DIR || '/app/data/pokemon-silhouettes');
 
 // HEIF/AVIF não entram no pipeline A6 (sprites PNG/WebP + SVG interno).
 // Bloqueia o decoder vulnerável herdado em sharp<0.35.4 mesmo se o bump falhar.
@@ -462,23 +469,83 @@ async function ensurePokemonSprite(pokemon) {
  * JPEG/artwork sem alpha: NÃO força ensureAlpha (evita quadrado preto/branco
  * no padding); sai PNG com padding alpha 0 sobre a arena.
  */
-async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite') {
+const MAX_BATTLE_CACHE_BYTES = 128 * 1024;
+
+function battleSpriteUrl(pokemon) {
+  return isShiny(pokemon) ? (pokemon?.imagemShiny || pokemon?.['imagem-shiny']) : pokemon?.imagem;
+}
+
+function battleSpriteKey(pokemon) {
+  const species = String(pokemon?.species || pokemon?.speciesId || '').trim().toLowerCase();
+  const form = String(pokemon?.formId || pokemon?.form || '').trim().toLowerCase();
+  if (species && species.length <= 120 && form.length <= 120) {
+    return JSON.stringify(['battle-front-v1', species, form, isShiny(pokemon)]);
+  }
+  // Legacy records may only have the exact asset URL; never key by a nickname.
+  const url = battleSpriteUrl(pokemon);
+  return typeof url === 'string' && url.length <= 512 && hostPermitido(url)
+    ? JSON.stringify(['battle-url-v1', url, isShiny(pokemon)])
+    : null;
+}
+
+async function compactBattleSprite(buffer) {
+  if (!buffer || buffer.length <= MAX_BATTLE_CACHE_BYTES) return buffer;
+  // Official artwork can exceed the slot limit. Keep transparent edges and
+  // reduce only the cache copy; use the downloaded original if conversion fails.
+  for (const [size, quality] of [[360, 90], [240, 80]]) {
+    try {
+      const out = await sharp(buffer, SHARP_REMOTE_OPTS)
+        .resize(size, size, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality, alphaQuality: 100, effort: 3 }).toBuffer();
+      if (out.length <= MAX_BATTLE_CACHE_BYTES) return out;
+    } catch (_) { return null; }
+  }
+  return null;
+}
+
+async function loadBattleSprite(pokemon, key, localOnly) {
+  const cached = await battleSprites.read(key);
+  if (cached) return cached;
+  const url = battleSpriteUrl(pokemon);
+  const download = async () => baixarBuffer(battleSpriteUrl(await ensurePokemonSprite(pokemon)));
+  if (localOnly) {
+    // Reuse art already fetched through another renderer, without waiting on
+    // a disk write, compression, PokeAPI or CDN in the attack path.
+    const memory = url && cacheGet(url);
+    if (memory) return memory;
+    battleSprites.writeInBackground(key, async () => compactBattleSprite(await download()));
+    return null;
+  }
+  const buffer = await download();
+  if (!key || !buffer) return buffer;
+  const compact = await compactBattleSprite(buffer);
+  if (compact) battleSprites.rememberOpening(key, compact);
+  return compact || buffer;
+}
+
+async function silhouetteFallback(pokemon, tamanho, diagPhase, details) {
+  const silhouette = await battleSilhouettes.read(pokemon);
+  let out;
+  if (silhouette) {
+    try {
+      out = await sharp(silhouette, SHARP_REMOTE_OPTS).resize(tamanho, tamanho, {
+        fit: 'contain', background: {r:0,g:0,b:0,alpha:0}
+      }).png().toBuffer();
+    } catch (_) { /* a damaged pack must not break battle messages */ }
+  }
+  const source = out ? 'pokemon_silhouette' : 'silhouette_fallback';
+  if (!out) out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
+  logSpriteDiag(diagPhase, {source, ...details, width:tamanho, height:tamanho, hasAlpha:true, placeholder:true});
+  return {buffer:out, tamanho, placeholder:true, source};
+}
+
+async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleMode = null) {
   const tamanho = tamanhoVisual(pokemon, maximo);
   const url = spriteUrl(pokemon);
-  const buf = await baixarBuffer(url);
-  if (!buf) {
-    const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
-    logSpriteDiag(diagPhase, {
-      source: 'silhouette_fallback',
-      cache: url ? 'miss' : 'no_url',
-      width: tamanho,
-      height: tamanho,
-      hasAlpha: true,
-      placeholder: true,
-      species: pokemon && (pokemon.species || pokemon.nome) || null
-    });
-    return { buffer: out, tamanho, placeholder: true, source: 'silhouette_fallback' };
-  }
+  const buf = battleMode === null
+    ? await baixarBuffer(url)
+    : await loadBattleSprite(pokemon, battleSpriteKey(pokemon), battleMode === 'local');
+  if (!buf) return silhouetteFallback(pokemon, tamanho, diagPhase, {cache: url ? 'miss' : 'no_url'});
   try {
     const meta = await sharp(buf, SHARP_REMOTE_OPTS).metadata();
     let pipeline = sharp(buf, SHARP_REMOTE_OPTS);
@@ -511,13 +578,9 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite') {
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn('[pokemon-jvm-media] sprite inválido, placeholder:', err.message || err);
-    const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
-    logSpriteDiag(diagPhase, {
-      source: 'silhouette_fallback',
-      error: String(err && err.message || err).slice(0, 120),
-      placeholder: true
+    return silhouetteFallback(pokemon, tamanho, diagPhase, {
+      error: String(err && err.message || err).slice(0, 120)
     });
-    return { buffer: out, tamanho, placeholder: true, source: 'silhouette_fallback' };
   }
 }
 
@@ -743,7 +806,7 @@ function escapeXml(s) {
     .replace(/"/g, '&quot;');
 }
 
-function svgSobreposicao({ texto, shiny, efeito, mostrarEntrada, hpX, hpO, mostrarHpX = true, mostrarHpO = true, rotuloX, rotuloO }) {
+function svgSobreposicao({ texto, gymId, shiny, efeito, mostrarEntrada, hpX, hpO, mostrarHpX = true, mostrarHpO = true, rotuloX, rotuloO }) {
   const t = texto || '';
   const lower = t.toLowerCase();
   const sono = lower.includes('dorm');
@@ -752,9 +815,10 @@ function svgSobreposicao({ texto, shiny, efeito, mostrarEntrada, hpX, hpO, mostr
   const entrada = mostrarEntrada !== false && /(envia \*|entrou na batalha)/i.test(t);
   const efeitos = efeito == null ? [] : (Array.isArray(efeito) ? efeito : [efeito]);
   const golpes = efeitos.map(e => {
-    const escala = 0.29 + Math.min(0.19, Math.max(0, Number(e.dano) || 0) / 500);
-    // origem = atacante: x esquerda, o direita (assentos fixos).
-    const centro = e.origem === 'o' || e.origem === ':o' ? 520 : 240;
+    const origemO = e.origem === 'o' || e.origem === ':o';
+    // Ginásios: o efeito fica no corredor entre os sprites, não em cima deles.
+    const escala = gymId ? 0.19 : 0.29 + Math.min(0.19, Math.max(0, Number(e.dano) || 0) / 500);
+    const centro = gymId ? (origemO ? 365 : 395) : (origemO ? 520 : 240);
     const esquerda = centro - 380 * escala;
     const topo = 205 - 210 * escala;
     return `<g transform="translate(${esquerda} ${topo}) scale(${escala})" filter="url(#golpe-glow)">`
@@ -846,13 +910,12 @@ async function renderHuntArena({
     const mostrarMeu = !captura;
     const centroMeu = 165;
     const centroSelvagem = captura ? 380 : 595;
-    const [px, po] = await Promise.all([
-      mostrarMeu && pokemonX ? ensurePokemonSprite(pokemonX) : null,
-      !fugiu && pokemonO ? ensurePokemonSprite(pokemonO) : null
-    ]);
+    const px = mostrarMeu ? pokemonX : null;
+    const po = !fugiu ? pokemonO : null;
+    const mode = mostrarEntrada ? 'opening' : 'local';
     const [meu, selvagem] = await Promise.all([
-      px ? spriteProporcional(px, SPRITE_CACADA) : null,
-      po ? spriteProporcional(po, SPRITE_CACADA) : null
+      px ? spriteProporcional(px, SPRITE_CACADA, 'hunt-sprite', mode) : null,
+      po ? spriteProporcional(po, SPRITE_CACADA, 'hunt-sprite', mode) : null
     ]);
     const layers = [];
     if (meu) {
@@ -880,6 +943,7 @@ async function renderHuntArena({
     const shiny = isShiny(po || pokemonO);
     base = await aplicarSobreposicao(base, {
       texto: caption,
+      gymId,
       shiny,
       efeito,
       mostrarEntrada,
@@ -1104,7 +1168,7 @@ function isRaidOpenedKind(kind) {
 
 /**
  * Revelação do chefe no spawn (mesmo visual do ovo, sem casinha).
- * Baixa sprite oficial; falha → null (caller cai para texto).
+ * Usa o cache de batalhas e hidrata a arte na abertura quando a URL falta.
  */
 async function renderRaidOpenedReveal(media = {}, { filename } = {}) {
   try {
@@ -1119,11 +1183,16 @@ async function renderRaidOpenedReveal(media = {}, { filename } = {}) {
       || '';
     const pokemon = {
       nome,
-      species: media && media.species,
+      species: (media && (media.species || media.speciesId)) || undefined,
+      formId: media && (media.formId || media.form),
+      shiny: media && media.shiny,
       imagem: media && media.imagem,
+      imagemShiny: media && (media.imagemShiny || media['imagem-shiny']),
       altura: 1.6
     };
-    const { buffer: spriteBuf, tamanho } = await spriteProporcional(pokemon, 520);
+    const canResolve = !!(battleSpriteUrl(pokemon) || pokemon.species);
+    const { buffer: spriteBuf, tamanho } = await spriteProporcional(
+      pokemon, 520, 'raid-opened-reveal', canResolve ? 'opening' : null);
     const footerBits = [cat];
     if (tipoLabel) footerBits.push(String(tipoLabel).toUpperCase());
     if (ginasio) footerBits.push(ginasio.toUpperCase());
@@ -1526,18 +1595,13 @@ async function renderRaidBattleCard({
   try {
     const SPRITE = 220;
     const phase = String(renderPhase || 'raid-battle');
-    // Paridade caça: rehidrata sprites ausentes no 1º frame (slim/legado sem URL).
-    const [chefeHydrated, atkHydrated] = await Promise.all([
-      chefe && (chefe.nome || chefe.species || chefe.imagem || chefe['imagem-shiny'])
-        ? ensurePokemonSprite(chefe)
-        : null,
-      atacante && (atacante.nome || atacante.species || atacante.imagem || atacante['imagem-shiny'])
-        ? ensurePokemonSprite(atacante)
-        : null
-    ]);
+    // Aberturas podem hidratar ativos ausentes; ações não aguardam a rede.
+    const chefeHydrated = chefe && (chefe.nome || chefe.species || chefe.imagem || chefe['imagem-shiny']) ? chefe : null;
+    const atkHydrated = atacante && (atacante.nome || atacante.species || atacante.imagem || atacante['imagem-shiny']) ? atacante : null;
+    const mode = phase === 'raid-attack' || phase === 'raid-item' ? 'local' : 'opening';
     const [bossSp, atkSp] = await Promise.all([
-      chefeHydrated ? spriteProporcional(chefeHydrated, SPRITE, `${phase}:chefe`) : null,
-      atkHydrated ? spriteProporcional(atkHydrated, SPRITE, `${phase}:atacante`) : null
+      chefeHydrated ? spriteProporcional(chefeHydrated, SPRITE, `${phase}:chefe`, mode) : null,
+      atkHydrated ? spriteProporcional(atkHydrated, SPRITE, `${phase}:atacante`, mode) : null
     ]);
     logSpriteDiag(phase, {
       formatter: 'renderRaidBattleCard',

@@ -105,6 +105,7 @@
       (or (= p "/health") (str/starts-with? p "/ops/maintenance/")) false
       ;; Explicit write methods always mutate.
       (contains? #{"POST" "PUT" "PATCH" "DELETE"} m) true
+      (and (= "GET" m) (= p "/v1/pokemometro/snapshot")) false
       (= "GET" m)
       (let [;; Map common GET routes onto freeze-op keywords when possible.
             op (cond
