@@ -136,6 +136,9 @@ Em grupos com contagem automática, o resumo pode mostrar o participante cujo ri
 mais se parece com o seu. Cada pessoa aceita aparecer com
 `!retrospectiva outro-eu participar` e pode sair com `!retrospectiva outro-eu sair`.
 A comparação usa só os números do ano pedido no próprio grupo: dias ativos,
-mensagens por dia ativo e proporção de comandos. Não usa mensagens exportadas nem
+mensagens por dia ativo, proporção de comandos e distribuição entre madrugada
+(0h–6h), manhã (6h–12h), tarde (12h–18h) e noite (18h–0h), no fuso configurado
+no Odisseu. Os horários só entram quando há pelo menos cinco eventos classificados
+para cada pessoa; não são estimados retroativamente. Não usa mensagens exportadas nem
 texto das conversas e não revela as contagens do par. Não mostra um nome quando
 ele for ambíguo, quando faltarem dados ou quando ninguém for suficientemente parecido.

@@ -219,7 +219,7 @@ test('Outro Eu usa só o ano e o grupo pedidos e exclui quem não aceitou ou sai
   assert.equal(c.summary(group, other, '2026', roster).outroEu, undefined);
   assert.equal(c.summary('456@g.us', me, '2026', roster), null);
   assert.equal(c.summary(group, me, '2025', roster), null);
-  assert.deepEqual(c.summary(group, me, '2026', roster).outroEu, { nome: 'Bia', motivo: 'dias ativos' });
+  assert.deepEqual(c.summary(group, me, '2026', roster).outroEu, { nome: 'Bia', motivo: 'dias ativos', periodo: 'manhã' });
   assert.equal(c.summary(group, me, '2026', [...roster, {id: '404@lid', nome: 'bia'}]).outroEu, undefined);
   await c.close();
   const again = createCollector(options);
@@ -238,4 +238,44 @@ test('Outro Eu não inventa um par quando só há um dia registrado', async t =>
     for (let i = 0; i < 10; i++) c.observe(msg(id + i, id));
   }
   assert.equal(c.summary(group, roster[0].id, '2026', roster).outroEu, undefined);
+});
+
+test('Outro Eu diferencia ritmos iguais pelas faixas locais, inclusive após reinício', async t => {
+  const { c, options, msg, jump, directory } = await setup(t, '2026-12-06T05:00:00Z');
+  const me = '101@lid', similar = '202@lid', different = '303@lid';
+  const roster = [{id: me, nome: 'Ana'}, {id: similar, nome: 'Bia'}, {id: different, nome: 'Clara'}];
+  const hours = 3600000;
+  for (const {id} of roster) assert.equal(await c.setTwin(group, id, true), true);
+  for (let d = 0; d < 2; d++) {
+    for (let i = 0; i < 3; i++) {
+      assert.equal(c.observe(msg('own-' + d + '-' + i, me)), true);
+      assert.equal(c.observe(msg('similar-' + d + '-' + i, similar)), true);
+    }
+    jump(12 * hours);
+    for (let i = 0; i < 3; i++) assert.equal(c.observe(msg('different-' + d + '-' + i, different)), true);
+    jump(12 * hours);
+  }
+  assert.equal(c.summary(group, me, '2026', roster).outroEu.periodo, 'madrugada');
+  assert.equal(c.summary(group, me, '2026', roster).outroEu.nome, 'Bia');
+  await c.close();
+  const root = path.join(directory, 'automatico');
+  const [file] = await fs.readdir(root);
+  const location = path.join(root, file);
+  const stored = JSON.parse(await fs.readFile(location, 'utf8'));
+  assert.deepEqual(Object.values(stored.periods).map(y => y['2026']).sort(), [
+    [0, 0, 6, 0], [6, 0, 0, 0], [6, 0, 0, 0],
+  ]);
+  const again = createCollector(options);
+  assert.equal(await again.initialized, true);
+  assert.equal(again.summary(group, me, '2026', roster).outroEu.nome, 'Bia');
+  await again.close();
+
+  delete stored.periods;
+  await fs.writeFile(location, JSON.stringify(stored));
+  const legacy = createCollector(options);
+  assert.equal(await legacy.initialized, true);
+  const result = legacy.summary(group, me, '2026', roster);
+  assert.ok(result.outroEu.nome);
+  assert.equal(result.outroEu.periodo, undefined);
+  await legacy.close();
 });

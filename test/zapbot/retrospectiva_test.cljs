@@ -310,6 +310,10 @@
         resumo (retro/formatar-automatico "2026" (assoc dados :outroEu {:nome "Bia" :motivo "ritmo de mensagens"}))]
     (is (re-find #"Seu outro eu no grupo: Bia" resumo))
     (is (re-find #"escrevem em um ritmo parecido" resumo))
+    (doseq [[periodo esperado] [["madrugada" "de madrugada"] ["noite" "à noite"]]]
+      (is (re-find (re-pattern esperado)
+                   (retro/formatar-automatico "2026"
+                     (assoc dados :outroEu {:nome "Bia" :periodo periodo})))))
     (is (re-find #"Ainda não encontramos" (retro/formatar-automatico "2026" dados)))
     (is (re-find #"outro-eu participar"
                  (retro/formatar-automatico "2026" (dissoc dados :participaOutroEu))))))

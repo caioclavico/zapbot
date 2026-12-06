@@ -13,6 +13,8 @@ const TYPES = new Set(['chat', 'image', 'video', 'audio', 'ptt', 'sticker',
 const MEDIA = Object.freeze({ sticker: 0, image: 1, video: 2, audio: 3, ptt: 3 });
 const MEDIA_FIELDS = ['figurinhas', 'fotos', 'videos', 'audios'];
 const RETENTION_YEARS = 3;
+const PERIODS = ['madrugada', 'manhã', 'tarde', 'noite'];
+const MIN_PERIOD_EVENTS = 5;
 const MAX_PEOPLE = 512;
 const MAX_SEEN = 8192;
 const REPLAY_MS = 5 * 60 * 1000;
@@ -45,6 +47,16 @@ function pollLabel(value, max) {
     .replace(/@\S+|\+?\d[\d .()-]{7,}\d/gu, '[contato]')
     .replace(/[\p{C}*_~`]+/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, max);
 }
+function validPeriods(periods) {
+  return periods === undefined || (periods && typeof periods === 'object' && !Array.isArray(periods)
+    && Object.keys(periods).length <= MAX_PEOPLE
+    && Object.entries(periods).every(([id, years]) => SHA.test(id) && years
+      && typeof years === 'object' && !Array.isArray(years)
+      && Object.keys(years).length <= RETENTION_YEARS
+      && Object.entries(years).every(([year, counts]) => /^20[0-9]{2}$/.test(year)
+        && Array.isArray(counts) && counts.length === PERIODS.length
+        && counts.every(n => Number.isSafeInteger(n) && n >= 0))));
+}
 function validPolls(polls) {
   return !polls || (Number.isSafeInteger(polls.startedAt) && polls.items
     && typeof polls.items === 'object' && !Array.isArray(polls.items)
@@ -64,7 +76,7 @@ function validate(x) {
     && Object.entries(x.people).every(([k, v]) => SHA.test(k) && validDays(v))
     && (x.twins === undefined || (Array.isArray(x.twins) && x.twins.length <= MAX_PEOPLE
       && new Set(x.twins).size === x.twins.length && x.twins.every(id => typeof id === 'string' && SHA.test(id))))
-    && validPolls(x.polls) && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
+    && validPeriods(x.periods) && validPolls(x.polls) && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
       Array.isArray(pair) && pair.length === 2 && SHA.test(pair[0]) && Number.isSafeInteger(pair[1]));
 }
 
@@ -75,11 +87,10 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
 
   const openingStartedAt = now();
   const localDate = new Intl.DateTimeFormat('en-CA', { timeZone: timezone,
-    year: 'numeric', month: '2-digit', day: '2-digit' });
-  const day = ms => {
-    const parts = Object.fromEntries(localDate.formatToParts(ms).map(({ type, value }) => [type, value]));
-    return [parts.year, parts.month, parts.day].join('-');
-  };
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+  const localParts = ms => Object.fromEntries(localDate.formatToParts(ms).map(({ type, value }) => [type, value]));
+  const formatDay = parts => [parts.year, parts.month, parts.day].join('-');
+  const day = ms => formatDay(localParts(ms));
   const hash = (scope, value) => createHmac('sha256', Buffer.from(key, 'hex'))
     .update('retrospectiva-live/v1').update('\0').update(group).update('\0')
     .update(scope).update('\0').update(value).digest('hex');
@@ -130,6 +141,12 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     }
     for (const [id, poll] of Object.entries(state.polls?.items ?? {})) {
       if (poll.day < from) { delete state.polls.items[id]; dirty = true; }
+    }
+    for (const [id, years] of Object.entries(state.periods ?? {})) {
+      for (const y of Object.keys(years)) {
+        if (y < from.slice(0, 4)) { delete years[y]; dirty = true; }
+      }
+      if (!Object.keys(years).length) { delete state.periods[id]; dirty = true; }
     }
     for (const id of Object.keys(state.people)) {
       if (!Object.keys(state.people[id]).length) delete state.people[id];
@@ -195,7 +212,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     const ms = now(), eventMs = stamp >= 1_000_000_000_000 ? stamp : stamp * 1000;
     if (eventMs < Math.floor(state.startedAt / 1000) * 1000
       || eventMs < ms - REPLAY_MS || eventMs > ms + 30000) return false;
-    const d = day(eventMs);
+    const parts = localParts(eventMs), d = formatDay(parts);
     if (!DATE.test(d)) return false;
     prune(day(ms));
     const id = hash('evento', raw);
@@ -232,6 +249,14 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       if (state.people[person]) increment(state.people[person]);
       else if (Object.keys(state.people).length < MAX_PEOPLE) increment(state.people[person] = {});
       else state.overflow++;
+      if (state.people[person]) {
+        // Use the same chat-local calendar as the rest of the retrospective.
+        // Store only four annual counters, not timestamps or message contents.
+        state.periods ??= {};
+        const byYear = state.periods[person] ?? (state.periods[person] = {});
+        const counts = byYear[parts.year] ?? (byYear[parts.year] = [0, 0, 0, 0]);
+        counts[Math.floor(Number(parts.hour) / 6)]++;
+      }
       if (tipoMidia != null && state.people[person]) {
         somarMidia(state.media.people[person] ?? (state.media.people[person] = {}));
       }
@@ -331,7 +356,12 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       const commands = rows.reduce((a, [, [, c]]) => a + c, 0);
       return [Math.log1p(rows.length), Math.log1p(n / rows.length), commands / n];
     };
-    const own = profile(me);
+    const periods = id => {
+      const counts = state.periods?.[id]?.[year];
+      const total = counts?.reduce((a, n) => a + n, 0) ?? 0;
+      return total >= MIN_PERIOD_EVENTS ? counts.map(n => n / total) : null;
+    };
+    const own = profile(me), ownPeriods = periods(me);
     if (!own) return null;
     const normalized = label => label.normalize('NFKC').toLocaleLowerCase('pt-BR');
     const names = new Map();
@@ -355,14 +385,26 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       const other = profile(entry.person);
       if (!other) continue;
       const diffs = [Math.abs(own[0] - other[0]), Math.abs(own[1] - other[1]), 2 * Math.abs(own[2] - other[2])];
-      const distance = diffs.reduce((a, b) => a + b, 0);
+      const base = diffs.reduce((a, b) => a + b, 0);
+      const candidatePeriods = periods(entry.person);
+      const timeDistance = ownPeriods && candidatePeriods
+        ? ownPeriods.reduce((sum, n, i) => sum + Math.abs(n - candidatePeriods[i]), 0) / 2 : null;
+      // Older records without period counters still work; do not assume their schedule.
+      const distance = timeDistance === null ? base : 0.75 * base + timeDistance;
       if (distance > 1.25) continue;
       const reason = ['dias ativos', 'ritmo de mensagens', 'uso de comandos'][diffs.indexOf(Math.min(...diffs))];
-      if (!best || distance < best.distance || (distance === best.distance && entry.person < best.person)) {
-        best = { ...entry, distance, reason };
+      const preferred = ownPeriods?.indexOf(Math.max(...(ownPeriods ?? [])));
+      const period = timeDistance !== null && timeDistance <= 0.25
+        && ownPeriods[preferred] >= 0.55 && candidatePeriods[preferred] >= 0.55
+        ? PERIODS[preferred] : null;
+      if (!best || distance < best.distance
+        || (distance === best.distance && (Boolean(period) > Boolean(best.period)
+          || (Boolean(period) === Boolean(best.period) && entry.person < best.person)))) {
+        best = { ...entry, distance, reason, period };
       }
     }
-    return best ? { nome: best.label, motivo: best.reason } : null;
+    return best ? { nome: best.label, motivo: best.reason,
+      ...(best.period ? { periodo: best.period } : {}) } : null;
   }
 
   async function setTwin(groupId, author, enabled) {

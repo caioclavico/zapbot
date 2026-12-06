@@ -154,11 +154,13 @@
 (defn- linha-outro-eu [{:keys [outroEu participaOutroEu]}]
   (cond
     outroEu (str "\n\n🪞 *Seu outro eu no grupo: " (:nome outroEu) "*"
-                 "\nO que vocês têm em comum? " (case (:motivo outroEu)
+                 "\nO que vocês têm em comum? " (if-let [periodo (:periodo outroEu)]
+                   (str "Vocês aparecem mais " (if (= "noite" periodo) "à " "de ") periodo)
+                   (case (:motivo outroEu)
                    "dias ativos" "vocês aparecem em uma frequência parecida"
                    "ritmo de mensagens" "vocês escrevem em um ritmo parecido"
                    "uso de comandos" "vocês usam comandos com uma frequência parecida"
-                   "vocês têm uma atividade parecida") ".")
+                   "vocês têm uma atividade parecida")) ".")
     participaOutroEu "\n\n🪞 *Seu outro eu no grupo*\nAinda não encontramos alguém com atividade parecida entre quem aceitou participar."
     :else (str "\n\n🪞 Quer descobrir seu outro eu? Use `" config/prefix
                "retrospectiva outro-eu participar` para permitir que seu nome apareça como par neste grupo.")))
