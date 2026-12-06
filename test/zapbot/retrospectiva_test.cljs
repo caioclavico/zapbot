@@ -36,11 +36,11 @@
     (is (re-find #"14 de novembro, com 621 mensagens" ana))
     (is (re-find #"entrada em 12/03/2023" ana))
     (is (re-find #"1\.284 mensagens" ana))
-    (is (re-find #"você mandou 38 mensagens" ana))
+    (is (re-find #"38 mensagens suas" ana))
     (is (not (re-find #"8\.231|111@c\.us|222@lid" ana)))
     (is (re-find #"primeiro registro em 01/01/2024" bruno))
-    (is (re-find #"não há mensagens suas" bruno))
-    (is (re-find #"vínculo verificado" desconhecido))
+    (is (re-find #"0 mensagens suas" bruno))
+    (is (re-find #"registros vinculados" desconhecido))
     (is (not (re-find #"8\.231|1\.284" desconhecido)))))
 
 (deftest comando-real-escolhe-o-cartao-exato-e-isola-grupos
@@ -74,16 +74,21 @@
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally (fn [] (fs/rmSync dir #js {:recursive true :force true}) (done)))))))
 
-(deftest distingue-contagem-automatica-do-historico-importado
-  (let [texto (retro/formatar-automatico
-               "2026" {:inicio "2026-12-06" :grupo {:mensagens 11 :comandos 2 :dias 1}
-                       :pessoa {:mensagens 3 :comandos 1 :dias 1} :incompleto false})
-        historico (retro/formatar (cartao 2026 18432) "333@lid" true)]
-    (is (re-find #"Não somados à exportação" texto))
-    (is (re-find #"Grupo: 11 mensagens" texto))
-    (is (re-find #"Você: 3 mensagens" texto))
-    (is (re-find #"18\.432 mensagens" historico))
-    (is (not (re-find #"vínculo verificado" historico)))))
+(deftest mostra-um-total-do-grupo-e-um-resumo-do-autor
+  (let [r (-> (cartao 2026 18432)
+              (assoc-in [:grupo :mensagensPorDia] {"2026-11-14" 18432})
+              (update :coberturaGrupo merge {:fimEventoEpochMs 1000 :timezone "America/Campo_Grande"}))
+        live {:inicioEventoEpochMs 2000 :timezone "America/Campo_Grande"
+              :grupo {:mensagens 11 :comandos 2 :dias 1 :mensagensPorDia {"2026-12-06" 11}}
+              :pessoa {:mensagens 3 :comandos 1 :dias 1}}
+        texto (retro/formatar r "333@lid" live)
+        sobreposto (retro/formatar r "333@lid" (assoc live :inicioEventoEpochMs 1000))]
+    (is (re-find #"18\.443 mensagens" texto))
+    (is (re-find #"125 comandos" texto))
+    (is (re-find #"Você mandou 3 mensagens" texto))
+    (is (not (re-find #"💬 18\.432|Contagem automática|exportação|💬 11 mensagens|1\.284" texto)))
+    (is (re-find #"18\.432 mensagens" sobreposto))
+    (is (not (re-find #"18\.443|Contagem automática|exportação" sobreposto)))))
 
 (deftest comando-real-le-contagem-automatica-sem-exportacao
   (async done
@@ -120,8 +125,8 @@
                                 (router/processar #js {:body "!retrospectiva" :from grupo :author "222@lid"})
                                 (router/processar #js {:body "!retrospectiva" :from "456@g.us" :author membro})]))))
             (p/then (fn [[dono outro vizinho]]
-                      (is (re-find #"Você: 1 mensagens" dono))
-                      (is (re-find #"ainda sem participação registrada" outro))
+                      (is (re-find #"Você mandou 1 mensagem" dono))
+                      (is (re-find #"Ainda não há registros vinculados" outro))
                       (is (re-find #"não tem uma retrospectiva" vizinho))))
             (p/catch (fn [erro] (is false (str erro))))
             (p/finally (fn []

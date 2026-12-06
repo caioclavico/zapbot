@@ -25,8 +25,8 @@ O bot não busca mensagens históricas, não cria contadores automaticamente e n
 
 ## Contagem automática (piloto, inativa por padrão)
 
-O resumo importado e a contagem nova ficam em blocos separados; não some os dois
-números, pois o alcance de cada fonte pode ser diferente. A contagem automática
+O WhatsApp mostra um único total do grupo e uma seção de participação pessoal,
+sem separar os números por fonte. A contagem automática
 começa na ativação, não recupera histórico nem presume a data de entrada. Depois
 da ativação em um grupo piloto informado aos participantes, use
 `RETROSPECTIVA_LIVE_GROUP` com o ID exato desse grupo, junto com a chave
@@ -52,10 +52,11 @@ Reimporte a mesma exportação para gerar os agregados diários com o fuso corre
 (`--timezone`). O comando só apresenta o total combinado se o último horário
 possível na exportação for estritamente anterior ao início da contagem automática
 e ambos estiverem no mesmo fuso. Um horário sem segundos reserva o minuto inteiro.
-Se as fontes se cruzam ou o arquivo antigo não tem a informação de corte, continue
-mostrando os dois blocos sem somar. Não inferimos um total real para o intervalo
-sem coleta. Dias ativos de uma pessoa confirmada são unidos sem duplicatas.
-Nenhum novo vínculo de autoria vem do nome ou do apelido.
+Se as fontes se cruzam ou o arquivo antigo não tem a informação de corte, o
+resumo do grupo usa apenas o histórico e avisa que os registros são parciais.
+Não inferimos números para intervalos sem coleta. Dias ativos de uma pessoa
+confirmada são unidos sem duplicatas; sem vínculo histórico, só são exibidos
+seus números novos, se houver. Nenhum vínculo vem do nome ou do apelido.
 
 Para reimportar um arquivo mais recente que atravesse a ativação, use
 `--antes-epoch-ms` com o horário de início confirmado pelo contador. O importador

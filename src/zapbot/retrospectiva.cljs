@@ -54,52 +54,6 @@
 (defn- numero [n]
   (.replace (str n) (js/RegExp. "\\B(?=(\\d{3})+(?!\\d))" "g") "."))
 
-(defn formatar
-  "Renderiza somente os agregados do grupo e do ID exato de quem pediu."
-  [{:keys [schema ano grupo pessoas coberturaGrupo coberturaExportacao]} autor & [tem-automatico?]]
-  (if (not= 2 schema)
-    "Esta retrospectiva precisa ser reimportada no formato atual."
-    (let [{:keys [mensagens diaPico mensagensPico comandos mensagensBot]} grupo
-          pessoal (when (and (string? autor) (re-matches #"[0-9]+@(?:c\.us|lid)" autor))
-                    (get pessoas autor))]
-      (str "🎉 *RETROSPECTIVA " ano "*"
-           "\n\n👥 *O ano do grupo*"
-           "\n💬 " (numero mensagens) " mensagens enviadas"
-           "\n🔥 Dia mais movimentado: " (dia diaPico) ", com " (numero mensagensPico) " mensagens"
-           "\n🤖 " (numero comandos) " comandos enviados"
-           (when (some? mensagensBot) (str "\n🤖 " (numero mensagensBot) " mensagens do Odisseu"))
-           (when (or pessoal (not tem-automatico?)) "\n\n✨ *Sua participação na exportação*")
-           (if pessoal
-             (let [{:keys [entrada primeiroRegistro mensagens dias comandos mensagensDiaPicoGrupo]} pessoal]
-               (str "\n" (if entrada
-                           (str "Desde sua entrada em " (data-br entrada) ":")
-                           (str "Desde seu primeiro registro em " (data-br primeiroRegistro) ":"))
-                    "\n💬 Você mandou " (numero mensagens) " mensagens"
-                    "\n📅 Participou em " (numero dias) " dias diferentes"
-                    "\n🎮 Enviou " (numero comandos) " comandos"
-                    "\n\nNo dia mais movimentado do grupo, "
-                    (if (pos? mensagensDiaPicoGrupo)
-                      (str "você mandou " (numero mensagensDiaPicoGrupo) " mensagens. 🔥")
-                      "não há mensagens suas nos registros.")
-                    "\n\n📅 Histórico disponível: " (data-br (:inicio coberturaExportacao))
-                    " a " (data-br (:fim coberturaExportacao)) "."))
-             (when-not tem-automatico? "\nNão tenho um vínculo verificado com mensagens suas na exportação."))
-           "\n📅 Registros do grupo no ano: " (data-br (:inicio coberturaGrupo))
-           " a " (data-br (:fim coberturaGrupo)) "."))))
-
-(defn formatar-automatico [ano {:keys [inicio grupo pessoa incompleto]}]
-  (let [quantidade (fn [{:keys [mensagens comandos]}]
-                     (str (numero mensagens) " mensagens · "
-                          (numero comandos) " comandos enviados"))]
-    (str "📊 *Contagem automática de " ano "*"
-         "\nRegistros desde " (data-br inicio) ". Não somados à exportação."
-         "\n👥 Grupo: " (quantidade grupo)
-         "\n✨ Você: "
-         (if pessoa
-           (str (quantidade pessoa) " · " (numero (:dias pessoa)) " dias ativos")
-           "ainda sem participação registrada nessa contagem.")
-         (when incompleto "\nA contagem automática é parcial."))))
-
 (defn consolidar
   "Não soma fontes antigas ou sobrepostas sem um corte verificável."
   [{:keys [grupo pessoas coberturaGrupo]} autor
@@ -126,16 +80,50 @@
          :diaPico (some-> pico first name) :mensagensPico (second pico)
          :pessoa pessoa :incompleto incompleto}))))
 
-(defn- formatar-consolidado [{:keys [mensagens comandos diaPico mensagensPico pessoa incompleto]}]
-  (str "🧮 *Total dos registros: exportação + contagem automática*"
-       "\n👥 " (numero mensagens) " mensagens · " (numero comandos) " comandos enviados."
-       (when diaPico
-         (str "\n🔥 Pico combinado: " (dia diaPico) ", com " (numero mensagensPico) " mensagens."))
-       (when pessoa
-         (str "\n✨ Seu total confirmado: " (numero (:mensagens pessoa)) " mensagens · "
-              (numero (:comandos pessoa)) " comandos · " (numero (:dias pessoa)) " dias ativos."))
-       "\nPeríodos sem registro não entram na soma."
-       (when incompleto "\nA contagem automática é parcial.")))
+(defn- quantidade [n singular plural]
+  (str (numero n) " " (if (= n 1) singular plural)))
+
+(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico]} pessoa parcial?]
+  (let [{:keys [entrada primeiroRegistro dias mensagensDiaPicoGrupo]} pessoa]
+    (str "🎉 *RETROSPECTIVA " ano "*"
+         "\n\n👥 *O ano do grupo*"
+         "\n💬 " (quantidade mensagens "mensagem" "mensagens")
+         "\n🎮 " (quantidade comandos "comando" "comandos")
+         (when diaPico
+           (str "\n🔥 Dia mais movimentado: " (dia diaPico) ", com "
+                (quantidade mensagensPico "mensagem" "mensagens")))
+         "\n\n✨ *Sua participação*"
+         (if pessoa
+           (str (when-let [desde (or entrada primeiroRegistro)]
+                  (str "\nDesde " (if entrada "sua entrada em " "seu primeiro registro em ") (data-br desde)))
+                "\n💬 Você mandou " (quantidade (:mensagens pessoa) "mensagem" "mensagens")
+                "\n🎮 " (quantidade (:comandos pessoa) "comando enviado" "comandos enviados")
+                "\n📅 " (quantidade dias "dia ativo" "dias ativos")
+                (when (some? mensagensDiaPicoGrupo)
+                  (str "\n🔥 No dia mais movimentado: "
+                       (quantidade mensagensDiaPicoGrupo "mensagem sua" "mensagens suas"))))
+           "\nAinda não há registros vinculados a você.")
+         (when parcial? "\n\nℹ️ O resumo cobre apenas os registros disponíveis."))))
+
+(defn formatar
+  "Exibe um único total por escopo, sem atribuir dados a outro participante."
+  [{:keys [schema ano grupo pessoas] :as cartao} autor & [live]]
+  (if (not= 2 schema)
+    "Esta retrospectiva precisa ser reimportada no formato atual."
+    (let [autor (when (and (string? autor) (re-matches #"[0-9]+@(?:c\.us|lid)" autor)) autor)
+          live (cond-> live (nil? autor) (dissoc :pessoa))
+          anterior (get pessoas autor)
+          total (when live (consolidar cartao autor live))
+          pessoal (cond
+                    (:pessoa total) (merge (select-keys anterior [:entrada :primeiroRegistro]) (:pessoa total))
+                    (and anterior total) (dissoc anterior :mensagensDiaPicoGrupo)
+                    anterior anterior
+                    :else (:pessoa live))]
+      (texto ano (or total grupo) pessoal
+             (or (:incompleto live) (and live (nil? total) (pos? (get-in live [:grupo :mensagens] 0))))))))
+
+(defn formatar-automatico [ano {:keys [grupo pessoa incompleto]}]
+  (texto ano grupo pessoa incompleto))
 
 (defn ano-atual [agora timezone]
   (try
@@ -151,9 +139,9 @@
 (defn executar [^js message args]
   (let [grupo (bloqueio/chat-id message)
         ano (selecionar-ano args (ano-atual (js/Date.) config/retrospectiva-timezone))
-        autor (.-author message)
-        live-data (when ano (automatico grupo autor ano))
-        novo (when live-data (formatar-automatico ano live-data))]
+        autor-campo (.-author message)
+        autor (if (string? autor-campo) autor-campo (some-> autor-campo (aget "_serialized")))
+        live-data (when ano (automatico grupo autor ano))]
     (cond
       (nil? ano) (p/resolved (str "Use " config/prefix "retrospectiva ou " config/prefix "retrospectiva 2025."))
       (not (and (string? grupo) (re-matches #"[0-9]+(?:-[0-9]+)?@g\.us" grupo)))
@@ -165,12 +153,11 @@
                           ;; JSON keys may contain @; never derive identity from the display name.
                           cartao (update r :pessoas (fn [xs] (into {} (map (fn [[id v]] [(name id) v])) xs)))]
                       (if (= ano (str (:ano cartao)))
-                        (let [total (when live-data (consolidar cartao autor live-data))]
-                          (str (formatar cartao autor (some? novo))
-                               (when novo (str "\n\n" novo))
-                               (when total (str "\n\n" (formatar-consolidado total)))))
+                        (formatar cartao autor live-data)
                         "Não consegui carregar a retrospectiva agora."))))
           (p/catch (fn [erro]
                      (if (= "ENOENT" (.-code erro))
-                       (or novo (str "Este grupo ainda não tem uma retrospectiva importada para " ano "."))
+                       (if live-data
+                         (formatar-automatico ano live-data)
+                         (str "Este grupo ainda não tem uma retrospectiva para " ano "."))
                        "Não consegui carregar a retrospectiva agora.")))))))
