@@ -9,7 +9,8 @@
             [pokemon.tests.xp-equivalence-test]
             [pokemon.tests.economy-ledger-test]
             [pokemon.tests.trainer-saves-test]
-            [pokemon.tests.pokemometro-datomic-test])
+            [pokemon.tests.pokemometro-datomic-test]
+            [pokemon.tests.retrospective-datomic-test])
   (:import [java.lang.management ManagementFactory]
            [java.time Instant]))
 
@@ -43,7 +44,8 @@
                    (test/run-tests 'pokemon.tests.economy-ledger-test)
                    (test/run-tests 'pokemon.tests.collection-m31-test)
                    (test/run-tests 'pokemon.tests.trainer-saves-test)
-                   (test/run-tests 'pokemon.tests.pokemometro-datomic-test)]
+                   (test/run-tests 'pokemon.tests.pokemometro-datomic-test)
+                   (test/run-tests 'pokemon.tests.retrospective-datomic-test)]
         ok? (every? #(and (zero? (:fail %)) (zero? (:error %))) summaries)
         mem-after (assoc (heap-stats) :rss-mb (rss-mb) :at (str (Instant/now)))]
     (println "=== M3.3 capture/evolution/moves summary ===")

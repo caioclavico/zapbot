@@ -237,6 +237,9 @@ function createClient(config = {}) {
     health: () => request('GET', '/health'),
     getTrainer: ({ chatId, playerId }) =>
       request('GET', `/v1/trainer${q({ chatId, playerId })}`),
+    getPokemonRetrospective: ({ chatId, playerId, year }) =>
+      request('GET', `/v1/trainer/retrospective${q({ chatId, playerId, year })}`,
+        undefined, { 'X-Actor-Player-Id': playerId }),
     getCollection: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/collection${q({ chatId, playerId, saveId })}`),
     getPokedex: ({ chatId, playerId, saveId }) =>

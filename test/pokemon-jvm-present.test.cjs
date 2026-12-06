@@ -468,3 +468,20 @@ test('saves: label público, resolução e próximo slot', () => {
   assert.match(txt, /renomear save/);
   assert.doesNotMatch(txt, /^\• \*a\*/m);
 });
+
+test('retrospectiva Pokémon mostra apenas atividade comprovada e período escolhido', () => {
+  assert.equal(present.resolveScopedCommand(['retrospectiva', '2025']).cmd, 'retrospectiva');
+  assert.deepEqual(present.resolveScopedCommand(['retrospectiva', '2025']).resto, ['2025']);
+  const text = present.formatPokemonRetrospective({
+    year: 2025, eventCount: 4, activeDays: 2,
+    stats: { wildCaptures: 2, evolutions: 1, pvpWins: 1, raidsJoined: 0, opaque: 'não mostrar' }
+  });
+  assert.match(text, /RETROSPECTIVA POKÉMON 2025/);
+  assert.match(text, /Capturas selvagens confirmadas: 2/);
+  assert.match(text, /Evoluções registradas: 1/);
+  assert.match(text, /Dias com atividade registrada: 2/);
+  assert.doesNotMatch(text, /Inscrições em raids|não mostrar/);
+  assert.match(present.formatPokemonRetrospective({ year: 2024, eventCount: 0 }), /não há atividades Pokémon suas/);
+  assert.doesNotMatch(present.formatPokemonRetrospective({ year: 2024, eventCount: 0 }), /Capturas.*: 0/);
+  assert.match(present.formatPokemonRetrospective({}), /Não consegui carregar/);
+});

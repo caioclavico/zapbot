@@ -3,6 +3,7 @@
   Bind forçado em loopback; Bearer obrigatório nas rotas de domínio;
   sem rotas administrativas nem endpoint genérico de mutação."
   (:require [clojure.string :as str]
+            [datomic.client.api :as d]
             [odisseu.platform.infrastructure.http.handlers :as platform-http]
             [odisseu.platform.domain.bloqueio :as bloqueio-platform]
             [odisseu.platform.application.ports :as ports-platform]
@@ -16,6 +17,7 @@
             [pokemon.application.ports :as ports]
             [pokemon.infrastructure.http.maintenance-gate :as maintenance-gate]
             [pokemon.infrastructure.datomic.pokemometro :as pokemometro]
+            [pokemon.infrastructure.datomic.retrospective :as retrospective]
             [pokemon.infrastructure.datomic.xp-reconciliation :as xp-reconciliation]
             [pokemon.domain.events :as events]
             [pokemon.domain.errors :as err]
@@ -794,6 +796,14 @@
                     (let [chat (g qs "chatId") player (g qs "playerId") save (g qs "saveId") actor (header ex "X-Actor-Player-Id")]
                       (when (or (str/blank? chat) (str/blank? player) (str/blank? save) (not= actor player)) (throw (err/error :invalid_query {})))
                       (ok! ex (ports/professor-cards store chat player save))))
+
+                (= path "/v1/trainer/retrospective")
+                (do (require-method! ex #{"GET"})
+                    (let [chat (g qs "chatId") player (g qs "playerId")
+                          actor (header ex "X-Actor-Player-Id")]
+                      (when (or (str/blank? chat) (str/blank? player) (not= actor player))
+                        (throw (err/error :invalid_query {})))
+                      (ok! ex (retrospective/summarize (d/db (:conn store)) chat player (g qs "year")))))
 
                 (= path "/v1/trainer")
                 (do (require-method! ex #{"GET"})

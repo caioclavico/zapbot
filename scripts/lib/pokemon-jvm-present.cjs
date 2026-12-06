@@ -745,6 +745,34 @@ function formatPokemonStorageLine(data) {
   return `📦 Armazenamento Pokémon: ${ocupacao}/${capacidade}`;
 }
 
+function formatPokemonRetrospective(data) {
+  const year = data?.year;
+  const total = data?.eventCount;
+  if (!Number.isSafeInteger(year) || year < 2000 || year > 2099
+      || !Number.isSafeInteger(total) || total < 0) {
+    return '⚠️ Não consegui carregar a retrospectiva Pokémon agora.';
+  }
+  const header = `🎉 *RETROSPECTIVA POKÉMON ${year}*`;
+  if (!total) return `${header}\n\nAinda não há atividades Pokémon suas registradas para esse ano neste chat.`;
+  const lines = [header, '', '🧢 *Sua jornada neste chat*'];
+  const fields = [
+    ['wildCaptures', '🎯 Capturas selvagens confirmadas'],
+    ['evolutions', '🧬 Evoluções registradas'],
+    ['gymWins', '🏟️ Vitórias em ginásios registradas'],
+    ['pvpWins', '⚔️ Vitórias PvP registradas'],
+    ['raidsJoined', '🤝 Inscrições em raids registradas']
+  ];
+  for (const [key, label] of fields) {
+    const value = data?.stats?.[key];
+    if (Number.isSafeInteger(value) && value > 0) lines.push(`${label}: ${value}`);
+  }
+  if (Number.isSafeInteger(data.activeDays) && data.activeDays > 0) {
+    lines.push(`📅 Dias com atividade registrada: ${data.activeDays}`);
+  }
+  lines.push('', '_Inclui apenas atividades registradas pelo jogo. Saves importados e mensagens do WhatsApp não entram na contagem._');
+  return lines.join('\n');
+}
+
 function formatTrainer(data, playerName, prefix = '!pk') {
   const d = data || {};
   const nome = playerName || 'Treinador';
@@ -5600,6 +5628,7 @@ const ALIASES = {
   titulo: 'titulo', título: 'titulo', titulos: 'titulo', 'títulos': 'titulo',
   amizade: 'amizade', happy: 'amizade',
   treinador: 'treinador', perfil: 'treinador', tre: 'treinador',
+  retrospectiva: 'retrospectiva',
   meus: 'time', pokemons: 'time',
   time: 'time', equipe: 'time', tm: 'time',
   shiny: 'shiny',
@@ -6097,6 +6126,7 @@ module.exports = {
   PAGE_SIZE,
   envelope,
   formatTrainer,
+  formatPokemonRetrospective,
   formatPokemonStorageLine,
   formatCollection,
   formatCollectionCardCaption,

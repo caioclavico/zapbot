@@ -1944,6 +1944,16 @@
                                     (append-trainer-level-ups
                                      (.formatProfessor jvm-present d prefix) d)))))
 
+                "retrospectiva"
+                (let [year (first resto)
+                      prefix (str config/prefix "pk")]
+                  (if (and (<= (count resto) 1)
+                           (or (nil? year) (re-matches #"20[0-9]{2}" (str year))))
+                    (p/let [data (.getPokemonRetrospective jvm #js {:chatId chat-id :playerId player-id
+                                                                  :year year})]
+                      (envelope-jvm pedido (.formatPokemonRetrospective jvm-present data)))
+                    (envelope-jvm pedido (str "Use " prefix " retrospectiva ou " prefix " retrospectiva 2025."))))
+
                 "treinador"
                 (p/let [data (desempenho/medir! ctx "pokemon_jvm_trainer"
                                 #(.getTrainer jvm #js {:chatId chat-id :playerId player-id}))
