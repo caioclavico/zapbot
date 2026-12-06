@@ -624,8 +624,9 @@
                   :last-switch (:last-switch battle)
                   :reservas-x (count (get-in battle [:reservas :x] []))
                   :reservas-o (count (get-in battle [:reservas :o] []))
-                  :pokemon-x (encounter-pokemon-dto (get-in battle [:pokemons :x])
-                                                    (get-in battle [:hp :x]))
+                  :pokemon-x (when-let [pokemon (encounter-pokemon-dto (get-in battle [:pokemons :x])
+                                                                       (get-in battle [:hp :x]))]
+                               (update pokemon :golpes #(battle/apresentar-golpes-ginasio battle :x %)))
                   :pokemon-o (encounter-pokemon-dto poke-o
                                                     (get-in battle [:hp :o]))
                   :inventory (or inv [])}

@@ -102,7 +102,8 @@
        :last-switch (:last-switch battle)
        :reservas-x (count (get-in battle [:reservas :x] []))
        :reservas-o (count (get-in battle [:reservas :o] []))
-       :pokemon-x (present-pokemon px (get hp :x))
+       :pokemon-x (when-let [pokemon (present-pokemon px (get hp :x))]
+                    (update pokemon :golpes #(battle/apresentar-golpes-ginasio battle :x %)))
        :pokemon-o (present-pokemon po (get hp :o))})))
 
 (defn- save-summary

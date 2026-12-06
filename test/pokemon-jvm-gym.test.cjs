@@ -185,3 +185,28 @@ test('abertura e primeiro turno mostram a mesma imunidade no menu de golpes', ()
     ...battle, pokemonO: { ...battle.pokemonO, habilidade: undefined }
   } }), /Terremoto[^\n]+🔥/);
 });
+
+test('menu de ginásio mostra o reserva e não oferece comando de golpe bloqueado', () => {
+  const battle = {
+    kind: 'gym', gymId: 'pedra', active: true, turnIndex: 2, hp: { x: 65, o: 70 },
+    lastSwitch: { side: 'x', nome: 'Reserva' },
+    lastAction: { mensagem: 'O Titular usou Investida.', mensagemRival: 'O Titular desmaiou!' },
+    pokemonX: { nome: 'Reserva', hp: 70, golpes: [
+      { nomeExibicao: 'Rosnar', slug: 'growl', tipo: 'normal', classe: 'status',
+        indisponivel: true, motivoIndisponivel: 'disabled' },
+      { nomeExibicao: 'Brasas', slug: 'ember', tipo: 'fire', poder: 40, classe: 'especial' }
+    ] },
+    pokemonO: { nome: 'Onix', hp: 70, tipos: ['rock'] }
+  };
+  const text = present.formatBattleTurn({ battle });
+  assert.match(text, /Titular desmaiou![\s\S]+ativo agora é \*Reserva\*/);
+  const menu = text.split('Golpes de *Reserva*:')[1];
+  assert.ok(menu);
+  assert.match(menu, /Rosnar[^\n]*\n +🔒 Desabilitado/);
+  assert.doesNotMatch(menu, /!pk gym atk 1`/);
+  assert.doesNotMatch(menu, /Investida/);
+  assert.match(menu, /!pk gym atk 2`/);
+  assert.deepEqual(present.resolveAttackChoice(['gym', 'atk', '1'], {
+    scope: 'gym', moves: battle.pokemonX.golpes
+  }).commands, ['!pk gym atk 2']);
+});

@@ -550,6 +550,12 @@ function menuGolpes(pokemon, tiposDefesa, habilidadeDefensor, comandoBase) {
   if (!gs.length) return null;
   return gs.map((g, i) => {
     const linha = linhaGolpe(i, g, tiposDefesa || [], habilidadeDefensor);
+    if (g && g.indisponivel) {
+      const motivo = g.motivoIndisponivel === 'torment' ? 'Tormento impede repetir'
+        : g.motivoIndisponivel === 'disabled' ? 'Desabilitado neste turno'
+          : 'Indisponível neste turno';
+      return `${linha}\n   🔒 ${motivo}`;
+    }
     if (!comandoBase) return linha;
     return `${linha}\n   → \`${comandoBase} ${i + 1}\``;
   }).join('\n');
@@ -1957,6 +1963,7 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
     gym
       ? `Escolha: ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ${verbo} trocar · ${prefix} ${verbo} desistir · ${prefix} ${verbo} batalha`
       : `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
+    gym ? `Golpes de *${nomePokemon(x)}*:` : null,
     golpes,
     '',
     gym
@@ -2428,9 +2435,12 @@ function formatBattleTurn(data, prefix = '!pk') {
   }
   const rivalLinha = la.mensagemRival || null;
   const cabeçalhoTurno = [
-    switchLine,
+    gym ? null : switchLine,
     acaoLinha,
     rivalLinha,
+    gym && b.lastSwitch && b.lastSwitch.side === 'x' && b.lastSwitch.nome
+      ? `🔁 Seu Pokémon ativo agora é *${b.lastSwitch.nome}*.`
+      : gym ? switchLine : null,
     `⚔️ Turno ${b.turnIndex != null ? b.turnIndex : '?'}`
   ].filter(Boolean).join('\n');
   const estado = formatBattleState(b, prefix);
