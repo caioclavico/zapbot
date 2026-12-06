@@ -450,6 +450,7 @@
                     (fn []
                       (cond
                         (nil? resposta) nil
+                        (:respostas-texto resposta) (whatsapp-reply/responder-em-ordem! message (:respostas-texto resposta))
                         (:medias resposta) (let [medias (:medias resposta)
                                                  total  (count medias)
                                                  legenda-ultima (:legenda-ultima resposta)]

@@ -184,9 +184,14 @@
             (p/then (fn [_] (with-redefs [config/retrospectiva-diretorio dir] (retro/iniciar!))))
             (p/then (fn [_] (call "!retrospectiva 2026" membro grupo)))
             (p/then (fn [offer]
-                      (is (re-find #"Você confirma que o nome apresentado" offer))
-                      (is (re-find #"!retrospectiva confirmar" offer))
-                      (is (not (re-find #"10 mensagens vinculadas" offer)))
+                      (let [[aviso resumo] (:respostas-texto offer)]
+                        (is (= 2 (count (:respostas-texto offer))))
+                        (is (re-find #"Você confirma que o nome apresentado" aviso))
+                        (is (re-find #"!retrospectiva confirmar" aviso))
+                        (is (not (re-find #"Você confirma" resumo)))
+                        (is (re-find #"1 mensagem vinculada a você" resumo))
+                        (is (re-find #"Média: 1 mensagem por dia ativo" resumo))
+                        (is (not (re-find #"10 mensagens vinculadas" resumo))))
                       (call "!retrospectiva confirmar" "333@lid" grupo)))
             (p/then (fn [outro]
                       (is (re-find #"Nenhuma confirmação válida" outro))

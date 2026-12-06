@@ -1,6 +1,7 @@
 (ns zapbot.whatsapp-reply
   "Compatibilidade do ID citado por Message.reply entre versões do WhatsApp."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [promesa.core :as p]))
 
 (defn preparar! [message]
   ;; A biblioteca fixada usa id._serialized em reply; WhatsApp recente usa $1.
@@ -14,3 +15,8 @@
             (js/Object.assign #js {} (if (string? id) #js {} id)
                               #js {:_serialized canonico})))
     message))
+
+(defn responder-em-ordem! [message textos]
+  (reduce (fn [anterior texto]
+            (p/then anterior (fn [_] (.reply message texto))))
+          (p/resolved nil) textos))

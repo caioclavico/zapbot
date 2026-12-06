@@ -108,7 +108,7 @@
 (defn- linha-media [mensagens dias]
   (when (and (number? mensagens) (pos? mensagens) (number? dias) (pos? dias))
     (str "\n📊 Média: " (.format formato-media (/ mensagens dias))
-         " mensagens por dia ativo")))
+         (if (= mensagens dias) " mensagem por dia ativo" " mensagens por dia ativo"))))
 
 (defn- dias-ativos-grupo [mensagens mensagens-por-dia]
   (when (and (map? mensagens-por-dia)
@@ -241,7 +241,7 @@
           (p/then (fn [resultado]
                     (let [{:keys [status aggregate name]} (js->clj resultado :keywordize-keys true)]
                       (case status
-                        "offer" (str (parcial) "\n\n" (convite-vinculo name prefixo))
+                        "offer" {:respostas-texto [(convite-vinculo name prefixo) (parcial)]}
                         "confirmed" (str "✅ Histórico vinculado.\n\n"
                                          (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data))
                         "linked" (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data)
