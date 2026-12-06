@@ -865,6 +865,10 @@
                                               #js {:filename "ovos.png"}))]
         (envelope-jvm pedido texto img)))))
 
+(defn- consultar-writer-turno! [jvm ctx chat-id player-id]
+  (desempenho/medir! ctx "pokemon_jvm_active_writer"
+    #(.getActiveSave jvm #js {:chatId chat-id :playerId player-id :view "writer"})))
+
 (defn- executar-raid-jvm!
   "Fluxo !pk raide / gin entrar|iniciar|atacar|… — gameplay JVM antes de mídia."
   [jvm ctx pedido chat-id player-id player-name args-raid]
@@ -1059,67 +1063,80 @@
           (envelope-jvm pedido (.-text present) img (js->clj (.-mentions present)))))
 
       (= "atacar" sub)
-      (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
-                           #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              raid (.-raid raid-data)
-              _ (when-not raid
-                  (throw (erro-contrato "❓ Nenhuma raid ativa neste chat.")))
-              ;; Aceita `suaVez` (contrato) e `suaVez?` (legado camelCase com ?).
-              ;; Também confere igualdade literal player-id === vez (identidade canônica).
-              sua-vez? (or (true? (.-suaVez raid))
-                           (true? (aget raid "suaVez?"))
-                           (and player-id (.-vez raid) (= player-id (.-vez raid))))
-              _ (when-not sua-vez?
-                  (throw (erro-contrato "⏳ Não é a sua vez de atacar.")))
-              escolha (escolha-ataque (into ["raid" "atacar"] resto)
-                                     {:prefix prefix
-                                      :scope "raid"
-                                      :moves (some-> raid .-vezPokemon .-golpes)})
-              _ (when-not (:ok escolha)
-                  (throw (erro-contrato (:message escolha))))
-              move-idx (:moveIndex escolha)
-              ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-              op-id (.stableOperationId jvm-transport
-                                        (:requestId pedido)
-                                        (str "raid-atk:" (.-raidId raid) ":"
-                                             (.-turnIndex raid) ":" move-idx))
-              data (desempenho/medir! ctx "pokemon_jvm_raid_attack"
-                     #(.raidAttack jvm
-                        #js {:chatId chat-id
-                             :playerId player-id
-                             :saveId (.-activeSaveId ativo)
-                             :fenceGeneration (.-fenceGeneration ativo)
-                             :operationId op-id
-                             :raidId (.-raidId raid)
-                             :expectedTurnIndex (.-turnIndex raid)
-                             :moveIndex move-idx}))
-              img (render-seguro! ctx "pokemon_jvm_media_raid_atk"
-                    #(.renderRaidBattleCard jvm-media
-                       #js {:ginasio (or (.-nomeGinasio (.-raid data))
-                                         (.-ginasio (.-raid data)))
-                            :chefe (some-> (.-raid data) .-chefe)
-                            :atacante (or (.-vezPokemon (.-raid data))
-                                          (some-> raid .-vezPokemon))
-                            :treinador (or (.-vezNome (.-raid data))
-                                           (.-vezNome raid)
-                                           player-name)
-                            :hpChefe (.-hpChefe (.-raid data))
-                            :hpMax (.-hpMax (.-raid data))
-                            :hpAtacante (or (.-vezHp (.-raid data))
-                                            (.-vezHp raid))
-                            :fase (.-fase (.-raid data))
-                            :turnIndex (.-turnIndex (.-raid data))
-                            :renderPhase "raid-attack"}))
-              egg-img (when (.shouldRenderEggGrant jvm-present data)
-                        (render-seguro! ctx "pokemon_jvm_media_egg_grant"
-                          #(.renderEggGrantCard jvm-media data
-                             #js {:filename "ovo.png"
-                                  :category (.eggGrantCategory jvm-present data)})))
-              present (.withRaidTurnMention jvm-present
-                        (.formatRaidAttack jvm-present data prefix) (.-raid data))]
-        (envelope-jvm pedido (append-trainer-level-ups (.-text present) data)
-                      (or egg-img img)
-                      (js->clj (or (.-mentions present) #js []))))
+      (let [texto? (= "--texto" (peek resto))
+            autorizado? (contains? config/pokemon-raid-text-experiment-groups chat-id)
+            tokens (if texto? (pop resto) resto)]
+        (if (and texto? (not autorizado?))
+          (p/resolved (envelope-jvm pedido "O teste de ataque só em texto não está habilitado neste grupo. Nenhum golpe foi executado."))
+          (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
+                               #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
+                  raid (.-raid raid-data)
+                  _ (when-not raid
+                      (throw (erro-contrato "❓ Nenhuma raid ativa neste chat.")))
+                  ;; Aceita `suaVez` (contrato) e `suaVez?` (legado camelCase com ?).
+                  ;; Também confere igualdade literal player-id === vez (identidade canônica).
+                  sua-vez? (or (true? (.-suaVez raid))
+                               (true? (aget raid "suaVez?"))
+                               (and player-id (.-vez raid) (= player-id (.-vez raid))))
+                  _ (when-not sua-vez?
+                      (throw (erro-contrato "⏳ Não é a sua vez de atacar.")))
+                  escolha (escolha-ataque (into ["raid" "atacar"] tokens)
+                                         {:prefix prefix
+                                          :scope "raid"
+                                          :moves (some-> raid .-vezPokemon .-golpes)})
+                  _ (when-not (:ok escolha)
+                      (throw (erro-contrato (:message escolha))))
+                  move-idx (:moveIndex escolha)
+                  ativo (consultar-writer-turno! jvm ctx chat-id player-id)
+                  op-id (.stableOperationId jvm-transport
+                                            (:requestId pedido)
+                                            (str "raid-atk:" (.-raidId raid) ":"
+                                                 (.-turnIndex raid) ":" move-idx))
+                  data (desempenho/medir! ctx "pokemon_jvm_raid_attack"
+                         #(.raidAttack jvm
+                            #js {:chatId chat-id
+                                 :playerId player-id
+                                 :saveId (.-activeSaveId ativo)
+                                 :fenceGeneration (.-fenceGeneration ativo)
+                                 :operationId op-id
+                                 :raidId (.-raidId raid)
+                                 :expectedTurnIndex (.-turnIndex raid)
+                                 :moveIndex move-idx}))
+                  img (when-not texto?
+                        (render-seguro! ctx "pokemon_jvm_media_raid_atk"
+                        #(.renderRaidBattleCard jvm-media
+                           #js {:ginasio (or (.-nomeGinasio (.-raid data))
+                                             (.-ginasio (.-raid data)))
+                                :chefe (some-> (.-raid data) .-chefe)
+                                :atacante (or (.-vezPokemon (.-raid data))
+                                              (some-> raid .-vezPokemon))
+                                :treinador (or (.-vezNome (.-raid data))
+                                               (.-vezNome raid)
+                                               player-name)
+                                :hpChefe (.-hpChefe (.-raid data))
+                                :hpMax (.-hpMax (.-raid data))
+                                :hpAtacante (or (.-vezHp (.-raid data))
+                                                (.-vezHp raid))
+                                :fase (.-fase (.-raid data))
+                                :turnIndex (.-turnIndex (.-raid data))
+                                :renderPhase "raid-attack"})))
+                  egg-img (when (and (not texto?) (.shouldRenderEggGrant jvm-present data))
+                            (render-seguro! ctx "pokemon_jvm_media_egg_grant"
+                              #(.renderEggGrantCard jvm-media data
+                                 #js {:filename "ovo.png"
+                                      :category (.eggGrantCategory jvm-present data)})))
+                  present (.withRaidTurnMention jvm-present
+                            (.formatRaidAttack jvm-present data prefix) (.-raid data))]
+            (let [midia (or egg-img img)
+                  resposta #(envelope-jvm pedido (append-trainer-level-ups (.-text present) data)
+                                          midia (js->clj (or (.-mentions present) #js [])))]
+              (if autorizado?
+                (desempenho/medir! ctx
+                  (cond texto? "pokemon_jvm_raid_ab_texto"
+                        midia "pokemon_jvm_raid_ab_imagem"
+                        :else "pokemon_jvm_raid_ab_fallback")
+                  resposta)
+                (resposta))))))
 
       ;; fruta / frambo / fruta frambo — espelha caça selvagem: prepare + UI completa
       (or (= "frambo" sub) (= "fruta" sub))
@@ -1369,7 +1386,7 @@
   "Turno de caça/ginásio: attack | defend | item. TX JVM antes da mídia."
   [jvm ctx pedido chat-id player-id encontro
    {:keys [action move-index item-id]}]
-  (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+  (p/let [ativo (consultar-writer-turno! jvm ctx chat-id player-id)
           op-suffix (cond
                       (= action "attack") (str "atk:" (or move-index 0))
                       (= action "switch") (str "sw:" (or move-index 0))
@@ -1408,6 +1425,7 @@
                   (render-seguro! ctx "pokemon_jvm_media_turn"
                     #(.renderHuntArena jvm-media
                     #js {:area (or (some-> b .-area) (.-area encontro))
+                         :gymId (or (some-> b .-gymId) (.-gymId encontro))
                          :pokemonX (or (some-> b .-pokemonX) (.-pokemonX encontro))
                          :pokemonO (or (some-> b .-pokemonO) (.-pokemonO encontro))
                          :fugiu fugiu?
@@ -1428,6 +1446,15 @@
     (when moves (aset opts "moves" moves))
     (js->clj (.resolveAttackChoice jvm-present (clj->js (vec tokens)) opts)
              :keywordize-keys true)))
+
+(defn- indices-time-ginasio [raw usage]
+  (let [tokens (vec (remove str/blank? (str/split raw #"[,\s]+")))
+        nums (mapv #(js/Number %) tokens)]
+    (when-not (and (= 3 (count nums)) (= 3 (count (set nums)))
+                   (every? #(re-matches #"[1-9][0-9]*" %) tokens)
+                   (every? js/Number.isSafeInteger nums))
+      (throw (erro-contrato usage)))
+    (mapv dec nums)))
 
 (defn- atacar-ginasio!
   "Comando do menu (`!pk gym atk N`) no encontro de ginásio já aberto."
@@ -2479,7 +2506,7 @@
                                                           (.formatGymHistory jvm-present %))
                                                        results))))))
 
-                    (contains? #{"abrir" "entrar" "iniciar" "sair" "cancelar" "atacar" "capturar"} sub)
+                    (contains? #{"abrir" "entrar" "iniciar" "cancelar" "atacar" "capturar"} sub)
                     ;; Mesmos fluxos que !pk raide <sub> … (abrir N sem menu prévio).
                     (p/let [args-raid (into [sub] args-gin)
                             env (executar-raid-jvm! jvm ctx pedido chat-id player-id
@@ -2516,21 +2543,16 @@
                                                :playerId player-id
                                                :saveId (.-activeSaveId ativo)
                                                :fenceGeneration (.-fenceGeneration ativo)
+                                               :saveOnly true
                                                :indices (clj->js saudaveis)}))]
                           (envelope-jvm pedido
                                         (.formatGymTeamSaved jvm-present data
                                                              (str config/prefix "pk"))))
 
                         :else
-                        (let [nums (->> (str/split raw #"[,\s]+")
-                                        (remove str/blank?)
-                                        (mapv #(js/parseInt % 10))
-                                        (mapv #(dec %)))]
-                          (when-not (and (= 3 (count nums))
-                                         (every? #(and (integer? %) (not (js/isNaN %)) (>= % 0))
-                                                 nums))
-                            (throw (erro-contrato
-                                    "❓ Use !pk gin time auto ou !pk gin time 1,2,3")))
+                        (let [nums (indices-time-ginasio
+                                    raw (str "❓ Use " prefix-pk " gym time 1 2 3 ou "
+                                             prefix-pk " gym time auto."))]
                           (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id
                                                                 :playerId player-id})
                                   data (desempenho/medir! ctx "pokemon_jvm_gym_team_set"
@@ -2539,6 +2561,7 @@
                                                  :playerId player-id
                                                  :saveId (.-activeSaveId ativo)
                                                  :fenceGeneration (.-fenceGeneration ativo)
+                                                 :saveOnly true
                                                  :indices (clj->js nums)}))]
                             (envelope-jvm pedido
                                           (.formatGymTeamSaved jvm-present data
@@ -2599,7 +2622,9 @@
                     (p/let [enc (desempenho/medir! ctx "pokemon_jvm_encounter"
                                   #(.getEncounter jvm #js {:chatId chat-id :playerId player-id}))
                             encontro (some-> enc .-encounter)]
-                      (if (and encontro (= "gym" (str (.-kind encontro))))
+                      (if (and encontro (.-active encontro)
+                               (= "gym" (str (.-kind encontro)))
+                               (not (#{"elite" "campeao"} (str (.-modo encontro)))))
                         (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                                 op-id (.stableOperationId jvm-transport
                                                           (:requestId pedido) "gym-leave")
@@ -2616,8 +2641,8 @@
                                              (.formatLeaveResult jvm-present data prefix-pk)
                                              "\n\n📌 `" prefix-pk " gym`")))
                         (envelope-jvm pedido
-                                      (str "❓ Não há batalha de ginásio para desistir.\n`"
-                                           prefix-pk " gym`"))))
+                                      (str "❓ Não há batalha de ginásio para sair.\n"
+                                           "Para sair de uma raid, use `" prefix-pk " raid sair`."))))
 
                     (= "batalha" sub)
                     (p/let [enc (desempenho/medir! ctx "pokemon_jvm_encounter"
@@ -2636,38 +2661,23 @@
                       (when-not gym-id
                         (throw (erro-contrato
                                 (str "❓ Use " prefix-pk " gym defender <tipo> [1 2 3]\n"
-                                     "Pelo menos dois Pokémon precisam ser do tipo do ginásio."))))
-                      (if (empty? nums)
-                        (envelope-jvm pedido
-                                      (str "🔥 *Equipe defensora — " gym-id "*\n\n"
-                                           "Requisitos:\n"
-                                           "✅ Escolher três Pokémon.\n"
-                                           "✅ Pelo menos dois do tipo do ginásio.\n\n"
-                                           "📌 *Próximos comandos*\n"
-                                           "`" prefix-pk " time`\n"
-                                           "`" prefix-pk " gym defender " gym-id " 1 2 3`"))
-                        (let [raw (str/join " " nums)]
-                          (p/let [idxs (->> (str/split raw #"[,\s]+")
-                                            (remove str/blank?)
-                                            (mapv #(js/parseInt % 10))
-                                            (mapv #(dec %)))
-                                  _ (when-not (and (= 3 (count idxs))
-                                                   (every? #(and (integer? %) (not (js/isNaN %)) (>= % 0))
-                                                           idxs))
-                                      (throw (erro-contrato
-                                              (str "❓ Use " prefix-pk " gym defender " gym-id " 1 2 3"))))
-                                  ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                                  data (desempenho/medir! ctx "pokemon_jvm_gym_team_set"
-                                         #(.setGymTeam jvm
-                                            #js {:chatId chat-id
-                                                 :playerId player-id
-                                                 :saveId (.-activeSaveId ativo)
-                                                 :fenceGeneration (.-fenceGeneration ativo)
-                                                 :indices (clj->js idxs)}))]
-                            (envelope-jvm pedido
-                                          (str (.formatGymTeamSaved jvm-present data prefix-pk)
-                                               "\n\nA especialidade é conferida ao disputar o território.\n"
-                                               "`" prefix-pk " gym desafiar " gym-id "`"))))))
+                                     "Sem números, usa a equipe de `" prefix-pk " gym time`."))))
+                      (let [base (str prefix-pk " gym defender " gym-id)
+                            idxs (when (seq nums)
+                                   (indices-time-ginasio (str/join " " nums)
+                                                        (str "❓ Use " base " 1 2 3.")))]
+                        (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                                data (desempenho/medir! ctx "pokemon_jvm_gym_team_set"
+                                       #(.setGymTeam jvm
+                                          (clj->js (cond-> {:chatId chat-id
+                                                           :playerId player-id
+                                                           :saveId (.-activeSaveId ativo)
+                                                           :fenceGeneration (.-fenceGeneration ativo)
+                                                           :gymId gym-id}
+                                                     idxs (assoc :indices idxs)))))]
+                          (envelope-jvm pedido (.formatGymDefenderTeam jvm-present
+                                                                       data gym-id prefix-pk
+                                                                       (boolean idxs))))))
 
                     (= "abandonar" sub)
                     (let [gym-id (gym-id-de (first args-gin))
@@ -2863,7 +2873,7 @@
 
                 "atacar"
                 (p/let [prefix (str config/prefix "pk")
-                        raid-data (when-not (= battle-scope "pvp")
+                        raid-data (when-not (#{"cacar" "pvp"} battle-scope)
                                     (desempenho/medir! ctx "pokemon_jvm_raid_active"
                                       #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id})))
                         raid (some-> raid-data .-raid)

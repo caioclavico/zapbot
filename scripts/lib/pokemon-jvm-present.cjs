@@ -550,6 +550,12 @@ function menuGolpes(pokemon, tiposDefesa, habilidadeDefensor, comandoBase) {
   if (!gs.length) return null;
   return gs.map((g, i) => {
     const linha = linhaGolpe(i, g, tiposDefesa || [], habilidadeDefensor);
+    if (g && g.indisponivel) {
+      const motivo = g.motivoIndisponivel === 'torment' ? 'Tormento impede repetir'
+        : g.motivoIndisponivel === 'disabled' ? 'Desabilitado neste turno'
+          : 'Indisponível neste turno';
+      return `${linha}\n   🔒 ${motivo}`;
+    }
     if (!comandoBase) return linha;
     return `${linha}\n   → \`${comandoBase} ${i + 1}\``;
   }).join('\n');
@@ -1724,17 +1730,20 @@ function formatError(err) {
     ELITE_LOCKED: '🔒 A Elite dos Quatro pede as oito insígnias.\n\n📌 `!pk insignias`',
     ELITE_SEQUENCE: 'A Elite é em sequência. Derrota volta para Lorelei.\n\n📌 `!pk elite`',
     CHAMPION_LOCKED: '🔒 O campeonato abre depois da Elite.\n\n📌 `!pk elite`',
-    GYM_TERRITORY_LIMIT: '🏰 Você já domina dois ginásios.\n\nPara conquistar outro, primeiro libere um território com `!pk gym abandonar <tipo>`.',
-    GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nUtilize `!pk gym defender <tipo>`.',
+    GYM_TERRITORY_LIMIT: '🏰 Você atingiu o limite de territórios.\n\nPara liberar um, confirme com `!pk gym abandonar <tipo> sim` (ex.: `!pk gym abandonar eletrico sim`). Sem o `sim`, o bot só mostra os detalhes. Sua insígnia permanece.',
+    GYM_EMPTY: '🏳️ Esse ginásio já está com o líder NPC. Não há território para abandonar.',
+    NOT_GYM_LEADER: '⚠️ Este save não lidera esse ginásio. Confira seu território e seu save ativo antes de tentar novamente.',
+    GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nTroque o trio com `!pk gym time 1 2 3` ou informe os números no `!pk gym defender <tipo> 1 2 3`.',
     GYM_DEFENDER_LOCKED: '❌ Esse Pokémon está registrado como defensor.\n\nA Joy pode curá-lo. Para troca ou transferência, atualize a equipe com `!pk gym defender`.',
+    GYM_LEGACY_DEFENSE: '⚠️ A defesa antiga precisa ser conferida antes de trocar a equipe. Nada foi alterado.',
     GYM_DEFENDER_MISSING: '❌ A equipe defensora não pertence mais a este treinador.\n\nO líder precisa atualizar o time com `!pk gym defender`.',
     GYM_SWITCH_LIMIT: '🔄 Você já usou as três trocas voluntárias desta batalha de ginásio.',
     GYM_SWITCH_ONLY: '🔄 Troca voluntária só existe na batalha de ginásio: `!pk gym trocar <n>`.',
     GYM_SWITCH_INDEX: '❓ Esse número não está na reserva. Veja o painel com `!pk gym batalha`.',
     GYM_DAILY_LIMIT: '⏳ Você já recebeu a recompensa deste ginásio hoje. A revanche da insígnia abre à meia-noite de São Paulo.',
     CANNOT_CHALLENGE_OWN_GYM: '🏛️ Você já lidera este ginásio.',
-    INVALID_GYM_TEAM: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo> 1 2 3.',
-    GYM_TEAM_UNHEALTHY: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo>.',
+    INVALID_GYM_TEAM: '❓ Salve três Pokémon diferentes com `!pk gym time 1 2 3` ou passe os números no `!pk gym defender <tipo> 1 2 3`.',
+    GYM_TEAM_UNHEALTHY: '💚 Seu time de ginásio já está salvo, mas pelo menos um Pokémon está sem HP.\n\nVeja a equipe com `!pk gym time`, cure com `!pk joy` e tente de novo. Não precisa salvar a equipe de novo.',
     GYM_CHALLENGES_DISABLED: '🚧 Desafios de ginásio temporariamente suspensos para manutenção. Consultas e outros comandos seguem normais.',
     INVALID_GYM_NPC_TEAM: '❌ Não consegui montar o time do líder. Tente de novo.',
     UNKNOWN_GYM: '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta, venenoso, psiquico, fogo ou terrestre.',
@@ -1953,8 +1962,9 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
     reservas,
     '',
     gym
-      ? `Escolha: ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ${verbo} trocar · ${prefix} ${verbo} desistir · ${prefix} ${verbo} batalha`
+      ? `Escolha: ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ${verbo} trocar · ${prefix} ${verbo} ${verbo === 'gym' ? 'sair' : 'desistir'} · ${prefix} ${verbo} batalha`
       : `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
+    gym ? `Golpes de *${nomePokemon(x)}*:` : null,
     golpes,
     '',
     gym
@@ -2426,9 +2436,12 @@ function formatBattleTurn(data, prefix = '!pk') {
   }
   const rivalLinha = la.mensagemRival || null;
   const cabeçalhoTurno = [
-    switchLine,
+    gym ? null : switchLine,
     acaoLinha,
     rivalLinha,
+    gym && b.lastSwitch && b.lastSwitch.side === 'x' && b.lastSwitch.nome
+      ? `🔁 Seu Pokémon ativo agora é *${b.lastSwitch.nome}*.`
+      : gym ? switchLine : null,
     `⚔️ Turno ${b.turnIndex != null ? b.turnIndex : '?'}`
   ].filter(Boolean).join('\n');
   const estado = formatBattleState(b, prefix);
@@ -2686,7 +2699,7 @@ const GYM_SUB = {
   abandonar: 'abandonar', deixar: 'abandonar',
   atk: 'atk', atacar: 'atk', ataque: 'atk',
   trocar: 'trocar', troca: 'trocar',
-  desistir: 'desistir', render: 'desistir',
+  sair: 'desistir', desistir: 'desistir', render: 'desistir',
   batalha: 'batalha', painel: 'batalha',
   pot: 'pocao', pocao: 'pocao', 'poção': 'pocao',
   fru: 'fruta', fruta: 'fruta', 'fruta-dourada': 'fruta-dourada', dourada: 'fruta-dourada',
@@ -2815,13 +2828,14 @@ function formatGymTeam(data, prefix = '!pk') {
   if (!data.completo) {
     return [
       '❓ Time de ginásio incompleto.',
-      `Use ${prefix} gin time auto ou ${prefix} gin time 1,2,3 (números da coleção).`
+      `Use ${prefix} gym time 1 2 3 (números da coleção) ou ${prefix} gym time auto.`
     ].join('\n');
   }
   const nomes = (data.membros || []).map(p => `*${p.nome || '?'}*`).join(', ');
   return [
     `✅ Time de ginásio: ${nomes}`,
-    `Desafiar: ${prefix} gin desafiar <pedra|agua|eletrico|planta|fogo>`
+    `Insígnia: ${prefix} gym npc <tipo>`,
+    `Território: ${prefix} gym desafiar <tipo>`
   ].join('\n');
 }
 
@@ -2829,8 +2843,19 @@ function formatGymTeamSaved(data, prefix = '!pk') {
   const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
   return [
     `✅ Time de ginásio salvo (índices coleção: ${idxs || '?'}).`,
-    `Consulte: ${prefix} gin time`,
-    `Desafiar: ${prefix} gin desafiar <id>`
+    `Consulte: ${prefix} gym time`,
+    `Usar na defesa: ${prefix} gym defender <tipo>`
+  ].join('\n');
+}
+
+function formatGymDefenderTeam(data, gymId, prefix = '!pk', provided = false) {
+  const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
+  const equipe = provided ? 'Time salvo' : 'Time salvo reutilizado';
+  return [
+    `✅ ${equipe} (coleção: ${idxs}).`,
+    data.defenseUpdated
+      ? `🛡️ Defesa de *${gymId}* atualizada.`
+      : `Equipe apta para *${gymId}*. Para disputar o território: \`${prefix} gym desafiar ${gymId}\`.`
   ].join('\n');
 }
 
@@ -3090,9 +3115,18 @@ function formatGymRanking(data) {
   const rows = (data && (data.rankingDefesas || data.ranking)) || [];
   const time = (data && data.rankingTempo) || rows;
   if (!rows.length) return '🏛️ Ainda não há defesas registradas neste ginásio.';
-  const list = (items, field, suffix) => items.map((r, i) =>
-    `${i + 1}. ${r.nome || r.playerId} — ${field === 'defesas' ? (r.defesas || 0) + ' defesa(s)' : Math.round((r.tempoMs || 0) / 1000) + 's'}`).join('\n');
-  return `🏛️ *Ranking — ${data.gymId}*\n🛡️ Defesas vencidas\n${list(rows, 'defesas')}\n\n⏱️ Permanência acumulada\n${list(time, 'tempo-ms')}`;
+  const list = (items, value) => items.map((r, i) =>
+    `${i + 1}. ${r.nome || r.playerId} — ${value(r)}`).join('\n');
+  const defesas = list(rows, r => `${r.defesas || 0} defesa(s)`);
+  const permanencia = list(time, r => {
+    const ms = Number(r.tempoMs);
+    const s = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
+    const min = Math.floor((s % 3600) / 60);
+    return `${Math.floor(s / 3600)} h${min ? ` ${min} min` : ''}`;
+  });
+  return `🏛️ *Ranking — ${data.gymId}*\n🛡️ Defesas vencidas\n${defesas}\n\n⏱️ Permanência acumulada\n${permanencia}`;
 }
 
 function formatGymHistory(data) {
@@ -5208,8 +5242,10 @@ const HELP_TOPICS = {
       '',
       '*Equipe e batalha*',
       'O território pede três Pokémon, com pelo menos dois do tipo do ginásio.',
-      `\`${p} gym defender fogo\` · \`${p} gym defender fogo 1 2 4\``,
-      'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym desistir\`',
+      `\`${p} gym time 1 2 4\` — salva o trio; \`${p} gym time\` — consulta`,
+      `\`${p} gym defender fogo\` — usa o trio salvo; \`${p} gym defender fogo 1 2 4\` — escolhe na hora`,
+      'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym sair\`',
+      'Pra sair de uma raid, use \`' + p + ' raid sair\`.',
       'Caça, raid e PvP não andam o turno do ginásio.',
       '',
       '*Regras*',
@@ -6242,6 +6278,7 @@ module.exports = {
   formatGymDetail,
   formatGymTeam,
   formatGymTeamSaved,
+  formatGymDefenderTeam,
   formatGymHeal,
   formatGymBlocked,
   formatGymRanking,

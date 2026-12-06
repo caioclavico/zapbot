@@ -98,3 +98,63 @@ test('hunt and raid attack render without waiting for network; next process uses
   const same = await media.renderHuntArena(hunt);
   assert.equal(warm.base64,same.base64);
 });
+
+test('concurrent background loads cannot discard a sprite already downloaded on opening', async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'sprite-opening-priority-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const c = createSpriteCache(dir, {maxWarm:1});
+  let release;
+  const blocked = new Promise(r => {release = r;});
+  assert.equal(c.writeInBackground('other', () => blocked), true);
+  assert.equal(c.rememberOpening('from-opening', Buffer.from('real sprite')), true);
+  assert.deepEqual(await c.read('from-opening'), Buffer.from('real sprite'));
+  release(null);
+});
+
+test('large opening artwork survives the next hunt, gym and raid turn with the network blocked', {timeout:12000}, async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'sprite-large-opening-'));
+  const originalFetch = global.fetch;
+  const oldDir = process.env.ODISSEU_SPRITE_CACHE_DIR;
+  process.env.ODISSEU_SPRITE_CACHE_DIR = dir;
+  const moduleName = require.resolve('../scripts/lib/pokemon-jvm-media.cjs');
+  const load = () => {delete require.cache[moduleName]; return require(moduleName);};
+  t.after(async () => {
+    global.fetch = originalFetch;
+    if (oldDir === undefined) delete process.env.ODISSEU_SPRITE_CACHE_DIR;
+    else process.env.ODISSEU_SPRITE_CACHE_DIR = oldDir;
+    delete require.cache[moduleName];
+    await fs.rm(dir, {recursive:true,force:true});
+  });
+  const raw = require('node:crypto').randomBytes(480*480*4);
+  const artwork = await sharp(raw,{raw:{width:480,height:480,channels:4}}).png().toBuffer();
+  assert.ok(artwork.length > 128*1024 && artwork.length < 2*1024*1024);
+  const sample = {
+    species:'pikachu',nome:'Pikachu',hp:90,hpAtual:45,
+    imagem:'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/25.png'
+  };
+  const skinny = {...sample,imagem:undefined};
+  const gym = {gymId:'eletrico',caption:'Pikachu'};
+  let calls = 0;
+  global.fetch = async () => {
+    calls++;
+    return new Response(artwork,{headers:{'content-type':'image/png'}});
+  };
+  const media = load();
+  const fallback = await media.renderHuntArena({pokemonX:null,...gym,mostrarEntrada:false});
+  const opened = await media.renderHuntArena({pokemonX:sample,...gym,mostrarEntrada:true});
+  assert.ok(opened?.base64 && opened.base64 !== fallback.base64);
+  global.fetch = async () => {calls++; throw new Error('network should not be needed');};
+  const immediate = await media.renderHuntArena({pokemonX:skinny,...gym,mostrarEntrada:false});
+  assert.equal(immediate.base64, opened.base64);
+  await eventual(async () => (await fs.readdir(dir)).some(x => /^slot-\d+$/.test(x)));
+  const restarted = load();
+  const gymTurn = await restarted.renderHuntArena({pokemonX:skinny,...gym,mostrarEntrada:false});
+  assert.equal(gymTurn.base64, opened.base64);
+  const huntTurn = await restarted.renderHuntArena({pokemonX:skinny,mostrarEntrada:false});
+  assert.equal(huntTurn.base64, (await restarted.renderHuntArena({pokemonX:sample,mostrarEntrada:true})).base64);
+  const raidTurn = await restarted.renderRaidBattleCard({chefe:skinny,renderPhase:'raid-attack'});
+  const raidOpening = await restarted.renderRaidBattleCard({chefe:sample,renderPhase:'raid-start-manual'});
+  assert.ok(raidTurn?.base64);
+  assert.equal(raidTurn.base64, raidOpening.base64);
+  assert.equal(calls,1);
+});

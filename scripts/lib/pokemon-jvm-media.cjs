@@ -467,28 +467,58 @@ async function ensurePokemonSprite(pokemon) {
  * JPEG/artwork sem alpha: NÃO força ensureAlpha (evita quadrado preto/branco
  * no padding); sai PNG com padding alpha 0 sobre a arena.
  */
-function battleSpriteKey(pokemon) {
-  const species = String(pokemon?.species || pokemon?.speciesId || '').trim().toLowerCase();
-  const form = String(pokemon?.formId || pokemon?.form || '').trim().toLowerCase();
-  if (!species || species.length > 120 || form.length > 120) return null;
-  return JSON.stringify(['battle-front-v1', species, form, isShiny(pokemon)]);
-}
+const MAX_BATTLE_CACHE_BYTES = 128 * 1024;
 
 function battleSpriteUrl(pokemon) {
   return isShiny(pokemon) ? (pokemon?.imagemShiny || pokemon?.['imagem-shiny']) : pokemon?.imagem;
 }
 
+function battleSpriteKey(pokemon) {
+  const species = String(pokemon?.species || pokemon?.speciesId || '').trim().toLowerCase();
+  const form = String(pokemon?.formId || pokemon?.form || '').trim().toLowerCase();
+  if (species && species.length <= 120 && form.length <= 120) {
+    return JSON.stringify(['battle-front-v1', species, form, isShiny(pokemon)]);
+  }
+  // Legacy records may only have the exact asset URL; never key by a nickname.
+  const url = battleSpriteUrl(pokemon);
+  return typeof url === 'string' && url.length <= 512 && hostPermitido(url)
+    ? JSON.stringify(['battle-url-v1', url, isShiny(pokemon)])
+    : null;
+}
+
+async function compactBattleSprite(buffer) {
+  if (!buffer || buffer.length <= MAX_BATTLE_CACHE_BYTES) return buffer;
+  // Official artwork can exceed the slot limit. Keep transparent edges and
+  // reduce only the cache copy; use the downloaded original if conversion fails.
+  for (const [size, quality] of [[360, 90], [240, 80]]) {
+    try {
+      const out = await sharp(buffer, SHARP_REMOTE_OPTS)
+        .resize(size, size, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality, alphaQuality: 100, effort: 3 }).toBuffer();
+      if (out.length <= MAX_BATTLE_CACHE_BYTES) return out;
+    } catch (_) { return null; }
+  }
+  return null;
+}
+
 async function loadBattleSprite(pokemon, key, localOnly) {
   const cached = await battleSprites.read(key);
   if (cached) return cached;
+  const url = battleSpriteUrl(pokemon);
   const download = async () => baixarBuffer(battleSpriteUrl(await ensurePokemonSprite(pokemon)));
   if (localOnly) {
-    battleSprites.writeInBackground(key, download);
+    // Reuse art already fetched through another renderer, without waiting on
+    // a disk write, compression, PokeAPI or CDN in the attack path.
+    const memory = url && cacheGet(url);
+    if (memory) return memory;
+    battleSprites.writeInBackground(key, async () => compactBattleSprite(await download()));
     return null;
   }
   const buffer = await download();
-  if (buffer) battleSprites.writeInBackground(key, () => buffer);
-  return buffer;
+  if (!key || !buffer) return buffer;
+  const compact = await compactBattleSprite(buffer);
+  if (compact) battleSprites.rememberOpening(key, compact);
+  return compact || buffer;
 }
 
 async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleMode = null) {
@@ -774,7 +804,7 @@ function escapeXml(s) {
     .replace(/"/g, '&quot;');
 }
 
-function svgSobreposicao({ texto, shiny, efeito, mostrarEntrada, hpX, hpO, mostrarHpX = true, mostrarHpO = true, rotuloX, rotuloO }) {
+function svgSobreposicao({ texto, gymId, shiny, efeito, mostrarEntrada, hpX, hpO, mostrarHpX = true, mostrarHpO = true, rotuloX, rotuloO }) {
   const t = texto || '';
   const lower = t.toLowerCase();
   const sono = lower.includes('dorm');
@@ -783,9 +813,10 @@ function svgSobreposicao({ texto, shiny, efeito, mostrarEntrada, hpX, hpO, mostr
   const entrada = mostrarEntrada !== false && /(envia \*|entrou na batalha)/i.test(t);
   const efeitos = efeito == null ? [] : (Array.isArray(efeito) ? efeito : [efeito]);
   const golpes = efeitos.map(e => {
-    const escala = 0.29 + Math.min(0.19, Math.max(0, Number(e.dano) || 0) / 500);
-    // origem = atacante: x esquerda, o direita (assentos fixos).
-    const centro = e.origem === 'o' || e.origem === ':o' ? 520 : 240;
+    const origemO = e.origem === 'o' || e.origem === ':o';
+    // Ginásios: o efeito fica no corredor entre os sprites, não em cima deles.
+    const escala = gymId ? 0.19 : 0.29 + Math.min(0.19, Math.max(0, Number(e.dano) || 0) / 500);
+    const centro = gymId ? (origemO ? 365 : 395) : (origemO ? 520 : 240);
     const esquerda = centro - 380 * escala;
     const topo = 205 - 210 * escala;
     return `<g transform="translate(${esquerda} ${topo}) scale(${escala})" filter="url(#golpe-glow)">`
@@ -910,6 +941,7 @@ async function renderHuntArena({
     const shiny = isShiny(po || pokemonO);
     base = await aplicarSobreposicao(base, {
       texto: caption,
+      gymId,
       shiny,
       efeito,
       mostrarEntrada,

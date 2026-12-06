@@ -173,3 +173,31 @@
     (is (re-find #"raid atacar 2" (:texto (ex-data recusado))))
     (is (re-find #"raid atacar 4" (:texto (ex-data recusado))))
     (is (not (re-find #"raid atacar 3" (:texto (ex-data recusado)))))))
+
+(deftest ginasio-atualiza-bloqueio-quando-efeito-expira
+  (let [base (assoc-in (ginasio) [:volatil :x :desabilitado] {:slug "growl" :restante 1})
+        golpes #(battle/apresentar-golpes-ginasio % :x (get-in % [:pokemons :x :golpes]))
+        erro (recusa #(battle/apply-player-turn base {:action :attack :move-index 2} rng))
+        avancou (battle/apply-player-turn base {:action :attack :move-index 1} rng)
+        usou (battle/apply-player-turn avancou {:action :attack :move-index 2} rng)]
+    (is (= :disabled (get-in (golpes base) [2 :motivo-indisponivel])))
+    (is (= :move_unavailable (err/error-code erro)))
+    (is (not-any? :indisponivel (golpes avancou)))
+    (is (= "growl" (get-in usou [:last-action :golpe-slug])))))
+
+(deftest ginasio-nocaute-troca-menu-e-limpa-bloqueio-do-titular
+  (let [base (-> (ginasio)
+                 (assoc-in [:hp :x] 1)
+                 (assoc-in [:volatil :x :desabilitado] {:slug "tackle" :restante 4})
+                 (assoc-in [:reservas :x 0 :pokemon :golpes]
+                           [(golpe "tackle" "Investida" "normal" 40 :fisico)
+                            (golpe "ember" "Brasa" "fire" 40 :especial)]))
+        trocou (battle/apply-player-turn base {:action :attack :move-index 2} rng)
+        golpes (battle/apresentar-golpes-ginasio trocou :x (get-in trocou [:pokemons :x :golpes]))
+        proximo (battle/apply-player-turn trocou {:action :attack :move-index 1} rng)]
+    (is (= "Reserva A" (get-in trocou [:pokemons :x :nome])))
+    (is (= :x (get-in trocou [:last-switch :side])))
+    (is (= ["tackle" "ember"] (mapv :slug golpes)))
+    (is (not-any? :indisponivel golpes))
+    (is (= "ember" (get-in proximo [:last-action :golpe-slug])))
+    (is (nil? (:last-switch proximo)))))

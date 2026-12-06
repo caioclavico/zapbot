@@ -45,15 +45,16 @@ function createSpriteCache(dir, { slots = 128, itemBytes = 128 * 1024, memoryEnt
     } catch { return null; }
     finally { if (file) await file.close().catch(() => {}); }
   }
-  function writeInBackground(key, load) {
-    if (!key || warming.has(key) || hot.has(key) || warming.size >= maxWarm ||
-        (until.get(key) || 0) > now()) return false;
+  function validBuffer(buffer) {
+    return Buffer.isBuffer(buffer) && buffer.length > 0 && buffer.length <= itemBytes;
+  }
+  function schedule(key, load) {
     warming.add(key);
     setImmediate(async () => {
       let tmp;
       try {
         const buffer = await load();
-        if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > itemBytes) return;
+        if (!validBuffer(buffer)) return;
         remember(key, buffer);
         await fs.mkdir(dir, {recursive: true, mode: 0o700});
         const st = await fs.lstat(dir);
@@ -78,9 +79,24 @@ function createSpriteCache(dir, { slots = 128, itemBytes = 128 * 1024, memoryEnt
         while (until.size > slots) until.delete(until.keys().next().value);
       }
     });
+  }
+  function writeInBackground(key, load) {
+    if (!key || warming.has(key) || hot.has(key) || warming.size >= maxWarm ||
+        (until.get(key) || 0) > now()) return false;
+    schedule(key, load);
     return true;
   }
-  return {read, writeInBackground};
+  function rememberOpening(key, buffer) {
+    if (!key || !validBuffer(buffer)) return false;
+    // The opening already has a fully loaded image. Never drop the hot copy
+    // merely because the bounded background queue is busy.
+    remember(key, buffer);
+    if (!warming.has(key) && warming.size < maxWarm && (until.get(key) || 0) <= now()) {
+      schedule(key, () => buffer);
+    }
+    return true;
+  }
+  return {read, writeInBackground, rememberOpening};
 }
 
 module.exports = {createSpriteCache};

@@ -658,6 +658,23 @@
        (sort-by :collection-index)
        vec))
 
+(defn- query-party-hp
+  "Lê somente os IDs e campos de HP/status da equipe. Confirma a posse no
+  mesmo snapshot e mantém o filtro de pertencimento à coleção do save."
+  [db sk ids]
+  (into {}
+        (keep (fn [id]
+                (let [p (d/pull db '[:pokemon/id-pokemon :pokemon/collection-index
+                                     :pokemon/hp-atual :pokemon/status
+                                     {:pokemon/save [:save/key]}]
+                                [:pokemon/id-pokemon id])]
+                  (when (and (= id (:pokemon/id-pokemon p))
+                             (= sk (get-in p [:pokemon/save :save/key]))
+                             (some? (:pokemon/collection-index p)))
+                    [id {:id-pokemon id :hp-atual (:pokemon/hp-atual p)
+                         :status (:pokemon/status p)}]))))
+        ids))
+
 (defn- ->pokedex-entry
   [e]
   (when (present? e)
@@ -3391,7 +3408,6 @@
                      pk (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
                      sk (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))
                      rev (long (:save/revision save 0))
-                     colecao (query-collection db sk)
                      gym? (= :gym (:kind next-state))
                      gym-finished? (and gym? (not (:active? next-state)))
                      idx (long (or (get-in next-state [:indices-ativos :x])
@@ -3400,7 +3416,17 @@
                      ;; divergir da posição no vetor ordenado (gaps/releases).
                      id-fighter (or (get-in next-state [:pokemons :x :id-pokemon])
                                     (get-in next-state [:pokemons :x "id-pokemon"]))
-                     poke (or (when id-fighter
+                     ;; Ataque comum só persiste HP/status do combatente. Vitória,
+                     ;; derrota, captura, ginásio e snapshots sem ID mantêm o fluxo anterior.
+                     poke-direto (when (and (= :attack action)
+                                            (= :wild (:kind next-state))
+                                            (:active? next-state)
+                                            (not (:aguardando-captura? next-state))
+                                            id-fighter)
+                                   (get (query-party-hp db sk [id-fighter]) id-fighter))
+                     colecao (when-not poke-direto (query-collection db sk))
+                     poke (or poke-direto
+                              (when id-fighter
                                 (some #(when (= (:id-pokemon %) id-fighter) %)
                                       colecao))
                               (when (and (seq colecao) (< idx (count colecao)))
@@ -3658,25 +3684,45 @@
                     (d/db conn) pk)]
       (mapv (fn [[e]] (gym-store/occupation->map e edn-read present?)) rows)))
 
-  (set-gym-team! [_ writer-ctx indices]
+  (set-gym-team! [_ writer-ctx selection]
     (transact-with-writer!
      conn writer-ctx
      (fn [db save]
-       (let [sk (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))
-             idxs (mapv long indices)
+       (let [{:keys [chat-id player-id save-id]} writer-ctx
+             sk (id/save-key chat-id player-id save-id)
+             pk (id/player-key chat-id player-id)
+             scoped? (map? selection)
+             gym-id (:gym-id selection)
+             supplied (if scoped? (:indices selection) selection)
+             reuse? (and gym-id (nil? supplied))
+             idxs (mapv long (or (if reuse? (edn-read (:save/time-ginasio-edn save)) supplied) []))
              _ (when-not (and (= 3 (count idxs)) (= 3 (count (set idxs))))
                  (throw (err/error :invalid_gym_team {:indices idxs})))
              colecao (query-collection db sk)
              _ (doseq [i idxs] (coll/validate-index! i (count colecao)))
              registros (mapv #(nth colecao %) idxs)
-             pk (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
-             rev (long (:save/revision save 0))]
+             g (when gym-id
+                 (or (gym/obter-ginasio gym-id)
+                     (throw (err/error :unknown_gym {:gym-id gym-id}))))
+             _ (when g (gym/validar-especializacao! g registros))
+             gk (when g (id/gym-occupation-key chat-id (:id g)))
+             slot (when gk (d/pull db '[*] [:gym-occupation/key gk]))
+             own? (and (= pk (:gym-occupation/player-key slot))
+                       (= save-id (:gym-occupation/save-id slot)))
+             _ (when (and own? (not= "snapshot" (:gym-occupation/custodia slot)))
+                 (throw (err/error :gym_legacy_defense {})))
+             rev (long (:save/revision save 0))
+             occ-rev (long (:gym-occupation/revision slot 0))]
          {:tx (concat
-               [[:db/add [:save/key sk] :save/time-ginasio-edn (pr-str idxs)]
-                [:db/cas [:save/key sk] :save/revision rev (inc rev)]]
-               (gym-store/snapshot-refresh-tx
-                db (:chat-id writer-ctx) pk (:save-id writer-ctx) registros))
-          :result {:time-ginasio idxs}}))))
+               [[:db/cas [:save/key sk] :save/revision rev (if reuse? rev (inc rev))]]
+               (when-not reuse?
+                 [[:db/add [:save/key sk] :save/time-ginasio-edn (pr-str idxs)]])
+               (cond
+                 own? [[:db/cas [:gym-occupation/key gk] :gym-occupation/revision occ-rev (inc occ-rev)]
+                       [:db/add [:gym-occupation/key gk] :gym-occupation/team-edn
+                        (battle/encode-gym-team-edn registros)]]
+                 (not scoped?) (gym-store/snapshot-refresh-tx db chat-id pk save-id registros)))
+          :result {:time-ginasio idxs :defense-updated (boolean own?)}}))))
 
   (list-named-teams [_ chat-id player-id save-id]
     (let [db (d/db conn)
@@ -4537,6 +4583,7 @@
                    :apply-pokemon-xp-tx apply-pokemon-xp-tx
                    :save-entity save-entity
                    :query-collection query-collection
+                   :query-party-hp query-party-hp
                    :pokemon-hp-status-tx pokemon-hp-status-tx}))))
             (catch Exception ex
               (let [dup (receipt-entity (d/db conn) operation-id)]

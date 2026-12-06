@@ -76,6 +76,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("A6_V3_RECONCILIATION_ENABLED", path.read_text())
         cleanup()
 
+    def test_raid_text_pilot_is_one_exact_group_and_opt_in(self):
+        key = 'POKEMON_RAID_TEXT_EXPERIMENT_GROUPS'
+        for invalid in ('', '123@c.us', '123@g.us,456@g.us', '123@g.us\nX=y', '*'):
+            with self.assertRaisesRegex(DeployError, 'raid_text_pilot_group_invalid'):
+                Materializer(['docker'], self.temp.name, raid_text_pilot_group=invalid)
+        self.prepare()
+        self.doc['Config']['Env'].append(key + '=456@g.us')
+        for configured in (None, '123-45@g.us'):
+            self.m.raid_text_pilot_group = configured
+            with patch.object(self.m, '_inspect', return_value=self.doc), patch.object(self.m, '_seccomp', return_value=None):
+                argv, cleanup = self.m(self.argv, 'node')
+            lines = Path(argv[argv.index('--env-file') + 1]).read_text().splitlines()
+            self.assertEqual([x for x in lines if x.startswith(key + '=')], [key + '=' + (configured or '')])
+            self.assertIn('EXTRA= space=value ', lines)
+            cleanup()
+
     def test_env_incomplete_and_unrepresentable(self):
         for env in ([], ['A=x'], [k + '=x' for k in NODE_ENV_KEYS] + ['BAD=a\nb']):
             doc = copy.deepcopy(self.doc); doc['Config']['Env'] = env

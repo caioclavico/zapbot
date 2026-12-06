@@ -1129,7 +1129,8 @@ def cli(argv=None):
             profiles[service] = (path, digest)
     materializer = Materializer(prefix, profiles=profiles,
                                v3_release=os.environ.get(RELEASE_ENV) == RELEASE_MODE,
-                               private_dashboard_profile=os.environ.get("A6_PRIVATE_DASHBOARD_PROFILE"))
+                               private_dashboard_profile=os.environ.get("A6_PRIVATE_DASHBOARD_PROFILE"),
+                               raid_text_pilot_group=os.environ.get("A6_RAID_TEXT_PILOT_GROUP"))
     report = execute_window(
         _subprocess_runner,
         MemoryHold("true") if protection_stage else github_hold(),
