@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily expiry of verified Odisseu A6 release transport copies
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+Unit=release-cache-ttl.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Expire verified Odisseu A6 release transport copies
+ConditionPathIsDirectory=/var/lib/odisseu-a6/release-cache
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/odisseu-a6/a6_release_cache_ttl.py --apply
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/odisseu-a6/release-cache
