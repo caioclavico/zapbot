@@ -246,8 +246,16 @@
       (collection/adicionar-pokemon! s chat player (mon (str "P" i) 70) 70 nil))
     (tx/set-gym-team! s {:chat-id chat :player-id player :save-id "a"
                          :fence-generation (fence s chat player) :indices [0 2 3]})
-    (let [r (gym-app/start-challenge!
-             s chat player {:operation-id "npc-from-saved-team"
-                            :modo "insignia" :gym-id "pedra" :nome "Ash"
-                            :candidates [(npc "Geodude" 50) (npc "Sandshrew" 50) (npc "Onix" 50)]})]
-      (is (= [0 2 3] (:team-x-indices (:battle r)))))))
+    (let [r (tx/start-gym-challenge!
+             s {:chat-id chat :player-id player :save-id "a"
+                :fence-generation (fence s chat player)
+                :operation-id "npc-from-saved-team"
+                :modo "insignia" :gym-id "pedra" :nome "Ash"
+                :candidates [(assoc (npc "Geodude" 50)
+                                    :tipos ["poison"] :habilidade "levitate")
+                             (npc "Sandshrew" 50) (npc "Onix" 50)]})
+          stored (ports/active-battle s chat player)]
+      (is (= [0 2 3] (:team-x-indices stored)))
+      (is (= (:battle-id stored) (get-in r [:battle :battle-id])))
+      (is (= ["poison"] (get-in r [:battle :pokemon-o :tipos])))
+      (is (= "levitate" (get-in r [:battle :pokemon-o :habilidade]))))))

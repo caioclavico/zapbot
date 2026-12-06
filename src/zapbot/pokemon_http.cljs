@@ -1425,6 +1425,7 @@
                   (render-seguro! ctx "pokemon_jvm_media_turn"
                     #(.renderHuntArena jvm-media
                     #js {:area (or (some-> b .-area) (.-area encontro))
+                         :gymId (or (some-> b .-gymId) (.-gymId encontro))
                          :pokemonX (or (some-> b .-pokemonX) (.-pokemonX encontro))
                          :pokemonO (or (some-> b .-pokemonO) (.-pokemonO encontro))
                          :fugiu fugiu?

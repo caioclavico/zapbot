@@ -712,37 +712,14 @@
                   modo (assoc :modo modo)
                   (some? agora-ms) (assoc :agora agora-ms)
                   (some? dia) (assoc :dia dia)))
-        battle (:battle result)
-        px (get-in battle [:pokemons :x])
-        po (get-in battle [:pokemons :o])]
+        battle (:battle result)]
     {:operation-id (:operation-id result)
      :duplicate (boolean (:duplicate result))
      :save-id save-id
      :fence-generation (long fence-generation)
      :battle-id (:battle-id result)
      :gym-id (:gym-id result)
-     :battle {:battle-id (:battle-id battle)
-              :kind "gym"
-              :gym-id (:gym-id battle)
-              :gym-nome (:gym-nome battle)
-              :lider-nome (:lider-nome battle)
-              :active (boolean (:active? battle))
-              :hp (:hp battle)
-              :phase (:phase battle)
-              :turn-index (:turn-index battle 0)
-              :reservas-x (count (get-in battle [:reservas :x] []))
-              :reservas-o (count (get-in battle [:reservas :o] []))
-              :pokemon-x (when px
-                           (assoc (select-keys px [:nome :species :hp :hp-atual :nivel :imagem
-                                                   :imagem-shiny :altura :tipos :golpes
-                                                   :status :shiny :shiny?])
-                                  :golpes (present-golpes px)))
-              :pokemon-o (when po
-                           (assoc (select-keys po [:nome :species :hp :hp-atual :nivel :imagem
-                                                   :imagem-shiny :altura :tipos :golpes
-                                                   :status :shiny :shiny?
-                                                   :motivacao-ginasio])
-                                  :golpes (present-golpes po)))}}))
+     :battle (present-battle battle)}))
 
 (defn heal-gym-motivation!
   "Recupera motivação do líder. `item` → pontos no servidor."

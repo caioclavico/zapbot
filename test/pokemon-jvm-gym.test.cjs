@@ -167,3 +167,21 @@ test('time já salvo pode ser usado na insígnia e no território', () => {
   assert.match(team, /!pk gym npc <tipo>/);
   assert.match(team, /!pk gym desafiar <tipo>/);
 });
+
+test('abertura e primeiro turno mostram a mesma imunidade no menu de golpes', () => {
+  const battle = {
+    kind: 'gym', gymId: 'venenoso', active: true, hp: { x: 70, o: 90 },
+    pokemonX: { nome: 'Diglett', hp: 70, golpes: [
+      { nomeExibicao: 'Terremoto', tipo: 'ground', classe: 'fisico', poder: 100 }
+    ] },
+    pokemonO: { nome: 'Weezing', hp: 90, tipos: ['poison'], habilidade: 'levitate' }
+  };
+  const first = present.formatGymChallengeStart({ battle });
+  const next = present.formatBattleTurn({ battle: { ...battle, turnIndex: 1 } });
+  const expected = /Terremoto[^\n]+🚫/;
+  assert.match(first, expected);
+  assert.match(next, expected);
+  assert.match(present.formatGymChallengeStart({ battle: {
+    ...battle, pokemonO: { ...battle.pokemonO, habilidade: undefined }
+  } }), /Terremoto[^\n]+🔥/);
+});

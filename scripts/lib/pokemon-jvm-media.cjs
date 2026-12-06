@@ -774,7 +774,7 @@ function escapeXml(s) {
     .replace(/"/g, '&quot;');
 }
 
-function svgSobreposicao({ texto, shiny, efeito, mostrarEntrada, hpX, hpO, mostrarHpX = true, mostrarHpO = true, rotuloX, rotuloO }) {
+function svgSobreposicao({ texto, gymId, shiny, efeito, mostrarEntrada, hpX, hpO, mostrarHpX = true, mostrarHpO = true, rotuloX, rotuloO }) {
   const t = texto || '';
   const lower = t.toLowerCase();
   const sono = lower.includes('dorm');
@@ -783,9 +783,10 @@ function svgSobreposicao({ texto, shiny, efeito, mostrarEntrada, hpX, hpO, mostr
   const entrada = mostrarEntrada !== false && /(envia \*|entrou na batalha)/i.test(t);
   const efeitos = efeito == null ? [] : (Array.isArray(efeito) ? efeito : [efeito]);
   const golpes = efeitos.map(e => {
-    const escala = 0.29 + Math.min(0.19, Math.max(0, Number(e.dano) || 0) / 500);
-    // origem = atacante: x esquerda, o direita (assentos fixos).
-    const centro = e.origem === 'o' || e.origem === ':o' ? 520 : 240;
+    const origemO = e.origem === 'o' || e.origem === ':o';
+    // Ginásios: o efeito fica no corredor entre os sprites, não em cima deles.
+    const escala = gymId ? 0.19 : 0.29 + Math.min(0.19, Math.max(0, Number(e.dano) || 0) / 500);
+    const centro = gymId ? (origemO ? 365 : 395) : (origemO ? 520 : 240);
     const esquerda = centro - 380 * escala;
     const topo = 205 - 210 * escala;
     return `<g transform="translate(${esquerda} ${topo}) scale(${escala})" filter="url(#golpe-glow)">`
@@ -910,6 +911,7 @@ async function renderHuntArena({
     const shiny = isShiny(po || pokemonO);
     base = await aplicarSobreposicao(base, {
       texto: caption,
+      gymId,
       shiny,
       efeito,
       mostrarEntrada,
