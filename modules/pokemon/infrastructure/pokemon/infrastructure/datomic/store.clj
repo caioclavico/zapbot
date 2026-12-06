@@ -658,6 +658,23 @@
        (sort-by :collection-index)
        vec))
 
+(defn- query-party-hp
+  "Lê somente os IDs e campos de HP/status da equipe. Confirma a posse no
+  mesmo snapshot e mantém o filtro de pertencimento à coleção do save."
+  [db sk ids]
+  (into {}
+        (keep (fn [id]
+                (let [p (d/pull db '[:pokemon/id-pokemon :pokemon/collection-index
+                                     :pokemon/hp-atual :pokemon/status
+                                     {:pokemon/save [:save/key]}]
+                                [:pokemon/id-pokemon id])]
+                  (when (and (= id (:pokemon/id-pokemon p))
+                             (= sk (get-in p [:pokemon/save :save/key]))
+                             (some? (:pokemon/collection-index p)))
+                    [id {:id-pokemon id :hp-atual (:pokemon/hp-atual p)
+                         :status (:pokemon/status p)}]))))
+        ids))
+
 (defn- ->pokedex-entry
   [e]
   (when (present? e)
@@ -4537,6 +4554,7 @@
                    :apply-pokemon-xp-tx apply-pokemon-xp-tx
                    :save-entity save-entity
                    :query-collection query-collection
+                   :query-party-hp query-party-hp
                    :pokemon-hp-status-tx pokemon-hp-status-tx}))))
             (catch Exception ex
               (let [dup (receipt-entity (d/db conn) operation-id)]

@@ -1,6 +1,7 @@
 (ns pokemon.tests.raid-hp-sync-p0-a6-test
   "P0: dano/desmaio/troca de raid persistem :pokemon/hp-atual (Datomic descartável)."
   (:require [clojure.test :refer [deftest is testing]]
+            [datomic.client.api :as d]
             [odisseu.persistence.datomic :as persistence]
             [pokemon.application.bridge-tx :as bridge-tx]
             [pokemon.application.capture :as capture-app]
@@ -11,6 +12,7 @@
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.battle :as battle]
             [pokemon.domain.capture :as capture]
+            [pokemon.domain.identities :as id]
             [pokemon.infrastructure.datomic.raid-store :as raid-store]
             [pokemon.infrastructure.datomic.store :as store]))
 
@@ -86,6 +88,33 @@
     (is (some #(= 37 (last %)) txs))
     (is (some #(= 0 (last %)) txs))))
 
+(deftest leitura-direta-de-hp-respeita-save-e-ignora-ausentes
+  (let [client (persistence/client {:system system :storage-dir storage-rel})
+        db-name "raid-hp-direct-read"
+        _ (persistence/delete-db! client db-name)
+        conn (persistence/ensure-db! client db-name)
+        s (store/make-store conn)
+        chat "hp-direct"]
+    (trainer/bootstrap! s)
+    (doseq [player ["ash" "misty"]]
+      (trainer/create-trainer! s {:chat-id chat :player-id player})
+      (collection/adicionar-pokemon! s chat player (mon "Squirtle" 100) 87 nil))
+    (collection/adicionar-pokemon! s chat "ash" (mon "Psyduck" 125) 113 nil)
+    (let [[alvo reserva] (ports/list-collection s chat "ash" "a")
+          estrangeiro (first (ports/list-collection s chat "misty" "a"))
+          id-alvo (:id-pokemon alvo)
+          id-reserva (:id-pokemon reserva)
+          id-estrangeiro (:id-pokemon estrangeiro)
+          sk (id/save-key chat "ash" "a")
+          _ (d/transact conn {:tx-data [[:db/add [:pokemon/id-pokemon id-alvo] :pokemon/status "burn"]]})
+          db (d/db conn)
+          read-hp #'store/query-party-hp]
+      (is (= {id-alvo {:id-pokemon id-alvo :hp-atual 87 :status "burn"}}
+             (read-hp db sk #{id-alvo id-estrangeiro "ausente"})))
+      (is (= #{id-alvo id-reserva} (set (keys (read-hp db sk #{id-alvo id-reserva})))))
+      (is (empty? (read-hp db (id/save-key chat "ash" "b") #{id-alvo})))
+      (is (empty? (read-hp db sk #{}))))))
+
 (deftest ataque-raid-persiste-hp-na-colecao
   (let [s (fresh-store! "raid-hp-atk")
         chat "c-hp"
@@ -111,11 +140,14 @@
     ;; Um ataque: revide reduz HP do ativo no snapshot → deve gravar na coleção.
     (let [r0 (raid-app/get-raid s rid)
           _ (is (= "combate" (:fase r0)))
-          out (raid-app/attack!
-               s chat player
-               {:operation-id "atk-hp-0" :raid-id rid
-                :expected-turn-index (:turn-index r0)
-                :move-index 0 :agora 1010})
+          out (with-redefs-fn
+                {#'store/query-collection
+                 (fn [& _] (throw (ex-info "Ataque não final leu a coleção toda" {})))}
+                #(raid-app/attack!
+                  s chat player
+                  {:operation-id "atk-hp-0" :raid-id rid
+                   :expected-turn-index (:turn-index r0)
+                   :move-index 0 :agora 1010}))
           after (ports/list-collection s chat player "a")
           hp0 (:hp-atual (nth after 0))
           hp1 (:hp-atual (nth after 1))]
