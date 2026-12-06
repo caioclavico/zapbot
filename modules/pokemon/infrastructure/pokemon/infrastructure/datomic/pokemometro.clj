@@ -226,8 +226,8 @@
 (defn make-cache
   "Lazy one-worker refresh. No request blocks on Datomic and the CAS prevents
    an executor queue from growing. TTL and retry are independent of reader traffic."
-  [sample! {:keys [ttl-ms stale-ms retry-ms clock]
-            :or {ttl-ms 300000 stale-ms 1800000 retry-ms 60000
+  [sample! {:keys [ttl-ms stale-ms retry-ms refresh-grace-ms clock]
+            :or {ttl-ms 300000 stale-ms 1800000 retry-ms 60000 refresh-grace-ms 120000
                  clock #(System/currentTimeMillis)}}]
   (let [executor (Executors/newSingleThreadExecutor
                    (reify ThreadFactory
@@ -238,7 +238,7 @@
         state (atom {:running? false :next-at Long/MIN_VALUE})]
     {:read! (fn []
               (let [now (long (clock))
-                    {:keys [running? next-at sampled-at snapshot] :as old} @state]
+                    {:keys [running? next-at sampled-at snapshot refresh-failed?] :as old} @state]
                 (when (and (not running?) (>= now next-at)
                            (compare-and-set! state old (assoc old :running? true)))
                   (try (.execute executor
@@ -250,11 +250,13 @@
                                                    (catch StackOverflowError _ nil))
                                          t (long (clock))]
                                      (swap! state #(cond-> (assoc % :running? false
-                                                                  :next-at (+ t (if data ttl-ms retry-ms)))
+                                                                  :next-at (+ t (if data ttl-ms retry-ms))
+                                                                  :refresh-failed? (nil? data))
                                                      data (assoc :snapshot data :sampled-at started-at))))))
                        (catch RejectedExecutionException _
                          (swap! state assoc :running? false :next-at Long/MAX_VALUE))))
                 (when (and snapshot (<= (- now sampled-at) stale-ms))
                   (assoc snapshot :last-updated (str (Instant/ofEpochMilli sampled-at))
-                         :stale (>= (- now sampled-at) ttl-ms)))))
+                         :stale (boolean (or refresh-failed?
+                                             (>= (- now sampled-at) (+ ttl-ms refresh-grace-ms))))))))
      :close! (fn [] (.shutdownNow executor))}))

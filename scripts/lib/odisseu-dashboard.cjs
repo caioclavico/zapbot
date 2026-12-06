@@ -209,16 +209,14 @@ function createDashboard({
 
   function message() {
     const p = snapshot();
-    const meters = [['Total de Pokémon capturados', p.captures], ['Treinadores com save', p.trainers],
+    const meters = [['Capturas registradas', p.captures], ['Treinadores com save', p.trainers],
       ['Pokémon registrados', p.pokemonOwned]];
     const footer = url ? '\n\nVeja o Pokemômetro completo:\n' + url : '';
     if (meters.every(([, n]) => n === null)) return '📊 *Pokemômetro*\nResumo ainda indisponível.' + footer;
     const summary = meters.map(([label, n]) =>
       '• ' + label + ': ' + (n === null ? 'indisponível' : n.toLocaleString('pt-BR'))).join('\n');
-    const coverage = p.captures !== null && p.coverage.captures !== 'complete'
-      ? '\nInclui apenas as capturas que o Odisseu conseguiu confirmar nos registros.' : '';
-    return '📊 *Pokemômetro*\n' + summary + coverage +
-      (p.stale && p.lastUpdated ? '\n⚠️ Última coleta fora da janela de atualização.' : '') + footer;
+    return '📊 *Pokemômetro*\n' + summary +
+      (p.stale && p.lastUpdated ? '\n⚠️ Dados desatualizados. Mostrando a última coleta disponível.' : '') + footer;
   }
 
   return {load, start, stop, refresh, snapshot, handler, message};

@@ -90,12 +90,13 @@
   (let [clock (atom 1000)
         started (promise)
         gate (promise)
+        reject-refresh (promise)
         calls (atom 0)
         cache (meter/make-cache
                #(if (= 1 (swap! calls inc))
                   (do (deliver started true) @gate {:pokemon-owned 9})
-                  (throw (ex-info "private failure text" {})))
-               {:clock (fn [] @clock) :ttl-ms 100 :stale-ms 300 :retry-ms 100})
+                  (do @reject-refresh (throw (ex-info "private failure text" {}))))
+               {:clock (fn [] @clock) :ttl-ms 100 :stale-ms 300 :retry-ms 100 :refresh-grace-ms 80})
         read! (:read! cache)]
     (try
       (is (nil? (read!)))
@@ -107,10 +108,38 @@
                                   (or (read!) (do (Thread/sleep 10) nil))))]
         (is (= 9 (:pokemon-owned snap)))
         (is (false? (:stale snap))))
+      ;; Crossing the refresh cadence is not a stale-data warning by itself.
       (swap! clock + 150)
-      (is (true? (:stale (read!))))
+      (is (false? (:stale (read!))))
+      ;; Failed refreshes are visible even before the grace period runs out.
+      (deliver reject-refresh true)
+      (is (true? (some (fn [_]
+                         (or (:stale (read!)) (do (Thread/sleep 10) nil)))
+                       (range 100))))
       (swap! clock + 301)
       (is (nil? (read!)))
+      (finally (deliver gate true) (deliver reject-refresh true) ((:close! cache))))))
+
+(deftest refresh-grace-has-a-hard-freshness-limit
+  (let [clock (atom 1000)
+        calls (atom 0)
+        gate (promise)
+        cache (meter/make-cache
+               #(if (= 1 (swap! calls inc)) {:pokemon-owned 9} (do @gate {:pokemon-owned 10}))
+               {:clock (fn [] @clock) :ttl-ms 100 :stale-ms 300 :refresh-grace-ms 80})
+        read! (:read! cache)]
+    (try
+      (is (= 9 (:pokemon-owned
+                (some (fn [_] (or (read!) (do (Thread/sleep 10) nil))) (range 100)))))
+      (swap! clock + 179)
+      (is (false? (:stale (read!))))
+      (swap! clock inc)
+      (is (true? (:stale (read!))))
+      (swap! clock + 121)
+      (is (nil? (read!)))
+      (deliver gate true)
+      (is (false? (:stale
+                    (some (fn [_] (or (read!) (do (Thread/sleep 10) nil))) (range 100)))))
       (finally (deliver gate true) ((:close! cache))))))
 
 (deftest bridge-requires-existing-bearer-and-never-writes

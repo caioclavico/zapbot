@@ -54,9 +54,11 @@ reconstitui períodos anteriores à ativação.
 - O portão do dashboard aplica limites globais em memória, sem registrar IPs. No proxy
   existente pode-se aplicar proteção adicional por IP conforme a política de privacidade.
 - `null` significa ausência de cobertura, não zero. `lastUpdated` é o horário da coleta,
-  `stale=true` sinaliza amostra fora da janela ou falha do bridge. Sem amostra útil ou em
+  `stale=true` sinaliza falha na coleta ou idade além do limite de frescor. A renovação normal
+  é assíncrona, com tolerância de dois minutos após a cadência de cinco minutos. Sem amostra útil ou em
   expiração prolongada, a API pública devolve `503` com campos indisponíveis. Contagem de
   capturas reconhece somente eventos canônicos retidos; não é uma estimativa histórica.
+  O WhatsApp usa o rótulo “Capturas registradas” e avisa apenas se os dados estão desatualizados.
 - Snapshots não devem ser comparados a contagens de processo se a janela, as entradas do comando
   ou as flags de instrumentação forem diferentes. O uso de CPU de processo tem 100% por núcleo.
 

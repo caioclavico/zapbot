@@ -95,8 +95,8 @@ test('chat replies with aggregates and no link; requests never refresh the game 
   await d.refresh();
   assert.match(d.message(), /Treinadores com save: 4/);
   assert.match(d.message(), /Pokémon registrados: 8/);
-  assert.match(d.message(), /Total de Pokémon capturados: 0/);
-  assert.match(d.message(), /apenas as capturas que o Odisseu conseguiu confirmar/);
+  assert.match(d.message(), /Capturas registradas: 0/);
+  assert.doesNotMatch(d.message(), /apenas as capturas|Dados desatualizados/);
   assert.doesNotMatch(d.message(), /https?:\/\/|c\.us|private\.invalid/);
   assert.equal(reads, 1);
   await withHttp(d, async root => {
@@ -112,10 +112,10 @@ test('chat shows a valid link last and does not invent missing counts', async ()
   const d = createDashboard({now: () => now, publicUrl: 'https://metrics.example/pokemometro',
     readPokemon: async () => game});
   await d.refresh();
-  assert.match(d.message(), /Total de Pokémon capturados: indisponível/);
+  assert.match(d.message(), /Capturas registradas: indisponível/);
   assert.equal(d.message().split('\n').at(-1), 'https://metrics.example/pokemometro');
   now += 430_000;
-  assert.match(d.message(), /Última coleta fora da janela/);
+  assert.match(d.message(), /Dados desatualizados/);
   assert.equal(d.message().split('\n').at(-1), 'https://metrics.example/pokemometro');
   for (const publicUrl of ['http://metrics.example/pokemometro',
     'https://metrics.example/admin', 'https://user:secret@metrics.example/pokemometro',
@@ -176,11 +176,29 @@ test('private mode attaches only admin routes to the existing listener', async (
     for (const p of ['/pokemometro','/api/public/pokemometro','/diagnostics','/v1/pokemometro/snapshot']) {
       assert.equal((await fetch(origin+p)).status,404);
     }
-    assert.match(commandMessage(), /Total de Pokémon capturados: 7/);
+    assert.match(commandMessage(), /Capturas registradas: 7/);
     assert.doesNotMatch(commandMessage(),/https?:/);
   } finally {
     d?.close();
     if (server) { server.closeAllConnections(); await new Promise(r=>server.close(r)); }
     keys.forEach((k,i)=>{if(previous[i]===undefined) delete process.env[k];else process.env[k]=previous[i]});
   }
+});
+
+test('chat signals a failed refresh and clears the warning on recovery', async () => {
+  let healthy = true;
+  const d = createDashboard({now: () => NOW, adminOnly: true,
+    readPokemon: async () => {
+      if (!healthy) throw Error('offline');
+      return {...game, captures: 5};
+    }});
+  await d.refresh();
+  assert.doesNotMatch(d.message(), /Dados desatualizados/);
+  healthy = false;
+  await d.refresh();
+  assert.match(d.message(), /Capturas registradas: 5/);
+  assert.match(d.message(), /Dados desatualizados/);
+  healthy = true;
+  await d.refresh();
+  assert.doesNotMatch(d.message(), /Dados desatualizados/);
 });
