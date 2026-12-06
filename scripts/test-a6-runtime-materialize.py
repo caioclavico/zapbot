@@ -92,6 +92,27 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn('EXTRA= space=value ', lines)
             cleanup()
 
+    def test_retrospective_pilot_is_single_group_and_sticks_until_opt_out(self):
+        key = 'RETROSPECTIVA_LIVE_GROUP'
+        for invalid in ('', '*', '123@lid', '123@g.us,456@g.us'):
+            with self.assertRaisesRegex(DeployError, 'retrospective_group_invalid'):
+                Materializer(['docker'], self.temp.name, retrospective_group=invalid)
+        self.prepare()
+        for configured, existing, expected in (
+            (None, [], []),
+            ('123-45@g.us', [], [key + '=123-45@g.us']),
+            (None, [key + '=123-45@g.us'], [key + '=123-45@g.us']),
+            ('off', [key + '=123-45@g.us'], [key + '=']),
+        ):
+            doc = copy.deepcopy(self.doc)
+            doc['Config']['Env'] += existing
+            self.m.retrospective_group = configured
+            with patch.object(self.m, '_inspect', return_value=doc), patch.object(self.m, '_seccomp', return_value=None):
+                argv, cleanup = self.m(self.argv, 'node')
+            lines = Path(argv[argv.index('--env-file') + 1]).read_text().splitlines()
+            self.assertEqual([x for x in lines if x.startswith(key + '=')], expected)
+            cleanup()
+
     def test_env_incomplete_and_unrepresentable(self):
         for env in ([], ['A=x'], [k + '=x' for k in NODE_ENV_KEYS] + ['BAD=a\nb']):
             doc = copy.deepcopy(self.doc); doc['Config']['Env'] = env

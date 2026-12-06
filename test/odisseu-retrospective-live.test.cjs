@@ -1,0 +1,88 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { createCollector } = require('../scripts/lib/odisseu-retrospective-live.cjs');
+
+const group = '123@g.us', key = 'ab'.repeat(32);
+async function setup(t, start = '2026-12-06T15:00:00Z') {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'odisseu-retro-live-'));
+  let now = Date.parse(start);
+  const options = { group, key, directory, timezone: 'America/Campo_Grande', now: () => now };
+  const c = createCollector(options);
+  assert.equal(await c.initialized, true);
+  t.after(async () => { try { await c.close(); } finally { await fs.rm(directory, { recursive: true, force: true }); } });
+  const msg = (name, author = '12345@lid', overrides = {}) => ({
+    from: group, timestamp: Math.floor(now / 1000), type: 'chat', body: 'texto secreto',
+    author, id: { _serialized: name }, ...overrides,
+  });
+  return { c, options, msg, jump: ms => { now += ms; }, directory };
+}
+
+test('opt-out e grupo exato; rejeita replay, mensagens do bot e eventos de sistema', async t => {
+  const { c, options, msg } = await setup(t);
+  assert.equal(createCollector({ ...options, group: '123@g.us,456@g.us' }), null);
+  assert.equal(createCollector({ ...options, key: '' }), null);
+  assert.equal(c.observe(msg('old', undefined, { timestamp: msg('x').timestamp - 2 })), false);
+  assert.equal(c.observe(msg('othergroup', undefined, { from: '456@g.us' })), false);
+  assert.equal(c.observe(msg('self', undefined, { fromMe: true })), false);
+  assert.equal(c.observe(msg('event', undefined, { type: 'gp2' })), false);
+  assert.equal(c.observe(msg('ready')), true);
+  assert.equal(c.observe(msg('ready')), false);
+  assert.equal(c.summary('456@g.us', '12345@lid', '2026'), null);
+  assert.equal(c.summary(group, '12345@lid', '2025'), null);
+  assert.deepEqual(c.summary(group, '12345@lid', '2026').pessoa, { mensagens: 1, comandos: 0, dias: 1 });
+});
+
+test('registra só agregados privados e deduplica após reinício', async t => {
+  const { c, options, msg, directory } = await setup(t);
+  const first = msg('id-privado-um', '12345@lid', { body: '!retrospectiva texto secreto' });
+  assert.equal(c.observe(first), true);
+  assert.equal(c.observe(msg('id-privado-dois', '7654321@c.us', { type: 'image' })), true);
+  assert.equal(c.observe(msg('id-privado-tres', '12345@lid', { body: '  !  ' })), true);
+  assert.deepEqual(c.summary(group, '12345@lid', '2026').pessoa, { mensagens: 2, comandos: 1, dias: 1 });
+  assert.deepEqual(c.summary(group, '7654321@c.us', '2026').pessoa, { mensagens: 1, comandos: 0, dias: 1 });
+  assert.equal(c.summary(group, '9999@lid', '2026').pessoa, null);
+  await c.close();
+  const root = path.join(directory, 'automatico');
+  const entries = await fs.readdir(root);
+  assert.equal(entries.length, 1);
+  assert.match(entries[0], /^[0-9a-f]{64}\.json$/);
+  const file = path.join(root, entries[0]);
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /texto secreto|id-privado|12345@lid|7654321@c\.us|123@g\.us/);
+  const again = createCollector(options);
+  assert.equal(await again.initialized, true);
+  assert.equal(again.observe(first), false);
+  assert.equal(again.summary(group, '12345@lid', '2026').grupo.mensagens, 3);
+  await again.close();
+});
+
+test('ano novo segue o fuso local e não mistura períodos', async t => {
+  const { c, msg, jump } = await setup(t, '2027-01-01T03:59:59Z');
+  assert.equal(c.observe(msg('last2026')), true);
+  jump(2000);
+  assert.equal(c.observe(msg('first2027', undefined, { body: '!pk cac' })), true);
+  assert.equal(c.summary(group, '12345@lid', '2026').pessoa.comandos, 0);
+  assert.deepEqual(c.summary(group, '12345@lid', '2027').pessoa, { mensagens: 1, comandos: 1, dias: 1 });
+  assert.equal(c.summary(group, '12345@lid', '2027').inicio, '2027-01-01');
+});
+
+test('estado corrompido não é sobrescrito nem reinicia a contagem silenciosamente', async t => {
+  const { c, directory, options, msg } = await setup(t);
+  await c.close();
+  const root = path.join(directory, 'automatico');
+  const [name] = await fs.readdir(root);
+  const file = path.join(root, name);
+  await fs.writeFile(file, 'incompleto');
+  const warnings = [];
+  const broken = createCollector({ ...options, warn: x => warnings.push(x) });
+  assert.equal(await broken.initialized, false);
+  assert.equal(broken.observe(msg('new')), false);
+  assert.equal(broken.summary(group, '12345@lid', '2026'), null);
+  await broken.close();
+  assert.deepEqual(warnings, ['retrospectiva_live_load_failed']);
+  assert.equal(await fs.readFile(file, 'utf8'), 'incompleto');
+});

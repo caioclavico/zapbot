@@ -73,3 +73,61 @@
                     (is (re-find #"retrospectiva 2025" invalido))))
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally (fn [] (fs/rmSync dir #js {:recursive true :force true}) (done)))))))
+
+(deftest distingue-contagem-automatica-do-historico-importado
+  (let [texto (retro/formatar-automatico
+               "2026" {:inicio "2026-12-06" :grupo {:mensagens 11 :comandos 2 :dias 1}
+                       :pessoa {:mensagens 3 :comandos 1 :dias 1} :incompleto false})
+        historico (retro/formatar (cartao 2026 18432) "333@lid" true)]
+    (is (re-find #"Não somados à exportação" texto))
+    (is (re-find #"Grupo: 11 mensagens" texto))
+    (is (re-find #"Você: 3 mensagens" texto))
+    (is (re-find #"18\.432 mensagens" historico))
+    (is (not (re-find #"vínculo verificado" historico)))))
+
+(deftest comando-real-le-contagem-automatica-sem-exportacao
+  (async done
+    (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "odisseu-retro-live-router-"))
+          grupo "123-456@g.us"
+          membro "111@lid"
+          env (.-env js/process)
+          chave "ODISSEU_TELEMETRY_HMAC_KEY"
+          flag "RETROSPECTIVA_LIVE_GROUP"
+          saved (mapv #(aget env %) [chave flag])
+          lib (js/require "../scripts/lib/odisseu-retrospective-live.cjs")
+          event #js {:from grupo :author membro :fromMe false :type "chat" :body "mensagem privada"
+                     :timestamp (js/Math.floor (/ (.now js/Date) 1000))
+                     :id #js {:_serialized "evento-teste"}}]
+      (aset env chave (apply str (repeat 64 "a")))
+      (aset env flag grupo)
+      (let [started (.createCollector lib #js {:group grupo :key (aget env chave) :directory dir
+                                                :timezone config/retrospectiva-timezone})]
+        ;; Crie o arquivo pela interface que o processo usa, sem exportação.
+        (-> (.-initialized started)
+            (p/then (fn [ok]
+                      (is ok)
+                      (is (.observe started event))
+                      (.close started)))
+            (p/then (fn []
+                      ;; O roteador lê a sessão real, inicializada com o volume de teste.
+                      (with-redefs [config/retrospectiva-diretorio dir]
+                        (retro/iniciar!))))
+            (p/then (fn [_]
+                      (with-redefs [config/prefix "!" config/retrospectiva-diretorio dir
+                                    bloqueio/bot-bloqueado? (constantly false)
+                                    bloqueio/comando-bloqueado? (constantly false)]
+                        (p/all [(router/processar #js {:body "!retrospectiva" :from grupo :author membro})
+                                (router/processar #js {:body "!retrospectiva" :from grupo :author "222@lid"})
+                                (router/processar #js {:body "!retrospectiva" :from "456@g.us" :author membro})]))))
+            (p/then (fn [[dono outro vizinho]]
+                      (is (re-find #"Você: 1 mensagens" dono))
+                      (is (re-find #"ainda sem participação registrada" outro))
+                      (is (re-find #"não tem uma retrospectiva" vizinho))))
+            (p/catch (fn [erro] (is false (str erro))))
+            (p/finally (fn []
+                         (-> (p/resolved (retro/parar!))
+                             (p/finally (fn []
+                                          (doseq [[k v] (map vector [chave flag] saved)]
+                                            (if (some? v) (aset env k v) (js-delete env k)))
+                                          (fs/rmSync dir #js {:recursive true :force true})
+                                          (done)))))))))))

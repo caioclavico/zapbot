@@ -12,6 +12,7 @@
             [zapbot.desempenho :as desempenho]
             [zapbot.recursos :as recursos]
             [zapbot.telemetria :as telemetria]
+            [zapbot.retrospectiva :as retrospectiva]
             [zapbot.whatsapp-saude :as saude]
             [zapbot.armazenamento :as armazenamento]
             [zapbot.historico :as historico]
@@ -496,6 +497,7 @@
   (let [prefixado? (str/starts-with? (str/trim (or (.-body message) "")) config/prefix)
         despachar (fn [is-group?]
                     (when (permitido-pelo-ambiente? message is-group?)
+                      (when is-group? (retrospectiva/observar! message))
                       (let [executar #(if (and (desempenho/pokemon? (.-body message)))
                                        (desempenho/acompanhar-mensagem!
                                         message (fn [ctx] (processar-mensagem message ctx is-group?)))
@@ -600,7 +602,9 @@
                          :stopAdmissionSources (or stop-sources (fn []
                                                                   (pokemon/parar!)
                                                                   (lembretes/parar!)))
-                         :stopResources (fn [] (recursos/parar!) (telemetria/parar!))
+                         :stopResources (fn []
+                                          (recursos/parar!)
+                                          (p/all [(telemetria/parar!) (retrospectiva/parar!)]))
                          :updateHealth (fn []
                                          (saude/atualizar! diagnostico "DISCONNECTED"
                                                            "Encerramento coordenado; sessão preservada."))
@@ -783,7 +787,8 @@
       (saude/acompanhar! diagnostico client)
       (when-not config/staging-bootstrap-group?
         (recursos/iniciar! client)
-        (telemetria/iniciar! client))
+        (telemetria/iniciar! client)
+        (retrospectiva/iniciar!))
       (encerrar-com-sessao! recovery diagnostico server)
       (.on client "qr" (fn [qr] (when (.acceptingQR recovery) (on-qr qr))))
       (.on client "ready" (fn [] (when (.acceptingReady recovery) (on-ready client release-coordinator))))
