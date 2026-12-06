@@ -753,7 +753,7 @@ function formatPokemonRetrospective(data) {
     return '⚠️ Não consegui carregar a retrospectiva Pokémon agora.';
   }
   const header = `🎉 *RETROSPECTIVA POKÉMON ${year}*`;
-  const coverage = 'ℹ️ Os números são incompletos e refletem apenas os registros disponíveis.';
+  const coverage = 'ℹ️ Os números podem estar incompletos, pois dependem do histórico disponível no Odisseu.';
   if (!total) return `${header}\n\nAinda não há atividades Pokémon suas registradas para esse ano neste chat.\n\n${coverage}`;
   const lines = [header, '', '🧢 *Sua jornada neste chat*'];
   const fields = [

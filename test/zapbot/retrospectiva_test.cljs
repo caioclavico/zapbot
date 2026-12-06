@@ -173,5 +173,5 @@
     (is (re-find #"4 enquetes registradas" s))
     (is (re-find #"Dia do torneio.*12 votantes" s))
     (is (re-find #"Sábado · 8 votos" s))
-    (is (re-find #"Os números são incompletos" s))
+    (is (re-find #"Os números podem estar incompletos" s))
     (is (not (re-find #"quem votou|!enquete" s)))))

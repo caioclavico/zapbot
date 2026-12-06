@@ -122,7 +122,7 @@
                        (str/join " / " (:winners top)) " · "
                        (quantidade (:winningVotes top) "voto" "votos"))))))))
 
-(def ^:private aviso-registros "ℹ️ Os números são incompletos e refletem apenas os registros disponíveis.")
+(def ^:private aviso-registros "ℹ️ Os números podem estar incompletos, pois dependem do histórico disponível no Odisseu.")
 
 (defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico midias enquetes]} pessoa]
   (let [{:keys [entrada primeiroRegistro dias mensagensDiaPicoGrupo]} pessoa]
