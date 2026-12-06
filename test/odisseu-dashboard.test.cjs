@@ -107,13 +107,22 @@ test('chat replies with aggregates and no link; requests never refresh the game 
   });
 });
 
-test('chat ignores the old link option and does not invent missing counts', async () => {
+test('chat shows a valid link last and does not invent missing counts', async () => {
   let now = NOW;
   const d = createDashboard({now: () => now, publicUrl: 'https://metrics.example/pokemometro',
     readPokemon: async () => game});
   await d.refresh();
   assert.match(d.message(), /Total de Pokémon capturados: indisponível/);
-  assert.doesNotMatch(d.message(), /https?:\/\//);
+  assert.equal(d.message().split('\n').at(-1), 'https://metrics.example/pokemometro');
   now += 430_000;
   assert.match(d.message(), /Última coleta fora da janela/);
+  assert.equal(d.message().split('\n').at(-1), 'https://metrics.example/pokemometro');
+  for (const publicUrl of ['http://metrics.example/pokemometro',
+    'https://metrics.example/admin', 'https://user:secret@metrics.example/pokemometro',
+    'https://metrics.example/pokemometro?token=example']) {
+    const invalid = createDashboard({now: () => NOW, publicUrl, readPokemon: async () => game});
+    await invalid.refresh();
+    assert.match(invalid.message(), /Treinadores com save: 4/);
+    assert.doesNotMatch(invalid.message(), /https?:\/\//);
+  }
 });

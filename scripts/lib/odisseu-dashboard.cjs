@@ -23,6 +23,16 @@ const instant = x => typeof x === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?
   && Number.isFinite(Date.parse(x)) ? x : null;
 const hash = s => createHash('sha256').update(s).digest();
 
+function readPublicUrl(value) {
+  if (typeof value !== 'string' || value.length > 400) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
+        || url.pathname !== '/pokemometro') return null;
+    return url.href;
+  } catch { return null; }
+}
+
 function categories(rows, label, allowed, max) {
   if (!Array.isArray(rows)) return null;
   return rows.filter(row => typeof row?.[label] === 'string' && allowed(row[label]) &&
@@ -76,11 +86,12 @@ function limiter({rate, burst, now}) {
 
 function createDashboard({
   readPokemon, readTelemetry = () => null, readInfra = () => null, readHealth = () => null,
-  version = null, adminToken = '', now = Date.now, refreshMs = 60_000,
+  version = null, adminToken = '', publicUrl, now = Date.now, refreshMs = 60_000,
   staleAfterMs = 420_000, expiresMs = 30 * 60_000,
   assetRoot = path.join(__dirname, '../../apps/odisseu-dashboard'),
   publicRate = 16, adminRate = 8
 } = {}) {
+  const url = readPublicUrl(publicUrl);
   const expected = typeof adminToken === 'string' && /^[\x21-\x7e]{32,512}$/.test(adminToken) ? hash(adminToken) : null;
   const takePublic = limiter({rate: publicRate, burst: publicRate * 2, now});
   const takeAdmin = limiter({rate: adminRate, burst: adminRate * 2, now});
@@ -196,13 +207,14 @@ function createDashboard({
     const p = snapshot();
     const meters = [['Total de Pokémon capturados', p.captures], ['Treinadores com save', p.trainers],
       ['Pokémon registrados', p.pokemonOwned]];
-    if (meters.every(([, n]) => n === null)) return '📊 *Pokemômetro*\nResumo ainda indisponível.';
+    const footer = url ? '\n\nVeja o Pokemômetro completo:\n' + url : '';
+    if (meters.every(([, n]) => n === null)) return '📊 *Pokemômetro*\nResumo ainda indisponível.' + footer;
     const summary = meters.map(([label, n]) =>
       '• ' + label + ': ' + (n === null ? 'indisponível' : n.toLocaleString('pt-BR'))).join('\n');
     const coverage = p.captures !== null && p.coverage.captures !== 'complete'
       ? '\nInclui apenas as capturas que o Odisseu conseguiu confirmar nos registros.' : '';
     return '📊 *Pokemômetro*\n' + summary + coverage +
-      (p.stale && p.lastUpdated ? '\n⚠️ Última coleta fora da janela de atualização.' : '');
+      (p.stale && p.lastUpdated ? '\n⚠️ Última coleta fora da janela de atualização.' : '') + footer;
   }
 
   return {load, start, stop, refresh, snapshot, handler, message};
@@ -219,7 +231,7 @@ function startFromEnv({readPokemon, readTelemetry, readInfra, readHealth, versio
       !['127.0.0.1', '0.0.0.0'].includes(host)) return null;
   if (host === '0.0.0.0' && env.ODISSEU_DASHBOARD_BEHIND_TLS_PROXY !== 'true') return null;
   const dashboard = createDashboard({readPokemon, readTelemetry, readInfra, readHealth,
-    version, adminToken:env.ODISSEU_DASHBOARD_ADMIN_TOKEN});
+    version, adminToken:env.ODISSEU_DASHBOARD_ADMIN_TOKEN, publicUrl:env.ODISSEU_POKEMOMETRO_URL});
   const server = http.createServer({requestTimeout:6000, headersTimeout:4000, maxHeaderSize:4096},
     dashboard.handler);
   server.maxConnections = 64;
