@@ -467,28 +467,58 @@ async function ensurePokemonSprite(pokemon) {
  * JPEG/artwork sem alpha: NÃO força ensureAlpha (evita quadrado preto/branco
  * no padding); sai PNG com padding alpha 0 sobre a arena.
  */
-function battleSpriteKey(pokemon) {
-  const species = String(pokemon?.species || pokemon?.speciesId || '').trim().toLowerCase();
-  const form = String(pokemon?.formId || pokemon?.form || '').trim().toLowerCase();
-  if (!species || species.length > 120 || form.length > 120) return null;
-  return JSON.stringify(['battle-front-v1', species, form, isShiny(pokemon)]);
-}
+const MAX_BATTLE_CACHE_BYTES = 128 * 1024;
 
 function battleSpriteUrl(pokemon) {
   return isShiny(pokemon) ? (pokemon?.imagemShiny || pokemon?.['imagem-shiny']) : pokemon?.imagem;
 }
 
+function battleSpriteKey(pokemon) {
+  const species = String(pokemon?.species || pokemon?.speciesId || '').trim().toLowerCase();
+  const form = String(pokemon?.formId || pokemon?.form || '').trim().toLowerCase();
+  if (species && species.length <= 120 && form.length <= 120) {
+    return JSON.stringify(['battle-front-v1', species, form, isShiny(pokemon)]);
+  }
+  // Legacy records may only have the exact asset URL; never key by a nickname.
+  const url = battleSpriteUrl(pokemon);
+  return typeof url === 'string' && url.length <= 512 && hostPermitido(url)
+    ? JSON.stringify(['battle-url-v1', url, isShiny(pokemon)])
+    : null;
+}
+
+async function compactBattleSprite(buffer) {
+  if (!buffer || buffer.length <= MAX_BATTLE_CACHE_BYTES) return buffer;
+  // Official artwork can exceed the slot limit. Keep transparent edges and
+  // reduce only the cache copy; use the downloaded original if conversion fails.
+  for (const [size, quality] of [[360, 90], [240, 80]]) {
+    try {
+      const out = await sharp(buffer, SHARP_REMOTE_OPTS)
+        .resize(size, size, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality, alphaQuality: 100, effort: 3 }).toBuffer();
+      if (out.length <= MAX_BATTLE_CACHE_BYTES) return out;
+    } catch (_) { return null; }
+  }
+  return null;
+}
+
 async function loadBattleSprite(pokemon, key, localOnly) {
   const cached = await battleSprites.read(key);
   if (cached) return cached;
+  const url = battleSpriteUrl(pokemon);
   const download = async () => baixarBuffer(battleSpriteUrl(await ensurePokemonSprite(pokemon)));
   if (localOnly) {
-    battleSprites.writeInBackground(key, download);
+    // Reuse art already fetched through another renderer, without waiting on
+    // a disk write, compression, PokeAPI or CDN in the attack path.
+    const memory = url && cacheGet(url);
+    if (memory) return memory;
+    battleSprites.writeInBackground(key, async () => compactBattleSprite(await download()));
     return null;
   }
   const buffer = await download();
-  if (buffer) battleSprites.writeInBackground(key, () => buffer);
-  return buffer;
+  if (!key || !buffer) return buffer;
+  const compact = await compactBattleSprite(buffer);
+  if (compact) battleSprites.rememberOpening(key, compact);
+  return compact || buffer;
 }
 
 async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleMode = null) {
