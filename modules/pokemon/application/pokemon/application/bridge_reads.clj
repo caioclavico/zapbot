@@ -11,6 +11,7 @@
             [pokemon.application.raid :as raid-app]
             [pokemon.application.shop :as shop-app]
             [pokemon.application.trainer :as trainer]
+            [pokemon.application.writer :as writer]
             [pokemon.domain.egg-activity :as egg-activity]
             [pokemon.domain.eggs :as eggs]
             [pokemon.domain.capacity :as capacity]
@@ -510,6 +511,12 @@
      :party (mapv pokemon-dto (:party snap))
      :inventory (:inventory snap)}))
 
+(defn active-writer
+  "Identidade do escritor em uma leitura; a mutação revalida o fence."
+  [store chat-id player-id]
+  (let [{:keys [save-id fence-generation]} (writer/freeze-writer store chat-id player-id)]
+    {:active-save-id save-id :fence-generation fence-generation}))
+
 (defn- encounter-pokemon-dto
   "DTO de apresentação (HP atual/máx + golpes). `hp-atual` vem do mapa de batalha.
    Raridade: canônica do motor (`assegurar-raridade`) — nunca inventa `?`/`comum` silencioso.
@@ -617,8 +624,9 @@
                   :last-switch (:last-switch battle)
                   :reservas-x (count (get-in battle [:reservas :x] []))
                   :reservas-o (count (get-in battle [:reservas :o] []))
-                  :pokemon-x (encounter-pokemon-dto (get-in battle [:pokemons :x])
-                                                    (get-in battle [:hp :x]))
+                  :pokemon-x (when-let [pokemon (encounter-pokemon-dto (get-in battle [:pokemons :x])
+                                                                       (get-in battle [:hp :x]))]
+                               (update pokemon :golpes #(battle/apresentar-golpes-ginasio battle :x %)))
                   :pokemon-o (encounter-pokemon-dto poke-o
                                                     (get-in battle [:hp :o]))
                   :inventory (or inv [])}

@@ -3,7 +3,13 @@
   (:require ["node:http" :as http]
             [clojure.string :as str]
             [zapbot.recursos :as recursos]
-            [zapbot.desempenho :as desempenho]))
+            [zapbot.desempenho :as desempenho]
+            [zapbot.config :as config]
+            [zapbot.telemetria :as telemetria]))
+
+(def ^:private dashboard (js/require "../scripts/lib/odisseu-dashboard.cjs"))
+(def ^:private bridge (js/require "../scripts/lib/pokemon-jvm-client.cjs"))
+(def ^:private dashboard-version (.-version (js/require "../package.json")))
 
 (defn log! [mensagem]
   (js/console.log (str (.toISOString (js/Date.)) " [WhatsApp] " mensagem)))
@@ -111,6 +117,9 @@
          path (url-path req)
          on-discover (:on-discover-groups opts)
          ^js maintenance (:maintenance opts)]
+     (when (or (#{"/health" "/diagnostics" "/jvm-health" "/bootstrap/discover-groups"} path)
+               (str/starts-with? path "/ops/maintenance/"))
+       (telemetria/record-http!))
      (try
        (cond
          (and (= "GET" method) (= "/diagnostics" path))
@@ -193,7 +202,26 @@
   ([saude client] (servir! saude client nil))
   ([saude ^js client opts]
    (let [host (or (:bind-host opts) "127.0.0.1")
-         server (.createServer http #(atender! saude client %1 %2 opts))]
+         private-dash (atom nil)
+         server (.createServer http (fn [req res]
+                                      (when-not (when-let [dash @private-dash]
+                                                  (.handlePrivate dash req res))
+                                        (atender! saude client req res opts))))
+         snapshot-client (delay (.createClient bridge
+                                  #js {:baseUrl config/pokemon-jvm-url
+                                       :token config/pokemon-jvm-token
+                                       :allowDockerJvmHost config/pokemon-jvm-allow-docker-host?
+                                       :connectTimeoutMs 1500
+                                       :timeoutMs 3500}))
+         dash (when config/pokemon-jvm-enabled?
+                (.startFromEnv dashboard
+                  #js {:readPokemon (fn [] (.getPokemometroSnapshot @snapshot-client))
+                       :readTelemetry telemetria/snapshot
+                       :readInfra recursos/amostra
+                       :readHealth #(clj->js (resposta saude client))
+                       :version dashboard-version}))]
+     (when (and dash (fn? (.-handlePrivate dash))) (reset! private-dash dash))
+     (when dash (.once server "close" #(.close dash)))
      (.on server "error" #(log! (str "Healthcheck indisponível: " (.-message %))))
      (.listen server 3001 host)
      (log! (str "HTTP health em http://" host ":3001/health"))

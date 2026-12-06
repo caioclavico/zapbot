@@ -122,12 +122,12 @@ test('formatBattleTurn ginásio em andamento', () => {
   assert.match(text, /Choque/);
 });
 
-test('formatGymHeal e time salvo apontam desafiar', () => {
+test('formatGymHeal e time salvo aponta para defender', () => {
   assert.match(present.formatGymHeal({
     gymId: 'pedra', indice: 0, antes: 88, depois: 100,
     label: 'Poção de Vida', item: 'pocao'
   }), /88% → 100%/);
-  assert.match(present.formatGymTeamSaved({ indices: [0, 1, 2] }), /desafiar/i);
+  assert.match(present.formatGymTeamSaved({ indices: [0, 1, 2] }), /defender/i);
 });
 
 test('formatUnavailable aponta a ajuda da categoria', () => {
@@ -145,5 +145,108 @@ test('ajuda da liga anuncia comandos que o catálogo resolve', () => {
       const resolved = present.resolveCommand([cmd]);
       assert.ok(resolved, `${topic} anuncia !pk ${cmd} sem rota`);
     }
+  }
+});
+
+test('bloqueios de ginásio orientam a confirmar abandono ou curar o time salvo', () => {
+  const limit = present.formatError({ code: 'GYM_TERRITORY_LIMIT' });
+  assert.match(limit, /!pk gym abandonar <tipo> sim/);
+  assert.match(limit, /só mostra os detalhes/);
+  assert.match(limit, /insígnia permanece/);
+  assert.match(present.formatError({ code: 'GYM_EMPTY' }), /já está com o líder NPC/);
+  assert.match(present.formatError({ code: 'NOT_GYM_LEADER' }), /save não lidera/);
+  const fainted = present.formatError({ code: 'GYM_TEAM_UNHEALTHY' });
+  assert.match(fainted, /já está salvo/);
+  assert.match(fainted, /!pk joy/);
+  assert.doesNotMatch(fainted, /gym defender/);
+  assert.match(present.formatError({ code: 'INVALID_GYM_TEAM' }), /gym defender/);
+});
+
+test('time já salvo pode ser usado na insígnia e no território', () => {
+  const team = present.formatGymTeam({ completo: true, membros: [{ nome: 'Onix' }] });
+  assert.match(team, /!pk gym npc <tipo>/);
+  assert.match(team, /!pk gym desafiar <tipo>/);
+});
+
+test('abertura e primeiro turno mostram a mesma imunidade no menu de golpes', () => {
+  const battle = {
+    kind: 'gym', gymId: 'venenoso', active: true, hp: { x: 70, o: 90 },
+    pokemonX: { nome: 'Diglett', hp: 70, golpes: [
+      { nomeExibicao: 'Terremoto', tipo: 'ground', classe: 'fisico', poder: 100 }
+    ] },
+    pokemonO: { nome: 'Weezing', hp: 90, tipos: ['poison'], habilidade: 'levitate' }
+  };
+  const first = present.formatGymChallengeStart({ battle });
+  const next = present.formatBattleTurn({ battle: { ...battle, turnIndex: 1 } });
+  const expected = /Terremoto[^\n]+🚫/;
+  assert.match(first, expected);
+  assert.match(next, expected);
+  assert.match(present.formatGymChallengeStart({ battle: {
+    ...battle, pokemonO: { ...battle.pokemonO, habilidade: undefined }
+  } }), /Terremoto[^\n]+🔥/);
+});
+
+test('menu de ginásio mostra o reserva e não oferece comando de golpe bloqueado', () => {
+  const battle = {
+    kind: 'gym', gymId: 'pedra', active: true, turnIndex: 2, hp: { x: 65, o: 70 },
+    lastSwitch: { side: 'x', nome: 'Reserva' },
+    lastAction: { mensagem: 'O Titular usou Investida.', mensagemRival: 'O Titular desmaiou!' },
+    pokemonX: { nome: 'Reserva', hp: 70, golpes: [
+      { nomeExibicao: 'Rosnar', slug: 'growl', tipo: 'normal', classe: 'status',
+        indisponivel: true, motivoIndisponivel: 'disabled' },
+      { nomeExibicao: 'Brasas', slug: 'ember', tipo: 'fire', poder: 40, classe: 'especial' }
+    ] },
+    pokemonO: { nome: 'Onix', hp: 70, tipos: ['rock'] }
+  };
+  const text = present.formatBattleTurn({ battle });
+  assert.match(text, /Titular desmaiou![\s\S]+ativo agora é \*Reserva\*/);
+  const menu = text.split('Golpes de *Reserva*:')[1];
+  assert.ok(menu);
+  assert.match(menu, /Rosnar[^\n]*\n +🔒 Desabilitado/);
+  assert.doesNotMatch(menu, /!pk gym atk 1`/);
+  assert.doesNotMatch(menu, /Investida/);
+  assert.match(menu, /!pk gym atk 2`/);
+  assert.deepEqual(present.resolveAttackChoice(['gym', 'atk', '1'], {
+    scope: 'gym', moves: battle.pokemonX.golpes
+  }).commands, ['!pk gym atk 2']);
+});
+
+test('gym sair e gym desistir usam o duelo; raid sair continua separado', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const http = fs.readFileSync(path.join(__dirname, '../src/zapbot/pokemon_http.cljs'), 'utf8');
+  for (const cmd of ['gym', 'gin', 'ginasio']) {
+    assert.equal(present.resolveCommand([cmd, 'sair']), 'ginasio');
+  }
+  assert.equal(present.resolveGymSubcommand('sair'), 'desistir');
+  assert.equal(present.resolveGymSubcommand('desistir'), 'desistir');
+  assert.equal(present.resolveCommand(['raid', 'sair']), 'raid');
+  const gym = http.slice(http.indexOf('                "ginasio"\n'), http.indexOf('                "cacar"\n'));
+  const legacyRaid = gym.match(/#\{[^}]+\}\s+sub\)\s+;; Mesmos fluxos/);
+  assert.ok(legacyRaid);
+  assert.doesNotMatch(legacyRaid[0], /"sair"/);
+  const quit = gym.slice(gym.indexOf('(= "desistir" sub)'), gym.indexOf('(= "batalha" sub)'));
+  assert.match(quit, /\(\.-active encontro\)/);
+  assert.match(quit, /\.leaveBattle jvm/);
+  assert.doesNotMatch(quit, /executar-raid-jvm!/);
+  assert.match(present.formatHelp('ginasio'), /!pk gym sair/);
+  assert.match(present.formatHelp('ginasio'), /!pk raid sair/);
+});
+
+test('ranking troca de unidade só ao completar o minuto ou a hora', () => {
+  const checks = [
+    ['Zero', 0, '0 s'], ['QuaseMinuto', 59_999, '59 s'],
+    ['Minuto', 60_000, '1 min'], ['MinutoEFracao', 65_000, '1 min 5 s'],
+    ['QuaseHora', 3_599_999, '59 min 59 s'], ['Hora', 3_600_000, '1 h'],
+    ['Horas', 8_100_000, '2 h 15 min']
+  ];
+  const text = present.formatGymRanking({
+    gymId: 'venenoso', rankingDefesas: [{ nome: 'Líder', defesas: 2 }],
+    rankingTempo: checks.map(([nome, tempoMs]) => ({ nome, tempoMs }))
+  });
+  assert.match(text, /Líder — 2 defesa\(s\)/);
+  const lines = text.split('\n');
+  for (const [i, [nome, , display]] of checks.entries()) {
+    assert.ok(lines.includes(`${i + 1}. ${nome} — ${display}`));
   }
 });

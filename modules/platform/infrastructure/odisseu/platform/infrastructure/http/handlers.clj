@@ -721,13 +721,12 @@
       (do
         (when (not= "GET" method)
           (throw (err/error :method_not_allowed {:method method})))
-        (let [cid (not-empty (g qs "chatId"))
-              st (ports/get-participant-state platform-store)]
+        (let [cid (not-empty (g qs "chatId"))]
           {:status 200
            :data (if cid
                    (parts/->wire-chat cid (ports/get-chat-participants platform-store cid))
                    {"chats"
-                    (->> st
+                    (->> (ports/get-participant-state platform-store)
                          (map (fn [[c names]] (parts/->wire-chat c names)))
                          (sort-by #(get % "chatId"))
                          vec)})}))

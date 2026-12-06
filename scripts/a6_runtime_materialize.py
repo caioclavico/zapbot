@@ -40,11 +40,25 @@ def _tmpfs(path):
 
 
 class Materializer:
-    def __init__(self, prefix, root='/dev/shm', profiles=None, v3_release=False):
+    def __init__(self, prefix, root='/dev/shm', profiles=None, v3_release=False,
+                 private_dashboard_profile=None, raid_text_pilot_group=None, retrospective_group=None):
         self.prefix = list(prefix)
         self.v3_release = v3_release is True
         self.root = Path(root) / ('odisseu-a6-runtime-' + str(os.geteuid()))
         self.profiles = profiles or {}
+        self.private_dashboard_profile = private_dashboard_profile
+        if raid_text_pilot_group is not None and not (
+            isinstance(raid_text_pilot_group, str)
+            and re.fullmatch(r'[0-9]+(?:-[0-9]+)?@g\.us', raid_text_pilot_group)
+        ):
+            raise DeployError('raid_text_pilot_group_invalid')
+        self.raid_text_pilot_group = raid_text_pilot_group
+        if retrospective_group not in (None, 'off') and not (
+            isinstance(retrospective_group, str)
+            and re.fullmatch(r'[0-9]+(?:-[0-9]+)?@g\.us', retrospective_group)
+        ):
+            raise DeployError('retrospective_group_invalid')
+        self.retrospective_group = retrospective_group
         self.lock = None
 
     def prepare(self):
@@ -138,11 +152,45 @@ class Materializer:
             raise DeployError('environment_incomplete')
         return env
 
+    def _private_dashboard(self, service):
+        if self.private_dashboard_profile is None:
+            return {}
+        profile = Path(self.private_dashboard_profile)
+        directory = Path.home() / '.odisseu-private-dashboard'
+        if profile != directory / 'config.json' or directory.resolve() != directory:
+            raise DeployError('private_dashboard_profile_invalid')
+        try:
+            _private(directory, 0o700)
+            fd = os.open(profile, os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                    raise DeployError('private_dashboard_profile_invalid')
+                raw = stream.read(1025)
+            value = json.loads(raw) if len(raw) <= 1024 else None
+        except (OSError, ValueError):
+            raise DeployError('private_dashboard_profile_invalid') from None
+        if (not isinstance(value, dict) or set(value) != {'adminToken', 'telemetryKey'}
+                or any(not isinstance(x, str) or not re.fullmatch(r'[0-9a-f]{64}', x)
+                       for x in value.values())
+                or value['adminToken'] == value['telemetryKey']):
+            raise DeployError('private_dashboard_profile_invalid')
+        if service == 'jvm':
+            return {'ODISSEU_DASHBOARD_ENABLED': 'true'}
+        return {'ODISSEU_DASHBOARD_ENABLED': 'true', 'ODISSEU_DASHBOARD_ADMIN_ONLY': 'true',
+                'ODISSEU_DASHBOARD_ADMIN_TOKEN': value['adminToken'],
+                'ODISSEU_POKEMOMETRO_URL': '', 'ODISSEU_TELEMETRY_ENABLED': 'true',
+                'ODISSEU_TELEMETRY_HMAC_KEY': value['telemetryKey'],
+                'ODISSEU_TELEMETRY_RETENTION_DAYS': '30',
+                'ODISSEU_TELEMETRY_FILE': '/app/data/dashboard-telemetry/aggregates.json',
+                'PERFORMANCE_METRICS': 'true'}
+
     def preflight(self, service):
         if self.lock is None:
             self.prepare()
         doc = self._inspect(service)
         self._environment(service, doc)
+        self._private_dashboard(service)
         self._seccomp(service, doc)
 
     def __call__(self, argv, service):
@@ -160,6 +208,20 @@ class Materializer:
             }
             env = [item for item in env if item.split('=', 1)[0] not in overrides]
             env += [key + '=' + val for key, val in overrides.items()]
+        overrides = self._private_dashboard(service)
+        pilot_key = 'POKEMON_RAID_TEXT_EXPERIMENT_GROUPS'
+        if service == 'node' and (self.raid_text_pilot_group or
+                                  any(item.startswith(pilot_key + '=') for item in env)):
+            # Each supervised window opts in explicitly; never inherit a previous pilot.
+            overrides[pilot_key] = self.raid_text_pilot_group or ''
+        if service == 'node' and self.retrospective_group is not None:
+            # A primeira ativação é explícita; janelas posteriores preservam
+            # o grupo já aprovado. "off" desativa sem apagar o volume.
+            overrides['RETROSPECTIVA_LIVE_GROUP'] = (
+                '' if self.retrospective_group == 'off' else self.retrospective_group)
+        if overrides:
+            env = [item for item in env if item.split('=', 1)[0] not in overrides]
+            env += [key + '=' + value for key, value in overrides.items()]
         seccomp = self._seccomp(service, doc)
         if argv.count(ENV_PLACEHOLDER) != 1:
             raise DeployError('environment_placeholder_invalid')

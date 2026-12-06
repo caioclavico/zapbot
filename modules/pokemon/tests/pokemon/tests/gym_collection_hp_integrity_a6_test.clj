@@ -210,3 +210,87 @@
           b (:battle r)]
       (is (= 40 (get-in b [:hp :x])))
       (is (= 70 (:hp-atual (nth (ports/list-collection s chat player "a") 3)))))))
+
+(deftest abandonar-territorio-preserva-insignia-e-devolve-equipe-legada
+  (let [s (fresh-store! "abandon-territory")
+        chat "c-abandon-territory"
+        player "ash"
+        writer (fn [] {:chat-id chat :player-id player :save-id "a"
+                       :fence-generation (fence s chat player)})]
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [i (range 4)]
+      (collection/adicionar-pokemon! s chat player (mon (str "A" i) 70) 70 nil))
+    (let [ids (set (map :id-pokemon (ports/list-collection s chat player "a")))]
+      (tx/set-gym-team! s (assoc (writer) :indices [0 1 2]))
+      (gym-app/resolve-challenge!
+       s chat player {:operation-id "gain-territory" :gym-id "pedra"
+                      :venceu? true :dia "2026-12-06" :indices [0 1 2]
+                      :pedra-roll 0 :nome "Ash" :participacao {0 0}})
+      (is (= player (:pid (ports/get-gym-occupation s chat "pedra"))))
+      (let [badges (:ginasios (ports/get-save s chat player "a"))
+            req (assoc (writer) :operation-id "release-territory" :gym-id "pedra")]
+        (is (contains? badges "pedra"))
+        (is (= "pedra" (:gym-id (tx/abandon-gym! s req))))
+        (is (nil? (ports/get-gym-occupation s chat "pedra")))
+        (is (= badges (:ginasios (ports/get-save s chat player "a"))))
+        (is (= ids (set (map :id-pokemon (ports/list-collection s chat player "a")))))
+        (is (:duplicate (tx/abandon-gym! s req)))
+        (is (= 4 (count (ports/list-collection s chat player "a"))))))))
+
+(deftest npc-reaproveita-time-salvo
+  (let [s (fresh-store! "npc-saved-team")
+        chat "c-npc-saved"
+        player "ash"]
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [i (range 4)]
+      (collection/adicionar-pokemon! s chat player (mon (str "P" i) 70) 70 nil))
+    (tx/set-gym-team! s {:chat-id chat :player-id player :save-id "a"
+                         :fence-generation (fence s chat player) :indices [0 2 3]})
+    (let [r (tx/start-gym-challenge!
+             s {:chat-id chat :player-id player :save-id "a"
+                :fence-generation (fence s chat player)
+                :operation-id "npc-from-saved-team"
+                :modo "insignia" :gym-id "pedra" :nome "Ash"
+                :candidates [(assoc (npc "Geodude" 50)
+                                    :tipos ["poison"] :habilidade "levitate")
+                             (npc "Sandshrew" 50) (npc "Onix" 50)]})
+          stored (ports/active-battle s chat player)]
+      (is (= [0 2 3] (:team-x-indices stored)))
+      (is (= (:battle-id stored) (get-in r [:battle :battle-id])))
+      (is (= ["poison"] (get-in r [:battle :pokemon-o :tipos])))
+      (is (= "levitate" (get-in r [:battle :pokemon-o :habilidade]))))))
+
+(deftest equipe-salva-nao-muda-defesa-ate-aplicar-no-territorio
+  (let [s (fresh-store! "saved-defense-selection")
+        chat "c-saved-defense" player "ash"
+        writer #(hash-map :chat-id chat :player-id player :save-id "a"
+                          :fence-generation (fence s chat player))
+        defender #(mapv :nome (:time (ports/get-gym-occupation s chat "pedra")))]
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [i (range 6)]
+      (collection/adicionar-pokemon!
+       s chat player (assoc (mon (str "R" i) 70) :tipos ["rock"]) 70 nil))
+    (gym-app/resolve-challenge!
+     s chat player {:operation-id "earn-stone" :gym-id "pedra" :venceu? true
+                    :dia "2026-12-06" :indices [0 1 2] :pedra-roll 0
+                    :nome "Ash" :participacao {0 0}})
+    (is (= ["R0" "R1" "R2"] (defender)))
+    (let [collection-before (ports/list-collection s chat player "a")
+          occupancy-before (ports/get-gym-occupation s chat "pedra")]
+      (tx/set-gym-team! s (assoc (writer) :indices [3 4 5] :save-only? true))
+      (is (= ["R0" "R1" "R2"] (defender)))
+      (let [r (tx/set-gym-team! s (assoc (writer) :gym-id "pedra"))]
+        (is (= [3 4 5] (:indices r)))
+        (is (:defense-updated r))
+        (is (= ["R3" "R4" "R5"] (defender))))
+      (let [r (tx/set-gym-team! s (assoc (writer) :gym-id "pedra" :indices [0 1 2]))]
+        (is (:defense-updated r))
+        (is (= ["R0" "R1" "R2"] (defender))))
+      (let [error (try (tx/set-gym-team! s (assoc (writer) :gym-id "eletrico" :indices [3 4 5]))
+                       nil
+                       (catch clojure.lang.ExceptionInfo ex ex))]
+        (is (re-find #"gym_team_specialty" (str (ex-data error))))
+        (is (= [0 1 2] (:time-ginasio (ports/get-save s chat player "a")))))
+      (is (= collection-before (ports/list-collection s chat player "a")))
+      (is (= (select-keys occupancy-before [:desde :motivacao :protecao-ate])
+             (select-keys (ports/get-gym-occupation s chat "pedra") [:desde :motivacao :protecao-ate]))))))

@@ -76,6 +76,43 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("A6_V3_RECONCILIATION_ENABLED", path.read_text())
         cleanup()
 
+    def test_raid_text_pilot_is_one_exact_group_and_opt_in(self):
+        key = 'POKEMON_RAID_TEXT_EXPERIMENT_GROUPS'
+        for invalid in ('', '123@c.us', '123@g.us,456@g.us', '123@g.us\nX=y', '*'):
+            with self.assertRaisesRegex(DeployError, 'raid_text_pilot_group_invalid'):
+                Materializer(['docker'], self.temp.name, raid_text_pilot_group=invalid)
+        self.prepare()
+        self.doc['Config']['Env'].append(key + '=456@g.us')
+        for configured in (None, '123-45@g.us'):
+            self.m.raid_text_pilot_group = configured
+            with patch.object(self.m, '_inspect', return_value=self.doc), patch.object(self.m, '_seccomp', return_value=None):
+                argv, cleanup = self.m(self.argv, 'node')
+            lines = Path(argv[argv.index('--env-file') + 1]).read_text().splitlines()
+            self.assertEqual([x for x in lines if x.startswith(key + '=')], [key + '=' + (configured or '')])
+            self.assertIn('EXTRA= space=value ', lines)
+            cleanup()
+
+    def test_retrospective_pilot_is_single_group_and_sticks_until_opt_out(self):
+        key = 'RETROSPECTIVA_LIVE_GROUP'
+        for invalid in ('', '*', '123@lid', '123@g.us,456@g.us'):
+            with self.assertRaisesRegex(DeployError, 'retrospective_group_invalid'):
+                Materializer(['docker'], self.temp.name, retrospective_group=invalid)
+        self.prepare()
+        for configured, existing, expected in (
+            (None, [], []),
+            ('123-45@g.us', [], [key + '=123-45@g.us']),
+            (None, [key + '=123-45@g.us'], [key + '=123-45@g.us']),
+            ('off', [key + '=123-45@g.us'], [key + '=']),
+        ):
+            doc = copy.deepcopy(self.doc)
+            doc['Config']['Env'] += existing
+            self.m.retrospective_group = configured
+            with patch.object(self.m, '_inspect', return_value=doc), patch.object(self.m, '_seccomp', return_value=None):
+                argv, cleanup = self.m(self.argv, 'node')
+            lines = Path(argv[argv.index('--env-file') + 1]).read_text().splitlines()
+            self.assertEqual([x for x in lines if x.startswith(key + '=')], expected)
+            cleanup()
+
     def test_env_incomplete_and_unrepresentable(self):
         for env in ([], ['A=x'], [k + '=x' for k in NODE_ENV_KEYS] + ['BAD=a\nb']):
             doc = copy.deepcopy(self.doc); doc['Config']['Env'] = env
@@ -142,5 +179,33 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(observe_gce(runner)['instanceId'], '123')
         for result in (SimpleNamespace(returncode=1, stdout=''), SimpleNamespace(returncode=0, stdout='HTTP/1.1 200 OK\n\nforged')):
             with self.assertRaises(DeployError): observe_gce(lambda args: result)
+
+class PrivateDashboardProfileTests(unittest.TestCase):
+    def test_private_profile_scopes_credentials_and_refuses_insecure_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            directory = home / ".odisseu-private-dashboard"
+            directory.mkdir(mode=0o700)
+            profile = directory / "config.json"
+            profile.write_text(json.dumps({"adminToken": "a" * 64, "telemetryKey": "b" * 64}))
+            profile.chmod(0o600)
+            with patch.object(Path, "home", return_value=home):
+                m = Materializer(["docker"], private_dashboard_profile=str(profile))
+                self.assertEqual(m._private_dashboard("jvm"), {"ODISSEU_DASHBOARD_ENABLED": "true"})
+                node = m._private_dashboard("node")
+                self.assertEqual(node["ODISSEU_DASHBOARD_ADMIN_ONLY"], "true")
+                self.assertEqual(node["ODISSEU_POKEMOMETRO_URL"], "")
+                self.assertEqual(node["ODISSEU_DASHBOARD_ADMIN_TOKEN"], "a" * 64)
+                self.assertEqual(node["ODISSEU_TELEMETRY_HMAC_KEY"], "b" * 64)
+                self.assertNotIn("ODISSEU_DASHBOARD_BIND", node)
+                profile.chmod(0o644)
+                with self.assertRaisesRegex(DeployError, "private_dashboard_profile_invalid"):
+                    m._private_dashboard("node")
+                alternate = directory / "other.json"
+                profile.rename(alternate)
+                alternate.chmod(0o600)
+                profile.symlink_to(alternate)
+                with self.assertRaisesRegex(DeployError, "private_dashboard_profile_invalid"):
+                    m._private_dashboard("node")
 
 if __name__ == '__main__': unittest.main(verbosity=2)

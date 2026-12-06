@@ -1,0 +1,133 @@
+(ns zapbot.retrospectiva-test
+  (:require [cljs.test :refer-macros [async deftest is]]
+            [promesa.core :as p]
+            [zapbot.bloqueio :as bloqueio]
+            [zapbot.config :as config]
+            [zapbot.retrospectiva :as retro]
+            [zapbot.router :as router]
+            ["node:fs" :as fs]
+            ["node:os" :as os]
+            ["node:path" :as path]))
+
+(defn- cartao [ano mensagens]
+  {:schema 2 :ano ano
+   :grupo {:mensagens mensagens :diaPico (str ano "-11-14") :mensagensPico 621 :comandos 123}
+   :coberturaGrupo {:inicio (str ano "-01-01") :fim (str ano "-11-30")}
+   :coberturaExportacao {:inicio "2023-03-12" :fim (str ano "-11-30")}
+   :pessoas {"111@c.us" {:entrada "2023-03-12" :primeiroRegistro "2023-03-12"
+                         :mensagens 1284 :dias 97 :comandos 146 :mensagensDiaPicoGrupo 38}
+             "222@lid" {:primeiroRegistro "2024-01-01" :mensagens 8231 :dias 32
+                        :comandos 228 :mensagensDiaPicoGrupo 0}}})
+
+(deftest respeita-o-ano-local-e-valida-o-argumento
+  (let [agora (js/Date. "2027-01-01T02:30:00Z")]
+    (is (= "2026" (retro/ano-atual agora "America/Campo_Grande")))
+    (is (= "2027" (retro/ano-atual agora "UTC")))
+    (is (= "2026" (retro/selecionar-ano [] "2026")))
+    (is (= "2025" (retro/selecionar-ano ["2025"] "2026")))
+    (is (nil? (retro/selecionar-ano ["../2025"] "2026")))
+    (is (nil? (retro/selecionar-ano ["2025" "2026"] "2026")))))
+
+(deftest formata-apenas-o-participante-que-pediu
+  (let [ana (retro/formatar (cartao 2026 18432) "111@c.us")
+        bruno (retro/formatar (cartao 2026 18432) "222@lid")
+        desconhecido (retro/formatar (cartao 2026 18432) "333@c.us")]
+    (is (re-find #"18\.432 mensagens" ana))
+    (is (re-find #"14 de novembro, com 621 mensagens" ana))
+    (is (re-find #"entrada em 12/03/2023" ana))
+    (is (re-find #"1\.284 mensagens" ana))
+    (is (re-find #"você mandou 38 mensagens" ana))
+    (is (not (re-find #"8\.231|111@c\.us|222@lid" ana)))
+    (is (re-find #"primeiro registro em 01/01/2024" bruno))
+    (is (re-find #"não há mensagens suas" bruno))
+    (is (re-find #"vínculo verificado" desconhecido))
+    (is (not (re-find #"8\.231|1\.284" desconhecido)))))
+
+(deftest comando-real-escolhe-o-cartao-exato-e-isola-grupos
+  (async done
+    (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "odisseu-retro-test-"))
+          ano (js/parseInt (retro/ano-atual (js/Date.) config/retrospectiva-timezone) 10)
+          grupo "123@g.us"
+          valores [[ano 18432] [(dec ano) 4711]]
+          msg (fn [body chat] #js {:body body :from chat :author "111@c.us"})]
+      (doseq [[y n] valores]
+        (fs/writeFileSync (path/join dir (str grupo "-" y ".json"))
+                          (js/JSON.stringify (clj->js (cartao y n)))))
+      (-> (with-redefs [config/prefix "!"
+                        config/retrospectiva-diretorio dir
+                        bloqueio/bot-bloqueado? (constantly false)
+                        bloqueio/comando-bloqueado? (constantly false)]
+            (p/all (mapv #(router/processar (apply msg %))
+                         [["!retrospectiva" grupo]
+                          [(str "!retrospectiva " (dec ano)) grupo]
+                          [(str "!retrospectiva " (- ano 2)) grupo]
+                          ["!retrospectiva" "456@g.us"]
+                          ["!retrospectiva" "111@c.us"]
+                          ["!retrospectiva ../../dados" grupo]])))
+          (p/then (fn [[atual anterior ausente vizinho dm invalido]]
+                    (is (re-find #"18\.432 mensagens" atual))
+                    (is (re-find #"4\.711 mensagens" anterior))
+                    (is (re-find (re-pattern (str "para " (- ano 2))) ausente))
+                    (is (re-find #"não tem uma retrospectiva" vizinho))
+                    (is (re-find #"dentro do grupo" dm))
+                    (is (re-find #"retrospectiva 2025" invalido))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn [] (fs/rmSync dir #js {:recursive true :force true}) (done)))))))
+
+(deftest distingue-contagem-automatica-do-historico-importado
+  (let [texto (retro/formatar-automatico
+               "2026" {:inicio "2026-12-06" :grupo {:mensagens 11 :comandos 2 :dias 1}
+                       :pessoa {:mensagens 3 :comandos 1 :dias 1} :incompleto false})
+        historico (retro/formatar (cartao 2026 18432) "333@lid" true)]
+    (is (re-find #"Não somados à exportação" texto))
+    (is (re-find #"Grupo: 11 mensagens" texto))
+    (is (re-find #"Você: 3 mensagens" texto))
+    (is (re-find #"18\.432 mensagens" historico))
+    (is (not (re-find #"vínculo verificado" historico)))))
+
+(deftest comando-real-le-contagem-automatica-sem-exportacao
+  (async done
+    (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "odisseu-retro-live-router-"))
+          grupo "123-456@g.us"
+          membro "111@lid"
+          env (.-env js/process)
+          chave "ODISSEU_TELEMETRY_HMAC_KEY"
+          flag "RETROSPECTIVA_LIVE_GROUP"
+          saved (mapv #(aget env %) [chave flag])
+          lib (js/require "../scripts/lib/odisseu-retrospective-live.cjs")
+          event #js {:from grupo :author membro :fromMe false :type "chat" :body "mensagem privada"
+                     :timestamp (js/Math.floor (/ (.now js/Date) 1000))
+                     :id #js {:_serialized "evento-teste"}}]
+      (aset env chave (apply str (repeat 64 "a")))
+      (aset env flag grupo)
+      (let [started (.createCollector lib #js {:group grupo :key (aget env chave) :directory dir
+                                                :timezone config/retrospectiva-timezone})]
+        ;; Crie o arquivo pela interface que o processo usa, sem exportação.
+        (-> (.-initialized started)
+            (p/then (fn [ok]
+                      (is ok)
+                      (is (.observe started event))
+                      (.close started)))
+            (p/then (fn []
+                      ;; O roteador lê a sessão real, inicializada com o volume de teste.
+                      (with-redefs [config/retrospectiva-diretorio dir]
+                        (retro/iniciar!))))
+            (p/then (fn [_]
+                      (with-redefs [config/prefix "!" config/retrospectiva-diretorio dir
+                                    bloqueio/bot-bloqueado? (constantly false)
+                                    bloqueio/comando-bloqueado? (constantly false)]
+                        (p/all [(router/processar #js {:body "!retrospectiva" :from grupo :author membro})
+                                (router/processar #js {:body "!retrospectiva" :from grupo :author "222@lid"})
+                                (router/processar #js {:body "!retrospectiva" :from "456@g.us" :author membro})]))))
+            (p/then (fn [[dono outro vizinho]]
+                      (is (re-find #"Você: 1 mensagens" dono))
+                      (is (re-find #"ainda sem participação registrada" outro))
+                      (is (re-find #"não tem uma retrospectiva" vizinho))))
+            (p/catch (fn [erro] (is false (str erro))))
+            (p/finally (fn []
+                         (-> (p/resolved (retro/parar!))
+                             (p/finally (fn []
+                                          (doseq [[k v] (map vector [chave flag] saved)]
+                                            (if (some? v) (aset env k v) (js-delete env k)))
+                                          (fs/rmSync dir #js {:recursive true :force true})
+                                          (done)))))))))))

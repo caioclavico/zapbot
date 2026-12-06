@@ -5,14 +5,17 @@
             [pokemon.application.collection :as collection]
             [pokemon.application.gym :as gym-app]
             [pokemon.application.ports :as ports]
+            [pokemon.application.reward :as reward]
             [pokemon.application.raid :as raid-app]
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.battle :as battle]
             [pokemon.domain.gym :as gym]
             [pokemon.domain.move-effects :as effects]
             [pokemon.domain.rng :as rng]
+            [pokemon.domain.errors :as err]
             [pokemon.infrastructure.datomic.store :as store]
-            [pokemon.infrastructure.http.bridge :as bridge])
+            [pokemon.infrastructure.http.bridge :as bridge]
+            [pokemon.infrastructure.http.json :as json])
   (:import [java.net URI]
            [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers
             HttpResponse$BodyHandlers]))
@@ -110,3 +113,48 @@
                 (when permitido?
                   (is (= 99 (get-in (peek @recebidas) [:rng "accuracy"]))))))
             (finally ((:stop! server)))))))))
+
+(deftest writer-leve-preserva-autorizacao-e-rejeita-fence-antigo
+  (let [s (isolated-store)
+        _ (trainer/create-trainer! s {:chat-id "c" :player-id "p"})
+        server (bridge/start! {:store s :port 0 :token "test"})
+        client (HttpClient/newHttpClient)
+        path "/v1/active-save?chatId=c&playerId=p"
+        read! (fn [path auth?]
+                (let [b (HttpRequest/newBuilder (URI/create (str (:base-url server) path)))
+                      _ (when auth? (.header b "Authorization" "Bearer test"))
+                      r (.send client (.build b) (HttpResponse$BodyHandlers/ofString))]
+                  [(.statusCode r) (json/read-str (.body r))]))]
+    (try
+      (is (= 401 (first (read! (str path "&view=writer") false))))
+      (is (= 400 (first (read! (str path "&view=invalida") true))))
+      (is (= "player_not_found"
+             (get-in (second (read! "/v1/active-save?chatId=c&playerId=unknown&view=writer" true))
+                     ["error" "code"])))
+      (let [[status full] (read! path true)
+            _ (is (= 200 status))
+            _ (is (every? #(contains? (get full "data") %) ["save" "party" "inventory"]))
+            _ (is (= "a" (get-in full ["data" "activeSaveId"])))
+            heavy-calls (atom 0)
+            [code writer] (with-redefs [trainer/active-save (fn [& _]
+                                                            (swap! heavy-calls inc)
+                                                            (throw (ex-info "Consulta pesada" {})))]
+                            (read! (str path "&view=writer") true))
+            _ (is (zero? @heavy-calls))
+            _ (is (= 200 code))
+            fence (get-in writer ["data" "fenceGeneration"])
+            _ (is (integer? fence))
+            _ (is (= {"activeSaveId" "a" "fenceGeneration" fence} (get writer "data")))
+            _ (trainer/switch-save! s "c" "p" "b")
+            [code writer-b] (read! (str path "&view=writer") true)]
+        (is (= 200 code))
+        (is (= {"activeSaveId" "b" "fenceGeneration" (inc fence)} (get writer-b "data")))
+        (is (= :stale_writer_fence
+               (try
+                 (reward/apply-gameplay-reward! s {:chat-id "c" :player-id "p"
+                                                  :save-id "a" :fence-generation fence}
+                                                {:operation-id "old-writer" :coins-delta 1})
+                 :accepted
+                 (catch Exception e (err/error-code e)))))
+        (is (every? #(zero? (:coins (ports/get-save s "c" "p" %))) ["a" "b"])))
+      (finally ((:stop! server))))))

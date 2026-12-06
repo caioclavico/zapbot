@@ -569,3 +569,173 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest raid-ataque-ab-usa-o-mesmo-golpe-e-so-renderiza-a-variante-com-imagem
+  (async done
+    (let [media (js/require "../scripts/lib/pokemon-jvm-media.cjs")
+          present (js/require "../scripts/lib/pokemon-jvm-present.cjs")
+          orig-render (.-renderRaidBattleCard media)
+          orig-egg (.-renderEggGrantCard media)
+          orig-egg? (.-shouldRenderEggGrant present)
+          original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          original-grupos config/pokemon-raid-text-experiment-groups
+          renderizadas (atom [])
+          golpes (atom []) buscas (atom []) envios (atom [])
+          raid #js {:raidId "raid-teste" :suaVez true :turnIndex 3
+                    :fase "combate" :hpChefe 83 :hpMax 100 :chefe #js {:nome "Chefe"}
+                    :vezPokemon #js {:nome "Pokémon" :golpes #js [#js {:nome "Investida" :classe "fisico" :poder 40}]}}
+          reply (fn [text & args]
+                  (let [opcoes (if (string? text) (first args) (second args))]
+                    (swap! envios conj {:tipo (if (string? text) :texto :imagem)
+                                        :texto (if (string? text) text (some-> opcoes .-caption))})
+                    (p/resolved nil)))
+          msg (fn [id grupo]
+                #js {:id #js {:_serialized id} :from grupo :author "ash@lid"
+                     :mentionedIds #js [] :reply reply})
+          executar (fn [id grupo cmd] (http/executar (msg id grupo) "pk" cmd))
+          png (fn [nome] #js {:base64 "aW1hZ2Vt" :mimeType "image/png" :filename nome})]
+      (set! http/jvm-configurado? (constantly true))
+      (set! config/pokemon-raid-text-experiment-groups #{"123@g.us"})
+      (set! (.-renderRaidBattleCard media) (fn [_] (swap! renderizadas conj :raid) (p/resolved (png "raid.png"))))
+      (set! (.-renderEggGrantCard media) (fn [& _] (swap! renderizadas conj :ovo) (p/resolved nil)))
+      (set! (.-shouldRenderEggGrant present) (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getActiveRaid (fn [_] (p/resolved #js {:raid raid}))
+                   :getActiveSave (fn [q] (swap! buscas conj (.-view q))
+                                    (p/resolved #js {:activeSaveId "save" :fenceGeneration 1}))
+                   :raidAttack (fn [pedido]
+                                 (swap! golpes conj (select-keys (js->clj pedido :keywordize-keys true)
+                                                                 [:raidId :expectedTurnIndex :moveIndex :saveId :fenceGeneration]))
+                                 (p/resolved #js {:raid raid :moveIndex 0 :dano 17
+                                                  :golpe #js {:nome "Investida"}}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "ab-img" "123@g.us" "raid atacar 1")
+                     _ (executar "ab-texto" "123@g.us" "raid atacar 1 --texto")
+                     _ (executar "ab-fora" "456@g.us" "raid atacar 1 --texto")
+                     _ (executar "ab-invalido" "123@g.us" "raid atacar --texto --texto")]
+               (is (= [:raid :ovo] @renderizadas))
+               (is (= ["writer" "writer"] @buscas))
+               (is (= (repeat 2 {:raidId "raid-teste" :expectedTurnIndex 3 :moveIndex 0
+                                  :saveId "save" :fenceGeneration 1}) @golpes))
+               (is (= [:imagem :texto :texto :texto] (mapv :tipo @envios)))
+               (is (= (:texto (first @envios)) (:texto (second @envios))))
+               (is (re-find #"17 de dano" (:texto (second @envios))))
+               (is (re-find #"não está habilitado" (:texto (nth @envios 2))))
+               (is (re-find #"Nenhum golpe foi executado" (:texto (last @envios)))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (set! config/pokemon-raid-text-experiment-groups original-grupos)
+                       (set! (.-renderRaidBattleCard media) orig-render)
+                       (set! (.-renderEggGrantCard media) orig-egg)
+                       (set! (.-shouldRenderEggGrant present) orig-egg?)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest ataque-de-caca-usa-writer-leve-sem-consultar-raid
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          chamadas (atom [])
+          encontro #js {:kind "wild" :active true :battleId "wild-test" :turnIndex 7
+                       :pokemonX #js {:nome "Eevee" :golpes #js [#js {:poder 30 :classe "fisico"}]}}
+          message #js {:id #js {:_serialized "writer-hunt"} :from "grupo@g.us"
+                       :author "ash@lid" :mentionedIds #js []
+                       :reply (fn [& _] (p/resolved nil))}]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getEncounter (fn [_] (p/resolved #js {:encounter encontro}))
+                   :getActiveRaid (fn [_] (swap! chamadas conj :consulta-raid)
+                                    (p/resolved #js {}))
+                   :getActiveSave (fn [q] (swap! chamadas conj (.-view q))
+                                    (p/resolved #js {:activeSaveId "b" :fenceGeneration 0}))
+                   :confirmBattleTurn (fn [req]
+                                        (swap! chamadas conj (select-keys
+                                                             (js->clj req :keywordize-keys true)
+                                                             [:saveId :fenceGeneration :battleId
+                                                              :action :moveIndex :expectedTurnIndex]))
+                                        (p/resolved #js {:battle encontro}))})
+      (-> (isolado! #(http/executar message "pk" "cacar atacar 1"))
+          (p/then (fn [_]
+                    (is (= ["writer" {:saveId "b" :fenceGeneration 0 :battleId "wild-test"
+                                      :action "attack" :moveIndex 0 :expectedTurnIndex 7}]
+                           @chamadas))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest sair-do-ginasio-nao-sai-da-raid
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          encontro (atom #js {:kind "gym" :modo "insignia" :active true :battleId "npc-teste"})
+          calls (atom [])
+          respostas (atom [])
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))}
+                      "pk" comando))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getEncounter (fn [_] (p/resolved #js {:encounter @encontro}))
+                   :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
+                   :leaveBattle (fn [req]
+                                  (swap! calls conj [:gym (.-battleId req)])
+                                  (p/resolved #js {:status "left"}))
+                   :leaveRaid (fn [_] (swap! calls conj [:raid]) (p/resolved #js {}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "gym-sair" "gym sair")
+                     _ (executar "gym-desistir" "gym desistir")
+                     _ (reset! encontro nil)
+                     _ (executar "sem-gym" "gym sair")
+                     _ (executar "raid-sair" "raid sair")]
+               (is (= [[:gym "npc-teste"] [:gym "npc-teste"] [:raid]] @calls))
+               (is (re-find #"Não há batalha de ginásio" (nth @respostas 2))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest time-do-ginasio-salva-e-defender-reaproveita-sem-numeros
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          calls (atom [])
+          respostas (atom [])
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))}
+                      "pk" comando))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
+                   :setGymTeam (fn [req]
+                                 (swap! calls conj (select-keys (js->clj req :keywordize-keys true)
+                                                                [:indices :gymId :saveOnly]))
+                                 (p/resolved #js {:indices #js [0 1 2] :defenseUpdated true}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "time-manual" "gym time 1 2 3")
+                     _ (executar "defesa-existente" "gym defender pedra")
+                     _ (executar "defesa-direta" "gym defender pedra 4,5,6")
+                     _ (executar "defesa-invalida" "gym defender pedra 1x 2 3")]
+               (is (= [{:indices [0 1 2] :saveOnly true}
+                       {:gymId "pedra"}
+                       {:gymId "pedra" :indices [3 4 5]}] @calls))
+               (is (re-find #"Defesa de \*pedra\* atualizada" (nth @respostas 1)))
+               (is (re-find #"Use !pk gym defender pedra" (nth @respostas 3))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
