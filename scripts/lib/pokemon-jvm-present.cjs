@@ -3103,9 +3103,18 @@ function formatGymRanking(data) {
   const rows = (data && (data.rankingDefesas || data.ranking)) || [];
   const time = (data && data.rankingTempo) || rows;
   if (!rows.length) return '🏛️ Ainda não há defesas registradas neste ginásio.';
-  const list = (items, field, suffix) => items.map((r, i) =>
-    `${i + 1}. ${r.nome || r.playerId} — ${field === 'defesas' ? (r.defesas || 0) + ' defesa(s)' : Math.round((r.tempoMs || 0) / 1000) + 's'}`).join('\n');
-  return `🏛️ *Ranking — ${data.gymId}*\n🛡️ Defesas vencidas\n${list(rows, 'defesas')}\n\n⏱️ Permanência acumulada\n${list(time, 'tempo-ms')}`;
+  const list = (items, value) => items.map((r, i) =>
+    `${i + 1}. ${r.nome || r.playerId} — ${value(r)}`).join('\n');
+  const defesas = list(rows, r => `${r.defesas || 0} defesa(s)`);
+  const permanencia = list(time, r => {
+    const ms = Number(r.tempoMs);
+    const s = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
+    const min = Math.floor((s % 3600) / 60);
+    return `${Math.floor(s / 3600)} h${min ? ` ${min} min` : ''}`;
+  });
+  return `🏛️ *Ranking — ${data.gymId}*\n🛡️ Defesas vencidas\n${defesas}\n\n⏱️ Permanência acumulada\n${permanencia}`;
 }
 
 function formatGymHistory(data) {

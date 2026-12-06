@@ -232,3 +232,21 @@ test('gym sair e gym desistir usam o duelo; raid sair continua separado', () => 
   assert.match(present.formatHelp('ginasio'), /!pk gym sair/);
   assert.match(present.formatHelp('ginasio'), /!pk raid sair/);
 });
+
+test('ranking troca de unidade só ao completar o minuto ou a hora', () => {
+  const checks = [
+    ['Zero', 0, '0 s'], ['QuaseMinuto', 59_999, '59 s'],
+    ['Minuto', 60_000, '1 min'], ['MinutoEFracao', 65_000, '1 min 5 s'],
+    ['QuaseHora', 3_599_999, '59 min 59 s'], ['Hora', 3_600_000, '1 h'],
+    ['Horas', 8_100_000, '2 h 15 min']
+  ];
+  const text = present.formatGymRanking({
+    gymId: 'venenoso', rankingDefesas: [{ nome: 'Líder', defesas: 2 }],
+    rankingTempo: checks.map(([nome, tempoMs]) => ({ nome, tempoMs }))
+  });
+  assert.match(text, /Líder — 2 defesa\(s\)/);
+  const lines = text.split('\n');
+  for (const [i, [nome, , display]] of checks.entries()) {
+    assert.ok(lines.includes(`${i + 1}. ${nome} — ${display}`));
+  }
+});
