@@ -41,7 +41,7 @@ def _tmpfs(path):
 
 class Materializer:
     def __init__(self, prefix, root='/dev/shm', profiles=None, v3_release=False,
-                 private_dashboard_profile=None, raid_text_pilot_group=None, retrospective_group=None):
+                 private_dashboard_profile=None, raid_text_pilot_group=None, retrospective_group=None, retrospective_all=None):
         self.prefix = list(prefix)
         self.v3_release = v3_release is True
         self.root = Path(root) / ('odisseu-a6-runtime-' + str(os.geteuid()))
@@ -59,6 +59,9 @@ class Materializer:
         ):
             raise DeployError('retrospective_group_invalid')
         self.retrospective_group = retrospective_group
+        if retrospective_all not in (None, 'true', 'false'):
+            raise DeployError('retrospective_all_groups_invalid')
+        self.retrospective_all = retrospective_all
         self.lock = None
 
     def prepare(self):
@@ -219,6 +222,8 @@ class Materializer:
             # o grupo já aprovado. "off" desativa sem apagar o volume.
             overrides['RETROSPECTIVA_LIVE_GROUP'] = (
                 '' if self.retrospective_group == 'off' else self.retrospective_group)
+        if service == 'node' and self.retrospective_all is not None:
+            overrides['RETROSPECTIVA_LIVE_ALL_GROUPS'] = self.retrospective_all
         if overrides:
             env = [item for item in env if item.split('=', 1)[0] not in overrides]
             env += [key + '=' + value for key, value in overrides.items()]

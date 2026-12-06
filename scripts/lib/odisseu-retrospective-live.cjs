@@ -71,6 +71,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
   if (typeof group !== 'string' || !GROUP.test(group) || typeof key !== 'string'
     || !/^[0-9a-f]{64}$/i.test(key) || typeof directory !== 'string' || !directory) return null;
 
+  const openingStartedAt = now();
   const localDate = new Intl.DateTimeFormat('en-CA', { timeZone: timezone,
     year: 'numeric', month: '2-digit', day: '2-digit' });
   const day = ms => {
@@ -98,7 +99,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       if (!validate(state)) throw Error('invalid_store');
     } catch (err) {
       if (err.code !== 'ENOENT') throw err;
-      state = { schema: 1, startedAt: now(), overflow: 0, days: {}, people: {}, seen: [] };
+      state = { schema: 1, startedAt: openingStartedAt, overflow: 0, days: {}, people: {}, seen: [] };
       dirty = true;
     }
     if (!state.polls) {
@@ -355,4 +356,84 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
   return { initialized, observe, observePoll, summary, close };
 }
 
-module.exports = { createCollector };
+function createMultiCollector({ group, allGroups = false, warn = () => {}, ...options }) {
+  if (!allGroups) {
+    const pilot = createCollector({ group, warn, ...options });
+    if (!pilot) return null;
+    return { ...pilot, summary: async (...args) => {
+      await pilot.initialized;
+      return pilot.summary(...args);
+    } };
+  }
+  if (typeof options.key !== 'string' || !/^[a-f0-9]{64}$/i.test(options.key)) return null;
+  const slots = new Map();
+  const retiring = new Map();
+  const max = 24, maxPending = 64;
+  let closed = false;
+
+  function admit(g) {
+    if (closed || !GROUP.test(g ?? '') || retiring.has(g)) return null;
+    let slot = slots.get(g);
+    if (slot) {
+      slots.delete(g);
+      slots.set(g, slot);
+      return slot;
+    }
+    if (slots.size + retiring.size >= max) {
+      if (retiring.size) return null;
+      const old = [...slots].find(([id, s]) => id !== group && s.ready && !s.pending);
+      if (!old) return null;
+      slots.delete(old[0]);
+      const p = old[1].collector.close().catch(() => warn('retrospectiva_group_close_failed'));
+      retiring.set(old[0], p);
+      p.finally(() => retiring.delete(old[0]));
+      return null; // Preserve the old store until its writer has really stopped.
+    }
+    const collector = createCollector({ ...options, group: g, warn });
+    if (!collector) return null;
+    slot = { collector, pending: 0, ready: false };
+    slots.set(g, slot);
+    collector.initialized.then(ok => { slot.ready = ok; });
+    return slot;
+  }
+
+  const remote = m => typeof m?.from === 'string' ? m.from : m?.from?._serialized;
+  function observe(message, prefix = '!') {
+    if (message?.fromMe) return false;
+    const g = remote(message), slot = admit(g);
+    if (!slot) return false;
+    if (slot.ready) return slot.collector.observe(message, prefix);
+    if (slot.pending >= maxPending) return false;
+    const command = typeof message.body === 'string' && message.body.trimStart().startsWith(prefix)
+      && /^\p{L}/u.test(message.body.trimStart().slice(prefix.length, prefix.length + 2));
+    const brief = {from: g, fromMe: false, isStatus: !!message.isStatus, type: message.type, timestamp: message.timestamp,
+      id: typeof message.id === 'string' ? message.id : message.id?._serialized || message.id?.id,
+      author: typeof message.author === 'string' ? message.author : message.author?._serialized,
+      body: typeof message.body === 'string' && message.body ? (command ? '!a' : 'a') : ''};
+    slot.pending++;
+    slot.collector.initialized.then(ok => {
+      if (ok) slot.collector.observe(brief, '!');
+    }).catch(() => warn('retrospectiva_group_event_failed')).finally(() => { slot.pending--; });
+    return true;
+  }
+
+  function observePoll(message, refresh) {
+    const g = remote(message), slot = slots.get(g);
+    if (slot?.ready) return slot.collector.observePoll(message, refresh);
+    return false;
+  }
+
+  async function summary(g, author, year) {
+    const slot = admit(g);
+    if (slot && await slot.collector.initialized) return slot.collector.summary(g, author, year);
+    return null;
+  }
+
+  const initialized = GROUP.test(group ?? '') ? admit(group)?.collector.initialized : Promise.resolve(true);
+  async function close() {
+    closed = true;
+    await Promise.all([...retiring.values(), ...[...slots.values()].map(s => s.collector.close())]);
+  }
+  return { initialized, observe, observePoll, summary, close };
+}
+module.exports = { createCollector, createMultiCollector };

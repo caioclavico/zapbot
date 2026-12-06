@@ -113,6 +113,22 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual([x for x in lines if x.startswith(key + '=')], expected)
             cleanup()
 
+    def test_retrospective_all_groups_is_explicit_and_node_only(self):
+        for invalid in ('yes', 'all', 'true\\nBAD=1', ''):
+            with self.assertRaisesRegex(DeployError, 'retrospective_all_groups_invalid'):
+                Materializer(['docker'], self.temp.name, retrospective_all=invalid)
+        self.prepare()
+        self.m.retrospective_group = '123@g.us'
+        for value in (None, 'true', 'false'):
+            self.m.retrospective_all = value
+            with patch.object(self.m, '_inspect', return_value=self.doc), patch.object(self.m, '_seccomp', return_value=None):
+                argv, cleanup = self.m(self.argv, 'node')
+            lines = Path(argv[argv.index('--env-file') + 1]).read_text().splitlines()
+            self.assertIn('RETROSPECTIVA_LIVE_GROUP=123@g.us', lines)
+            flags = [x for x in lines if x.startswith('RETROSPECTIVA_LIVE_ALL_GROUPS=')]
+            self.assertEqual(flags, [] if value is None else ['RETROSPECTIVA_LIVE_ALL_GROUPS='+value])
+            cleanup()
+
     def test_env_incomplete_and_unrepresentable(self):
         for env in ([], ['A=x'], [k + '=x' for k in NODE_ENV_KEYS] + ['BAD=a\nb']):
             doc = copy.deepcopy(self.doc); doc['Config']['Env'] = env

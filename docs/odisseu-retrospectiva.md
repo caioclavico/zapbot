@@ -108,3 +108,18 @@ O arquivo durável de vínculos guarda apenas o ID e o digest do nome, sem texto
 das conversas. O índice também não contém nomes em texto. Sem índice, o comando
 continua funcionando sem atribuir o histórico a quem não tem vínculo.
 A identidade de um homônimo histórico não pode ser provada pelo TXT.
+
+### Coleta em todos os grupos atendidos
+
+Uma janela supervisionada pode passar `A6_RETROSPECTIVA_ALL_GROUPS=true` e
+manter `A6_RETROSPECTIVA_LIVE_GROUP` para o grupo piloto original. Sem essa
+opção, o comportamento permanece o do piloto; `false` desativa a coleta nova
+fora dele, sem apagar dados. Somente o Node recebe a opção. O bot observa
+apenas grupos de WhatsApp que a configuração normal já permite atender.
+
+Cada grupo usa um arquivo de contagem separado no volume privado, com chaves
+protegidas e limite de coletores ativos em memória. Grupos não compartilham o
+histórico, índice de nomes, contagem ou vínculos. Se um grupo não tiver um
+histórico próprio importado, o comando mostra apenas os dados contados desde
+que o bot começou a observar ali. A exportação antiga só entra no grupo
+verificado e em datas que não se sobrepõem à contagem automática.

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { createCollector } = require('../scripts/lib/odisseu-retrospective-live.cjs');
+const { createCollector, createMultiCollector } = require('../scripts/lib/odisseu-retrospective-live.cjs');
 
 const group = '123@g.us', key = 'ab'.repeat(32);
 const publicCounts = ({mensagens, comandos, dias}) => ({mensagens, comandos, dias});
@@ -166,5 +166,37 @@ test('conta enquetes por grupo, resume votos atuais sem identidades e preserva a
   const again = createCollector(options);
   assert.equal(await again.initialized, true);
   assert.deepEqual(again.summary(group, '12345@lid', '2026').grupo.enquetes, summary());
+  await again.close();
+});
+
+test('multi-group opt-in isolates authors, duplicate message IDs, and disk files', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'odisseu-retro-multi-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const now = Date.parse('2026-12-06T16:00:00Z');
+  const config = { group, key, directory, timezone: 'America/Campo_Grande', now: () => now };
+  const pilot = createMultiCollector(config);
+  await pilot.initialized;
+  const message = (from, body, more={}) => ({ from, body, timestamp: now / 1000,
+    type: 'chat', author: '111@lid', id: { _serialized: 'same-event' }, ...more });
+  assert.equal(pilot.observe(message('567@g.us','texto privado')), false);
+  assert.equal(await pilot.summary('567@g.us', '111@lid', '2026'), null);
+  pilot.observe(message(group, 'texto privado'));
+  await pilot.close();
+  const all = createMultiCollector({ ...config, allGroups: true });
+  await all.initialized;
+  assert.equal(all.observe(message('567@g.us', '!retrospectiva texto privado')), true);
+  assert.equal(all.observe(message('111@c.us', '!retrospectiva privado')), false);
+  assert.equal(all.observe(message('567@g.us', 'bot', { fromMe: true })), false);
+  const other = await all.summary('567@g.us','111@lid','2026');
+  const existing = await all.summary(group,'111@lid','2026');
+  assert.deepEqual(publicCounts(other.pessoa), { mensagens: 1, comandos: 1, dias: 1 });
+  assert.deepEqual(publicCounts(existing.pessoa), { mensagens: 1, comandos: 0, dias: 1 });
+  await all.close();
+  const root = path.join(directory, 'automatico');
+  const files = await fs.readdir(root);
+  assert.equal(files.length, 2);
+  for (const f of files) assert.doesNotMatch(await fs.readFile(path.join(root,f),'utf8'), /texto privado|111@lid|567@g\.us/);
+  const again = createMultiCollector({ ...config, allGroups: true });
+  assert.deepEqual(publicCounts((await again.summary('567@g.us','111@lid','2026')).pessoa), { mensagens: 1, comandos: 1, dias: 1 });
   await again.close();
 });

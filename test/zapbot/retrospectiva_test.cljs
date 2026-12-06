@@ -126,6 +126,8 @@
                                 (router/processar #js {:body "!retrospectiva" :from "456@g.us" :author membro})]))))
             (p/then (fn [[dono outro vizinho]]
                       (is (re-find #"1 mensagem vinculada a você" dono))
+                      (is (re-find #"desde o início da contagem automática\.$" dono))
+                      (is (not (re-find #"Só entram mensagens" dono)))
                       (is (re-find #"Ainda não há registros vinculados" outro))
                       (is (re-find #"não tem uma retrospectiva" vizinho))))
             (p/catch (fn [erro] (is false (str erro))))

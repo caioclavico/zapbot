@@ -1131,7 +1131,8 @@ def cli(argv=None):
                                v3_release=os.environ.get(RELEASE_ENV) == RELEASE_MODE,
                                private_dashboard_profile=os.environ.get("A6_PRIVATE_DASHBOARD_PROFILE"),
                                raid_text_pilot_group=os.environ.get("A6_RAID_TEXT_PILOT_GROUP"),
-                               retrospective_group=os.environ.get("A6_RETROSPECTIVA_LIVE_GROUP"))
+                               retrospective_group=os.environ.get("A6_RETROSPECTIVA_LIVE_GROUP"),
+                               retrospective_all=os.environ.get("A6_RETROSPECTIVA_ALL_GROUPS"))
     report = execute_window(
         _subprocess_runner,
         MemoryHold("true") if protection_stage else github_hold(),

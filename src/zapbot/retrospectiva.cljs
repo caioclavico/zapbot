@@ -15,8 +15,9 @@
   (when-not @live
     (let [env (.-env js/process)]
       (try
-        (reset! live (.createCollector live-lib
+        (reset! live (.createMultiCollector live-lib
                          #js {:group (aget env "RETROSPECTIVA_LIVE_GROUP")
+                              :allGroups (= "true" (aget env "RETROSPECTIVA_LIVE_ALL_GROUPS"))
                               :key (aget env "ODISSEU_TELEMETRY_HMAC_KEY")
                               :directory config/retrospectiva-diretorio
                               :timezone config/retrospectiva-timezone
@@ -44,8 +45,9 @@
             (fn [_] (js/console.warn "[retrospectiva] não foi possível salvar a última contagem")))))
 
 (defn- automatico [grupo autor ano]
-  (when-let [^js collector @live]
-    (some-> (.summary collector grupo autor ano) (js->clj :keywordize-keys true))))
+  (if-let [^js collector @live]
+    (p/then (.summary collector grupo autor ano) #(js->clj % :keywordize-keys true))
+    (p/resolved nil)))
 
 (def ^:private meses
   ["janeiro" "fevereiro" "março" "abril" "maio" "junho"
@@ -168,8 +170,6 @@
                 (linha-media (:mensagens pessoa) dias)
                 "\n🎮 " (quantidade (:comandos pessoa) "comando enviado" "comandos enviados")
                 "\n📅 " (quantidade dias "dia ativo" "dias ativos")
-                (when-not entrada
-                  "\n🔎 Só entram mensagens que o Odisseu conseguiu vincular a você.")
                 (linha-midia (:midias pessoa))
                 (destaque-midia (:midias pessoa))
                 (when (some? mensagensDiaPicoGrupo)
@@ -262,14 +262,14 @@
         confirmar? (= ["confirmar"] (vec args))
         ano (if confirmar? "2026" (selecionar-ano args (ano-atual (js/Date.) config/retrospectiva-timezone)))
         autor-campo (.-author message)
-        autor (if (string? autor-campo) autor-campo (some-> autor-campo (aget "_serialized")))
-        live-data (when ano (automatico grupo autor ano))]
+        autor (if (string? autor-campo) autor-campo (some-> autor-campo (aget "_serialized")))]
     (cond
       (nil? ano) (p/resolved (str "Use " config/prefix "retrospectiva ou " config/prefix "retrospectiva 2025."))
       (not (and (string? grupo) (re-matches #"[0-9]+(?:-[0-9]+)?@g\.us" grupo)))
       (p/resolved "A retrospectiva está disponível dentro do grupo.")
       :else
-      (-> (fs/readFile (path/join diretorio (str grupo "-" ano ".json")) "utf8")
+      (p/let [live-data (automatico grupo autor ano)]
+        (-> (fs/readFile (path/join diretorio (str grupo "-" ano ".json")) "utf8")
           (p/then (fn [raw]
                     (let [r (js->clj (js/JSON.parse raw) :keywordize-keys true)
                           cartao (update r :pessoas (fn [xs] (into {} (map (fn [[id v]] [(name id) v])) xs)))]
@@ -284,4 +284,4 @@
                                         (when (:pessoa live-data)
                                           "\n\n🔎 Seu resumo pessoal inclui só mensagens desde o início da contagem automática."))
                          :else (str "Este grupo ainda não tem uma retrospectiva para " ano ".\n\n" aviso-registros))
-                       "Não consegui carregar a retrospectiva agora.")))))))
+                       "Não consegui carregar a retrospectiva agora."))))))))
