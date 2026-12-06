@@ -492,6 +492,8 @@ test('retrospectiva exibe só troféus conhecidos e distingue empate e ano em cu
     leaderSoFar: true, trophies: [{category: 'wild-captures', tied: true}, {category: 'unknown-person', tied: false}] };
   const msg = formatPokemonRetrospective(data);
   assert.match(msg, /Liderança do ano até agora/);
+  assert.match(msg, /Os números são incompletos/);
+  assert.match(formatPokemonRetrospective({...data, eventCount: 0}), /Os números são incompletos/);
   assert.match(msg, /Mestre da Caça \(empate na liderança\)/);
   assert.doesNotMatch(msg, /unknown-person/);
   assert.match(formatPokemonRetrospective({...data, leaderSoFar: false}), /Seus troféus do ano/);

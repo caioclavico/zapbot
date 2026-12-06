@@ -26,9 +26,14 @@
 (defn observar! [message]
   (when-let [^js collector @live]
     (try
+      (.observePoll collector message)
       (.observe collector message config/prefix)
       (catch :default _
         (js/console.warn "[retrospectiva] evento não contabilizado")))))
+
+(defn observar-voto! [^js voto]
+  (when-let [^js collector @live]
+    (.observePoll collector (aget voto "parentMessage") true)))
 
 (defn parar! []
   (when-let [^js collector @live]
@@ -79,7 +84,7 @@
         {:mensagens (+ (:mensagens grupo) (:mensagens live-grupo))
          :comandos (+ (:comandos grupo) (:comandos live-grupo))
          :diaPico (some-> pico first name) :mensagensPico (second pico)
-         :pessoa pessoa :midias (:midias live-grupo) :incompleto incompleto}))))
+         :pessoa pessoa :midias (:midias live-grupo) :enquetes (:enquetes live-grupo) :incompleto incompleto}))))
 
 (defn- quantidade [n singular plural]
   (str (numero n) " " (if (= n 1) singular plural)))
@@ -103,7 +108,23 @@
     (when (>= (get midias k 0) 3)
       (str "\n" emoji " Seu destaque: *" titulo "*"))))
 
-(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico midias]} pessoa parcial?]
+(defn- linha-enquetes [{:keys [total top tied voters]}]
+  (when (pos? (or total 0))
+    (str "\n🗳️ " (quantidade total "enquete registrada" "enquetes registradas")
+         (when (> (or tied 0) 1)
+           (str "\n🏆 " tied " enquetes empataram com " (quantidade voters "votante" "votantes")))
+         (when top
+           (str "\n🏆 Mais votada"
+                (if (seq (:question top)) (str ": “" (:question top) "”") (str " (" (dia (:day top)) ")"))
+                " · " (quantidade (:voters top) "votante" "votantes")
+                (when (seq (:winners top))
+                  (str "\n🥇 " (if (> (count (:winners top)) 1) "Empate: " "Opção mais votada: ")
+                       (str/join " / " (:winners top)) " · "
+                       (quantidade (:winningVotes top) "voto" "votos"))))))))
+
+(def ^:private aviso-registros "ℹ️ Os números são incompletos e refletem apenas os registros disponíveis.")
+
+(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico midias enquetes]} pessoa]
   (let [{:keys [entrada primeiroRegistro dias mensagensDiaPicoGrupo]} pessoa]
     (str "🎉 *RETROSPECTIVA " ano "*"
          "\n\n👥 *O ano do grupo*"
@@ -113,6 +134,7 @@
            (str "\n🔥 Dia mais movimentado: " (dia diaPico) ", com "
                 (quantidade mensagensPico "mensagem" "mensagens")))
          (linha-midia midias)
+         (linha-enquetes enquetes)
          "\n\n✨ *Sua participação*"
          (if pessoa
            (str (when-let [desde (or entrada primeiroRegistro)]
@@ -126,8 +148,7 @@
                   (str "\n🔥 No dia mais movimentado: "
                        (quantidade mensagensDiaPicoGrupo "mensagem sua" "mensagens suas"))))
            "\nAinda não há registros vinculados a você.")
-         (when (or (seq midias) (seq (:midias pessoa))) "\n\nℹ️ Mídias: só as identificadas pelo bot.")
-         (when parcial? "\n\nℹ️ O resumo cobre apenas os registros disponíveis."))))
+         "\n\n" aviso-registros)))
 
 (defn formatar
   "Exibe um único total por escopo, sem atribuir dados a outro participante."
@@ -143,11 +164,10 @@
                     (and anterior total) (-> anterior (dissoc :mensagensDiaPicoGrupo) (assoc :midias (:midias (:pessoa live))))
                     anterior anterior
                     :else (:pessoa live))]
-      (texto ano (or total (cond-> grupo (:midias (:grupo live)) (assoc :midias (:midias (:grupo live))))) pessoal
-             (or (:incompleto live) (and live (nil? total) (pos? (get-in live [:grupo :mensagens] 0))))))))
+      (texto ano (or total (merge grupo (select-keys (:grupo live) [:midias :enquetes]))) pessoal))))
 
-(defn formatar-automatico [ano {:keys [grupo pessoa incompleto]}]
-  (texto ano grupo pessoa incompleto))
+(defn formatar-automatico [ano {:keys [grupo pessoa]}]
+  (texto ano grupo pessoa))
 
 (defn ano-atual [agora timezone]
   (try
@@ -183,5 +203,5 @@
                      (if (= "ENOENT" (.-code erro))
                        (if live-data
                          (formatar-automatico ano live-data)
-                         (str "Este grupo ainda não tem uma retrospectiva para " ano "."))
+                         (str "Este grupo ainda não tem uma retrospectiva para " ano ".\n\n" aviso-registros))
                        "Não consegui carregar a retrospectiva agora.")))))))

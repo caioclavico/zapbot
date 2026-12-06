@@ -801,6 +801,12 @@
       ;; Bootstrap: não processa mensagens nem eventos de admin.
       (when-not config/staging-bootstrap-group?
         (.on client "message_create" on-message)
+        (.on client "vote_update"
+             (fn [^js vote]
+               (when (and (aget vote "parentMessage") (.begin node-maintenance))
+                 (try (retrospectiva/observar-voto! vote)
+                      (catch :default _ nil)
+                      (finally (.end node-maintenance))))))
         (.on client "group_admin_changed" on-group-admin-changed))
       (-> (if config/staging-bootstrap-group?
             (p/resolved true)

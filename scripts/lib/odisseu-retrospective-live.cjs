@@ -37,17 +37,37 @@ function validMedia(media) {
     && !Array.isArray(media.people) && Object.keys(media.people).length <= MAX_PEOPLE
     && Object.entries(media.people).every(([id, days]) => SHA.test(id) && validMediaDays(days)));
 }
+const MAX_POLLS = 512;
+const POLL_DEBOUNCE_MS = 2000;
+function pollLabel(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/https?:\/\/\S+|www\.\S+/giu, '[link]')
+    .replace(/@\S+|\+?\d[\d .()-]{7,}\d/gu, '[contato]')
+    .replace(/[\p{C}*_~`]+/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, max);
+}
+function validPolls(polls) {
+  return !polls || (Number.isSafeInteger(polls.startedAt) && polls.items
+    && typeof polls.items === 'object' && !Array.isArray(polls.items)
+    && Object.keys(polls.items).length <= MAX_POLLS
+    && Object.entries(polls.items).every(([id, p]) => SHA.test(id) && p && DATE.test(p.day)
+      && typeof p.question === 'string' && p.question.length <= 120
+      && Number.isSafeInteger(p.voters) && p.voters >= 0
+      && Array.isArray(p.winners) && p.winners.length <= 12
+      && p.winners.every(x => typeof x === 'string' && x.length <= 64)
+      && Number.isSafeInteger(p.winningVotes) && p.winningVotes >= 0 && p.winningVotes <= p.voters));
+}
+
 function validate(x) {
   return x && x.schema === 1 && Number.isSafeInteger(x.startedAt)
     && Number.isSafeInteger(x.overflow) && x.overflow >= 0 && validDays(x.days)
     && x.people && !Array.isArray(x.people) && Object.keys(x.people).length <= MAX_PEOPLE
     && Object.entries(x.people).every(([k, v]) => SHA.test(k) && validDays(v))
-    && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
+    && validPolls(x.polls) && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
       Array.isArray(pair) && pair.length === 2 && SHA.test(pair[0]) && Number.isSafeInteger(pair[1]));
 }
 
 function createCollector({ group, key, directory, timezone, now = Date.now, flushMs = 15000,
-  warn = () => {} }) {
+  warn = () => {}, pollDebounceMs = POLL_DEBOUNCE_MS }) {
   if (typeof group !== 'string' || !GROUP.test(group) || typeof key !== 'string'
     || !/^[0-9a-f]{64}$/i.test(key) || typeof directory !== 'string' || !directory) return null;
 
@@ -64,6 +84,8 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
   const file = path.join(root, hash('arquivo', 'group') + '.json');
   let state, seen, ready = false, closed = false, dirty = false, timer, inFlight;
   let pruneDay;
+  const pollTimers = new Map();
+  const refreshing = new Set();
 
   async function load() {
     await fs.mkdir(root, { mode: 0o700, recursive: true });
@@ -77,6 +99,10 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     } catch (err) {
       if (err.code !== 'ENOENT') throw err;
       state = { schema: 1, startedAt: now(), overflow: 0, days: {}, people: {}, seen: [] };
+      dirty = true;
+    }
+    if (!state.polls) {
+      state.polls = { startedAt: now(), items: {} };
       dirty = true;
     }
     seen = new Map(state.seen);
@@ -98,6 +124,9 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       for (const id of Object.keys(state.media.people)) {
         if (!Object.keys(state.media.people[id]).length) { delete state.media.people[id]; dirty = true; }
       }
+    }
+    for (const [id, poll] of Object.entries(state.polls?.items ?? {})) {
+      if (poll.day < from) { delete state.polls.items[id]; dirty = true; }
     }
     for (const id of Object.keys(state.people)) {
       if (!Object.keys(state.people[id]).length) delete state.people[id];
@@ -209,6 +238,84 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     return true;
   }
 
+  function observePoll(message, refresh = false) {
+    const remote = typeof message?.from === 'string' ? message.from : message?.from?._serialized;
+    const id = message?.id?._serialized;
+    const stamp = Number(message?.timestamp);
+    const at = stamp >= 1_000_000_000_000 ? stamp : stamp * 1000;
+    if (!ready || closed || remote !== group || message?.type !== 'poll_creation'
+      || message?.pollInvalidated || typeof id !== 'string' || id.length === 0 || id.length > 512
+      || !Number.isSafeInteger(at) || at > now() + 30000
+      || at < Math.floor(state.polls.startedAt / 1000) * 1000) return false;
+    const key = hash('enquete', id);
+    const items = state.polls.items;
+    if (!items[key]) {
+      if (Object.keys(items).length >= MAX_POLLS) return false;
+      items[key] = { day: day(at), question: pollLabel(message.pollName, 120),
+        voters: 0, winners: [], winningVotes: 0 };
+      dirty = true;
+      later();
+    }
+    if ((refresh || items[key].voters === 0) && typeof message.getPollVotes === 'function'
+      && !pollTimers.has(key) && pollTimers.size < MAX_POLLS) {
+      const run = async () => {
+        pollTimers.delete(key);
+        if (closed) return;
+        if (refreshing.has(key) || refreshing.size >= 2) { schedule(); return; }
+        refreshing.add(key);
+        try {
+          const rows = await message.getPollVotes();
+          if (closed || !items[key] || !Array.isArray(rows) || !rows.length || rows.length > 2048) return;
+          // Collapse snapshots by voter in memory only. A deselection replaces
+          // the previous choice; multiple choices count as one participant.
+          const latest = new Map();
+          for (const v of rows) {
+            const voter = typeof v?.voter === 'string' ? v.voter : v?.voter?._serialized;
+            const ts = Number(v?.interractedAtTs) || 0;
+            if (typeof voter !== 'string' || !voter || !Array.isArray(v.selectedOptions)) continue;
+            if (!latest.has(voter) || latest.get(voter).ts <= ts) latest.set(voter, { ts, options: v.selectedOptions });
+          }
+          if (!latest.size) return;
+          const options = new Map((Array.isArray(message.pollOptions) ? message.pollOptions : [])
+            .map(x => [x.localId, pollLabel(x.name, 64)]));
+          const votes = new Map();
+          let voters = 0;
+          for (const { options: choices } of latest.values()) {
+            const chosen = new Set(choices.map(x => x?.localId).filter(n => Number.isSafeInteger(n)));
+            if (chosen.size) voters++;
+            for (const n of chosen) votes.set(n, (votes.get(n) ?? 0) + 1);
+          }
+          const winningVotes = votes.size ? Math.max(...votes.values()) : 0;
+          const winners = [...votes].filter(([n, count]) => count === winningVotes && options.get(n))
+            .map(([n]) => options.get(n)).sort().slice(0, 12);
+          Object.assign(items[key], { voters, winners, winningVotes });
+          dirty = true;
+          later();
+        } catch (_) {
+          warn('retrospectiva_poll_read_failed');
+        } finally {
+          refreshing.delete(key);
+        }
+      };
+      function schedule() {
+        const timer = setTimeout(run, pollDebounceMs);
+        pollTimers.set(key, timer);
+        timer.unref?.();
+      }
+      schedule();
+    }
+    return true;
+  }
+
+  function pollSummary(year) {
+    const rows = Object.values(state.polls.items).filter(r => r.day.startsWith(year + '-'));
+    if (!rows.length) return null;
+    const voters = Math.max(...rows.map(row => row.voters));
+    const most = voters > 0 ? rows.filter(row => row.voters === voters) : [];
+    return { total: rows.length, top: most.length === 1 ? most[0] : null,
+      tied: most.length > 1 ? most.length : 0, voters };
+  }
+
   function summary(groupId, author, year) {
     if (!ready || groupId !== group || typeof year !== 'string' || !/^20[0-9]{2}$/.test(year)) return null;
     const current = day(now());
@@ -226,9 +333,10 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     };
     const person = typeof author === 'string' && AUTHOR.test(author) ? hash('autor', author) : null;
     const counts = person && state.people[person];
+    const enquetes = pollSummary(year);
     return { inicio: year === from.slice(0, 4) ? from : year + '-01-01',
       inicioEventoEpochMs: Math.floor(state.startedAt / 1000) * 1000, timezone,
-      grupo: stats(state.days, state.media?.days), pessoa: counts ? stats(counts, state.media?.people[person]) : null, incompleto: state.overflow > 0 };
+      grupo: { ...stats(state.days, state.media?.days), ...(enquetes ? { enquetes } : {}) }, pessoa: counts ? stats(counts, state.media?.people[person]) : null, incompleto: state.overflow > 0 };
   }
 
   const initialized = load().then(() => { later(); return true; })
@@ -236,13 +344,15 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
   async function close() {
     closed = true;
     if (timer) clearTimeout(timer);
+    for (const t of pollTimers.values()) clearTimeout(t);
+    pollTimers.clear();
     timer = null;
     await initialized;
     if (!ready) return;
     if (inFlight) await inFlight;
     if (dirty) await flush();
   }
-  return { initialized, observe, summary, close };
+  return { initialized, observe, observePoll, summary, close };
 }
 
 module.exports = { createCollector };

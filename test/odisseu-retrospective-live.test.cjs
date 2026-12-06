@@ -122,3 +122,49 @@ test('categoriza mídia sem abri-la, preserva as contagens antigas e isola os au
   assert.deepEqual(reaberto.summary(group, '12345@lid', '2026'), result);
   await reaberto.close();
 });
+
+test('conta enquetes por grupo, resume votos atuais sem identidades e preserva após reinício', async t => {
+  const { c: initial, options, msg, directory } = await setup(t);
+  await initial.close();
+  const c = createCollector({ ...options, pollDebounceMs: 1 });
+  assert.equal(await c.initialized, true);
+  let rows = [], called = 0;
+  const poll = msg('poll-1', undefined, {type: 'poll_creation', pollName: 'Dia do torneio?',
+    pollOptions: [{localId:1,name:'Sábado'}, {localId:2,name:'Domingo'}],
+    async getPollVotes() { called++; return rows; }});
+  assert.equal(c.observePoll({...poll, from:'456@g.us'}), false);
+  assert.equal(c.observePoll({...poll, timestamp:poll.timestamp - 1}), false);
+  assert.equal(c.observePoll(poll), true);
+  rows = [
+    {voter:'voter-secret-1', interractedAtTs:1, selectedOptions:[{localId:2}]},
+    {voter:'voter-secret-1', interractedAtTs:2, selectedOptions:[{localId:1},{localId:2}]},
+    {voter:'voter-secret-2', interractedAtTs:1, selectedOptions:[{localId:2}]},
+    {voter:'voter-secret-2', interractedAtTs:2, selectedOptions:[]},
+    {voter:'voter-secret-3', interractedAtTs:2, selectedOptions:[{localId:1},{localId:1}]}
+  ];
+  assert.equal(c.observePoll(poll, true), true);
+  async function waitFor(predicate) {
+    for (let i = 0; i < 100; i++) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.fail('poll snapshot did not finish');
+  }
+  const summary = ()=> c.summary(group, '12345@lid', '2026').grupo.enquetes;
+  await waitFor(()=>summary()?.top?.voters === 2);
+  assert.equal(called, 1);
+  assert.deepEqual(summary(), {total:1,tied:0,voters:2,
+    top:{day:'2026-12-06',question:'Dia do torneio?',voters:2,winners:['Sábado'],winningVotes:2}});
+  const poll2 = {...poll, id:{_serialized:'poll-2'}, pollName:'Outra enquete'};
+  assert.equal(c.observePoll(poll2), true);
+  await waitFor(()=>summary()?.tied === 2);
+  assert.equal(summary().top,null);
+  await c.close();
+  const folder = path.join(directory, 'automatico');
+  const [name] = await fs.readdir(folder);
+  assert.doesNotMatch(await fs.readFile(path.join(folder,name),'utf8'), /voter-secret|poll-1|poll-2/);
+  const again = createCollector(options);
+  assert.equal(await again.initialized, true);
+  assert.deepEqual(again.summary(group, '12345@lid', '2026').grupo.enquetes, summary());
+  await again.close();
+});

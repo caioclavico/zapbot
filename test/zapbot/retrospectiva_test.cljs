@@ -164,3 +164,14 @@
     (is (re-find #"4 figurinhas" msg))
     (is (re-find #"Álbum de figurinhas" msg))
     (is (not (re-find #"0 fotos|0 vídeos|0 áudios" msg)))))
+
+(deftest enquetes-entram-no-resumo-do-grupo-sem-comando-novo
+  (let [s (retro/formatar-automatico 2026 {:grupo {:mensagens 40 :comandos 3
+                                                  :enquetes {:total 4 :top {:question "Dia do torneio?"
+                                                                            :voters 12 :winners ["Sábado"]
+                                                                            :winningVotes 8}}}})]
+    (is (re-find #"4 enquetes registradas" s))
+    (is (re-find #"Dia do torneio.*12 votantes" s))
+    (is (re-find #"Sábado · 8 votos" s))
+    (is (re-find #"Os números são incompletos" s))
+    (is (not (re-find #"quem votou|!enquete" s)))))

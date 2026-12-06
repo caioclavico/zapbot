@@ -753,7 +753,8 @@ function formatPokemonRetrospective(data) {
     return '⚠️ Não consegui carregar a retrospectiva Pokémon agora.';
   }
   const header = `🎉 *RETROSPECTIVA POKÉMON ${year}*`;
-  if (!total) return `${header}\n\nAinda não há atividades Pokémon suas registradas para esse ano neste chat.`;
+  const coverage = 'ℹ️ Os números são incompletos e refletem apenas os registros disponíveis.';
+  if (!total) return `${header}\n\nAinda não há atividades Pokémon suas registradas para esse ano neste chat.\n\n${coverage}`;
   const lines = [header, '', '🧢 *Sua jornada neste chat*'];
   const fields = [
     ['wildCaptures', '🎯 Capturas selvagens confirmadas'],
@@ -788,7 +789,7 @@ function formatPokemonRetrospective(data) {
       if (earned.has(category)) lines.push('• ' + title + (earned.get(category) ? ' (empate na liderança)' : ''));
     }
   }
-  lines.push('', '_Inclui apenas atividades registradas pelo jogo. Saves importados e mensagens do WhatsApp não entram na contagem._');
+  lines.push('', coverage, '_Saves importados e mensagens do WhatsApp não entram na contagem._');
   return lines.join('\n');
 }
 

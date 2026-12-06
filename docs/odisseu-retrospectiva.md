@@ -66,3 +66,11 @@ limite. Isso não cruza nem reconcilia autoria automaticamente.
 As contagens de figurinhas, fotos, vídeos e áudios usam somente o tipo informado
 pelo WhatsApp a partir da ativação desse recurso. O bot não baixa nem guarda a
 mídia. Marcadores genéricos de mídia na exportação não são classificados.
+
+Enquetes observadas após a ativação no grupo piloto entram no próprio resumo:
+total de enquetes registradas, maior número de votantes distintos e as opções
+líderes, quando o WhatsApp disponibiliza os votos. Reentregas não duplicam
+enquetes, alterações de escolha substituem o voto anterior e múltiplas escolhas
+contam como um votante. O bot guarda só o título e as opções exibidas de forma
+abreviada, com totais agregados; identidades e votos individuais não são salvos.
+O bot não recupera enquetes antigas do arquivo de exportação nem faz varredura.
