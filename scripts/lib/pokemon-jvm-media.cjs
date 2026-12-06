@@ -1166,7 +1166,7 @@ function isRaidOpenedKind(kind) {
 
 /**
  * Revelação do chefe no spawn (mesmo visual do ovo, sem casinha).
- * Baixa sprite oficial; falha → null (caller cai para texto).
+ * Usa o cache de batalhas e hidrata a arte na abertura quando a URL falta.
  */
 async function renderRaidOpenedReveal(media = {}, { filename } = {}) {
   try {
@@ -1181,11 +1181,16 @@ async function renderRaidOpenedReveal(media = {}, { filename } = {}) {
       || '';
     const pokemon = {
       nome,
-      species: media && media.species,
+      species: (media && (media.species || media.speciesId)) || undefined,
+      formId: media && (media.formId || media.form),
+      shiny: media && media.shiny,
       imagem: media && media.imagem,
+      imagemShiny: media && (media.imagemShiny || media['imagem-shiny']),
       altura: 1.6
     };
-    const { buffer: spriteBuf, tamanho } = await spriteProporcional(pokemon, 520);
+    const canResolve = !!(battleSpriteUrl(pokemon) || pokemon.species);
+    const { buffer: spriteBuf, tamanho } = await spriteProporcional(
+      pokemon, 520, 'raid-opened-reveal', canResolve ? 'opening' : null);
     const footerBits = [cat];
     if (tipoLabel) footerBits.push(String(tipoLabel).toUpperCase());
     if (ginasio) footerBits.push(ginasio.toUpperCase());
