@@ -1059,67 +1059,80 @@
           (envelope-jvm pedido (.-text present) img (js->clj (.-mentions present)))))
 
       (= "atacar" sub)
-      (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
-                           #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              raid (.-raid raid-data)
-              _ (when-not raid
-                  (throw (erro-contrato "❓ Nenhuma raid ativa neste chat.")))
-              ;; Aceita `suaVez` (contrato) e `suaVez?` (legado camelCase com ?).
-              ;; Também confere igualdade literal player-id === vez (identidade canônica).
-              sua-vez? (or (true? (.-suaVez raid))
-                           (true? (aget raid "suaVez?"))
-                           (and player-id (.-vez raid) (= player-id (.-vez raid))))
-              _ (when-not sua-vez?
-                  (throw (erro-contrato "⏳ Não é a sua vez de atacar.")))
-              escolha (escolha-ataque (into ["raid" "atacar"] resto)
-                                     {:prefix prefix
-                                      :scope "raid"
-                                      :moves (some-> raid .-vezPokemon .-golpes)})
-              _ (when-not (:ok escolha)
-                  (throw (erro-contrato (:message escolha))))
-              move-idx (:moveIndex escolha)
-              ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-              op-id (.stableOperationId jvm-transport
-                                        (:requestId pedido)
-                                        (str "raid-atk:" (.-raidId raid) ":"
-                                             (.-turnIndex raid) ":" move-idx))
-              data (desempenho/medir! ctx "pokemon_jvm_raid_attack"
-                     #(.raidAttack jvm
-                        #js {:chatId chat-id
-                             :playerId player-id
-                             :saveId (.-activeSaveId ativo)
-                             :fenceGeneration (.-fenceGeneration ativo)
-                             :operationId op-id
-                             :raidId (.-raidId raid)
-                             :expectedTurnIndex (.-turnIndex raid)
-                             :moveIndex move-idx}))
-              img (render-seguro! ctx "pokemon_jvm_media_raid_atk"
-                    #(.renderRaidBattleCard jvm-media
-                       #js {:ginasio (or (.-nomeGinasio (.-raid data))
-                                         (.-ginasio (.-raid data)))
-                            :chefe (some-> (.-raid data) .-chefe)
-                            :atacante (or (.-vezPokemon (.-raid data))
-                                          (some-> raid .-vezPokemon))
-                            :treinador (or (.-vezNome (.-raid data))
-                                           (.-vezNome raid)
-                                           player-name)
-                            :hpChefe (.-hpChefe (.-raid data))
-                            :hpMax (.-hpMax (.-raid data))
-                            :hpAtacante (or (.-vezHp (.-raid data))
-                                            (.-vezHp raid))
-                            :fase (.-fase (.-raid data))
-                            :turnIndex (.-turnIndex (.-raid data))
-                            :renderPhase "raid-attack"}))
-              egg-img (when (.shouldRenderEggGrant jvm-present data)
-                        (render-seguro! ctx "pokemon_jvm_media_egg_grant"
-                          #(.renderEggGrantCard jvm-media data
-                             #js {:filename "ovo.png"
-                                  :category (.eggGrantCategory jvm-present data)})))
-              present (.withRaidTurnMention jvm-present
-                        (.formatRaidAttack jvm-present data prefix) (.-raid data))]
-        (envelope-jvm pedido (append-trainer-level-ups (.-text present) data)
-                      (or egg-img img)
-                      (js->clj (or (.-mentions present) #js []))))
+      (let [texto? (= "--texto" (peek resto))
+            autorizado? (contains? config/pokemon-raid-text-experiment-groups chat-id)
+            tokens (if texto? (pop resto) resto)]
+        (if (and texto? (not autorizado?))
+          (p/resolved (envelope-jvm pedido "O teste de ataque só em texto não está habilitado neste grupo. Nenhum golpe foi executado."))
+          (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
+                               #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
+                  raid (.-raid raid-data)
+                  _ (when-not raid
+                      (throw (erro-contrato "❓ Nenhuma raid ativa neste chat.")))
+                  ;; Aceita `suaVez` (contrato) e `suaVez?` (legado camelCase com ?).
+                  ;; Também confere igualdade literal player-id === vez (identidade canônica).
+                  sua-vez? (or (true? (.-suaVez raid))
+                               (true? (aget raid "suaVez?"))
+                               (and player-id (.-vez raid) (= player-id (.-vez raid))))
+                  _ (when-not sua-vez?
+                      (throw (erro-contrato "⏳ Não é a sua vez de atacar.")))
+                  escolha (escolha-ataque (into ["raid" "atacar"] tokens)
+                                         {:prefix prefix
+                                          :scope "raid"
+                                          :moves (some-> raid .-vezPokemon .-golpes)})
+                  _ (when-not (:ok escolha)
+                      (throw (erro-contrato (:message escolha))))
+                  move-idx (:moveIndex escolha)
+                  ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                  op-id (.stableOperationId jvm-transport
+                                            (:requestId pedido)
+                                            (str "raid-atk:" (.-raidId raid) ":"
+                                                 (.-turnIndex raid) ":" move-idx))
+                  data (desempenho/medir! ctx "pokemon_jvm_raid_attack"
+                         #(.raidAttack jvm
+                            #js {:chatId chat-id
+                                 :playerId player-id
+                                 :saveId (.-activeSaveId ativo)
+                                 :fenceGeneration (.-fenceGeneration ativo)
+                                 :operationId op-id
+                                 :raidId (.-raidId raid)
+                                 :expectedTurnIndex (.-turnIndex raid)
+                                 :moveIndex move-idx}))
+                  img (when-not texto?
+                        (render-seguro! ctx "pokemon_jvm_media_raid_atk"
+                        #(.renderRaidBattleCard jvm-media
+                           #js {:ginasio (or (.-nomeGinasio (.-raid data))
+                                             (.-ginasio (.-raid data)))
+                                :chefe (some-> (.-raid data) .-chefe)
+                                :atacante (or (.-vezPokemon (.-raid data))
+                                              (some-> raid .-vezPokemon))
+                                :treinador (or (.-vezNome (.-raid data))
+                                               (.-vezNome raid)
+                                               player-name)
+                                :hpChefe (.-hpChefe (.-raid data))
+                                :hpMax (.-hpMax (.-raid data))
+                                :hpAtacante (or (.-vezHp (.-raid data))
+                                                (.-vezHp raid))
+                                :fase (.-fase (.-raid data))
+                                :turnIndex (.-turnIndex (.-raid data))
+                                :renderPhase "raid-attack"})))
+                  egg-img (when (and (not texto?) (.shouldRenderEggGrant jvm-present data))
+                            (render-seguro! ctx "pokemon_jvm_media_egg_grant"
+                              #(.renderEggGrantCard jvm-media data
+                                 #js {:filename "ovo.png"
+                                      :category (.eggGrantCategory jvm-present data)})))
+                  present (.withRaidTurnMention jvm-present
+                            (.formatRaidAttack jvm-present data prefix) (.-raid data))]
+            (let [midia (or egg-img img)
+                  resposta #(envelope-jvm pedido (append-trainer-level-ups (.-text present) data)
+                                          midia (js->clj (or (.-mentions present) #js [])))]
+              (if autorizado?
+                (desempenho/medir! ctx
+                  (cond texto? "pokemon_jvm_raid_ab_texto"
+                        midia "pokemon_jvm_raid_ab_imagem"
+                        :else "pokemon_jvm_raid_ab_fallback")
+                  resposta)
+                (resposta))))))
 
       ;; fruta / frambo / fruta frambo — espelha caça selvagem: prepare + UI completa
       (or (= "frambo" sub) (= "fruta" sub))

@@ -214,6 +214,10 @@
 (def pokemon-event-poll-ms (inteiro-positivo "POKEMON_EVENT_POLL_MS" 15000))
 (def pokemon-max-media-bytes (inteiro-positivo "POKEMON_MAX_MEDIA_BYTES" (* 10 1024 1024)))
 ;; Fase 3 — kill switch do tick de raides automáticas (default off).
+(def pokemon-raid-text-experiment-groups
+  (into #{} (filter #(re-matches #"[0-9]+(?:-[0-9]+)?@g\.us" %))
+        (env-list "POKEMON_RAID_TEXT_EXPERIMENT_GROUPS" [])))
+
 (def pokemon-raid-auto-tick?
   (= "true" (str/lower-case (env "POKEMON_RAID_AUTO_TICK" "false"))))
 (def pokemon-raid-auto-tick-ms

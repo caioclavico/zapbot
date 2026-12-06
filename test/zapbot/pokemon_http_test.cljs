@@ -569,3 +569,64 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest raid-ataque-ab-usa-o-mesmo-golpe-e-so-renderiza-a-variante-com-imagem
+  (async done
+    (let [media (js/require "../scripts/lib/pokemon-jvm-media.cjs")
+          present (js/require "../scripts/lib/pokemon-jvm-present.cjs")
+          orig-render (.-renderRaidBattleCard media)
+          orig-egg (.-renderEggGrantCard media)
+          orig-egg? (.-shouldRenderEggGrant present)
+          original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          original-grupos config/pokemon-raid-text-experiment-groups
+          renderizadas (atom [])
+          golpes (atom []) envios (atom [])
+          raid #js {:raidId "raid-teste" :suaVez true :turnIndex 3
+                    :fase "combate" :hpChefe 83 :hpMax 100 :chefe #js {:nome "Chefe"}
+                    :vezPokemon #js {:nome "Pokémon" :golpes #js [#js {:nome "Investida" :classe "fisico" :poder 40}]}}
+          reply (fn [text & args]
+                  (let [opcoes (if (string? text) (first args) (second args))]
+                    (swap! envios conj {:tipo (if (string? text) :texto :imagem)
+                                        :texto (if (string? text) text (some-> opcoes .-caption))})
+                    (p/resolved nil)))
+          msg (fn [id grupo]
+                #js {:id #js {:_serialized id} :from grupo :author "ash@lid"
+                     :mentionedIds #js [] :reply reply})
+          executar (fn [id grupo cmd] (http/executar (msg id grupo) "pk" cmd))
+          png (fn [nome] #js {:base64 "aW1hZ2Vt" :mimeType "image/png" :filename nome})]
+      (set! http/jvm-configurado? (constantly true))
+      (set! config/pokemon-raid-text-experiment-groups #{"123@g.us"})
+      (set! (.-renderRaidBattleCard media) (fn [_] (swap! renderizadas conj :raid) (p/resolved (png "raid.png"))))
+      (set! (.-renderEggGrantCard media) (fn [& _] (swap! renderizadas conj :ovo) (p/resolved nil)))
+      (set! (.-shouldRenderEggGrant present) (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getActiveRaid (fn [_] (p/resolved #js {:raid raid}))
+                   :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "save" :fenceGeneration 1}))
+                   :raidAttack (fn [pedido]
+                                 (swap! golpes conj (select-keys (js->clj pedido :keywordize-keys true)
+                                                                 [:raidId :expectedTurnIndex :moveIndex]))
+                                 (p/resolved #js {:raid raid :moveIndex 0 :dano 17
+                                                  :golpe #js {:nome "Investida"}}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "ab-img" "123@g.us" "raid atacar 1")
+                     _ (executar "ab-texto" "123@g.us" "raid atacar 1 --texto")
+                     _ (executar "ab-fora" "456@g.us" "raid atacar 1 --texto")
+                     _ (executar "ab-invalido" "123@g.us" "raid atacar --texto --texto")]
+               (is (= [:raid :ovo] @renderizadas))
+               (is (= (repeat 2 {:raidId "raid-teste" :expectedTurnIndex 3 :moveIndex 0}) @golpes))
+               (is (= [:imagem :texto :texto :texto] (mapv :tipo @envios)))
+               (is (= (:texto (first @envios)) (:texto (second @envios))))
+               (is (re-find #"17 de dano" (:texto (second @envios))))
+               (is (re-find #"não está habilitado" (:texto (nth @envios 2))))
+               (is (re-find #"Nenhum golpe foi executado" (:texto (last @envios)))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (set! config/pokemon-raid-text-experiment-groups original-grupos)
+                       (set! (.-renderRaidBattleCard media) orig-render)
+                       (set! (.-renderEggGrantCard media) orig-egg)
+                       (set! (.-shouldRenderEggGrant present) orig-egg?)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
