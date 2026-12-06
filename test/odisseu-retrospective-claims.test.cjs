@@ -5,7 +5,7 @@ const f = require('node:fs');
 const os = require('node:os');
 const p = require('node:path');
 const { createHash } = require('node:crypto');
-const { create, aliasKey } = require('../scripts/lib/odisseu-retrospective-claims.cjs');
+const { create, aliasKey, variantKey } = require('../scripts/lib/odisseu-retrospective-claims.cjs');
 
 function fixture(t, reserved = {}, people = {}) {
   const directory = f.mkdtempSync(p.join(os.tmpdir(), 'retro-link-'));
@@ -62,4 +62,27 @@ test('first confirmed claim wins and a reserved alias cannot be claimed', async 
   await Promise.all([x.run(), x.run({ author: '222@lid' })]);
   const two = await Promise.all([x.run({ confirm: true }), x.run({ confirm: true, author: '222@lid' })]);
   a.deepEqual(two.map(y => y.status).sort(), ['confirmed', 'conflict']);
+});
+
+test('normalizes decorative symbols but preserves full names and confirmation', async t => {
+  const x = fixture(t);
+  const target = aliasKey(x.args.group, 'Álvaro');
+  x.index.variants = { [variantKey(x.args.group, 'ÁLVARO 👋')]: target };
+  x.write();
+  a.notEqual(variantKey(x.args.group, 'Pedro'), variantKey(x.args.group, 'Pedro Cavalcante'));
+  a.notEqual(variantKey(x.args.group, 'Álvaro'), variantKey(x.args.group, 'Alvaro'));
+  const input = { contactName: async () => 'ÁLVARO 👋' };
+  a.equal((await x.run(input)).status, 'offer');
+  a.equal(f.existsSync(x.claimFile), false);
+  a.equal((await x.run({ ...input, confirm: true })).status, 'confirmed');
+  a.equal(JSON.parse(f.readFileSync(x.claimFile, 'utf8'))[x.args.author], target);
+});
+
+test('blocks a spelling collision even when one literal matches', async t => {
+  const x = fixture(t);
+  x.index.variants = { [variantKey(x.args.group, 'Álvaro')]: null };
+  x.write();
+  a.equal(await x.run(), null);
+  a.equal((await x.run({ confirm: true })).status, 'no_request');
+  a.equal(f.existsSync(x.claimFile), false);
 });

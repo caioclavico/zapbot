@@ -104,6 +104,26 @@ class RetrospectivaTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             modulo.montar_indice_vinculos(raw, "123@g.us", fonte.splitlines()[0], corte, "UTC", reservas=reservas)
 
+    def test_variantes_unicas_sem_juntar_nomes_ou_reservas(self):
+        fonte = ("[01/01/2026, 10:00:00] PEdro 🌊: !ajuda\n"
+                 "[01/01/2026, 10:00:01] Pedro Cavalcante 🐋: oi\n"
+                 "[01/01/2026, 10:00:02] ANA ✨: oi\n"
+                 "[01/01/2026, 10:00:03] Ana: oi\n"
+                 "[01/01/2026, 10:00:04] Bia: oi\n"
+                 "[01/01/2026, 10:00:05] BIA 🌊: oi\n")
+        corte = 1796000000000
+        reservas = {"111@lid": {"autores": ["Bia"]}}
+        card = modulo.gerar_cartao(fonte, 2026, reservas, timezone="UTC")
+        x = modulo.montar_indice_vinculos(json.dumps(card).encode(), "123@g.us",
+                                           fonte, corte, "UTC", reservas=reservas)
+        def v(n):
+            return modulo.hashlib.sha256((chr(0).join(("retro-claims-variant-v1", "123@g.us", n))).encode()).hexdigest()
+        self.assertIn(x["variants"][v("pedro")], x["entries"])
+        self.assertIn(x["variants"][v("pedro cavalcante")], x["entries"])
+        self.assertNotEqual(x["variants"][v("pedro")], x["variants"][v("pedro cavalcante")])
+        self.assertIsNone(x["variants"][v("ana")])
+        self.assertIsNone(x["variants"][v("bia")])
+
     def test_cli_nao_sobrescreve_outro_ano(self):
         with tempfile.TemporaryDirectory() as d:
             raiz = Path(d)

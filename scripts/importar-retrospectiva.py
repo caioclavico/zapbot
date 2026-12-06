@@ -253,6 +253,12 @@ def completar_cartao(cartao, zip_path, ano, timezone, corte, prefixo="!"):
     return cartao
 
 
+def nome_comparavel(nome):
+    nome = unicodedata.normalize("NFC", nome.lower()).replace("\uFE0E", "").replace("\uFE0F", "")
+    return " ".join("".join(" " if unicodedata.category(c)[0] in ("P", "S", "Z")
+                           else c for c in nome).split())
+
+
 def montar_indice_vinculos(cartao_raw, grupo_id, primario, corte, timezone, prefixo="!",
                          extra=None, base_ate=None, reservas=None, bot_autores=()):
     """Agrega autoria sem persistir nomes, mensagens ou identificadores não verificados."""
@@ -320,8 +326,23 @@ def montar_indice_vinculos(cartao_raw, grupo_id, primario, corte, timezone, pref
             entries[chave(nome)] = {"entrada": None, "primeiroRegistro": dias[0],
                                     "mensagens": mensagens, "comandos": comandos, "dias": len(dias),
                                     "diasRegistrados": dias}
+    variantes = defaultdict(set)
+    # Include all observed spellings and reservations before deciding uniqueness.
+    # Never make a reserved or otherwise ineligible alias selectable by fallback.
+    nomes_reservados = {unicodedata.normalize("NFC", n.strip("\u200e\u200f "))
+                        for registro in reservas.values() for n in registro["autores"]}
+    for nome in set(formas) | nomes_reservados:
+        comparavel = nome_comparavel(nome)
+        if comparavel:
+            variantes[comparavel].add(chave(nome))
+    mapa_variantes = {}
+    for nome, chaves in variantes.items():
+        k = hashlib.sha256("\0".join(("retro-claims-variant-v1", grupo_id, nome)).encode()).hexdigest()
+        candidato = next(iter(chaves)) if len(chaves) == 1 else None
+        mapa_variantes[k] = candidato if candidato in entries else None
     return {"schema": 1, "group": grupo_id, "year": 2026, "cut": corte, "timezone": timezone,
-            "cardSha": hashlib.sha256(cartao_raw).hexdigest(), "entries": entries, "reserved": reservados}
+            "cardSha": hashlib.sha256(cartao_raw).hexdigest(), "entries": entries, "reserved": reservados,
+            "variants": mapa_variantes}
 
 
 def main():

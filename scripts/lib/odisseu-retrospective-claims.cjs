@@ -18,6 +18,12 @@ const normalize = value => {
   return name && name.length <= 100 && !/[\p{Cc}\p{Cf}]/u.test(name) ? name : null;
 };
 const aliasKey = (group, name) => sha(['retro-claims-v1', group, name].join('\0'));
+// Compare full names only. Keep accents and word boundaries; discard decoration.
+const comparable = name => name.toLowerCase().normalize('NFC')
+  .replace(/[\uFE0E\uFE0F]/gu, '')
+  .replace(/[\p{P}\p{S}]/gu, ' ').replace(/[\p{Z}\t\n\r\f\v ]+/gu, ' ').trim();
+const variantKey = (group, name) => sha(['retro-claims-variant-v1', group, comparable(name)].join('\0'));
+
 const get = (obj, key) => obj && Object.hasOwn(obj, key) ? obj[key] : null;
 
 function read(file, missing) {
@@ -91,7 +97,14 @@ function create({ now = Date.now } = {}) {
     if (own) return { status: 'unavailable' };
     if (confirm && !pending.has(key)) return { status: 'no_request' };
     const name = normalize(await contactName());
-    const digest = name && aliasKey(group, name);
+    let digest = name && aliasKey(group, name);
+    if (name && index.variants && typeof index.variants === 'object') {
+      const variant = variantKey(group, name);
+      if (Object.hasOwn(index.variants, variant)) {
+        // A collision blocks this full spelling, even when one literal would match.
+        digest = get(index.variants, variant);
+      }
+    }
     if (!entry(digest)) return confirm ? { status: 'unavailable' } : null;
     // No await after this reread: serialization in the bot's single writer process.
     const current = state();
@@ -122,4 +135,4 @@ function create({ now = Date.now } = {}) {
   return { run };
 }
 
-module.exports = { create, aliasKey };
+module.exports = { create, aliasKey, variantKey };

@@ -101,8 +101,7 @@ privado, além do cartão que já está em uso. Qualquer mudança no cartão exi
 verificação e regeneração do índice. O piloto usa um único processo escritor.
 
 O comando compara o nome que o WhatsApp retorna para a conta do solicitante com
-a autoria exata do índice (NFC, sem aproximação ou busca por nome informado no
-comando). Candidatos não recebem números históricos antes de confirmar.
+a autoria no índice. A variação ignora maiúsculas e sinais decorativos, mas\nmantém acentos e palavras inteiras. Se mais de um nome virar a mesma\nforma, não oferece nenhum vínculo. O comando não aceita nome digitado. Candidatos não recebem números históricos antes de confirmar.
 A confirmação dura 10 minutos e vale só para a conta, grupo e versão do índice.
 Um nome reservado ou já confirmado por outra conta não pode ser reaproveitado.
 O arquivo durável de vínculos guarda apenas o ID e o digest do nome, sem texto
