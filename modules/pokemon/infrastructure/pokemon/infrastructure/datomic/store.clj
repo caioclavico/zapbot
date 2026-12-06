@@ -3684,25 +3684,45 @@
                     (d/db conn) pk)]
       (mapv (fn [[e]] (gym-store/occupation->map e edn-read present?)) rows)))
 
-  (set-gym-team! [_ writer-ctx indices]
+  (set-gym-team! [_ writer-ctx selection]
     (transact-with-writer!
      conn writer-ctx
      (fn [db save]
-       (let [sk (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))
-             idxs (mapv long indices)
+       (let [{:keys [chat-id player-id save-id]} writer-ctx
+             sk (id/save-key chat-id player-id save-id)
+             pk (id/player-key chat-id player-id)
+             scoped? (map? selection)
+             gym-id (:gym-id selection)
+             supplied (if scoped? (:indices selection) selection)
+             reuse? (and gym-id (nil? supplied))
+             idxs (mapv long (or (if reuse? (edn-read (:save/time-ginasio-edn save)) supplied) []))
              _ (when-not (and (= 3 (count idxs)) (= 3 (count (set idxs))))
                  (throw (err/error :invalid_gym_team {:indices idxs})))
              colecao (query-collection db sk)
              _ (doseq [i idxs] (coll/validate-index! i (count colecao)))
              registros (mapv #(nth colecao %) idxs)
-             pk (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
-             rev (long (:save/revision save 0))]
+             g (when gym-id
+                 (or (gym/obter-ginasio gym-id)
+                     (throw (err/error :unknown_gym {:gym-id gym-id}))))
+             _ (when g (gym/validar-especializacao! g registros))
+             gk (when g (id/gym-occupation-key chat-id (:id g)))
+             slot (when gk (d/pull db '[*] [:gym-occupation/key gk]))
+             own? (and (= pk (:gym-occupation/player-key slot))
+                       (= save-id (:gym-occupation/save-id slot)))
+             _ (when (and own? (not= "snapshot" (:gym-occupation/custodia slot)))
+                 (throw (err/error :gym_legacy_defense {})))
+             rev (long (:save/revision save 0))
+             occ-rev (long (:gym-occupation/revision slot 0))]
          {:tx (concat
-               [[:db/add [:save/key sk] :save/time-ginasio-edn (pr-str idxs)]
-                [:db/cas [:save/key sk] :save/revision rev (inc rev)]]
-               (gym-store/snapshot-refresh-tx
-                db (:chat-id writer-ctx) pk (:save-id writer-ctx) registros))
-          :result {:time-ginasio idxs}}))))
+               [[:db/cas [:save/key sk] :save/revision rev (if reuse? rev (inc rev))]]
+               (when-not reuse?
+                 [[:db/add [:save/key sk] :save/time-ginasio-edn (pr-str idxs)]])
+               (cond
+                 own? [[:db/cas [:gym-occupation/key gk] :gym-occupation/revision occ-rev (inc occ-rev)]
+                       [:db/add [:gym-occupation/key gk] :gym-occupation/team-edn
+                        (battle/encode-gym-team-edn registros)]]
+                 (not scoped?) (gym-store/snapshot-refresh-tx db chat-id pk save-id registros)))
+          :result {:time-ginasio idxs :defense-updated (boolean own?)}}))))
 
   (list-named-teams [_ chat-id player-id save-id]
     (let [db (d/db conn)

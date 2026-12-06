@@ -1733,15 +1733,16 @@ function formatError(err) {
     GYM_TERRITORY_LIMIT: '🏰 Você atingiu o limite de territórios.\n\nPara liberar um, confirme com `!pk gym abandonar <tipo> sim` (ex.: `!pk gym abandonar eletrico sim`). Sem o `sim`, o bot só mostra os detalhes. Sua insígnia permanece.',
     GYM_EMPTY: '🏳️ Esse ginásio já está com o líder NPC. Não há território para abandonar.',
     NOT_GYM_LEADER: '⚠️ Este save não lidera esse ginásio. Confira seu território e seu save ativo antes de tentar novamente.',
-    GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nUtilize `!pk gym defender <tipo>`.',
+    GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nTroque o trio com `!pk gym time 1 2 3` ou informe os números no `!pk gym defender <tipo> 1 2 3`.',
     GYM_DEFENDER_LOCKED: '❌ Esse Pokémon está registrado como defensor.\n\nA Joy pode curá-lo. Para troca ou transferência, atualize a equipe com `!pk gym defender`.',
+    GYM_LEGACY_DEFENSE: '⚠️ A defesa antiga precisa ser conferida antes de trocar a equipe. Nada foi alterado.',
     GYM_DEFENDER_MISSING: '❌ A equipe defensora não pertence mais a este treinador.\n\nO líder precisa atualizar o time com `!pk gym defender`.',
     GYM_SWITCH_LIMIT: '🔄 Você já usou as três trocas voluntárias desta batalha de ginásio.',
     GYM_SWITCH_ONLY: '🔄 Troca voluntária só existe na batalha de ginásio: `!pk gym trocar <n>`.',
     GYM_SWITCH_INDEX: '❓ Esse número não está na reserva. Veja o painel com `!pk gym batalha`.',
     GYM_DAILY_LIMIT: '⏳ Você já recebeu a recompensa deste ginásio hoje. A revanche da insígnia abre à meia-noite de São Paulo.',
     CANNOT_CHALLENGE_OWN_GYM: '🏛️ Você já lidera este ginásio.',
-    INVALID_GYM_TEAM: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo> 1 2 3.',
+    INVALID_GYM_TEAM: '❓ Salve três Pokémon diferentes com `!pk gym time 1 2 3` ou passe os números no `!pk gym defender <tipo> 1 2 3`.',
     GYM_TEAM_UNHEALTHY: '💚 Seu time de ginásio já está salvo, mas pelo menos um Pokémon está sem HP.\n\nVeja a equipe com `!pk gym time`, cure com `!pk joy` e tente de novo. Não precisa salvar a equipe de novo.',
     GYM_CHALLENGES_DISABLED: '🚧 Desafios de ginásio temporariamente suspensos para manutenção. Consultas e outros comandos seguem normais.',
     INVALID_GYM_NPC_TEAM: '❌ Não consegui montar o time do líder. Tente de novo.',
@@ -2827,7 +2828,7 @@ function formatGymTeam(data, prefix = '!pk') {
   if (!data.completo) {
     return [
       '❓ Time de ginásio incompleto.',
-      `Use ${prefix} gin time auto ou ${prefix} gin time 1,2,3 (números da coleção).`
+      `Use ${prefix} gym time 1 2 3 (números da coleção) ou ${prefix} gym time auto.`
     ].join('\n');
   }
   const nomes = (data.membros || []).map(p => `*${p.nome || '?'}*`).join(', ');
@@ -2842,8 +2843,19 @@ function formatGymTeamSaved(data, prefix = '!pk') {
   const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
   return [
     `✅ Time de ginásio salvo (índices coleção: ${idxs || '?'}).`,
-    `Consulte: ${prefix} gin time`,
-    `Desafiar: ${prefix} gin desafiar <id>`
+    `Consulte: ${prefix} gym time`,
+    `Usar na defesa: ${prefix} gym defender <tipo>`
+  ].join('\n');
+}
+
+function formatGymDefenderTeam(data, gymId, prefix = '!pk', provided = false) {
+  const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
+  const equipe = provided ? 'Time salvo' : 'Time salvo reutilizado';
+  return [
+    `✅ ${equipe} (coleção: ${idxs}).`,
+    data.defenseUpdated
+      ? `🛡️ Defesa de *${gymId}* atualizada.`
+      : `Equipe apta para *${gymId}*. Para disputar o território: \`${prefix} gym desafiar ${gymId}\`.`
   ].join('\n');
 }
 
@@ -5230,7 +5242,8 @@ const HELP_TOPICS = {
       '',
       '*Equipe e batalha*',
       'O território pede três Pokémon, com pelo menos dois do tipo do ginásio.',
-      `\`${p} gym defender fogo\` · \`${p} gym defender fogo 1 2 4\``,
+      `\`${p} gym time 1 2 4\` — salva o trio; \`${p} gym time\` — consulta`,
+      `\`${p} gym defender fogo\` — usa o trio salvo; \`${p} gym defender fogo 1 2 4\` — escolhe na hora`,
       'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym sair\`',
       'Pra sair de uma raid, use \`' + p + ' raid sair\`.',
       'Caça, raid e PvP não andam o turno do ginásio.',
@@ -6265,6 +6278,7 @@ module.exports = {
   formatGymDetail,
   formatGymTeam,
   formatGymTeamSaved,
+  formatGymDefenderTeam,
   formatGymHeal,
   formatGymBlocked,
   formatGymRanking,

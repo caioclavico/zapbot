@@ -16,8 +16,9 @@
 (defn set-gym-team!
   ([store chat-id player-id indices]
    (set-gym-team! store (writer/freeze-writer store chat-id player-id) indices))
-  ([store writer-ctx indices]
-   (ports/set-gym-team! store writer-ctx (mapv long indices))))
+  ([store writer-ctx selection]
+   (ports/set-gym-team! store writer-ctx
+                        (if (map? selection) selection (mapv long selection)))))
 
 (defn start-challenge!
   "Inicia combate 3×3 no save ativo. NPC via :candidates; ocupado via slot.

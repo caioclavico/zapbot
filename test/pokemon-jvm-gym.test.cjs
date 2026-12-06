@@ -122,12 +122,12 @@ test('formatBattleTurn ginásio em andamento', () => {
   assert.match(text, /Choque/);
 });
 
-test('formatGymHeal e time salvo apontam desafiar', () => {
+test('formatGymHeal e time salvo aponta para defender', () => {
   assert.match(present.formatGymHeal({
     gymId: 'pedra', indice: 0, antes: 88, depois: 100,
     label: 'Poção de Vida', item: 'pocao'
   }), /88% → 100%/);
-  assert.match(present.formatGymTeamSaved({ indices: [0, 1, 2] }), /desafiar/i);
+  assert.match(present.formatGymTeamSaved({ indices: [0, 1, 2] }), /defender/i);
 });
 
 test('formatUnavailable aponta a ajuda da categoria', () => {

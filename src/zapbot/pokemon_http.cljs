@@ -1447,6 +1447,15 @@
     (js->clj (.resolveAttackChoice jvm-present (clj->js (vec tokens)) opts)
              :keywordize-keys true)))
 
+(defn- indices-time-ginasio [raw usage]
+  (let [tokens (vec (remove str/blank? (str/split raw #"[,\s]+")))
+        nums (mapv #(js/Number %) tokens)]
+    (when-not (and (= 3 (count nums)) (= 3 (count (set nums)))
+                   (every? #(re-matches #"[1-9][0-9]*" %) tokens)
+                   (every? js/Number.isSafeInteger nums))
+      (throw (erro-contrato usage)))
+    (mapv dec nums)))
+
 (defn- atacar-ginasio!
   "Comando do menu (`!pk gym atk N`) no encontro de ginásio já aberto."
   [jvm ctx pedido chat-id player-id resto prefix]
@@ -2534,21 +2543,16 @@
                                                :playerId player-id
                                                :saveId (.-activeSaveId ativo)
                                                :fenceGeneration (.-fenceGeneration ativo)
+                                               :saveOnly true
                                                :indices (clj->js saudaveis)}))]
                           (envelope-jvm pedido
                                         (.formatGymTeamSaved jvm-present data
                                                              (str config/prefix "pk"))))
 
                         :else
-                        (let [nums (->> (str/split raw #"[,\s]+")
-                                        (remove str/blank?)
-                                        (mapv #(js/parseInt % 10))
-                                        (mapv #(dec %)))]
-                          (when-not (and (= 3 (count nums))
-                                         (every? #(and (integer? %) (not (js/isNaN %)) (>= % 0))
-                                                 nums))
-                            (throw (erro-contrato
-                                    "❓ Use !pk gin time auto ou !pk gin time 1,2,3")))
+                        (let [nums (indices-time-ginasio
+                                    raw (str "❓ Use " prefix-pk " gym time 1 2 3 ou "
+                                             prefix-pk " gym time auto."))]
                           (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id
                                                                 :playerId player-id})
                                   data (desempenho/medir! ctx "pokemon_jvm_gym_team_set"
@@ -2557,6 +2561,7 @@
                                                  :playerId player-id
                                                  :saveId (.-activeSaveId ativo)
                                                  :fenceGeneration (.-fenceGeneration ativo)
+                                                 :saveOnly true
                                                  :indices (clj->js nums)}))]
                             (envelope-jvm pedido
                                           (.formatGymTeamSaved jvm-present data
@@ -2656,38 +2661,23 @@
                       (when-not gym-id
                         (throw (erro-contrato
                                 (str "❓ Use " prefix-pk " gym defender <tipo> [1 2 3]\n"
-                                     "Pelo menos dois Pokémon precisam ser do tipo do ginásio."))))
-                      (if (empty? nums)
-                        (envelope-jvm pedido
-                                      (str "🔥 *Equipe defensora — " gym-id "*\n\n"
-                                           "Requisitos:\n"
-                                           "✅ Escolher três Pokémon.\n"
-                                           "✅ Pelo menos dois do tipo do ginásio.\n\n"
-                                           "📌 *Próximos comandos*\n"
-                                           "`" prefix-pk " time`\n"
-                                           "`" prefix-pk " gym defender " gym-id " 1 2 3`"))
-                        (let [raw (str/join " " nums)]
-                          (p/let [idxs (->> (str/split raw #"[,\s]+")
-                                            (remove str/blank?)
-                                            (mapv #(js/parseInt % 10))
-                                            (mapv #(dec %)))
-                                  _ (when-not (and (= 3 (count idxs))
-                                                   (every? #(and (integer? %) (not (js/isNaN %)) (>= % 0))
-                                                           idxs))
-                                      (throw (erro-contrato
-                                              (str "❓ Use " prefix-pk " gym defender " gym-id " 1 2 3"))))
-                                  ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                                  data (desempenho/medir! ctx "pokemon_jvm_gym_team_set"
-                                         #(.setGymTeam jvm
-                                            #js {:chatId chat-id
-                                                 :playerId player-id
-                                                 :saveId (.-activeSaveId ativo)
-                                                 :fenceGeneration (.-fenceGeneration ativo)
-                                                 :indices (clj->js idxs)}))]
-                            (envelope-jvm pedido
-                                          (str (.formatGymTeamSaved jvm-present data prefix-pk)
-                                               "\n\nA especialidade é conferida ao disputar o território.\n"
-                                               "`" prefix-pk " gym desafiar " gym-id "`"))))))
+                                     "Sem números, usa a equipe de `" prefix-pk " gym time`."))))
+                      (let [base (str prefix-pk " gym defender " gym-id)
+                            idxs (when (seq nums)
+                                   (indices-time-ginasio (str/join " " nums)
+                                                        (str "❓ Use " base " 1 2 3.")))]
+                        (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                                data (desempenho/medir! ctx "pokemon_jvm_gym_team_set"
+                                       #(.setGymTeam jvm
+                                          (clj->js (cond-> {:chatId chat-id
+                                                           :playerId player-id
+                                                           :saveId (.-activeSaveId ativo)
+                                                           :fenceGeneration (.-fenceGeneration ativo)
+                                                           :gymId gym-id}
+                                                     idxs (assoc :indices idxs)))))]
+                          (envelope-jvm pedido (.formatGymDefenderTeam jvm-present
+                                                                       data gym-id prefix-pk
+                                                                       (boolean idxs))))))
 
                     (= "abandonar" sub)
                     (let [gym-id (gym-id-de (first args-gin))

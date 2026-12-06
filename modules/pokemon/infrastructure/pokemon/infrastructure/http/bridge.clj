@@ -1474,18 +1474,21 @@
                         player-id (g body "playerId")
                         save-id (g body "saveId")
                         fence (long-or-nil (g body "fenceGeneration" "fence-generation"))
-                        indices (or (g body "indices") [])]
+                        indices (g body "indices")
+                        gym-id (g body "gymId" "gym-id")
+                        save-only? (true? (g body "saveOnly" "save-only"))]
                     (when (or (str/blank? chat-id) (str/blank? player-id)
                               (str/blank? save-id) (nil? fence))
                       (throw (err/error :invalid_query
-                                        {:required ["chatId" "playerId" "saveId"
-                                                    "fenceGeneration" "indices"]})))
+                                        {:required ["chatId" "playerId" "saveId" "fenceGeneration"]})))
                     (ok! ex (tx/set-gym-team!
                              store {:chat-id chat-id
                                     :player-id player-id
                                     :save-id save-id
                                     :fence-generation fence
-                                    :indices indices})))
+                                    :indices indices
+                                    :gym-id gym-id
+                                    :save-only? save-only?})))
 
                   :else
                   (throw (err/error :method_not_allowed {:method method})))

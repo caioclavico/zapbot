@@ -638,22 +638,27 @@
 
 (defn set-gym-team!
   "Salva escalação 3 índices no save congelado."
-  [store {:keys [chat-id player-id save-id fence-generation indices]
+  [store {:keys [chat-id player-id save-id fence-generation indices gym-id save-only?]
           :as _req}]
   (when-not (and chat-id player-id save-id (integer? fence-generation))
     (throw (err/error :missing_writer_context
                       {:need [:chat-id :player-id :save-id :fence-generation]})))
   (model/validate-save-slot! save-id)
-  (let [idxs (mapv long (or indices []))
+  (let [idxs (when (some? indices) (mapv long indices))
         writer-ctx {:chat-id chat-id
                     :player-id player-id
                     :save-id save-id
                     :fence-generation (long fence-generation)}
-        result (gym-app/set-gym-team! store writer-ctx idxs)]
-    {:save-id save-id
-     :fence-generation (long fence-generation)
-     :indices (:time-ginasio result idxs)
-     :time-ginasio (:time-ginasio result idxs)}))
+        selection (cond
+                    gym-id {:gym-id gym-id :indices idxs}
+                    save-only? {:indices idxs}
+                    :else (or idxs []))
+        result (gym-app/set-gym-team! store writer-ctx selection)]
+    (cond-> {:save-id save-id
+             :fence-generation (long fence-generation)
+             :indices (:time-ginasio result)
+             :time-ginasio (:time-ginasio result)}
+      gym-id (assoc :defense-updated (boolean (:defense-updated result))))))
 
 (defn- named-team-writer
   [{:keys [chat-id player-id save-id fence-generation]}]

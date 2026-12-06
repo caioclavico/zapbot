@@ -703,3 +703,39 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest time-do-ginasio-salva-e-defender-reaproveita-sem-numeros
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          calls (atom [])
+          respostas (atom [])
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))}
+                      "pk" comando))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
+                   :setGymTeam (fn [req]
+                                 (swap! calls conj (select-keys (js->clj req :keywordize-keys true)
+                                                                [:indices :gymId :saveOnly]))
+                                 (p/resolved #js {:indices #js [0 1 2] :defenseUpdated true}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "time-manual" "gym time 1 2 3")
+                     _ (executar "defesa-existente" "gym defender pedra")
+                     _ (executar "defesa-direta" "gym defender pedra 4,5,6")
+                     _ (executar "defesa-invalida" "gym defender pedra 1x 2 3")]
+               (is (= [{:indices [0 1 2] :saveOnly true}
+                       {:gymId "pedra"}
+                       {:gymId "pedra" :indices [3 4 5]}] @calls))
+               (is (re-find #"Defesa de \*pedra\* atualizada" (nth @respostas 1)))
+               (is (re-find #"Use !pk gym defender pedra" (nth @respostas 3))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))

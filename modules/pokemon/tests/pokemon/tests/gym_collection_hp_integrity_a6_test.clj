@@ -259,3 +259,38 @@
       (is (= (:battle-id stored) (get-in r [:battle :battle-id])))
       (is (= ["poison"] (get-in r [:battle :pokemon-o :tipos])))
       (is (= "levitate" (get-in r [:battle :pokemon-o :habilidade]))))))
+
+(deftest equipe-salva-nao-muda-defesa-ate-aplicar-no-territorio
+  (let [s (fresh-store! "saved-defense-selection")
+        chat "c-saved-defense" player "ash"
+        writer #(hash-map :chat-id chat :player-id player :save-id "a"
+                          :fence-generation (fence s chat player))
+        defender #(mapv :nome (:time (ports/get-gym-occupation s chat "pedra")))]
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [i (range 6)]
+      (collection/adicionar-pokemon!
+       s chat player (assoc (mon (str "R" i) 70) :tipos ["rock"]) 70 nil))
+    (gym-app/resolve-challenge!
+     s chat player {:operation-id "earn-stone" :gym-id "pedra" :venceu? true
+                    :dia "2026-12-06" :indices [0 1 2] :pedra-roll 0
+                    :nome "Ash" :participacao {0 0}})
+    (is (= ["R0" "R1" "R2"] (defender)))
+    (let [collection-before (ports/list-collection s chat player "a")
+          occupancy-before (ports/get-gym-occupation s chat "pedra")]
+      (tx/set-gym-team! s (assoc (writer) :indices [3 4 5] :save-only? true))
+      (is (= ["R0" "R1" "R2"] (defender)))
+      (let [r (tx/set-gym-team! s (assoc (writer) :gym-id "pedra"))]
+        (is (= [3 4 5] (:indices r)))
+        (is (:defense-updated r))
+        (is (= ["R3" "R4" "R5"] (defender))))
+      (let [r (tx/set-gym-team! s (assoc (writer) :gym-id "pedra" :indices [0 1 2]))]
+        (is (:defense-updated r))
+        (is (= ["R0" "R1" "R2"] (defender))))
+      (let [error (try (tx/set-gym-team! s (assoc (writer) :gym-id "eletrico" :indices [3 4 5]))
+                       nil
+                       (catch clojure.lang.ExceptionInfo ex ex))]
+        (is (re-find #"gym_team_specialty" (str (ex-data error))))
+        (is (= [0 1 2] (:time-ginasio (ports/get-save s chat player "a")))))
+      (is (= collection-before (ports/list-collection s chat player "a")))
+      (is (= (select-keys occupancy-before [:desde :motivacao :protecao-ate])
+             (select-keys (ports/get-gym-occupation s chat "pedra") [:desde :motivacao :protecao-ate]))))))
