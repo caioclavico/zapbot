@@ -10,6 +10,8 @@ const SHA = /^[0-9a-f]{64}$/;
 const DATE = /^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/;
 const TYPES = new Set(['chat', 'image', 'video', 'audio', 'ptt', 'sticker',
   'document', 'location', 'vcard', 'multi_vcard', 'poll_creation']);
+const MEDIA = Object.freeze({ sticker: 0, image: 1, video: 2, audio: 3, ptt: 3 });
+const MEDIA_FIELDS = ['figurinhas', 'fotos', 'videos', 'audios'];
 const RETENTION_YEARS = 3;
 const MAX_PEOPLE = 512;
 const MAX_SEEN = 8192;
@@ -24,12 +26,23 @@ function validDays(days) {
   return days && !Array.isArray(days) && Object.keys(days).length <= RETENTION_YEARS * 366
     && Object.entries(days).every(([k, v]) => DATE.test(k) && countPair(v));
 }
+function validMediaDays(x) {
+  return x && typeof x === 'object' && !Array.isArray(x)
+    && Object.keys(x).length <= RETENTION_YEARS * 366
+    && Object.entries(x).every(([date, row]) => DATE.test(date) && Array.isArray(row)
+      && row.length === MEDIA_FIELDS.length && row.every(n => Number.isSafeInteger(n) && n >= 0));
+}
+function validMedia(media) {
+  return media == null || (validMediaDays(media.days) && media.people
+    && !Array.isArray(media.people) && Object.keys(media.people).length <= MAX_PEOPLE
+    && Object.entries(media.people).every(([id, days]) => SHA.test(id) && validMediaDays(days)));
+}
 function validate(x) {
   return x && x.schema === 1 && Number.isSafeInteger(x.startedAt)
     && Number.isSafeInteger(x.overflow) && x.overflow >= 0 && validDays(x.days)
     && x.people && !Array.isArray(x.people) && Object.keys(x.people).length <= MAX_PEOPLE
     && Object.entries(x.people).every(([k, v]) => SHA.test(k) && validDays(v))
-    && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
+    && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
       Array.isArray(pair) && pair.length === 2 && SHA.test(pair[0]) && Number.isSafeInteger(pair[1]));
 }
 
@@ -77,6 +90,14 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     const from = String(Number(currentDay.slice(0, 4)) - RETENTION_YEARS + 1) + '-01-01';
     for (const counts of [state.days, ...Object.values(state.people)]) {
       for (const d of Object.keys(counts)) if (d < from) { delete counts[d]; dirty = true; }
+    }
+    if (state.media) {
+      for (const counts of [state.media.days, ...Object.values(state.media.people)]) {
+        for (const d of Object.keys(counts)) if (d < from) { delete counts[d]; dirty = true; }
+      }
+      for (const id of Object.keys(state.media.people)) {
+        if (!Object.keys(state.media.people[id]).length) { delete state.media.people[id]; dirty = true; }
+      }
     }
     for (const id of Object.keys(state.people)) {
       if (!Object.keys(state.people[id]).length) delete state.people[id];
@@ -164,12 +185,24 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       row[0]++; row[1] += Number(isCommand);
     }
     increment(state.days);
+    const tipoMidia = Object.hasOwn(MEDIA, type) ? MEDIA[type] : null;
+    const somarMidia = counts => {
+      const row = counts[d] ?? (counts[d] = MEDIA_FIELDS.map(() => 0));
+      row[tipoMidia]++;
+    };
+    if (tipoMidia != null) {
+      state.media ??= { days: {}, people: {} };
+      somarMidia(state.media.days);
+    }
     const author = typeof message.author === 'string' ? message.author : message.author?._serialized;
     if (typeof author === 'string' && AUTHOR.test(author)) {
       const person = hash('autor', author);
       if (state.people[person]) increment(state.people[person]);
       else if (Object.keys(state.people).length < MAX_PEOPLE) increment(state.people[person] = {});
       else state.overflow++;
+      if (tipoMidia != null && state.people[person]) {
+        somarMidia(state.media.people[person] ?? (state.media.people[person] = {}));
+      }
     }
     dirty = true;
     later();
@@ -182,16 +215,20 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     const from = day(state.startedAt);
     const retentionStart = String(Number(current.slice(0, 4)) - RETENTION_YEARS + 1) + '-01-01';
     if (year > current.slice(0, 4) || year < from.slice(0, 4) || year < retentionStart.slice(0, 4)) return null;
-    const stats = counts => {
+    const stats = (counts, midias) => {
+      const media = MEDIA_FIELDS.map((_, i) => Object.entries(midias ?? {})
+        .reduce((n, [date, row]) => n + (date.startsWith(year + '-') ? row[i] : 0), 0));
       const dates = Object.keys(counts).filter(d => d.startsWith(year + '-')).sort();
       return { mensagens: dates.reduce((a, d) => a + counts[d][0], 0),
         comandos: dates.reduce((a, d) => a + counts[d][1], 0), dias: dates.length,
+        ...(media.some(Boolean) ? {midias: Object.fromEntries(MEDIA_FIELDS.map((k, i) => [k, media[i]]))} : {}),
         diasRegistrados: dates, mensagensPorDia: Object.fromEntries(dates.map(d => [d, counts[d][0]])) };
     };
-    const counts = typeof author === 'string' && AUTHOR.test(author) && state.people[hash('autor', author)];
+    const person = typeof author === 'string' && AUTHOR.test(author) ? hash('autor', author) : null;
+    const counts = person && state.people[person];
     return { inicio: year === from.slice(0, 4) ? from : year + '-01-01',
       inicioEventoEpochMs: Math.floor(state.startedAt / 1000) * 1000, timezone,
-      grupo: stats(state.days), pessoa: counts ? stats(counts) : null, incompleto: state.overflow > 0 };
+      grupo: stats(state.days, state.media?.days), pessoa: counts ? stats(counts, state.media?.people[person]) : null, incompleto: state.overflow > 0 };
   }
 
   const initialized = load().then(() => { later(); return true; })

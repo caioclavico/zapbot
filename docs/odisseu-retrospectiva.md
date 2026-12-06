@@ -62,3 +62,7 @@ Para reimportar um arquivo mais recente que atravesse a ativação, use
 `--antes-epoch-ms` com o horário de início confirmado pelo contador. O importador
 deixa de fora eventos no corte ou depois dele e minutos imprecisos que cruzem o
 limite. Isso não cruza nem reconcilia autoria automaticamente.
+
+As contagens de figurinhas, fotos, vídeos e áudios usam somente o tipo informado
+pelo WhatsApp a partir da ativação desse recurso. O bot não baixa nem guarda a
+mídia. Marcadores genéricos de mídia na exportação não são classificados.

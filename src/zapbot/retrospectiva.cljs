@@ -73,17 +73,37 @@
             pessoa (when (and anterior (sequential? (:diasRegistrados anterior)))
                      {:mensagens (+ (:mensagens anterior) (or (:mensagens live-pessoa) 0))
                       :comandos (+ (:comandos anterior) (or (:comandos live-pessoa) 0))
+                      :midias (:midias live-pessoa)
                       :dias (count (set (concat (:diasRegistrados anterior)
                                                 (:diasRegistrados live-pessoa))))})]
         {:mensagens (+ (:mensagens grupo) (:mensagens live-grupo))
          :comandos (+ (:comandos grupo) (:comandos live-grupo))
          :diaPico (some-> pico first name) :mensagensPico (second pico)
-         :pessoa pessoa :incompleto incompleto}))))
+         :pessoa pessoa :midias (:midias live-grupo) :incompleto incompleto}))))
 
 (defn- quantidade [n singular plural]
   (str (numero n) " " (if (= n 1) singular plural)))
 
-(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico]} pessoa parcial?]
+(def ^:private tipos-midia
+  [[:figurinhas "😂" "figurinha" "figurinhas" "Álbum de figurinhas"]
+   [:fotos "📸" "foto" "fotos" "Olhar de fotógrafo"]
+   [:videos "🎬" "vídeo" "vídeos" "Modo cineasta"]
+   [:audios "🎙️" "áudio" "áudios" "Modo podcast"]])
+
+(defn- linha-midia [midias]
+  (let [itens (keep (fn [[k emoji singular plural]]
+                      (let [n (get midias k 0)]
+                        (when (pos? n) (str emoji " " (quantidade n singular plural)))))
+                    tipos-midia)]
+    (when (seq itens)
+      (str "\n" (str/join " · " itens)))))
+
+(defn- destaque-midia [midias]
+  (let [[k emoji _ _ titulo] (first (sort-by (fn [[k]] (- (get midias k 0))) tipos-midia))]
+    (when (>= (get midias k 0) 3)
+      (str "\n" emoji " Seu destaque: *" titulo "*"))))
+
+(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico midias]} pessoa parcial?]
   (let [{:keys [entrada primeiroRegistro dias mensagensDiaPicoGrupo]} pessoa]
     (str "🎉 *RETROSPECTIVA " ano "*"
          "\n\n👥 *O ano do grupo*"
@@ -92,6 +112,7 @@
          (when diaPico
            (str "\n🔥 Dia mais movimentado: " (dia diaPico) ", com "
                 (quantidade mensagensPico "mensagem" "mensagens")))
+         (linha-midia midias)
          "\n\n✨ *Sua participação*"
          (if pessoa
            (str (when-let [desde (or entrada primeiroRegistro)]
@@ -99,10 +120,13 @@
                 "\n💬 Você mandou " (quantidade (:mensagens pessoa) "mensagem" "mensagens")
                 "\n🎮 " (quantidade (:comandos pessoa) "comando enviado" "comandos enviados")
                 "\n📅 " (quantidade dias "dia ativo" "dias ativos")
+                (linha-midia (:midias pessoa))
+                (destaque-midia (:midias pessoa))
                 (when (some? mensagensDiaPicoGrupo)
                   (str "\n🔥 No dia mais movimentado: "
                        (quantidade mensagensDiaPicoGrupo "mensagem sua" "mensagens suas"))))
            "\nAinda não há registros vinculados a você.")
+         (when (or (seq midias) (seq (:midias pessoa))) "\n\nℹ️ Mídias: só as identificadas pelo bot.")
          (when parcial? "\n\nℹ️ O resumo cobre apenas os registros disponíveis."))))
 
 (defn formatar
@@ -116,10 +140,10 @@
           total (when live (consolidar cartao autor live))
           pessoal (cond
                     (:pessoa total) (merge (select-keys anterior [:entrada :primeiroRegistro]) (:pessoa total))
-                    (and anterior total) (dissoc anterior :mensagensDiaPicoGrupo)
+                    (and anterior total) (-> anterior (dissoc :mensagensDiaPicoGrupo) (assoc :midias (:midias (:pessoa live))))
                     anterior anterior
                     :else (:pessoa live))]
-      (texto ano (or total grupo) pessoal
+      (texto ano (or total (cond-> grupo (:midias (:grupo live)) (assoc :midias (:midias (:grupo live))))) pessoal
              (or (:incompleto live) (and live (nil? total) (pos? (get-in live [:grupo :mensagens] 0))))))))
 
 (defn formatar-automatico [ano {:keys [grupo pessoa incompleto]}]

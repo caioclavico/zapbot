@@ -147,8 +147,20 @@
         total (retro/consolidar r "1@lid" a)]
     (is (= 7 (:mensagens total) (:mensagensPico total)))
     (is (= 3 (:comandos total)))
-    (is (= {:mensagens 6 :comandos 3 :dias 1} (:pessoa total)))
+    (is (= {:mensagens 6 :comandos 3 :dias 1} (dissoc (:pessoa total) :midias)))
     (is (nil? (:pessoa (retro/consolidar r "2@lid" a))))
     (is (nil? (retro/consolidar r "1@lid" (assoc a :inicioEventoEpochMs 1000))))
     (is (nil? (retro/consolidar r "1@lid" (assoc a :timezone "UTC"))))
     (is (nil? (retro/consolidar (dissoc r :coberturaGrupo) "1@lid" a)))))
+
+(deftest midias-tipadas-e-destaque-sem-expor-terceiros
+  (let [live {:grupo {:mensagens 12 :comandos 2 :midias {:figurinhas 5 :fotos 3 :videos 2 :audios 1}}
+              :pessoa {:mensagens 7 :comandos 1 :dias 2 :midias {:figurinhas 4 :fotos 1}}}
+        msg (retro/formatar-automatico 2026 live)]
+    (is (re-find #"5 figurinhas" msg))
+    (is (re-find #"3 fotos" msg))
+    (is (re-find #"2 vídeos" msg))
+    (is (re-find #"1 áudio" msg))
+    (is (re-find #"4 figurinhas" msg))
+    (is (re-find #"Álbum de figurinhas" msg))
+    (is (not (re-find #"0 fotos|0 vídeos|0 áudios" msg)))))

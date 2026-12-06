@@ -97,3 +97,28 @@ test('conta metadados de WhatsApp serializados e evita reentrega na forma curta'
   assert.equal(c.observe({...first, id: 'SECONDID', timestamp: Number(first.timestamp) * 1000, type: undefined}), true);
   assert.equal(c.summary(group, '12345@lid', '2026').pessoa.mensagens, 2);
 });
+
+test('categoriza mídia sem abri-la, preserva as contagens antigas e isola os autores', async t => {
+  const { c, options, msg } = await setup(t);
+  assert.equal(c.observe(msg('antes')), true);
+  await c.close();
+  const collector = createCollector(options);
+  assert.equal(await collector.initialized, true);
+  const tipos = ['sticker', 'image', 'video', 'audio', 'ptt', 'document'];
+  for (const type of tipos) {
+    const frame = msg(type, type === 'video' ? '6789@lid' : '12345@lid', { type });
+    Object.defineProperty(frame, 'downloadMedia', { value() { throw Error('mídia não deve ser aberta'); } });
+    assert.equal(collector.observe(frame), true);
+    assert.equal(collector.observe(frame), false);
+  }
+  const result = collector.summary(group, '12345@lid', '2026');
+  assert.equal(result.grupo.mensagens, 7);
+  assert.deepEqual(result.grupo.midias, { figurinhas: 1, fotos: 1, videos: 1, audios: 2 });
+  assert.deepEqual(result.pessoa.midias, { figurinhas: 1, fotos: 1, videos: 0, audios: 2 });
+  assert.equal(collector.summary(group, '9988@lid', '2026').pessoa, null);
+  await collector.close();
+  const reaberto = createCollector(options);
+  assert.equal(await reaberto.initialized, true);
+  assert.deepEqual(reaberto.summary(group, '12345@lid', '2026'), result);
+  await reaberto.close();
+});
