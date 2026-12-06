@@ -865,6 +865,10 @@
                                               #js {:filename "ovos.png"}))]
         (envelope-jvm pedido texto img)))))
 
+(defn- consultar-writer-turno! [jvm ctx chat-id player-id]
+  (desempenho/medir! ctx "pokemon_jvm_active_writer"
+    #(.getActiveSave jvm #js {:chatId chat-id :playerId player-id :view "writer"})))
+
 (defn- executar-raid-jvm!
   "Fluxo !pk raide / gin entrar|iniciar|atacar|… — gameplay JVM antes de mídia."
   [jvm ctx pedido chat-id player-id player-name args-raid]
@@ -1083,7 +1087,7 @@
                   _ (when-not (:ok escolha)
                       (throw (erro-contrato (:message escolha))))
                   move-idx (:moveIndex escolha)
-                  ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                  ativo (consultar-writer-turno! jvm ctx chat-id player-id)
                   op-id (.stableOperationId jvm-transport
                                             (:requestId pedido)
                                             (str "raid-atk:" (.-raidId raid) ":"
@@ -1382,7 +1386,7 @@
   "Turno de caça/ginásio: attack | defend | item. TX JVM antes da mídia."
   [jvm ctx pedido chat-id player-id encontro
    {:keys [action move-index item-id]}]
-  (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+  (p/let [ativo (consultar-writer-turno! jvm ctx chat-id player-id)
           op-suffix (cond
                       (= action "attack") (str "atk:" (or move-index 0))
                       (= action "switch") (str "sw:" (or move-index 0))
@@ -2876,7 +2880,7 @@
 
                 "atacar"
                 (p/let [prefix (str config/prefix "pk")
-                        raid-data (when-not (= battle-scope "pvp")
+                        raid-data (when-not (#{"cacar" "pvp"} battle-scope)
                                     (desempenho/medir! ctx "pokemon_jvm_raid_active"
                                       #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id})))
                         raid (some-> raid-data .-raid)

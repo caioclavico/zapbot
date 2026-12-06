@@ -581,7 +581,7 @@
           original-config http/jvm-configurado?
           original-grupos config/pokemon-raid-text-experiment-groups
           renderizadas (atom [])
-          golpes (atom []) envios (atom [])
+          golpes (atom []) buscas (atom []) envios (atom [])
           raid #js {:raidId "raid-teste" :suaVez true :turnIndex 3
                     :fase "combate" :hpChefe 83 :hpMax 100 :chefe #js {:nome "Chefe"}
                     :vezPokemon #js {:nome "Pokémon" :golpes #js [#js {:nome "Investida" :classe "fisico" :poder 40}]}}
@@ -602,10 +602,11 @@
       (set! (.-shouldRenderEggGrant present) (constantly true))
       (reset! http/cliente-jvm
               #js {:getActiveRaid (fn [_] (p/resolved #js {:raid raid}))
-                   :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "save" :fenceGeneration 1}))
+                   :getActiveSave (fn [q] (swap! buscas conj (.-view q))
+                                    (p/resolved #js {:activeSaveId "save" :fenceGeneration 1}))
                    :raidAttack (fn [pedido]
                                  (swap! golpes conj (select-keys (js->clj pedido :keywordize-keys true)
-                                                                 [:raidId :expectedTurnIndex :moveIndex]))
+                                                                 [:raidId :expectedTurnIndex :moveIndex :saveId :fenceGeneration]))
                                  (p/resolved #js {:raid raid :moveIndex 0 :dano 17
                                                   :golpe #js {:nome "Investida"}}))})
       (-> (isolado!
@@ -615,7 +616,9 @@
                      _ (executar "ab-fora" "456@g.us" "raid atacar 1 --texto")
                      _ (executar "ab-invalido" "123@g.us" "raid atacar --texto --texto")]
                (is (= [:raid :ovo] @renderizadas))
-               (is (= (repeat 2 {:raidId "raid-teste" :expectedTurnIndex 3 :moveIndex 0}) @golpes))
+               (is (= ["writer" "writer"] @buscas))
+               (is (= (repeat 2 {:raidId "raid-teste" :expectedTurnIndex 3 :moveIndex 0
+                                  :saveId "save" :fenceGeneration 1}) @golpes))
                (is (= [:imagem :texto :texto :texto] (mapv :tipo @envios)))
                (is (= (:texto (first @envios)) (:texto (second @envios))))
                (is (re-find #"17 de dano" (:texto (second @envios))))
@@ -628,5 +631,39 @@
                        (set! (.-renderRaidBattleCard media) orig-render)
                        (set! (.-renderEggGrantCard media) orig-egg)
                        (set! (.-shouldRenderEggGrant present) orig-egg?)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest ataque-de-caca-usa-writer-leve-sem-consultar-raid
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          chamadas (atom [])
+          encontro #js {:kind "wild" :active true :battleId "wild-test" :turnIndex 7
+                       :pokemonX #js {:nome "Eevee" :golpes #js [#js {:poder 30 :classe "fisico"}]}}
+          message #js {:id #js {:_serialized "writer-hunt"} :from "grupo@g.us"
+                       :author "ash@lid" :mentionedIds #js []
+                       :reply (fn [& _] (p/resolved nil))}]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getEncounter (fn [_] (p/resolved #js {:encounter encontro}))
+                   :getActiveRaid (fn [_] (swap! chamadas conj :consulta-raid)
+                                    (p/resolved #js {}))
+                   :getActiveSave (fn [q] (swap! chamadas conj (.-view q))
+                                    (p/resolved #js {:activeSaveId "b" :fenceGeneration 0}))
+                   :confirmBattleTurn (fn [req]
+                                        (swap! chamadas conj (select-keys
+                                                             (js->clj req :keywordize-keys true)
+                                                             [:saveId :fenceGeneration :battleId
+                                                              :action :moveIndex :expectedTurnIndex]))
+                                        (p/resolved #js {:battle encontro}))})
+      (-> (isolado! #(http/executar message "pk" "cacar atacar 1"))
+          (p/then (fn [_]
+                    (is (= ["writer" {:saveId "b" :fenceGeneration 0 :battleId "wild-test"
+                                      :action "attack" :moveIndex 0 :expectedTurnIndex 7}]
+                           @chamadas))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))

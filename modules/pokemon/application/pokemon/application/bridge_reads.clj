@@ -11,6 +11,7 @@
             [pokemon.application.raid :as raid-app]
             [pokemon.application.shop :as shop-app]
             [pokemon.application.trainer :as trainer]
+            [pokemon.application.writer :as writer]
             [pokemon.domain.egg-activity :as egg-activity]
             [pokemon.domain.eggs :as eggs]
             [pokemon.domain.capacity :as capacity]
@@ -509,6 +510,12 @@
      :save (save-profile save)
      :party (mapv pokemon-dto (:party snap))
      :inventory (:inventory snap)}))
+
+(defn active-writer
+  "Identidade do escritor em uma leitura; a mutação revalida o fence."
+  [store chat-id player-id]
+  (let [{:keys [save-id fence-generation]} (writer/freeze-writer store chat-id player-id)]
+    {:active-save-id save-id :fence-generation fence-generation}))
 
 (defn- encounter-pokemon-dto
   "DTO de apresentação (HP atual/máx + golpes). `hp-atual` vem do mapa de batalha.

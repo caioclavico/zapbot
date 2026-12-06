@@ -243,8 +243,8 @@ function createClient(config = {}) {
       request('GET', `/v1/pokedex${q({ chatId, playerId, saveId })}`),
     getPokemonFicha: ({ chatId, playerId, saveId, collectionIndex }) =>
       request('GET', `/v1/pokemon/ficha${q({ chatId, playerId, saveId, collectionIndex })}`),
-    getActiveSave: ({ chatId, playerId }) =>
-      request('GET', `/v1/active-save${q({ chatId, playerId })}`),
+    getActiveSave: ({ chatId, playerId, view }) =>
+      request('GET', `/v1/active-save${q({ chatId, playerId, view })}`),
     listSaves: ({ chatId, playerId }) =>
       request('GET', `/v1/saves${q({ chatId, playerId })}`),
     getRecoveryAvailable: ({ chatId, playerId }) =>

@@ -924,10 +924,14 @@
                 (= path "/v1/active-save")
                 (do (require-method! ex #{"GET"})
                     (let [chat-id (g qs "chatId")
-                          player-id (g qs "playerId")]
+                          player-id (g qs "playerId")
+                          view (g qs "view")]
                       (when (or (str/blank? chat-id) (str/blank? player-id))
                         (throw (err/error :invalid_query {:required ["chatId" "playerId"]})))
-                      (ok! ex (reads/active-save store chat-id player-id))))
+                      (case view
+                        nil (ok! ex (reads/active-save store chat-id player-id))
+                        "writer" (ok! ex (reads/active-writer store chat-id player-id))
+                        (throw (err/error :invalid_query {:field "view"})))))
 
                 (= path "/v1/saves")
                 (do (require-method! ex #{"GET"})
