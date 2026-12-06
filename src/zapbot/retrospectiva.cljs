@@ -100,6 +100,43 @@
            "ainda sem participação registrada nessa contagem.")
          (when incompleto "\nA contagem automática é parcial."))))
 
+(defn consolidar
+  "Não soma fontes antigas ou sobrepostas sem um corte verificável."
+  [{:keys [grupo pessoas coberturaGrupo]} autor
+   {:keys [inicioEventoEpochMs timezone incompleto] live-grupo :grupo live-pessoa :pessoa}]
+  (let [corte (:fimEventoEpochMs coberturaGrupo)
+        historico (:mensagensPorDia grupo)
+        automatico (:mensagensPorDia live-grupo)]
+    (when (and (number? corte) (number? inicioEventoEpochMs)
+               (< corte inicioEventoEpochMs)
+               (= timezone (:timezone coberturaGrupo))
+               (map? historico) (map? automatico)
+               (= (:mensagens grupo) (reduce + 0 (vals historico)))
+               (= (:mensagens live-grupo) (reduce + 0 (vals automatico))))
+      (let [dias (merge-with + historico automatico)
+            pico (first (sort-by (fn [[d n]] [(- n) (name d)]) dias))
+            anterior (get pessoas autor)
+            pessoa (when (and anterior (sequential? (:diasRegistrados anterior)))
+                     {:mensagens (+ (:mensagens anterior) (or (:mensagens live-pessoa) 0))
+                      :comandos (+ (:comandos anterior) (or (:comandos live-pessoa) 0))
+                      :dias (count (set (concat (:diasRegistrados anterior)
+                                                (:diasRegistrados live-pessoa))))})]
+        {:mensagens (+ (:mensagens grupo) (:mensagens live-grupo))
+         :comandos (+ (:comandos grupo) (:comandos live-grupo))
+         :diaPico (some-> pico first name) :mensagensPico (second pico)
+         :pessoa pessoa :incompleto incompleto}))))
+
+(defn- formatar-consolidado [{:keys [mensagens comandos diaPico mensagensPico pessoa incompleto]}]
+  (str "🧮 *Total dos registros: exportação + contagem automática*"
+       "\n👥 " (numero mensagens) " mensagens · " (numero comandos) " comandos enviados."
+       (when diaPico
+         (str "\n🔥 Pico combinado: " (dia diaPico) ", com " (numero mensagensPico) " mensagens."))
+       (when pessoa
+         (str "\n✨ Seu total confirmado: " (numero (:mensagens pessoa)) " mensagens · "
+              (numero (:comandos pessoa)) " comandos · " (numero (:dias pessoa)) " dias ativos."))
+       "\nPeríodos sem registro não entram na soma."
+       (when incompleto "\nA contagem automática é parcial.")))
+
 (defn ano-atual [agora timezone]
   (try
     (.format (js/Intl.DateTimeFormat. "en-US" #js {:year "numeric" :timeZone timezone}) agora)
@@ -128,7 +165,10 @@
                           ;; JSON keys may contain @; never derive identity from the display name.
                           cartao (update r :pessoas (fn [xs] (into {} (map (fn [[id v]] [(name id) v])) xs)))]
                       (if (= ano (str (:ano cartao)))
-                        (str (formatar cartao autor (some? novo)) (when novo (str "\n\n" novo)))
+                        (let [total (when live-data (consolidar cartao autor live-data))]
+                          (str (formatar cartao autor (some? novo))
+                               (when novo (str "\n\n" novo))
+                               (when total (str "\n\n" (formatar-consolidado total)))))
                         "Não consegui carregar a retrospectiva agora."))))
           (p/catch (fn [erro]
                      (if (= "ENOENT" (.-code erro))

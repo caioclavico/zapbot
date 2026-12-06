@@ -28,8 +28,12 @@ class RetrospectivaTest(unittest.TestCase):
         antigas = modulo.gerar_cartao(TXT, 2025, MAPA, bot_autores=["Odisseu"])
         atual = modulo.gerar_cartao(TXT, 2026, MAPA, bot_autores=["Odisseu"])
         self.assertEqual(antigas["grupo"], {"mensagens": 3, "diaPico": "2025-01-03",
-                                           "mensagensPico": 2, "comandos": 1, "mensagensBot": 1})
+                                           "mensagensPico": 2, "comandos": 1, "mensagensBot": 1,
+                                           "mensagensPorDia": {"2025-01-02": 1, "2025-01-03": 2}})
         self.assertEqual(antigas["pessoas"]["111@c.us"]["mensagens"], 2)
+        self.assertEqual(antigas["pessoas"]["111@c.us"]["diasRegistrados"], ["2025-01-02", "2025-01-03"])
+        from datetime import datetime
+        self.assertEqual(datetime.fromtimestamp(antigas["coberturaGrupo"]["fimEventoEpochMs"]/1000).astimezone(modulo.ZoneInfo("America/Campo_Grande")).strftime("%H:%M:%S"), "09:02:59")
         self.assertEqual(antigas["pessoas"]["111@c.us"]["mensagensDiaPicoGrupo"], 1)
         self.assertEqual(antigas["pessoas"]["222@lid"]["primeiroRegistro"], "2025-01-03")
         self.assertEqual(antigas["coberturaExportacao"]["fim"], "2025-01-03")
@@ -39,6 +43,15 @@ class RetrospectivaTest(unittest.TestCase):
         resultado = json.dumps(antigas)
         for texto in ("Ana", "Bruno", "segredo", "resposta", "porNome"):
             self.assertNotIn(texto, resultado)
+
+    def test_corte_exclusivo_omite_minuto_ambiguo_e_eventos_automaticos(self):
+        from datetime import datetime
+        data = "[06/12/2026, 11:33:48] Ana: antes\n06/12/2026, 11:33 - Ana: minuto ambíguo\n[06/12/2026, 11:33:50] Ana: já no contador\n"
+        active = datetime(2026, 12, 6, 11, 33, 50,
+                          tzinfo=modulo.ZoneInfo("America/Campo_Grande"))
+        r = modulo.gerar_cartao(data, 2026, {}, antes_epoch_ms=int(active.timestamp() * 1000))
+        self.assertEqual(r["grupo"]["mensagens"], 1)
+        self.assertEqual(r["coberturaGrupo"]["fimEventoEpochMs"], int(active.timestamp() * 1000) - 2000)
 
     def test_autoria_explicita_nao_aceita_conflito(self):
         with self.assertRaises(ValueError):

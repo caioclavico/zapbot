@@ -2,7 +2,8 @@
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import io
 import json
 import os
@@ -74,7 +75,10 @@ def validar_vinculos(vinculos):
     return autoria, pessoas
 
 
-def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=()):
+def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=(), timezone="America/Campo_Grande", antes_epoch_ms=None):
+    if antes_epoch_ms is not None and (type(antes_epoch_ms) is not int or not 1_000_000_000_000 <= antes_epoch_ms <= 4_102_444_800_000):
+        raise ValueError("Corte de ativação inválido.")
+    tz = ZoneInfo(timezone)
     autoria, pessoas = validar_vinculos(vinculos)
     if not prefixo or len(prefixo) > 8 or any(c.isspace() for c in prefixo):
         raise ValueError("Prefixo de comando inválido.")
@@ -85,6 +89,7 @@ def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=()):
     grupo = Atividade()
     respostas_bot = 0
     cobertura_ano, inicio_exportacao, fim_exportacao = set(), None, None
+    maior_evento_ms = 0
     for linha in io.StringIO(texto):
         m = MARCADORES[0].match(linha) or MARCADORES[1].match(linha)
         if not m:
@@ -92,8 +97,19 @@ def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=()):
         data, hora, conteudo = m.groups()
         try:
             formato = "%d/%m/%Y" if len(data.rsplit("/", 1)[-1]) == 4 else "%d/%m/%y"
-            dia = datetime.strptime(data + " " + hora, formato + (" %H:%M:%S" if hora.count(":") == 2 else " %H:%M")).date().isoformat()
+            segundos = hora.count(":") == 2
+            instante = datetime.strptime(data + " " + hora, formato + (" %H:%M:%S" if segundos else " %H:%M"))
+            dia = instante.date().isoformat()
+            # Se o TXT não traz segundos, não presumimos início do minuto.
+            limite = instante if segundos else instante + timedelta(seconds=59)
+            # Durante transições de fuso, use a interpretação mais tardia.
+            ate_ms = max(int(limite.replace(tzinfo=tz, fold=f).timestamp() * 1000)
+                         for f in (0, 1))
         except ValueError:
+            continue
+        # Quando existe uma exportação nova, retire a parte já coberta pelo
+        # contador. O minuto impreciso que encosta no corte não é importado.
+        if antes_epoch_ms is not None and ate_ms >= antes_epoch_ms:
             continue
         # A retrospectiva de um ano passado não incorpora atividade de anos seguintes.
         if int(dia[:4]) > ano:
@@ -103,6 +119,7 @@ def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=()):
         no_ano = dia[:4] == str(ano)
         if no_ano:
             cobertura_ano.add(dia)
+            maior_evento_ms = max(maior_evento_ms, ate_ms)
         autor, sep, corpo = conteudo.partition(": ")
         if not sep or (corpo.startswith("\u200e") and AVISO.search(corpo)):
             continue
@@ -128,13 +145,16 @@ def gerar_cartao(texto, ano, vinculos, prefixo="!", bot_autores=()):
         if a.mensagens:
             cartoes[uid] = {"entrada": entrada, "primeiroRegistro": min(a.dias),
                             "mensagens": a.mensagens, "dias": len(a.dias),
+                            "diasRegistrados": sorted(a.dias),
                             "comandos": a.comandos, "mensagensDiaPicoGrupo": a.dias[pico]}
     agregado = {"mensagens": grupo.mensagens, "diaPico": pico,
-                "mensagensPico": grupo.dias[pico], "comandos": grupo.comandos}
+                "mensagensPico": grupo.dias[pico], "comandos": grupo.comandos,
+                "mensagensPorDia": dict(sorted(grupo.dias.items()))}
     if bots:
         agregado["mensagensBot"] = respostas_bot
     return {"schema": 2, "ano": ano,
-            "coberturaGrupo": {"inicio": min(cobertura_ano), "fim": max(cobertura_ano)},
+            "coberturaGrupo": {"inicio": min(cobertura_ano), "fim": max(cobertura_ano), "fimEventoEpochMs": maior_evento_ms,
+                               "timezone": timezone},
             "coberturaExportacao": {"inicio": inicio_exportacao, "fim": fim_exportacao},
             "grupo": agregado, "pessoas": cartoes}
 
@@ -147,6 +167,8 @@ def main():
     parser.add_argument("--ano", type=int, required=True)
     parser.add_argument("--vinculos", type=Path, help="JSON privado com vínculos verificados")
     parser.add_argument("--prefixo", default="!")
+    parser.add_argument("--timezone", default="America/Campo_Grande", help="Fuso local dos horários no TXT")
+    parser.add_argument("--antes-epoch-ms", type=int, help="Corte exclusivo, a partir da ativação verificada do contador")
     parser.add_argument("--autor-bot", action="append", default=[], help="Nome de autor exportado e confirmado como o bot")
     parser.add_argument("--diretorio", type=Path, default=Path("data/retrospectiva"))
     args = parser.parse_args()
@@ -160,7 +182,7 @@ def main():
             if len(raw) > MAX_VINCULOS:
                 raise ValueError("Arquivo de vínculos excede 512 KiB.")
             vinculos = json.loads(raw)
-        cartao = gerar_cartao(ler_exportacao(args.exportacao), args.ano, vinculos, args.prefixo, args.autor_bot)
+        cartao = gerar_cartao(ler_exportacao(args.exportacao), args.ano, vinculos, args.prefixo, args.autor_bot, args.timezone, args.antes_epoch_ms)
         args.diretorio.mkdir(mode=0o700, parents=True, exist_ok=True)
         destino = args.diretorio / f"{args.grupo}-{args.ano}.json"
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.diretorio, delete=False) as f:
@@ -174,7 +196,7 @@ def main():
                 os.replace(temporario, destino)
             finally:
                 temporario.unlink(missing_ok=True)
-    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+    except (OSError, ValueError, KeyError, TypeError, ZoneInfoNotFoundError, zipfile.BadZipFile):
         parser.exit(1, "Falha na importação. Verifique a exportação, o ano e os vínculos autorizados.\n")
     print("Cartão agregado gravado, sem armazenar conteúdo de mensagens.")
 

@@ -45,3 +45,19 @@ pedir os próprios números, no grupo do piloto; a API de telemetria não recebe
 esses dados. Uma reconexão longa ou falha de escrita pode perder mensagens
 não vistas ou ainda não gravadas. Alterar/remover a env desativa o coletor, mas
 não descarta automaticamente o arquivo privado.
+
+### Somar o histórico à contagem automática
+
+Reimporte a mesma exportação para gerar os agregados diários com o fuso correto
+(`--timezone`). O comando só apresenta o total combinado se o último horário
+possível na exportação for estritamente anterior ao início da contagem automática
+e ambos estiverem no mesmo fuso. Um horário sem segundos reserva o minuto inteiro.
+Se as fontes se cruzam ou o arquivo antigo não tem a informação de corte, continue
+mostrando os dois blocos sem somar. Não inferimos um total real para o intervalo
+sem coleta. Dias ativos de uma pessoa confirmada são unidos sem duplicatas.
+Nenhum novo vínculo de autoria vem do nome ou do apelido.
+
+Para reimportar um arquivo mais recente que atravesse a ativação, use
+`--antes-epoch-ms` com o horário de início confirmado pelo contador. O importador
+deixa de fora eventos no corte ou depois dele e minutos imprecisos que cruzem o
+limite. Isso não cruza nem reconcilia autoria automaticamente.

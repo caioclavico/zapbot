@@ -119,18 +119,34 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
   }
 
   function observe(message, prefix = '!') {
-    if (!ready || closed || message?.fromMe || message?.from !== group || !TYPES.has(message.type)) return false;
-    const raw = message.id?._serialized;
-    const stamp = message.timestamp;
-    if (typeof raw !== 'string' || raw.length < 1 || raw.length > 512 || !Number.isSafeInteger(stamp)) return false;
-    const ms = now(), eventMs = stamp * 1000;
+    const remote = typeof message?.from === 'string' ? message.from
+      : message?.from?._serialized;
+    if (!ready || closed || message?.fromMe || remote !== group) return false;
+    const idField = message.id;
+    const type = typeof message.type === 'string' ? message.type.toLowerCase() : '';
+    // Some bridge frames omit type for plain text; explicit non-user types
+    // remain excluded. Never consume the transport body to recover an ID.
+    if (!TYPES.has(type) && !(type === '' && typeof message.body === 'string'
+      && message.body && !message.isStatus)) return false;
+    let raw = typeof idField === 'string' ? idField
+      : (idField?._serialized || idField?.id);
+    if (typeof raw !== 'string' || raw.length < 1 || raw.length > 512) return false;
+    // A serialized MessageId wraps the stable message token. If the bridge
+    // later provides just the token, count the same message only once.
+    const original = raw;
+    const canonical = raw.match(/^(?:false|true)_[0-9]+(?:-[0-9]+)?@g[.]us_([A-Za-z0-9-]+)(?:_|$)/);
+    if (canonical) raw = canonical[1];
+    const stamp = typeof message.timestamp === 'string' && /^[0-9]{10,13}$/.test(message.timestamp)
+      ? Number(message.timestamp) : message.timestamp;
+    if (!Number.isSafeInteger(stamp) || stamp < 1_000_000_000) return false;
+    const ms = now(), eventMs = stamp >= 1_000_000_000_000 ? stamp : stamp * 1000;
     if (eventMs < Math.floor(state.startedAt / 1000) * 1000
       || eventMs < ms - REPLAY_MS || eventMs > ms + 30000) return false;
     const d = day(eventMs);
     if (!DATE.test(d)) return false;
     prune(day(ms));
     const id = hash('evento', raw);
-    if (seen.has(id)) return false;
+    if (seen.has(id) || (canonical && seen.has(hash('evento', original)))) return false;
     while (seen.size) {
       const [first, time] = seen.entries().next().value;
       if (time >= ms - REPLAY_MS) break;
@@ -148,8 +164,9 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       row[0]++; row[1] += Number(isCommand);
     }
     increment(state.days);
-    if (typeof message.author === 'string' && AUTHOR.test(message.author)) {
-      const person = hash('autor', message.author);
+    const author = typeof message.author === 'string' ? message.author : message.author?._serialized;
+    if (typeof author === 'string' && AUTHOR.test(author)) {
+      const person = hash('autor', author);
       if (state.people[person]) increment(state.people[person]);
       else if (Object.keys(state.people).length < MAX_PEOPLE) increment(state.people[person] = {});
       else state.overflow++;
@@ -168,10 +185,12 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     const stats = counts => {
       const dates = Object.keys(counts).filter(d => d.startsWith(year + '-')).sort();
       return { mensagens: dates.reduce((a, d) => a + counts[d][0], 0),
-        comandos: dates.reduce((a, d) => a + counts[d][1], 0), dias: dates.length };
+        comandos: dates.reduce((a, d) => a + counts[d][1], 0), dias: dates.length,
+        diasRegistrados: dates, mensagensPorDia: Object.fromEntries(dates.map(d => [d, counts[d][0]])) };
     };
     const counts = typeof author === 'string' && AUTHOR.test(author) && state.people[hash('autor', author)];
     return { inicio: year === from.slice(0, 4) ? from : year + '-01-01',
+      inicioEventoEpochMs: Math.floor(state.startedAt / 1000) * 1000, timezone,
       grupo: stats(state.days), pessoa: counts ? stats(counts) : null, incompleto: state.overflow > 0 };
   }
 

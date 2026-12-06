@@ -7,6 +7,7 @@ const path = require('node:path');
 const { createCollector } = require('../scripts/lib/odisseu-retrospective-live.cjs');
 
 const group = '123@g.us', key = 'ab'.repeat(32);
+const publicCounts = ({mensagens, comandos, dias}) => ({mensagens, comandos, dias});
 async function setup(t, start = '2026-12-06T15:00:00Z') {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'odisseu-retro-live-'));
   let now = Date.parse(start);
@@ -33,7 +34,7 @@ test('opt-out e grupo exato; rejeita replay, mensagens do bot e eventos de siste
   assert.equal(c.observe(msg('ready')), false);
   assert.equal(c.summary('456@g.us', '12345@lid', '2026'), null);
   assert.equal(c.summary(group, '12345@lid', '2025'), null);
-  assert.deepEqual(c.summary(group, '12345@lid', '2026').pessoa, { mensagens: 1, comandos: 0, dias: 1 });
+  assert.deepEqual(publicCounts(c.summary(group, '12345@lid', '2026').pessoa), { mensagens: 1, comandos: 0, dias: 1 });
 });
 
 test('registra só agregados privados e deduplica após reinício', async t => {
@@ -42,8 +43,8 @@ test('registra só agregados privados e deduplica após reinício', async t => {
   assert.equal(c.observe(first), true);
   assert.equal(c.observe(msg('id-privado-dois', '7654321@c.us', { type: 'image' })), true);
   assert.equal(c.observe(msg('id-privado-tres', '12345@lid', { body: '  !  ' })), true);
-  assert.deepEqual(c.summary(group, '12345@lid', '2026').pessoa, { mensagens: 2, comandos: 1, dias: 1 });
-  assert.deepEqual(c.summary(group, '7654321@c.us', '2026').pessoa, { mensagens: 1, comandos: 0, dias: 1 });
+  assert.deepEqual(publicCounts(c.summary(group, '12345@lid', '2026').pessoa), { mensagens: 2, comandos: 1, dias: 1 });
+  assert.deepEqual(publicCounts(c.summary(group, '7654321@c.us', '2026').pessoa), { mensagens: 1, comandos: 0, dias: 1 });
   assert.equal(c.summary(group, '9999@lid', '2026').pessoa, null);
   await c.close();
   const root = path.join(directory, 'automatico');
@@ -66,7 +67,7 @@ test('ano novo segue o fuso local e não mistura períodos', async t => {
   jump(2000);
   assert.equal(c.observe(msg('first2027', undefined, { body: '!pk cac' })), true);
   assert.equal(c.summary(group, '12345@lid', '2026').pessoa.comandos, 0);
-  assert.deepEqual(c.summary(group, '12345@lid', '2027').pessoa, { mensagens: 1, comandos: 1, dias: 1 });
+  assert.deepEqual(publicCounts(c.summary(group, '12345@lid', '2027').pessoa), { mensagens: 1, comandos: 1, dias: 1 });
   assert.equal(c.summary(group, '12345@lid', '2027').inicio, '2027-01-01');
 });
 
@@ -85,4 +86,14 @@ test('estado corrompido não é sobrescrito nem reinicia a contagem silenciosame
   await broken.close();
   assert.deepEqual(warnings, ['retrospectiva_live_load_failed']);
   assert.equal(await fs.readFile(file, 'utf8'), 'incompleto');
+});
+
+test('conta metadados de WhatsApp serializados e evita reentrega na forma curta', async t => {
+  const {c, msg} = await setup(t);
+  const first = msg('ignore', undefined, { id: {_serialized: 'false_123@g.us_ABCD1234_98765@lid'},
+    timestamp: String(msg('x').timestamp), author: {_serialized: '12345@lid'} });
+  assert.equal(c.observe(first), true);
+  assert.equal(c.observe({...first, id: {id: 'ABCD1234'}}), false);
+  assert.equal(c.observe({...first, id: 'SECONDID', timestamp: Number(first.timestamp) * 1000, type: undefined}), true);
+  assert.equal(c.summary(group, '12345@lid', '2026').pessoa.mensagens, 2);
 });

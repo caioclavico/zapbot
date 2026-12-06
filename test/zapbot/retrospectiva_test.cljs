@@ -131,3 +131,19 @@
                                             (if (some? v) (aset env k v) (js-delete env k)))
                                           (fs/rmSync dir #js {:recursive true :force true})
                                           (done)))))))))))
+
+(deftest soma-so-fontes-com-corte-exato-sem-duplicar-dias
+  (let [r {:grupo {:mensagens 4 :comandos 2 :mensagensPorDia {"2026-12-06" 4}}
+           :pessoas {"1@lid" {:mensagens 4 :comandos 2 :diasRegistrados ["2026-12-06"]}}
+           :coberturaGrupo {:fimEventoEpochMs 1000 :timezone "America/Campo_Grande"}}
+        a {:inicioEventoEpochMs 2000 :timezone "America/Campo_Grande"
+           :grupo {:mensagens 3 :comandos 1 :mensagensPorDia {"2026-12-06" 3}}
+           :pessoa {:mensagens 2 :comandos 1 :diasRegistrados ["2026-12-06"]}}
+        total (retro/consolidar r "1@lid" a)]
+    (is (= 7 (:mensagens total) (:mensagensPico total)))
+    (is (= 3 (:comandos total)))
+    (is (= {:mensagens 6 :comandos 3 :dias 1} (:pessoa total)))
+    (is (nil? (:pessoa (retro/consolidar r "2@lid" a))))
+    (is (nil? (retro/consolidar r "1@lid" (assoc a :inicioEventoEpochMs 1000))))
+    (is (nil? (retro/consolidar r "1@lid" (assoc a :timezone "UTC"))))
+    (is (nil? (retro/consolidar (dissoc r :coberturaGrupo) "1@lid" a)))))
