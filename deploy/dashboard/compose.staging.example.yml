@@ -12,7 +12,6 @@ services:
       ODISSEU_DASHBOARD_BIND: "0.0.0.0"
       ODISSEU_DASHBOARD_BEHIND_TLS_PROXY: "true"
       ODISSEU_DASHBOARD_ADMIN_TOKEN: ${ODISSEU_DASHBOARD_ADMIN_TOKEN:?Forneça um token dedicado de 32 ou mais caracteres}
-      ODISSEU_POKEMOMETRO_URL: ${ODISSEU_POKEMOMETRO_URL:-}
       ODISSEU_TELEMETRY_ENABLED: "true"
       ODISSEU_TELEMETRY_FILE: /app/data/dashboard-telemetry/aggregates.json
       ODISSEU_TELEMETRY_RETENTION_DAYS: "30"

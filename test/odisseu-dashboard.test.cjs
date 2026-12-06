@@ -86,17 +86,34 @@ test('concurrent views never fetch upstream; refresh flight coalesces; outage ge
   });
 });
 
-test('rate limiting stays bounded and chat command never requests data on demand', async () => {
-  const d = createDashboard({now: () => NOW, publicRate:1, publicUrl:'https://metrics.example/pokemometro',
-    readPokemon: async () => game});
+test('chat replies with aggregates and no link; requests never refresh the game data', async () => {
+  let reads = 0;
+  const d = createDashboard({now: () => NOW, publicRate:1,
+    readPokemon: async () => { reads++; return {...game, captures: 0}; }});
+  assert.match(d.message(), /Resumo ainda indisponível/);
+  assert.equal(reads, 0);
   await d.refresh();
-  assert.match(d.message(), /4 treinadores/);
-  assert.match(d.message(), /https:\/\/metrics\.example\/pokemometro/);
-  assert.doesNotMatch(createDashboard({publicUrl:'http://untrusted.invalid/pokemometro'}).message(), /http/);
+  assert.match(d.message(), /Treinadores com save: 4/);
+  assert.match(d.message(), /Pokémon registrados: 8/);
+  assert.match(d.message(), /Total de Pokémon capturados: 0/);
+  assert.match(d.message(), /apenas as capturas que o Odisseu conseguiu confirmar/);
+  assert.doesNotMatch(d.message(), /https?:\/\/|c\.us|private\.invalid/);
+  assert.equal(reads, 1);
   await withHttp(d, async root => {
     const path = root+'/api/public/pokemometro';
     assert.equal((await fetch(path)).status,200);
     assert.equal((await fetch(path)).status,200);
     assert.equal((await fetch(path)).status,429);
   });
+});
+
+test('chat ignores the old link option and does not invent missing counts', async () => {
+  let now = NOW;
+  const d = createDashboard({now: () => now, publicUrl: 'https://metrics.example/pokemometro',
+    readPokemon: async () => game});
+  await d.refresh();
+  assert.match(d.message(), /Total de Pokémon capturados: indisponível/);
+  assert.doesNotMatch(d.message(), /https?:\/\//);
+  now += 430_000;
+  assert.match(d.message(), /Última coleta fora da janela/);
 });

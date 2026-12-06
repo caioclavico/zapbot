@@ -57,7 +57,7 @@
    {:emoji "📊" :uso "status"             :desc "Mostra versão, últimas mudanças, consumo de recursos e uptime da VM"}
    {:emoji "🧩" :uso "quiz [letra|sair]"  :desc "Pergunta de múltipla escolha: responda com a letra (a/b/c/d) ou cancele com 'sair'"}
    {:emoji "⚡" :uso "pokemon [inicial|cacar [area]|clima|treinador|titulo|amizade|pokedex [n|descobertas]|ginasio|liga|time|mochila|saves|save <nome|n>|novo save [nome]|renomear save <nome|n> <novo>|recuperar [v1|v2|ambos]|atacar|sair]" :desc "Batalhe, explore áreas com clima e complete sua Pokédex"}
-   {:emoji "📊" :uso "pk pokemometro" :desc "Abre as estatísticas públicas do jogo"}
+   {:emoji "📊" :uso "pk pokemometro" :desc "Mostra as estatísticas do jogo aqui no WhatsApp"}
    {:emoji "🐛" :uso "pk bug" :desc "Registra no Cassandra a mensagem respondida ou a anterior, junto da versão atual"}
    {:emoji "📖" :uso "pokedex [nome|numero]" :desc "Mostra tipo, altura, peso, habilidades e status de um Pokémon em português (sem args, sorteia um)"}
    {:emoji "📚" :uso "pokemon ajuda [batalhas|ginasios|cacadas|ligas|time|evolucao|shiny|semanais|raid]" :desc "Guias de como jogar, com passos, regras e exemplos; também aceita pokemon <módulo> ajuda"}
@@ -148,6 +148,7 @@
     "ban"       (moderacao/banir message)
     "status"    (status/status-vm)
     "quiz"      (quiz/jogar message (str/join " " args))
+    "pokemometro" (.reply message (.commandMessage dashboard))
     ("pokemon" "pk") (if (and (= 1 (count args))
                               (= "pokemometro" (str/lower-case (first args))))
                        (.reply message (.commandMessage dashboard))

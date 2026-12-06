@@ -15,9 +15,13 @@ Datomic, descoberta de grupos nem acesso ao WhatsApp.
 | `/api/public/pokemometro` | Público, somente agregados | Snapshot JVM filtrado novamente no Node |
 | `/v1/pokemometro/snapshot` | Apenas ponte privada; Bearer da JVM | Leitura canônica do Datomic |
 
-Use `!pk pokemometro` com `ODISSEU_POKEMOMETRO_URL=https://seu-dominio/pokemometro`.
-Sem URL HTTPS configurada, o comando informa indisponibilidade. O comando não faz I/O
-para obter o resumo e não altera o jogo. A versão inicialmente identifica o pacote Node.
+Com o serviço de métricas ativo, `!pk pokemometro` e `!pokemometro` exibem os
+agregados diretamente no WhatsApp, sem URL: treinadores, Pokémon registrados e capturas
+confirmadas. A contagem de treinadores não é uma métrica de atividade; capturas contam
+apenas os registros confirmados disponíveis. Valores indisponíveis não viram zero.
+Os comandos leem o resumo em cache sem consultar a JVM a cada mensagem nem alterar o jogo.
+A página pública `/pokemometro` é independente da resposta no WhatsApp. A versão
+inicialmente identifica o pacote Node.
 
 ## Segurança e disponibilidade
 
