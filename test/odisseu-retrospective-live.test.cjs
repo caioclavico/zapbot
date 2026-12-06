@@ -200,3 +200,42 @@ test('multi-group opt-in isolates authors, duplicate message IDs, and disk files
   assert.deepEqual(publicCounts((await again.summary('567@g.us','111@lid','2026')).pessoa), { mensagens: 1, comandos: 1, dias: 1 });
   await again.close();
 });
+
+test('Outro Eu usa só o ano e o grupo pedidos e exclui quem não aceitou ou saiu', async t => {
+  const { c, options, msg, jump } = await setup(t);
+  const me = '101@lid', peer = '202@lid', other = '303@lid';
+  const roster = [{ id: me, nome: 'Ana' }, { id: peer, nome: '*Bia*' }, { id: other, nome: 'Clara' }];
+  for (let day = 0; day < 2; day++) {
+    for (const person of [me, peer, other])
+      for (let i = 0; i < 3; i++)
+        assert.equal(c.observe(msg(day + '-' + person + '-' + i, person)), true);
+    if (day === 0) jump(86400000);
+  }
+  assert.equal(await c.setTwin('456@g.us', me, true), false);
+  assert.equal(await c.setTwin(group, 'not-an-author', true), false);
+  assert.equal(await c.setTwin(group, me, true), true);
+  assert.equal(c.summary(group, me, '2026', roster).outroEu, undefined);
+  assert.equal(await c.setTwin(group, peer, true), true);
+  assert.equal(c.summary(group, other, '2026', roster).outroEu, undefined);
+  assert.equal(c.summary('456@g.us', me, '2026', roster), null);
+  assert.equal(c.summary(group, me, '2025', roster), null);
+  assert.deepEqual(c.summary(group, me, '2026', roster).outroEu, { nome: 'Bia', motivo: 'dias ativos' });
+  assert.equal(c.summary(group, me, '2026', [...roster, {id: '404@lid', nome: 'bia'}]).outroEu, undefined);
+  await c.close();
+  const again = createCollector(options);
+  assert.equal(await again.initialized, true);
+  assert.equal(again.summary(group, me, '2026', roster).outroEu.nome, 'Bia');
+  assert.equal(await again.setTwin(group, peer, false), true);
+  assert.equal(again.summary(group, me, '2026', roster).outroEu, undefined);
+  await again.close();
+});
+
+test('Outro Eu não inventa um par quando só há um dia registrado', async t => {
+  const { c, msg } = await setup(t);
+  const roster = [{id: '101@lid', nome: 'Ana'}, {id: '202@lid', nome: 'Bia'}];
+  for (const {id} of roster) {
+    await c.setTwin(group, id, true);
+    for (let i = 0; i < 10; i++) c.observe(msg(id + i, id));
+  }
+  assert.equal(c.summary(group, roster[0].id, '2026', roster).outroEu, undefined);
+});

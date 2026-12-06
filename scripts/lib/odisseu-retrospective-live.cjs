@@ -62,6 +62,8 @@ function validate(x) {
     && Number.isSafeInteger(x.overflow) && x.overflow >= 0 && validDays(x.days)
     && x.people && !Array.isArray(x.people) && Object.keys(x.people).length <= MAX_PEOPLE
     && Object.entries(x.people).every(([k, v]) => SHA.test(k) && validDays(v))
+    && (x.twins === undefined || (Array.isArray(x.twins) && x.twins.length <= MAX_PEOPLE
+      && new Set(x.twins).size === x.twins.length && x.twins.every(id => typeof id === 'string' && SHA.test(id))))
     && validPolls(x.polls) && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
       Array.isArray(pair) && pair.length === 2 && SHA.test(pair[0]) && Number.isSafeInteger(pair[1]));
 }
@@ -317,7 +319,68 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       tied: most.length > 1 ? most.length : 0, voters };
   }
 
-  function summary(groupId, author, year) {
+  // Same chat and requested year, only between people who opted in.
+  function twin(author, year, roster) {
+    const enrolled = new Set(state.twins ?? []);
+    const me = hash('autor', author);
+    if (!enrolled.has(me) || !Array.isArray(roster)) return null;
+    const profile = id => {
+      const rows = Object.entries(state.people[id] ?? {}).filter(([d, [n]]) => d.startsWith(year + '-') && n > 0);
+      const n = rows.reduce((a, [, [n]]) => a + n, 0);
+      if (rows.length < 2 || n < 5) return null;
+      const commands = rows.reduce((a, [, [, c]]) => a + c, 0);
+      return [Math.log1p(rows.length), Math.log1p(n / rows.length), commands / n];
+    };
+    const own = profile(me);
+    if (!own) return null;
+    const normalized = label => label.normalize('NFKC').toLocaleLowerCase('pt-BR');
+    const names = new Map();
+    const ids = new Set();
+    for (const {id, nome} of roster.slice(0, MAX_PEOPLE * 2)) {
+      if (typeof id !== 'string' || !AUTHOR.test(id) || ids.has(id) || typeof nome !== 'string') continue;
+      ids.add(id);
+      const label = pollLabel(nome, 48);
+      if (!/\p{L}/u.test(label) || /^(?:alguém|você|\[contato\]|\[link\])$/iu.test(label)) continue;
+      const nameKey = normalized(label);
+      const entry = { person: hash('autor', id), label };
+      names.set(nameKey, names.has(nameKey) ? null : entry);
+    }
+    // If the transport has both LID and phone forms of one user, don't treat
+    // one as a new person solely because the raw identifiers differ.
+    const ownName = [...names].find(([, entry]) => entry?.person === me)?.[0];
+    if (!ownName) return null;
+    let best = null;
+    for (const entry of names.values()) {
+      if (!entry || entry.person === me || !enrolled.has(entry.person)) continue;
+      const other = profile(entry.person);
+      if (!other) continue;
+      const diffs = [Math.abs(own[0] - other[0]), Math.abs(own[1] - other[1]), 2 * Math.abs(own[2] - other[2])];
+      const distance = diffs.reduce((a, b) => a + b, 0);
+      if (distance > 1.25) continue;
+      const reason = ['dias ativos', 'ritmo de mensagens', 'uso de comandos'][diffs.indexOf(Math.min(...diffs))];
+      if (!best || distance < best.distance || (distance === best.distance && entry.person < best.person)) {
+        best = { ...entry, distance, reason };
+      }
+    }
+    return best ? { nome: best.label, motivo: best.reason } : null;
+  }
+
+  async function setTwin(groupId, author, enabled) {
+    if (!ready || closed || groupId !== group || typeof author !== 'string'
+      || !AUTHOR.test(author) || typeof enabled !== 'boolean') return false;
+    const id = hash('autor', author);
+    const values = new Set(state.twins ?? []);
+    if (enabled && !values.has(id) && values.size >= MAX_PEOPLE) return false;
+    if (enabled) values.add(id);
+    else values.delete(id);
+    state.twins = [...values];
+    dirty = true;
+    if (inFlight) await inFlight;
+    await flush();
+    return true;
+  }
+
+  function summary(groupId, author, year, roster) {
     if (!ready || groupId !== group || typeof year !== 'string' || !/^20[0-9]{2}$/.test(year)) return null;
     const current = day(now());
     const from = day(state.startedAt);
@@ -335,9 +398,12 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     const person = typeof author === 'string' && AUTHOR.test(author) ? hash('autor', author) : null;
     const counts = person && state.people[person];
     const enquetes = pollSummary(year);
+    const participaOutroEu = Boolean(person && state.twins?.includes(person));
+    const outroEu = participaOutroEu ? twin(author, year, roster) : null;
     return { inicio: year === from.slice(0, 4) ? from : year + '-01-01',
       inicioEventoEpochMs: Math.floor(state.startedAt / 1000) * 1000, timezone,
-      grupo: { ...stats(state.days, state.media?.days), ...(enquetes ? { enquetes } : {}) }, pessoa: counts ? stats(counts, state.media?.people[person]) : null, incompleto: state.overflow > 0 };
+      grupo: { ...stats(state.days, state.media?.days), ...(enquetes ? { enquetes } : {}) }, pessoa: counts ? stats(counts, state.media?.people[person]) : null, incompleto: state.overflow > 0,
+      ...(participaOutroEu ? { participaOutroEu, ...(outroEu ? { outroEu } : {}) } : {}) };
   }
 
   const initialized = load().then(() => { later(); return true; })
@@ -353,7 +419,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     if (inFlight) await inFlight;
     if (dirty) await flush();
   }
-  return { initialized, observe, observePoll, summary, close };
+  return { initialized, observe, observePoll, summary, setTwin, close };
 }
 
 function createMultiCollector({ group, allGroups = false, warn = () => {}, ...options }) {
@@ -363,7 +429,7 @@ function createMultiCollector({ group, allGroups = false, warn = () => {}, ...op
     return { ...pilot, summary: async (...args) => {
       await pilot.initialized;
       return pilot.summary(...args);
-    } };
+    }, setTwin: async (...args) => await pilot.initialized && pilot.setTwin(...args) };
   }
   if (typeof options.key !== 'string' || !/^[a-f0-9]{64}$/i.test(options.key)) return null;
   const slots = new Map();
@@ -423,10 +489,15 @@ function createMultiCollector({ group, allGroups = false, warn = () => {}, ...op
     return false;
   }
 
-  async function summary(g, author, year) {
+  async function summary(g, author, year, roster) {
     const slot = admit(g);
-    if (slot && await slot.collector.initialized) return slot.collector.summary(g, author, year);
+    if (slot && await slot.collector.initialized) return slot.collector.summary(g, author, year, roster);
     return null;
+  }
+
+  async function setTwin(g, author, enabled) {
+    const slot = admit(g);
+    return Boolean(slot && await slot.collector.initialized && await slot.collector.setTwin(g, author, enabled));
   }
 
   const initialized = GROUP.test(group ?? '') ? admit(group)?.collector.initialized : Promise.resolve(true);
@@ -434,6 +505,6 @@ function createMultiCollector({ group, allGroups = false, warn = () => {}, ...op
     closed = true;
     await Promise.all([...retiring.values(), ...[...slots.values()].map(s => s.collector.close())]);
   }
-  return { initialized, observe, observePoll, summary, close };
+  return { initialized, observe, observePoll, summary, setTwin, close };
 }
 module.exports = { createCollector, createMultiCollector };

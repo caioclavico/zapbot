@@ -131,6 +131,18 @@
                       (is (re-find #"Ainda não há registros vinculados" outro))
                       (is (re-find #"não tem uma retrospectiva" vizinho))
                       (with-redefs [config/prefix "!" config/retrospectiva-diretorio dir
+                                    bloqueio/bot-bloqueado? (constantly false)
+                                    bloqueio/comando-bloqueado? (constantly false)]
+                        (p/let [entrou (router/processar #js {:body "!retrospectiva outro-eu participar" :from grupo :author membro})
+                                resumo (router/processar #js {:body "!retrospectiva" :from grupo :author membro})
+                                saiu (router/processar #js {:body "!retrospectiva outro-eu sair" :from grupo :author membro})
+                                dm (router/processar #js {:body "!retrospectiva outro-eu participar" :from membro :author membro})]
+                          (is (re-find #"Você entrou no Outro Eu" entrou))
+                          (is (re-find #"Ainda não encontramos" resumo))
+                          (is (re-find #"Você saiu do Outro Eu" saiu))
+                          (is (re-find #"dentro do grupo" dm))))))
+            (p/then (fn [_]
+                      (with-redefs [config/prefix "!" config/retrospectiva-diretorio dir
                                     config/retrospectiva-historico-obrigatorio #{grupo}
                                     bloqueio/bot-bloqueado? (constantly false)
                                     bloqueio/comando-bloqueado? (constantly false)]
@@ -290,3 +302,14 @@
     (is (re-find #"Média: 4 mensagens por dia ativo" sobreposto))
     (is (not (re-find #"Média: 3,5|NaN|Infinity" sobreposto)))
     (is (not (re-find #"Média:|NaN|Infinity" sem-registros)))))
+
+(deftest outro-eu-aparece-no-resumo-se-houver-par
+  (let [dados {:grupo {:mensagens 10 :comandos 2}
+               :pessoa {:mensagens 5 :dias 2 :comandos 1}
+               :participaOutroEu true}
+        resumo (retro/formatar-automatico "2026" (assoc dados :outroEu {:nome "Bia" :motivo "ritmo de mensagens"}))]
+    (is (re-find #"Seu outro eu no grupo: Bia" resumo))
+    (is (re-find #"escrevem em um ritmo parecido" resumo))
+    (is (re-find #"Ainda não encontramos" (retro/formatar-automatico "2026" dados)))
+    (is (re-find #"outro-eu participar"
+                 (retro/formatar-automatico "2026" (dissoc dados :participaOutroEu))))))

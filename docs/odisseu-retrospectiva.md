@@ -130,3 +130,12 @@ por vírgulas para conversas que não podem publicar a retrospectiva de 2026
 sem o próprio histórico validado. Nessas conversas, uma contagem automática
 existente não substitui um cartão histórico ausente. O coletor continua
 isolado por grupo. Preencha esta opção só na janela de liberação autorizada.
+
+### Seu outro eu no grupo
+Em grupos com contagem automática, o resumo pode mostrar o participante cujo ritmo
+mais se parece com o seu. Cada pessoa aceita aparecer com
+`!retrospectiva outro-eu participar` e pode sair com `!retrospectiva outro-eu sair`.
+A comparação usa só os números do ano pedido no próprio grupo: dias ativos,
+mensagens por dia ativo e proporção de comandos. Não usa mensagens exportadas nem
+texto das conversas e não revela as contagens do par. Não mostra um nome quando
+ele for ambíguo, quando faltarem dados ou quando ninguém for suficientemente parecido.

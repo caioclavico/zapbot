@@ -3,6 +3,7 @@
             [promesa.core :as p]
             [zapbot.bloqueio :as bloqueio]
             [zapbot.config :as config]
+            [zapbot.historico :as historico]
             ["node:fs/promises" :as fs]
             ["node:path" :as path]))
 
@@ -44,9 +45,9 @@
     (.catch (.close collector)
             (fn [_] (js/console.warn "[retrospectiva] não foi possível salvar a última contagem")))))
 
-(defn- automatico [grupo autor ano]
+(defn- automatico [grupo autor ano participantes]
   (if-let [^js collector @live]
-    (p/then (.summary collector grupo autor ano) #(js->clj % :keywordize-keys true))
+    (p/then (.summary collector grupo autor ano (clj->js participantes)) #(js->clj % :keywordize-keys true))
     (p/resolved nil)))
 
 (def ^:private meses
@@ -150,7 +151,19 @@
 
 (def ^:private aviso-registros "ℹ️ Os números podem estar incompletos, pois dependem do histórico disponível no Odisseu.")
 
-(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico mensagensPorDia midias enquetes]} pessoa]
+(defn- linha-outro-eu [{:keys [outroEu participaOutroEu]}]
+  (cond
+    outroEu (str "\n\n🪞 *Seu outro eu no grupo: " (:nome outroEu) "*"
+                 "\nO que vocês têm em comum? " (case (:motivo outroEu)
+                   "dias ativos" "vocês aparecem em uma frequência parecida"
+                   "ritmo de mensagens" "vocês escrevem em um ritmo parecido"
+                   "uso de comandos" "vocês usam comandos com uma frequência parecida"
+                   "vocês têm uma atividade parecida") ".")
+    participaOutroEu "\n\n🪞 *Seu outro eu no grupo*\nAinda não encontramos alguém com atividade parecida entre quem aceitou participar."
+    :else (str "\n\n🪞 Quer descobrir seu outro eu? Use `" config/prefix
+               "retrospectiva outro-eu participar` para permitir que seu nome apareça como par neste grupo.")))
+
+(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico mensagensPorDia midias enquetes]} pessoa live]
   (let [{:keys [entrada primeiroRegistro dias mensagensDiaPicoGrupo]} pessoa]
     (str "🎉 *RETROSPECTIVA " ano "*"
          "\n\n👥 *O ano do grupo*"
@@ -176,6 +189,7 @@
                   (str "\n🔥 No dia mais movimentado: "
                        (quantidade mensagensDiaPicoGrupo "mensagem sua" "mensagens suas"))))
            "\nAinda não há registros vinculados a você.")
+         (when live (linha-outro-eu live))
          "\n\n" aviso-registros)))
 
 (defn formatar
@@ -193,10 +207,10 @@
                     anterior anterior
                     :else (:pessoa live))]
       (texto ano (or total (cond-> (merge grupo (select-keys (:grupo live) [:enquetes]))
-                               (not (seq (:midias grupo))) (assoc :midias (get-in live [:grupo :midias])))) pessoal))))
+                               (not (seq (:midias grupo))) (assoc :midias (get-in live [:grupo :midias])))) pessoal live))))
 
-(defn formatar-automatico [ano {:keys [grupo pessoa]}]
-  (texto ano grupo pessoa))
+(defn formatar-automatico [ano {:keys [grupo pessoa] :as live}]
+  (texto ano grupo pessoa live))
 
 (defn ano-atual [agora timezone]
   (try
@@ -269,21 +283,38 @@
          (number? (:fimEventoEpochMs cobertura))
          (or (nil? live-data) (consolidar cartao autor live-data)))))
 
+(defn- consentir-outro-eu [grupo autor entrar? prefixo]
+  (if-let [^js collector @live]
+    (-> (.setTwin collector grupo autor entrar?)
+        (p/then (fn [ok]
+                  (cond
+                    (not ok) "Não consegui alterar sua participação agora."
+                    entrar? (str "🪞 Você entrou no Outro Eu deste grupo. Use `" prefixo
+                                 "retrospectiva` para ver se já encontramos um par. Para sair, envie `"
+                                 prefixo "retrospectiva outro-eu sair`.")
+                    :else "Você saiu do Outro Eu deste grupo.")))
+        (p/catch (constantly "Não consegui alterar sua participação agora.")))
+    (p/resolved "O Outro Eu ainda não está disponível neste grupo.")))
+
 (defn executar [^js message args]
   (let [grupo (bloqueio/chat-id message)
         diretorio config/retrospectiva-diretorio
         prefixo config/prefix
         confirmar? (= ["confirmar"] (vec args))
+        outro-eu (when (and (= 2 (count args)) (= "outro-eu" (first args))
+                            (#{"participar" "sair"} (second args)))
+                   (second args))
         ano (if confirmar? "2026" (selecionar-ano args (ano-atual (js/Date.) config/retrospectiva-timezone)))
         exige-historico? (and (= ano "2026") (contains? config/retrospectiva-historico-obrigatorio grupo))
         autor-campo (.-author message)
         autor (if (string? autor-campo) autor-campo (some-> autor-campo (aget "_serialized")))]
     (cond
-      (nil? ano) (p/resolved (str "Use " config/prefix "retrospectiva ou " config/prefix "retrospectiva 2025."))
       (not (and (string? grupo) (re-matches #"[0-9]+(?:-[0-9]+)?@g\.us" grupo)))
       (p/resolved "A retrospectiva está disponível dentro do grupo.")
+      outro-eu (consentir-outro-eu grupo autor (= "participar" outro-eu) prefixo)
+      (nil? ano) (p/resolved (str "Use " config/prefix "retrospectiva ou " config/prefix "retrospectiva 2025."))
       :else
-      (p/let [live-data (automatico grupo autor ano)]
+      (p/let [live-data (automatico grupo autor ano (historico/participantes-conhecidos message))]
         (-> (fs/readFile (path/join diretorio (str grupo "-" ano ".json")) "utf8")
           (p/then (fn [raw]
                     (let [r (js->clj (js/JSON.parse raw) :keywordize-keys true)
