@@ -147,3 +147,23 @@ test('ajuda da liga anuncia comandos que o catálogo resolve', () => {
     }
   }
 });
+
+test('bloqueios de ginásio orientam a confirmar abandono ou curar o time salvo', () => {
+  const limit = present.formatError({ code: 'GYM_TERRITORY_LIMIT' });
+  assert.match(limit, /!pk gym abandonar <tipo> sim/);
+  assert.match(limit, /só mostra os detalhes/);
+  assert.match(limit, /insígnia permanece/);
+  assert.match(present.formatError({ code: 'GYM_EMPTY' }), /já está com o líder NPC/);
+  assert.match(present.formatError({ code: 'NOT_GYM_LEADER' }), /save não lidera/);
+  const fainted = present.formatError({ code: 'GYM_TEAM_UNHEALTHY' });
+  assert.match(fainted, /já está salvo/);
+  assert.match(fainted, /!pk joy/);
+  assert.doesNotMatch(fainted, /gym defender/);
+  assert.match(present.formatError({ code: 'INVALID_GYM_TEAM' }), /gym defender/);
+});
+
+test('time já salvo pode ser usado na insígnia e no território', () => {
+  const team = present.formatGymTeam({ completo: true, membros: [{ nome: 'Onix' }] });
+  assert.match(team, /!pk gym npc <tipo>/);
+  assert.match(team, /!pk gym desafiar <tipo>/);
+});

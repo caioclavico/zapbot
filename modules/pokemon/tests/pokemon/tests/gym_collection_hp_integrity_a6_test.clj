@@ -210,3 +210,44 @@
           b (:battle r)]
       (is (= 40 (get-in b [:hp :x])))
       (is (= 70 (:hp-atual (nth (ports/list-collection s chat player "a") 3)))))))
+
+(deftest abandonar-territorio-preserva-insignia-e-devolve-equipe-legada
+  (let [s (fresh-store! "abandon-territory")
+        chat "c-abandon-territory"
+        player "ash"
+        writer (fn [] {:chat-id chat :player-id player :save-id "a"
+                       :fence-generation (fence s chat player)})]
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [i (range 4)]
+      (collection/adicionar-pokemon! s chat player (mon (str "A" i) 70) 70 nil))
+    (let [ids (set (map :id-pokemon (ports/list-collection s chat player "a")))]
+      (tx/set-gym-team! s (assoc (writer) :indices [0 1 2]))
+      (gym-app/resolve-challenge!
+       s chat player {:operation-id "gain-territory" :gym-id "pedra"
+                      :venceu? true :dia "2026-12-06" :indices [0 1 2]
+                      :pedra-roll 0 :nome "Ash" :participacao {0 0}})
+      (is (= player (:pid (ports/get-gym-occupation s chat "pedra"))))
+      (let [badges (:ginasios (ports/get-save s chat player "a"))
+            req (assoc (writer) :operation-id "release-territory" :gym-id "pedra")]
+        (is (contains? badges "pedra"))
+        (is (= "pedra" (:gym-id (tx/abandon-gym! s req))))
+        (is (nil? (ports/get-gym-occupation s chat "pedra")))
+        (is (= badges (:ginasios (ports/get-save s chat player "a"))))
+        (is (= ids (set (map :id-pokemon (ports/list-collection s chat player "a")))))
+        (is (:duplicate (tx/abandon-gym! s req)))
+        (is (= 4 (count (ports/list-collection s chat player "a"))))))))
+
+(deftest npc-reaproveita-time-salvo
+  (let [s (fresh-store! "npc-saved-team")
+        chat "c-npc-saved"
+        player "ash"]
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [i (range 4)]
+      (collection/adicionar-pokemon! s chat player (mon (str "P" i) 70) 70 nil))
+    (tx/set-gym-team! s {:chat-id chat :player-id player :save-id "a"
+                         :fence-generation (fence s chat player) :indices [0 2 3]})
+    (let [r (gym-app/start-challenge!
+             s chat player {:operation-id "npc-from-saved-team"
+                            :modo "insignia" :gym-id "pedra" :nome "Ash"
+                            :candidates [(npc "Geodude" 50) (npc "Sandshrew" 50) (npc "Onix" 50)]})]
+      (is (= [0 2 3] (:team-x-indices (:battle r)))))))

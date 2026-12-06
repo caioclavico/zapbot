@@ -1724,7 +1724,9 @@ function formatError(err) {
     ELITE_LOCKED: '🔒 A Elite dos Quatro pede as oito insígnias.\n\n📌 `!pk insignias`',
     ELITE_SEQUENCE: 'A Elite é em sequência. Derrota volta para Lorelei.\n\n📌 `!pk elite`',
     CHAMPION_LOCKED: '🔒 O campeonato abre depois da Elite.\n\n📌 `!pk elite`',
-    GYM_TERRITORY_LIMIT: '🏰 Você já domina dois ginásios.\n\nPara conquistar outro, primeiro libere um território com `!pk gym abandonar <tipo>`.',
+    GYM_TERRITORY_LIMIT: '🏰 Você atingiu o limite de territórios.\n\nPara liberar um, confirme com `!pk gym abandonar <tipo> sim` (ex.: `!pk gym abandonar eletrico sim`). Sem o `sim`, o bot só mostra os detalhes. Sua insígnia permanece.',
+    GYM_EMPTY: '🏳️ Esse ginásio já está com o líder NPC. Não há território para abandonar.',
+    NOT_GYM_LEADER: '⚠️ Este save não lidera esse ginásio. Confira seu território e seu save ativo antes de tentar novamente.',
     GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nUtilize `!pk gym defender <tipo>`.',
     GYM_DEFENDER_LOCKED: '❌ Esse Pokémon está registrado como defensor.\n\nA Joy pode curá-lo. Para troca ou transferência, atualize a equipe com `!pk gym defender`.',
     GYM_DEFENDER_MISSING: '❌ A equipe defensora não pertence mais a este treinador.\n\nO líder precisa atualizar o time com `!pk gym defender`.',
@@ -1734,7 +1736,7 @@ function formatError(err) {
     GYM_DAILY_LIMIT: '⏳ Você já recebeu a recompensa deste ginásio hoje. A revanche da insígnia abre à meia-noite de São Paulo.',
     CANNOT_CHALLENGE_OWN_GYM: '🏛️ Você já lidera este ginásio.',
     INVALID_GYM_TEAM: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo> 1 2 3.',
-    GYM_TEAM_UNHEALTHY: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo>.',
+    GYM_TEAM_UNHEALTHY: '💚 Seu time de ginásio já está salvo, mas pelo menos um Pokémon está sem HP.\n\nVeja a equipe com `!pk gym time`, cure com `!pk joy` e tente de novo. Não precisa salvar a equipe de novo.',
     GYM_CHALLENGES_DISABLED: '🚧 Desafios de ginásio temporariamente suspensos para manutenção. Consultas e outros comandos seguem normais.',
     INVALID_GYM_NPC_TEAM: '❌ Não consegui montar o time do líder. Tente de novo.',
     UNKNOWN_GYM: '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta, venenoso, psiquico, fogo ou terrestre.',
@@ -2821,7 +2823,8 @@ function formatGymTeam(data, prefix = '!pk') {
   const nomes = (data.membros || []).map(p => `*${p.nome || '?'}*`).join(', ');
   return [
     `✅ Time de ginásio: ${nomes}`,
-    `Desafiar: ${prefix} gin desafiar <pedra|agua|eletrico|planta|fogo>`
+    `Insígnia: ${prefix} gym npc <tipo>`,
+    `Território: ${prefix} gym desafiar <tipo>`
   ].join('\n');
 }
 
