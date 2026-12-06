@@ -256,12 +256,26 @@
           (p/catch (fn [_] (if confirmar? "Não consegui confirmar seu histórico agora." (parcial)))))
       (p/resolved (if confirmar? "Este grupo não tem uma confirmação de histórico disponível." (parcial))))))
 
+(def ^:private aviso-historico-pendente
+  "A retrospectiva de 2026 deste grupo ainda não foi liberada. Falta validar o histórico próprio do grupo.")
+
+(defn- historico-proprio-valido? [cartao autor live-data]
+  (let [grupo (:grupo cartao)
+        dias (:mensagensPorDia grupo)
+        cobertura (:coberturaGrupo cartao)]
+    (and (= 2 (:schema cartao)) (number? (:mensagens grupo)) (pos? (:mensagens grupo))
+         (map? dias) (every? number? (vals dias))
+         (= (:mensagens grupo) (reduce + 0 (vals dias)))
+         (number? (:fimEventoEpochMs cobertura))
+         (or (nil? live-data) (consolidar cartao autor live-data)))))
+
 (defn executar [^js message args]
   (let [grupo (bloqueio/chat-id message)
         diretorio config/retrospectiva-diretorio
         prefixo config/prefix
         confirmar? (= ["confirmar"] (vec args))
         ano (if confirmar? "2026" (selecionar-ano args (ano-atual (js/Date.) config/retrospectiva-timezone)))
+        exige-historico? (and (= ano "2026") (contains? config/retrospectiva-historico-obrigatorio grupo))
         autor-campo (.-author message)
         autor (if (string? autor-campo) autor-campo (some-> autor-campo (aget "_serialized")))]
     (cond
@@ -274,12 +288,14 @@
           (p/then (fn [raw]
                     (let [r (js->clj (js/JSON.parse raw) :keywordize-keys true)
                           cartao (update r :pessoas (fn [xs] (into {} (map (fn [[id v]] [(name id) v])) xs)))]
-                      (if (= ano (str (:ano cartao)))
-                        (renderizar-com-vinculo message grupo ano autor raw cartao live-data confirmar? diretorio prefixo)
-                        "Não consegui carregar a retrospectiva agora."))))
+                      (cond
+                        (not= ano (str (:ano cartao))) "Não consegui carregar a retrospectiva agora."
+                        (and exige-historico? (not (historico-proprio-valido? cartao autor live-data))) aviso-historico-pendente
+                        :else (renderizar-com-vinculo message grupo ano autor raw cartao live-data confirmar? diretorio prefixo)))))
           (p/catch (fn [erro]
                      (if (= "ENOENT" (.-code erro))
                        (cond
+                         exige-historico? aviso-historico-pendente
                          confirmar? "Este grupo não tem uma confirmação de histórico disponível."
                          live-data (str (formatar-automatico ano live-data)
                                         (when (:pessoa live-data)

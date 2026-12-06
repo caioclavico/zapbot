@@ -129,6 +129,19 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(flags, [] if value is None else ['RETROSPECTIVA_LIVE_ALL_GROUPS='+value])
             cleanup()
 
+    def test_retrospective_requires_exact_distinct_history_groups(self):
+        for invalid in ('yes', '123@lid', '123@g.us,123@g.us', '123@g.us\\nBAD=1'):
+            with self.assertRaisesRegex(DeployError, 'retrospective_history_groups_invalid'):
+                Materializer(['docker'], self.temp.name, retrospective_require_history=invalid)
+        self.prepare()
+        self.m.retrospective_require_history = '123@g.us,456@g.us'
+        for service in ('node',):
+            with patch.object(self.m, '_inspect', return_value=self.doc), patch.object(self.m, '_seccomp', return_value=None):
+                argv, cleanup = self.m(self.argv, service)
+            lines = Path(argv[argv.index('--env-file') + 1]).read_text().splitlines()
+            self.assertIn('RETROSPECTIVA_REQUIRE_HISTORY_GROUPS=123@g.us,456@g.us', lines)
+            cleanup()
+
     def test_env_incomplete_and_unrepresentable(self):
         for env in ([], ['A=x'], [k + '=x' for k in NODE_ENV_KEYS] + ['BAD=a\nb']):
             doc = copy.deepcopy(self.doc); doc['Config']['Env'] = env

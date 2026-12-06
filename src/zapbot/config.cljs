@@ -27,6 +27,7 @@
 (def prefix (env "PREFIX" "!"))
 (def retrospectiva-diretorio (env "RETROSPECTIVA_DIRETORIO" "data/retrospectiva"))
 (def retrospectiva-timezone (env "RETROSPECTIVA_TIMEZONE" "America/Campo_Grande"))
+(def retrospectiva-historico-obrigatorio (set (env-list "RETROSPECTIVA_REQUIRE_HISTORY_GROUPS" [])))
 (def admin-numbers (set (env-list "ADMIN_NUMBERS" [])))
 (def default-city (env "WEATHER_DEFAULT_CITY" "Sao Paulo"))
 (def news-feed-url (env "NEWS_FEED_URL" "https://g1.globo.com/rss/g1/"))

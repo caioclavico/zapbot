@@ -41,7 +41,8 @@ def _tmpfs(path):
 
 class Materializer:
     def __init__(self, prefix, root='/dev/shm', profiles=None, v3_release=False,
-                 private_dashboard_profile=None, raid_text_pilot_group=None, retrospective_group=None, retrospective_all=None):
+                 private_dashboard_profile=None, raid_text_pilot_group=None, retrospective_group=None, retrospective_all=None,
+                 retrospective_require_history=None):
         self.prefix = list(prefix)
         self.v3_release = v3_release is True
         self.root = Path(root) / ('odisseu-a6-runtime-' + str(os.geteuid()))
@@ -62,6 +63,14 @@ class Materializer:
         if retrospective_all not in (None, 'true', 'false'):
             raise DeployError('retrospective_all_groups_invalid')
         self.retrospective_all = retrospective_all
+        if retrospective_require_history is not None:
+            if not isinstance(retrospective_require_history, str):
+                raise DeployError('retrospective_history_groups_invalid')
+            groups = retrospective_require_history.split(',') if retrospective_require_history else []
+            if (len(groups) > 16 or len(set(groups)) != len(groups)
+                    or not all(re.fullmatch(r'[0-9]+(?:-[0-9]+)?@g\.us', g) for g in groups)):
+                raise DeployError('retrospective_history_groups_invalid')
+        self.retrospective_require_history = retrospective_require_history
         self.lock = None
 
     def prepare(self):
@@ -224,6 +233,8 @@ class Materializer:
                 '' if self.retrospective_group == 'off' else self.retrospective_group)
         if service == 'node' and self.retrospective_all is not None:
             overrides['RETROSPECTIVA_LIVE_ALL_GROUPS'] = self.retrospective_all
+        if service == 'node' and self.retrospective_require_history is not None:
+            overrides['RETROSPECTIVA_REQUIRE_HISTORY_GROUPS'] = self.retrospective_require_history
         if overrides:
             env = [item for item in env if item.split('=', 1)[0] not in overrides]
             env += [key + '=' + value for key, value in overrides.items()]

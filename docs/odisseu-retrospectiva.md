@@ -123,3 +123,10 @@ histórico, índice de nomes, contagem ou vínculos. Se um grupo não tiver um
 histórico próprio importado, o comando mostra apenas os dados contados desde
 que o bot começou a observar ali. A exportação antiga só entra no grupo
 verificado e em datas que não se sobrepõem à contagem automática.
+
+
+Use `A6_RETROSPECTIVA_REQUIRE_HISTORY_GROUPS` com os IDs exatos e separados
+por vírgulas para conversas que não podem publicar a retrospectiva de 2026
+sem o próprio histórico validado. Nessas conversas, uma contagem automática
+existente não substitui um cartão histórico ausente. O coletor continua
+isolado por grupo. Preencha esta opção só na janela de liberação autorizada.

@@ -129,7 +129,15 @@
                       (is (re-find #"desde o início da contagem automática\.$" dono))
                       (is (not (re-find #"Só entram mensagens" dono)))
                       (is (re-find #"Ainda não há registros vinculados" outro))
-                      (is (re-find #"não tem uma retrospectiva" vizinho))))
+                      (is (re-find #"não tem uma retrospectiva" vizinho))
+                      (with-redefs [config/prefix "!" config/retrospectiva-diretorio dir
+                                    config/retrospectiva-historico-obrigatorio #{grupo}
+                                    bloqueio/bot-bloqueado? (constantly false)
+                                    bloqueio/comando-bloqueado? (constantly false)]
+                        (router/processar #js {:body "!retrospectiva 2026" :from grupo :author membro}))))
+            (p/then (fn [bloqueado]
+                      (is (re-find #"Falta validar o histórico próprio" bloqueado))
+                      (is (not (re-find #"vinculada a você" bloqueado)))))
             (p/catch (fn [erro] (is false (str erro))))
             (p/finally (fn []
                          (-> (p/resolved (retro/parar!))
