@@ -93,10 +93,23 @@
         {:mensagens (+ (:mensagens grupo) (:mensagens live-grupo))
          :comandos (+ (:comandos grupo) (:comandos live-grupo))
          :diaPico (some-> pico first name) :mensagensPico (second pico)
-         :pessoa pessoa :midias (totais-midia (:midias grupo) (:midias live-grupo) coberturaMidias inicioEventoEpochMs timezone) :enquetes (:enquetes live-grupo) :incompleto incompleto}))))
+         :mensagensPorDia dias :pessoa pessoa :midias (totais-midia (:midias grupo) (:midias live-grupo) coberturaMidias inicioEventoEpochMs timezone) :enquetes (:enquetes live-grupo) :incompleto incompleto}))))
 
 (defn- quantidade [n singular plural]
   (str (numero n) " " (if (= n 1) singular plural)))
+
+(def ^:private formato-media
+  (js/Intl.NumberFormat. "pt-BR" #js {:maximumFractionDigits 1}))
+
+(defn- linha-media [mensagens dias]
+  (when (and (number? mensagens) (pos? mensagens) (number? dias) (pos? dias))
+    (str "\n📊 Média: " (.format formato-media (/ mensagens dias))
+         " mensagens por dia ativo")))
+
+(defn- dias-ativos-grupo [mensagens mensagens-por-dia]
+  (when (and (map? mensagens-por-dia)
+             (= mensagens (reduce + 0 (vals mensagens-por-dia))))
+    (count (filter pos? (vals mensagens-por-dia)))))
 
 (def ^:private tipos-midia
   [[:figurinhas "😂" "figurinha" "figurinhas" "Álbum de figurinhas"]
@@ -133,11 +146,12 @@
 
 (def ^:private aviso-registros "ℹ️ Os números podem estar incompletos, pois dependem do histórico disponível no Odisseu.")
 
-(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico midias enquetes]} pessoa]
+(defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico mensagensPorDia midias enquetes]} pessoa]
   (let [{:keys [entrada primeiroRegistro dias mensagensDiaPicoGrupo]} pessoa]
     (str "🎉 *RETROSPECTIVA " ano "*"
          "\n\n👥 *O ano do grupo*"
          "\n💬 " (quantidade mensagens "mensagem" "mensagens")
+         (linha-media mensagens (dias-ativos-grupo mensagens mensagensPorDia))
          "\n🎮 " (quantidade comandos "comando" "comandos")
          (when diaPico
            (str "\n🔥 Dia mais movimentado: " (dia diaPico) ", com "
@@ -148,9 +162,12 @@
          (if pessoa
            (str (when-let [desde (or entrada primeiroRegistro)]
                   (str "\nDesde " (if entrada "sua entrada em " "seu primeiro registro em ") (data-br desde)))
-                "\n💬 Você mandou " (quantidade (:mensagens pessoa) "mensagem" "mensagens")
+                "\n💬 " (quantidade (:mensagens pessoa) "mensagem vinculada a você" "mensagens vinculadas a você")
+                (linha-media (:mensagens pessoa) dias)
                 "\n🎮 " (quantidade (:comandos pessoa) "comando enviado" "comandos enviados")
                 "\n📅 " (quantidade dias "dia ativo" "dias ativos")
+                (when-not entrada
+                  "\n🔎 Só entram mensagens que o Odisseu conseguiu vincular a você.")
                 (linha-midia (:midias pessoa))
                 (destaque-midia (:midias pessoa))
                 (when (some? mensagensDiaPicoGrupo)

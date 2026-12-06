@@ -85,7 +85,7 @@
         sobreposto (retro/formatar r "333@lid" (assoc live :inicioEventoEpochMs 1000))]
     (is (re-find #"18\.443 mensagens" texto))
     (is (re-find #"125 comandos" texto))
-    (is (re-find #"Você mandou 3 mensagens" texto))
+    (is (re-find #"3 mensagens vinculadas a você" texto))
     (is (not (re-find #"💬 18\.432|Contagem automática|exportação|💬 11 mensagens|1\.284" texto)))
     (is (re-find #"18\.432 mensagens" sobreposto))
     (is (not (re-find #"18\.443|Contagem automática|exportação" sobreposto)))))
@@ -125,7 +125,7 @@
                                 (router/processar #js {:body "!retrospectiva" :from grupo :author "222@lid"})
                                 (router/processar #js {:body "!retrospectiva" :from "456@g.us" :author membro})]))))
             (p/then (fn [[dono outro vizinho]]
-                      (is (re-find #"Você mandou 1 mensagem" dono))
+                      (is (re-find #"1 mensagem vinculada a você" dono))
                       (is (re-find #"Ainda não há registros vinculados" outro))
                       (is (re-find #"não tem uma retrospectiva" vizinho))))
             (p/catch (fn [erro] (is false (str erro))))
@@ -190,3 +190,21 @@
            (:midias (retro/consolidar r "1@lid" (assoc a :inicioEventoEpochMs 1999)))))
     (is (re-find #"5 fotos" (retro/formatar r nil a)))
     (is (re-find #"4 fotos" (retro/formatar r nil)))))
+
+
+(deftest media-diaria-usa-dias-ativos-dos-totais-exibidos
+  (let [r (-> (cartao 2026 4)
+              (assoc-in [:grupo :mensagensPorDia] {"2026-12-06" 4})
+              (assoc :coberturaGrupo {:fimEventoEpochMs 1000 :timezone "UTC"}))
+        live {:inicioEventoEpochMs 2000 :timezone "UTC"
+              :grupo {:mensagens 3 :comandos 1 :mensagensPorDia {"2026-12-06" 1 "2026-12-07" 2}}
+              :pessoa {:mensagens 5 :comandos 1 :dias 2}}
+        combinado (retro/formatar r "333@lid" live)
+        sobreposto (retro/formatar r "333@lid" (assoc live :inicioEventoEpochMs 1000))
+        sem-registros (retro/formatar-automatico 2026 {:grupo {:mensagens 0 :comandos 0 :mensagensPorDia {}}})]
+    (is (re-find #"Média: 3,5 mensagens por dia ativo" combinado))
+    (is (re-find #"Média: 2,5 mensagens por dia ativo" combinado))
+    (is (re-find #"5 mensagens vinculadas a você" combinado))
+    (is (re-find #"Média: 4 mensagens por dia ativo" sobreposto))
+    (is (not (re-find #"Média: 3,5|NaN|Infinity" sobreposto)))
+    (is (not (re-find #"Média:|NaN|Infinity" sem-registros)))))
