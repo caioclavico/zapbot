@@ -87,5 +87,14 @@ class PreparationTests(unittest.TestCase):
                 post._http(admin, "jvm", "/ops/maintenance/status")
 
 
+class PostV3AuditDeadlineTest(unittest.TestCase):
+    def test_post_v3_audit_get_has_bounded_dedicated_deadline(self):
+        self.assertEqual(90000, request_timeout_ms(
+            "/ops/maintenance/a6-v3-xp-post-audit?pokemonId=fixture"))
+        self.assertEqual(15000, request_timeout_ms("/ops/maintenance/status"))
+        self.assertEqual(15000, request_timeout_ms("/ops/maintenance/resume"))
+        self.assertEqual(15000, request_timeout_ms("/ops/maintenance/a6-v3-xp-audit"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
