@@ -210,3 +210,25 @@ test('menu de ginásio mostra o reserva e não oferece comando de golpe bloquead
     scope: 'gym', moves: battle.pokemonX.golpes
   }).commands, ['!pk gym atk 2']);
 });
+
+test('gym sair e gym desistir usam o duelo; raid sair continua separado', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const http = fs.readFileSync(path.join(__dirname, '../src/zapbot/pokemon_http.cljs'), 'utf8');
+  for (const cmd of ['gym', 'gin', 'ginasio']) {
+    assert.equal(present.resolveCommand([cmd, 'sair']), 'ginasio');
+  }
+  assert.equal(present.resolveGymSubcommand('sair'), 'desistir');
+  assert.equal(present.resolveGymSubcommand('desistir'), 'desistir');
+  assert.equal(present.resolveCommand(['raid', 'sair']), 'raid');
+  const gym = http.slice(http.indexOf('                "ginasio"\n'), http.indexOf('                "cacar"\n'));
+  const legacyRaid = gym.match(/#\{[^}]+\}\s+sub\)\s+;; Mesmos fluxos/);
+  assert.ok(legacyRaid);
+  assert.doesNotMatch(legacyRaid[0], /"sair"/);
+  const quit = gym.slice(gym.indexOf('(= "desistir" sub)'), gym.indexOf('(= "batalha" sub)'));
+  assert.match(quit, /\(\.-active encontro\)/);
+  assert.match(quit, /\.leaveBattle jvm/);
+  assert.doesNotMatch(quit, /executar-raid-jvm!/);
+  assert.match(present.formatHelp('ginasio'), /!pk gym sair/);
+  assert.match(present.formatHelp('ginasio'), /!pk raid sair/);
+});

@@ -2497,7 +2497,7 @@
                                                           (.formatGymHistory jvm-present %))
                                                        results))))))
 
-                    (contains? #{"abrir" "entrar" "iniciar" "sair" "cancelar" "atacar" "capturar"} sub)
+                    (contains? #{"abrir" "entrar" "iniciar" "cancelar" "atacar" "capturar"} sub)
                     ;; Mesmos fluxos que !pk raide <sub> … (abrir N sem menu prévio).
                     (p/let [args-raid (into [sub] args-gin)
                             env (executar-raid-jvm! jvm ctx pedido chat-id player-id
@@ -2617,7 +2617,9 @@
                     (p/let [enc (desempenho/medir! ctx "pokemon_jvm_encounter"
                                   #(.getEncounter jvm #js {:chatId chat-id :playerId player-id}))
                             encontro (some-> enc .-encounter)]
-                      (if (and encontro (= "gym" (str (.-kind encontro))))
+                      (if (and encontro (.-active encontro)
+                               (= "gym" (str (.-kind encontro)))
+                               (not (#{"elite" "campeao"} (str (.-modo encontro)))))
                         (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                                 op-id (.stableOperationId jvm-transport
                                                           (:requestId pedido) "gym-leave")
@@ -2634,8 +2636,8 @@
                                              (.formatLeaveResult jvm-present data prefix-pk)
                                              "\n\n📌 `" prefix-pk " gym`")))
                         (envelope-jvm pedido
-                                      (str "❓ Não há batalha de ginásio para desistir.\n`"
-                                           prefix-pk " gym`"))))
+                                      (str "❓ Não há batalha de ginásio para sair.\n"
+                                           "Para sair de uma raid, use `" prefix-pk " raid sair`."))))
 
                     (= "batalha" sub)
                     (p/let [enc (desempenho/medir! ctx "pokemon_jvm_encounter"

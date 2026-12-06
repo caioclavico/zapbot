@@ -1961,7 +1961,7 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
     reservas,
     '',
     gym
-      ? `Escolha: ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ${verbo} trocar · ${prefix} ${verbo} desistir · ${prefix} ${verbo} batalha`
+      ? `Escolha: ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ${verbo} trocar · ${prefix} ${verbo} ${verbo === 'gym' ? 'sair' : 'desistir'} · ${prefix} ${verbo} batalha`
       : `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
     gym ? `Golpes de *${nomePokemon(x)}*:` : null,
     golpes,
@@ -2698,7 +2698,7 @@ const GYM_SUB = {
   abandonar: 'abandonar', deixar: 'abandonar',
   atk: 'atk', atacar: 'atk', ataque: 'atk',
   trocar: 'trocar', troca: 'trocar',
-  desistir: 'desistir', render: 'desistir',
+  sair: 'desistir', desistir: 'desistir', render: 'desistir',
   batalha: 'batalha', painel: 'batalha',
   pot: 'pocao', pocao: 'pocao', 'poção': 'pocao',
   fru: 'fruta', fruta: 'fruta', 'fruta-dourada': 'fruta-dourada', dourada: 'fruta-dourada',
@@ -5222,7 +5222,8 @@ const HELP_TOPICS = {
       '*Equipe e batalha*',
       'O território pede três Pokémon, com pelo menos dois do tipo do ginásio.',
       `\`${p} gym defender fogo\` · \`${p} gym defender fogo 1 2 4\``,
-      'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym desistir\`',
+      'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym sair\`',
+      'Pra sair de uma raid, use \`' + p + ' raid sair\`.',
       'Caça, raid e PvP não andam o turno do ginásio.',
       '',
       '*Regras*',
