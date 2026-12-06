@@ -15,3 +15,10 @@ confundir ausência de registros com ausência de atividade.
 seja o próprio jogador consultado. O bot extrai essa identidade da mensagem, nunca
 de menções ou argumentos do comando. A consulta é somente leitura, não exporta
 identidades, conteúdo, payloads de jogo nem modifica os saves.
+
+Troféus de liderança usam apenas eventos confirmados no próprio chat e ano,
+com pelo menos dois treinadores na categoria. Empates são compartilhados.
+O ano em curso mostra liderança provisória. A resposta revela só os troféus
+de quem pediu; não mostra outros jogadores, não grava troféus e não concede
+prêmios ou vantagens. Se o conjunto de eventos ultrapassar o limite da consulta,
+o resumo pessoal continua, sem afirmar liderança com cobertura incompleta.

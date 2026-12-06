@@ -485,3 +485,15 @@ test('retrospectiva Pokémon mostra apenas atividade comprovada e período escol
   assert.doesNotMatch(present.formatPokemonRetrospective({ year: 2024, eventCount: 0 }), /Capturas.*: 0/);
   assert.match(present.formatPokemonRetrospective({}), /Não consegui carregar/);
 });
+
+test('retrospectiva exibe só troféus conhecidos e distingue empate e ano em curso', () => {
+  const { formatPokemonRetrospective } = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const data = { year: 2026, eventCount: 8, activeDays: 2, stats: { wildCaptures: 8 },
+    leaderSoFar: true, trophies: [{category: 'wild-captures', tied: true}, {category: 'unknown-person', tied: false}] };
+  const msg = formatPokemonRetrospective(data);
+  assert.match(msg, /Liderança do ano até agora/);
+  assert.match(msg, /Mestre da Caça \(empate na liderança\)/);
+  assert.doesNotMatch(msg, /unknown-person/);
+  assert.match(formatPokemonRetrospective({...data, leaderSoFar: false}), /Seus troféus do ano/);
+  assert.doesNotMatch(formatPokemonRetrospective({...data, trophies: []}), /🏆/);
+});

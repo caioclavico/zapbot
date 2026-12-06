@@ -26,9 +26,9 @@
     (try
       (trainer/bootstrap! s)
       (d/transact conn {:tx-data
-                        [{:db/id "ash" :player/key "boot|ash"}
-                         {:db/id "other" :player/key "outro|ash"}
-                         {:db/id "misty" :player/key "boot|misty"}
+                        [{:db/id "ash" :player/key "boot|ash" :player/chat-id "boot" :player/player-id "ash"}
+                         {:db/id "other" :player/key "outro|ash" :player/chat-id "outro" :player/player-id "ash"}
+                         {:db/id "misty" :player/key "boot|misty" :player/chat-id "boot" :player/player-id "misty"}
                          {:db/id "a" :save/key "boot|ash|a" :save/player "ash"}
                          {:db/id "b" :save/key "boot|ash|b" :save/player "ash"}
                          {:db/id "x" :save/key "outro|ash|a" :save/player "other"}
@@ -40,6 +40,9 @@
                          (event "old" "a" "boot" "ash" :pvp-won "2026-01-01T03:59:59Z")
                          (event "other-chat" "x" "outro" "ash" :wild-captured "2026-03-01T16:00:00Z")
                          (event "other-player" "m" "boot" "misty" :wild-captured "2026-03-01T16:00:00Z")
+                         (event "misty-evolution" "m" "boot" "misty" :evolved "2026-02-01T12:00:00Z")
+                         (event "misty-evolution-2" "m" "boot" "misty" :evolved "2026-02-02T12:00:00Z")
+                         (event "future" "a" "boot" "ash" :wild-captured "2026-12-31T18:00:00Z")
                          (event "misattributed" "a" "boot" "misty" :wild-captured "2026-03-01T16:00:00Z")
                          (event "irrelevant" "a" "boot" "ash" :gift-sent "2026-03-01T16:00:00Z")
                          {:mission-event/key "invalid" :mission-event/save "a"
@@ -50,7 +53,11 @@
         (is (= current (read-year nil)))
         (is (= {:year 2026 :event-count 4 :active-days 2
                 :first-recorded-day "2026-01-01" :last-recorded-day "2026-03-01"
-                :stats {:wild-captures 1 :gym-wins 1 :evolutions 1 :raids-joined 1}} current))
+                :stats {:wild-captures 1 :gym-wins 1 :evolutions 1 :raids-joined 1}
+                :trophies [{:category "wild-captures" :tied true}] :leader-so-far true} current))
+        (is (= [{:category "wild-captures" :tied true} {:category "evolutions" :tied false}]
+               (:trophies (retrospective/summarize db "boot" "misty" "2026" at timezone))))
+        (is (nil? (:trophies (read-year "2025"))))
         (is (= {:pvp-wins 1} (:stats (read-year "2025"))))
         (is (zero? (:event-count (read-year "2024"))))
         (is (thrown? clojure.lang.ExceptionInfo (read-year "2099")))
@@ -67,6 +74,8 @@
           (let [response (get! "test-bridge-token" "ash")]
             (is (= 200 (.statusCode response)))
             (is (str/includes? (.body response) "\"wildCaptures\":1"))
+            (is (str/includes? (.body response) "\"trophies\""))
+            (is (str/includes? (.body response) "\"leaderSoFar\":true"))
             (is (not (re-find #"not-for-whatsapp|misty|playerId|chatId" (.body response)))))
           (is (= 401 (.statusCode (get! nil "ash"))))
           (is (= 400 (.statusCode (get! "test-bridge-token" "misty"))))

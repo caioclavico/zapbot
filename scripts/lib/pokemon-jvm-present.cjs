@@ -769,6 +769,25 @@ function formatPokemonRetrospective(data) {
   if (Number.isSafeInteger(data.activeDays) && data.activeDays > 0) {
     lines.push(`📅 Dias com atividade registrada: ${data.activeDays}`);
   }
+  const trophies = new Map([
+    ['wild-captures', 'Mestre da Caça'],
+    ['evolutions', 'Mestre das Evoluções'],
+    ['gym-wins', 'Lenda dos Ginásios'],
+    ['pvp-wins', 'Mestre do PvP'],
+    ['raids-joined', 'Presença de Ouro nas Raids']
+  ]);
+  const earned = new Map();
+  if (Array.isArray(data.trophies)) {
+    for (const item of data.trophies) {
+      if (trophies.has(item?.category)) earned.set(item.category, item.tied === true);
+    }
+  }
+  if (earned.size) {
+    lines.push('', data.leaderSoFar ? '🏆 *Liderança do ano até agora*' : '🏆 *Seus troféus do ano*');
+    for (const [category, title] of trophies) {
+      if (earned.has(category)) lines.push('• ' + title + (earned.get(category) ? ' (empate na liderança)' : ''));
+    }
+  }
   lines.push('', '_Inclui apenas atividades registradas pelo jogo. Saves importados e mensagens do WhatsApp não entram na contagem._');
   return lines.join('\n');
 }
