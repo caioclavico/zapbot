@@ -1325,8 +1325,22 @@ async function renderTrainerCard(pokemon, {
     }
     if (pokemon) {
       try {
-        const { buffer, tamanho } = await spriteProporcional(pokemon, 236);
-        overlays.push({ input: buffer, left: 550 - Math.floor(tamanho / 2), top: 305 - tamanho });
+        // O retrato preenche o espaço do card, independente da altura da espécie.
+        const source = await baixarBuffer(spriteUrl(pokemon));
+        if (source) {
+          const sprite = sharp(source, SHARP_REMOTE_OPTS);
+          const { width, height } = await sprite.metadata();
+          const kernel = Math.max(width || 0, height || 0) <= 128 ? 'nearest' : 'lanczos3';
+          const { data, info } = await sprite.ensureAlpha()
+            .trim({ background: '#00000000' })
+            .resize(255, 198, { fit: 'inside', kernel })
+            .png()
+            .toBuffer({ resolveWithObject: true });
+          overlays.push({ input: data, left: 550 - Math.floor(info.width / 2), top: 288 - info.height });
+        } else {
+          const { buffer, tamanho } = await spriteProporcional(null, 236);
+          overlays.push({ input: buffer, left: 550 - Math.floor(tamanho / 2), top: 288 - tamanho });
+        }
       } catch (_) { /* sprite opcional */ }
     }
     const buffer = await sharp(svg).composite(overlays).png().toBuffer();
