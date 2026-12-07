@@ -137,10 +137,13 @@
                         (p/let [entrou (router/processar #js {:body "!retrospectiva outro-eu participar" :from grupo :author membro})
                                 resumo (router/processar #js {:body "!retrospectiva" :from grupo :author membro})
                                 saiu (router/processar #js {:body "!retrospectiva outro-eu sair" :from grupo :author membro})
+                                ajuda (router/processar #js {:body "!retrospectiva outro-eu" :from grupo :author membro})
                                 dm (router/processar #js {:body "!retrospectiva outro-eu participar" :from membro :author membro})]
                           (is (re-find #"Você entrou no Outro Eu" entrou))
                           (is (re-find #"Ainda não encontramos" resumo))
                           (is (re-find #"Você saiu do Outro Eu" saiu))
+                          (is (re-find #"```!retrospectiva outro-eu participar```" ajuda))
+                          (is (not (re-find #"Você entrou" ajuda)))
                           (is (re-find #"dentro do grupo" dm))))))
             (p/then (fn [_]
                       (with-redefs [config/prefix "!" config/retrospectiva-diretorio dir

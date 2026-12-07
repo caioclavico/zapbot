@@ -160,6 +160,9 @@
 
 (def ^:private aviso-registros "ℹ️ Os números podem estar incompletos, pois dependem do histórico disponível no Odisseu.")
 
+(defn- comando-outro-eu [prefixo acao]
+  (str "```" prefixo "retrospectiva outro-eu " acao "```"))
+
 (defn- linha-outro-eu [{:keys [outroEu participaOutroEu]}]
   (cond
     outroEu (str "\n\n🪞 *Seu outro eu no grupo: " (:nome outroEu) "*"
@@ -171,8 +174,8 @@
                    "uso de comandos" "vocês usam comandos com uma frequência parecida"
                    "vocês têm uma atividade parecida")) ".")
     participaOutroEu "\n\n🪞 *Seu outro eu no grupo*\nAinda não encontramos alguém com atividade parecida entre quem aceitou participar."
-    :else (str "\n\n🪞 Quer descobrir seu outro eu? Use `" config/prefix
-               "retrospectiva outro-eu participar` para permitir que seu nome apareça como par neste grupo.")))
+    :else (str "\n\n🪞 Quer descobrir seu outro eu? Envie o comando inteiro para aceitar aparecer como par neste grupo:\n\n"
+               (comando-outro-eu config/prefix "participar"))))
 
 (defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico mensagensPorDia midias enquetes]} pessoa live]
   (let [{:keys [entrada primeiroRegistro dias mensagensDiaPicoGrupo]} pessoa]
@@ -301,8 +304,8 @@
                   (cond
                     (not ok) "Não consegui alterar sua participação agora."
                     entrar? (str "🪞 Você entrou no Outro Eu deste grupo. Use `" prefixo
-                                 "retrospectiva` para ver se já encontramos um par. Para sair, envie `"
-                                 prefixo "retrospectiva outro-eu sair`.")
+                                 "retrospectiva` para ver se já encontramos um par. Para sair, envie:\n\n"
+                                 (comando-outro-eu prefixo "sair"))
                     :else "Você saiu do Outro Eu deste grupo.")))
         (p/catch (constantly "Não consegui alterar sua participação agora.")))
     (p/resolved "O Outro Eu ainda não está disponível neste grupo.")))
@@ -351,6 +354,10 @@
       (not (and (string? grupo) (re-matches #"[0-9]+(?:-[0-9]+)?@g\.us" grupo)))
       (p/resolved "A retrospectiva está disponível dentro do grupo.")
       outro-eu (consentir-outro-eu grupo autor (= "participar" outro-eu) prefixo)
+      (= "outro-eu" (first args))
+      (p/resolved (str "🪞 Para participar, copie e envie o comando inteiro, incluindo *participar*:\n\n"
+                       (comando-outro-eu prefixo "participar")
+                       "\n\nPara sair:\n\n" (comando-outro-eu prefixo "sair")))
       (nil? ano) (p/resolved (str "Use " config/prefix "retrospectiva ou " config/prefix "retrospectiva 2025."))
       :else
       (p/let [live-data (automatico grupo autor ano (historico/participantes-conhecidos message))
