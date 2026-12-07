@@ -283,6 +283,14 @@
 
 (defn announce-end-text
   [event]
-  (str "🏁 *" (str/upper-case (:nome event)) " ENCERRADO!*\n\n"
-       "O bônus de aparição terminou.\n"
-       "Obrigado a todos os treinadores que participaram!"))
+  (if (= "noite-sombras" (:id event))
+    (str "🌅 *AS SOMBRAS RECUARAM*\n"
+         "_Noite das Sombras · Capítulo final_\n\n"
+         "O sol voltou a nascer. Os Pokémon Fantasma e Sombrio voltaram a aparecer no ritmo normal, "
+         "mas os que você capturou nessa noite continuam com você. 👻\n\n"
+         "Valeu a quem encarou a escuridão. Até a próxima, treinadores!\n\n"
+         "📌 *Próximo comando*\n"
+         "`!pk cacar` para partir pra próxima caçada.")
+    (str "🏁 *" (str/upper-case (:nome event)) " ENCERRADO!*\n\n"
+         "O bônus de aparição terminou.\n"
+         "Obrigado a todos os treinadores que participaram!")))

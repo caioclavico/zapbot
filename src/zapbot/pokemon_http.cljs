@@ -4342,6 +4342,15 @@
                                         (or (.-message erro) erro))
                        (.sendMessage whatsapp (:chatId evento) texto opts))))
 
+        (.isThematicFinale jvm-media kind (:id evento))
+        (-> (p/let [media-info (.loadThematicFinale jvm-media kind (:id evento))
+                    _ (enviar-imagem! media-info "noite-das-sombras-final.jpg")]
+              nil)
+            (p/catch (fn [erro]
+                       (js/console.warn "[PokemonJVM] Arte de encerramento falhou; texto:"
+                                        (or (.-message erro) erro))
+                       (.sendMessage whatsapp (:chatId evento) texto opts))))
+
         (.isRaidOpenedKind jvm-media kind)
         (-> (p/let [media-js (clj->js (or (:media evento) {}))
                     media-info (.renderRaidOpenedReveal jvm-media media-js)
