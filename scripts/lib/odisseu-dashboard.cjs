@@ -14,6 +14,7 @@ const RARITY_NAMES = new Set('common uncommon rare epic legendary mythical unkno
 const ASSETS = new Map([
   ['/admin', ['admin.html', 'text/html; charset=utf-8']],
   ['/pokemometro', ['public.html', 'text/html; charset=utf-8']],
+  ['/dashboard-assets/odisseu-marca.svg', ['odisseu-marca.svg', 'image/svg+xml']],
   ['/dashboard-assets/dashboard.js', ['dashboard.js', 'text/javascript; charset=utf-8']],
   ['/dashboard-assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']]
 ]);
@@ -246,7 +247,7 @@ function startFromEnv({readPokemon, readTelemetry, readInfra, readHealth, readMa
     version, adminOnly, adminToken:env.ODISSEU_DASHBOARD_ADMIN_TOKEN, publicUrl:env.ODISSEU_POKEMOMETRO_URL});
   if (adminOnly) {
     const owned = new Set(['/admin', '/dashboard-assets/dashboard.js',
-      '/dashboard-assets/dashboard.css', '/api/admin/metrics']);
+      '/dashboard-assets/dashboard.css', '/dashboard-assets/odisseu-marca.svg', '/api/admin/metrics']);
     active = dashboard;
     let closed = false;
     const close = () => {
