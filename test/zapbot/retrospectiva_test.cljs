@@ -126,7 +126,7 @@
                                 (router/processar #js {:body "!retrospectiva" :from "456@g.us" :author membro})]))))
             (p/then (fn [[dono outro vizinho]]
                       (is (re-find #"1 mensagem vinculada a você" dono))
-                      (is (re-find #"Pares registrados em .*grupo: 0.*Odisseu: 0" dono))
+                      (is (re-find #"Pares registrados em .*nesse grupo: 0.*em todo o Odisseu: 0" dono))
                       (is (re-find #"desde o início da contagem automática\.$" dono))
                       (is (not (re-find #"Só entram mensagens" dono)))
                       (is (re-find #"Ainda não há registros vinculados" outro))

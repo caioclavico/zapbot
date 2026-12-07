@@ -317,8 +317,8 @@
                     (.record ledger grupo ano (clj->js par)))
                 ^js totais (.total ledger grupo ano)]
           (let [linha (str "🪞 Pares registrados em " ano
-                           " · grupo: " (numero (.-group totais))
-                           " · Odisseu: " (numero (.-total totais)))]
+                           " · nesse grupo: " (numero (.-group totais))
+                           " · em todo o Odisseu: " (numero (.-total totais)))]
             (str/replace-first resposta aviso-registros (str linha "\n\n" aviso-registros))))
         (p/catch (constantly resposta)))
     (p/resolved resposta)))
