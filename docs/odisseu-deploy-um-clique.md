@@ -4,7 +4,7 @@ O aplicativo **Deploy Odisseu** é uma interface para a janela oficial A6. Ele n
 
 ## Uma vez por Mac
 
-A partir de uma cópia de código revisada, execute `bash scripts/a6-install-mac-deploy-button.sh`. O aplicativo fica em `~/Applications/Deploy Odisseu.app`. Pode ficar no Dock. A instalação requer macOS 12 ou superior e as ferramentas de linha de comando do Xcode (Swift). Use a mesma conta do Mac que já opera a janela A6.
+A partir de uma cópia de código revisada, execute `bash scripts/a6-install-mac-deploy-button.sh`. O aplicativo fica em `~/Applications/Deploy Odisseu.app`. Pode ficar no Dock. O ícone mistura uma Pokébola com uma rosa dos ventos, e o painel usa vermelho, azul-marinho, creme e amarelo para indicar estado sem depender só de cor. A instalação requer macOS 12 ou superior e as ferramentas de linha de comando do Xcode (Swift). Use a mesma conta do Mac que já opera a janela A6.
 
 ## Preparar o botão de um release
 
