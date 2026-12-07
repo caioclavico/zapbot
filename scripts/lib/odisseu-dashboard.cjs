@@ -85,7 +85,7 @@ function limiter({rate, burst, now}) {
 }
 
 function createDashboard({
-  readPokemon, readTelemetry = () => null, readInfra = () => null, readHealth = () => null,
+  readPokemon, readTelemetry = () => null, readInfra = () => null, readHealth = () => null, readMatches = () => null,
   version = null, adminToken = '', publicUrl, adminOnly = false, now = Date.now, refreshMs = 60_000,
   staleAfterMs = 420_000, expiresMs = 30 * 60_000,
   assetRoot = path.join(__dirname, '../../apps/odisseu-dashboard'),
@@ -156,7 +156,7 @@ function createDashboard({
     return 200;
   }
 
-  function handler(req, res) {
+  async function handler(req, res) {
     try {
       if (typeof req.url !== 'string' || req.url.length > 256 || !req.url.startsWith('/') || req.url.startsWith('//'))
         return reply(res, 400, {error: 'invalid_request'});
@@ -190,6 +190,14 @@ function createDashboard({
         const period = target.searchParams.get('period') ?? '24h';
         if (!Object.hasOwn(PERIOD_MS, period)) return reply(res, 400, {error:'invalid_period'});
         const telemetry = readTelemetry();
+        const matches = await Promise.resolve().then(readMatches).catch(() => null);
+        const retrospective = matches && Number.isSafeInteger(matches.total) && matches.total>=0
+          && Array.isArray(matches.groups) ? {
+            total: matches.total, groupCount: matches.groups.length,
+            groups: matches.groups.filter(x => /^[a-f0-9]{12}$/.test(x?.reference)
+              && Number.isSafeInteger(x.matches) && x.matches > 0).slice(0, 200)
+              .map(({reference,matches})=>({reference,matches}))
+          } : null;
         const history = Array.isArray(telemetry?.history)
           ? telemetry.history.filter(row => Date.parse(row?.at) >= now() - PERIOD_MS[period]) : null;
         return reply(res, 200, {
@@ -197,7 +205,7 @@ function createDashboard({
           period, usage:telemetry?.usage ?? null, reach:telemetry?.reach ?? null,
           traffic:telemetry?.traffic ?? null, latency:telemetry?.latency ?? null, history,
           coverage:telemetry?.coverage ?? null, infra:projectInfra(readInfra()),
-          pokemon:snapshot(), health:readHealth(), version
+          pokemon:snapshot(), health:readHealth(), retrospective, version
         }, {'Vary':'Authorization'});
       }
       return reply(res, 404, {error:'not_found'});
@@ -224,7 +232,7 @@ function createDashboard({
 
 let active = null;
 
-function startFromEnv({readPokemon, readTelemetry, readInfra, readHealth, version} = {}) {
+function startFromEnv({readPokemon, readTelemetry, readInfra, readHealth, readMatches, version} = {}) {
   const env = process.env;
   if (env.ODISSEU_DASHBOARD_ENABLED !== 'true' || active) return null;
   const adminOnly = env.ODISSEU_DASHBOARD_ADMIN_ONLY === 'true';
@@ -234,7 +242,7 @@ function startFromEnv({readPokemon, readTelemetry, readInfra, readHealth, versio
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 3001 ||
       !['127.0.0.1', '0.0.0.0'].includes(host)) return null;
   if (!adminOnly && host === '0.0.0.0' && env.ODISSEU_DASHBOARD_BEHIND_TLS_PROXY !== 'true') return null;
-  const dashboard = createDashboard({readPokemon, readTelemetry, readInfra, readHealth,
+  const dashboard = createDashboard({readPokemon, readTelemetry, readInfra, readHealth, readMatches,
     version, adminOnly, adminToken:env.ODISSEU_DASHBOARD_ADMIN_TOKEN, publicUrl:env.ODISSEU_POKEMOMETRO_URL});
   if (adminOnly) {
     const owned = new Set(['/admin', '/dashboard-assets/dashboard.js',

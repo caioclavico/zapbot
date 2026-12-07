@@ -142,3 +142,11 @@ no Odisseu. Os horários só entram quando há pelo menos cinco eventos classifi
 para cada pessoa; não são estimados retroativamente. Não usa mensagens exportadas nem
 texto das conversas e não revela as contagens do par. Não mostra um nome quando
 ele for ambíguo, quando faltarem dados ou quando ninguém for suficientemente parecido.
+
+
+A comparação pode começar no primeiro dia, com pelo menos cinco mensagens
+automáticas de cada pessoa. A retrospectiva exibe os pares registrados no ano
+pedido no grupo e no Odisseu; repetir o comando ou inverter os participantes não
+soma o mesmo par de novo. O painel privado mostra totais históricos por grupo e
+no Odisseu, sem nome, número ou dados individuais. Matches anteriores à ativação
+do registro não são estimados.

@@ -202,3 +202,21 @@ test('chat signals a failed refresh and clears the warning on recovery', async (
   await d.refresh();
   assert.doesNotMatch(d.message(), /Dados desatualizados/);
 });
+
+
+test('contagem do Outro Eu é acessível apenas no dashboard autenticado', async () => {
+  let reads=0;
+  const d=createDashboard({adminToken:token,now:()=>NOW,readPokemon:()=>game,
+    readMatches:async()=>{ reads++;return {total:2,groups:[
+      {reference:'a1b2c3d4e5f6',matches:2,members:['privado']}]}; }});
+  await d.refresh();
+  await withHttp(d,async root=>{
+    assert.equal((await fetch(root+'/api/admin/metrics')).status,401);
+    assert.equal((await (await fetch(root+'/api/public/pokemometro')).json()).retrospective,undefined);
+    assert.equal(reads,0);
+    const response=await fetch(root+'/api/admin/metrics',{headers:{Authorization:'Bearer '+token}});
+    assert.deepEqual((await response.json()).retrospective,
+      {total:2,groupCount:1,groups:[{reference:'a1b2c3d4e5f6',matches:2}]});
+    assert.equal(reads,1);
+  });
+});

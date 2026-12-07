@@ -5,7 +5,8 @@
             [zapbot.recursos :as recursos]
             [zapbot.desempenho :as desempenho]
             [zapbot.config :as config]
-            [zapbot.telemetria :as telemetria]))
+            [zapbot.telemetria :as telemetria]
+            [zapbot.retrospectiva :as retrospectiva]))
 
 (def ^:private dashboard (js/require "../scripts/lib/odisseu-dashboard.cjs"))
 (def ^:private bridge (js/require "../scripts/lib/pokemon-jvm-client.cjs"))
@@ -217,6 +218,7 @@
                 (.startFromEnv dashboard
                   #js {:readPokemon (fn [] (.getPokemometroSnapshot @snapshot-client))
                        :readTelemetry telemetria/snapshot
+                       :readMatches retrospectiva/painel-matches
                        :readInfra recursos/amostra
                        :readHealth #(clj->js (resposta saude client))
                        :version dashboard-version}))]

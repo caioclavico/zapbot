@@ -126,6 +126,7 @@
                                 (router/processar #js {:body "!retrospectiva" :from "456@g.us" :author membro})]))))
             (p/then (fn [[dono outro vizinho]]
                       (is (re-find #"1 mensagem vinculada a você" dono))
+                      (is (re-find #"Pares registrados em .*grupo: 0.*Odisseu: 0" dono))
                       (is (re-find #"desde o início da contagem automática\.$" dono))
                       (is (not (re-find #"Só entram mensagens" dono)))
                       (is (re-find #"Ainda não há registros vinculados" outro))
@@ -208,7 +209,7 @@
                       (when (string? offer)
                         (is (re-find #"Você confirma que o nome apresentado" offer))
                         (is (re-find #"!retrospectiva confirmar" offer))
-                        (is (not (re-find #"O ano do grupo|Sua participação|mensagens? vinculadas? a você" offer))))
+                        (is (not (re-find #"O ano do grupo|Sua participação|mensagens? vinculadas? a você|Pares registrados" offer))))
                       (call "!retrospectiva confirmar" "333@lid" grupo)))
             (p/then (fn [outro]
                       (is (re-find #"Nenhuma confirmação válida" outro))

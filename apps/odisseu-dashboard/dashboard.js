@@ -194,6 +194,11 @@
       ['Grupos no retrato', reach.groupsObserved],
       ['Participações sem resolução', reach.unresolvedMemberships],
     ]);
+    metricSet('Outro Eu · pares registrados', [
+      ['Pares no Odisseu', data.retrospective?.total, count, 'Total histórico, sem contar o mesmo par duas vezes no grupo.'],
+      ['Grupos com pares', data.retrospective?.groupCount],
+      ...(data.retrospective?.groups ?? []).map(row => ['Grupo · ' + row.reference, row.matches]),
+    ]);
     metricSet('Tráfego e filas', [
       ['Comandos · 1 min', t.commandRps1m, rps],
       ['Comandos · 5 min', t.commandRps5m, rps],

@@ -352,7 +352,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     const profile = id => {
       const rows = Object.entries(state.people[id] ?? {}).filter(([d, [n]]) => d.startsWith(year + '-') && n > 0);
       const n = rows.reduce((a, [, [n]]) => a + n, 0);
-      if (rows.length < 2 || n < 5) return null;
+      if (rows.length < 1 || n < 5) return null;
       const commands = rows.reduce((a, [, [, c]]) => a + c, 0);
       return [Math.log1p(rows.length), Math.log1p(n / rows.length), commands / n];
     };
@@ -392,7 +392,10 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       // Older records without period counters still work; do not assume their schedule.
       const distance = timeDistance === null ? base : 0.75 * base + timeDistance;
       if (distance > 1.25) continue;
-      const reason = ['dias ativos', 'ritmo de mensagens', 'uso de comandos'][diffs.indexOf(Math.min(...diffs))];
+      const reasonLabels = ['dias ativos', 'ritmo de mensagens', 'uso de comandos'];
+      // The same single day is not evidence of a similar attendance pattern.
+      const candidates = own[0] === Math.log1p(1) && other[0] === Math.log1p(1) ? [1, 2] : [0, 1, 2];
+      const reason = reasonLabels[candidates.reduce((best, i) => diffs[i] < diffs[best] ? i : best)];
       const preferred = ownPeriods?.indexOf(Math.max(...(ownPeriods ?? [])));
       const period = timeDistance !== null && timeDistance <= 0.25
         && ownPeriods[preferred] >= 0.55 && candidatePeriods[preferred] >= 0.55
@@ -403,7 +406,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
         best = { ...entry, distance, reason, period };
       }
     }
-    return best ? { nome: best.label, motivo: best.reason,
+    return best ? { nome: best.label, motivo: best.reason, pair: [me, best.person],
       ...(best.period ? { periodo: best.period } : {}) } : null;
   }
 

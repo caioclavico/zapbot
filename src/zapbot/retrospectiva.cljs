@@ -11,6 +11,15 @@
 (def ^:private ^js vinculador
   (.create (js/require "../scripts/lib/odisseu-retrospective-claims.cjs")))
 (defonce ^:private live (atom nil))
+(def ^:private ^js match-lib (js/require "../scripts/lib/odisseu-retrospective-matches.cjs"))
+
+(defn- match-ledger [diretorio]
+  (.createMatchLedger match-lib #js {:directory diretorio
+                                    :key (aget (.-env js/process) "ODISSEU_TELEMETRY_HMAC_KEY")}))
+
+(defn painel-matches []
+  (when-let [^js ledger (match-ledger config/retrospectiva-diretorio)]
+    (.total ledger nil nil)))
 
 (defn iniciar! []
   (when-not @live
@@ -298,6 +307,22 @@
         (p/catch (constantly "Não consegui alterar sua participação agora.")))
     (p/resolved "O Outro Eu ainda não está disponível neste grupo.")))
 
+(defn- contar-matches [resposta grupo ano live-data diretorio]
+  ;; Invite-only and blocked replies do not publish or count a match.
+  (if-let [^js ledger (when (and (string? resposta)
+                                (str/includes? resposta "🎉 *RETROSPECTIVA "))
+                       (match-ledger diretorio))]
+    (-> (p/let [par (get-in live-data [:outroEu :pair])
+                _ (when (and par (str/includes? resposta "🪞 *Seu outro eu no grupo: "))
+                    (.record ledger grupo ano (clj->js par)))
+                ^js totais (.total ledger grupo ano)]
+          (let [linha (str "🪞 Pares registrados em " ano
+                           " · grupo: " (numero (.-group totais))
+                           " · Odisseu: " (numero (.-total totais)))]
+            (str/replace-first resposta aviso-registros (str linha "\n\n" aviso-registros))))
+        (p/catch (constantly resposta)))
+    (p/resolved resposta)))
+
 (defn executar [^js message args]
   (let [grupo (bloqueio/chat-id message)
         diretorio config/retrospectiva-diretorio
@@ -316,8 +341,8 @@
       outro-eu (consentir-outro-eu grupo autor (= "participar" outro-eu) prefixo)
       (nil? ano) (p/resolved (str "Use " config/prefix "retrospectiva ou " config/prefix "retrospectiva 2025."))
       :else
-      (p/let [live-data (automatico grupo autor ano (historico/participantes-conhecidos message))]
-        (-> (fs/readFile (path/join diretorio (str grupo "-" ano ".json")) "utf8")
+      (p/let [live-data (automatico grupo autor ano (historico/participantes-conhecidos message))
+              resposta (-> (fs/readFile (path/join diretorio (str grupo "-" ano ".json")) "utf8")
           (p/then (fn [raw]
                     (let [r (js->clj (js/JSON.parse raw) :keywordize-keys true)
                           cartao (update r :pessoas (fn [xs] (into {} (map (fn [[id v]] [(name id) v])) xs)))]
@@ -334,4 +359,5 @@
                                         (when (:pessoa live-data)
                                           "\n\n🔎 Seu resumo pessoal inclui só mensagens desde o início da contagem automática."))
                          :else (str "Este grupo ainda não tem uma retrospectiva para " ano ".\n\n" aviso-registros))
-                       "Não consegui carregar a retrospectiva agora."))))))))
+                       "Não consegui carregar a retrospectiva agora."))))]
+        (contar-matches resposta grupo ano live-data diretorio)))))

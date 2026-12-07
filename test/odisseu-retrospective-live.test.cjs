@@ -219,7 +219,10 @@ test('Outro Eu usa só o ano e o grupo pedidos e exclui quem não aceitou ou sai
   assert.equal(c.summary(group, other, '2026', roster).outroEu, undefined);
   assert.equal(c.summary('456@g.us', me, '2026', roster), null);
   assert.equal(c.summary(group, me, '2025', roster), null);
-  assert.deepEqual(c.summary(group, me, '2026', roster).outroEu, { nome: 'Bia', motivo: 'dias ativos', periodo: 'manhã' });
+  const { pair, ...twin } = c.summary(group, me, '2026', roster).outroEu;
+  assert.deepEqual(twin, { nome: 'Bia', motivo: 'dias ativos', periodo: 'manhã' });
+  assert.equal(pair.length, 2);
+  assert.ok(pair.every(id => /^[a-f0-9]{64}$/.test(id)));
   assert.equal(c.summary(group, me, '2026', [...roster, {id: '404@lid', nome: 'bia'}]).outroEu, undefined);
   await c.close();
   const again = createCollector(options);
@@ -230,14 +233,18 @@ test('Outro Eu usa só o ano e o grupo pedidos e exclui quem não aceitou ou sai
   await again.close();
 });
 
-test('Outro Eu não inventa um par quando só há um dia registrado', async t => {
+test('Outro Eu admite um dia com dados suficientes, mas não força amostra pequena', async t => {
   const { c, msg } = await setup(t);
   const roster = [{id: '101@lid', nome: 'Ana'}, {id: '202@lid', nome: 'Bia'}];
   for (const {id} of roster) {
     await c.setTwin(group, id, true);
-    for (let i = 0; i < 10; i++) c.observe(msg(id + i, id));
+    for (let i = 0; i < 4; i++) c.observe(msg(id + i, id));
   }
   assert.equal(c.summary(group, roster[0].id, '2026', roster).outroEu, undefined);
+  for (const {id} of roster) c.observe(msg(id + 'fifth', id));
+  const match = c.summary(group, roster[0].id, '2026', roster).outroEu;
+  assert.equal(match.nome, 'Bia');
+  assert.equal(match.motivo, 'ritmo de mensagens');
 });
 
 test('Outro Eu diferencia ritmos iguais pelas faixas locais, inclusive após reinício', async t => {
@@ -278,4 +285,29 @@ test('Outro Eu diferencia ritmos iguais pelas faixas locais, inclusive após rei
   assert.ok(result.outroEu.nome);
   assert.equal(result.outroEu.periodo, undefined);
   await legacy.close();
+});
+
+
+test('ledger conta par único nos dois sentidos, por grupo/ano e através de reinício', async t => {
+  const {createMatchLedger}=require('../scripts/lib/odisseu-retrospective-matches.cjs');
+  const {directory,options}=await setup(t);
+  const ledger=createMatchLedger(options), pair=['a'.repeat(64),'b'.repeat(64)];
+  assert.deepEqual(await ledger.total(group,'2026'),{total:0,group:0});
+  const writes=await Promise.all([ledger.record(group,'2026',pair),
+    ledger.record(group,'2026',pair.slice().reverse()),
+    ledger.record(group,'2026',pair)]);
+  assert.equal(writes.filter(Boolean).length,1);
+  assert.equal(await ledger.record(group,'2026',[pair[0],pair[0]]),false);
+  assert.equal(await ledger.record(group,'2027',pair),true);
+  assert.equal(await ledger.record('456@g.us','2026',pair),true);
+  const resumed=createMatchLedger(options);
+  assert.deepEqual(await resumed.total(group,'2026'),{total:2,group:1});
+  assert.deepEqual(await resumed.total(group,'2027'),{total:1,group:1});
+  const admin=await resumed.total(null,null);
+  assert.equal(admin.total,2);
+  assert.deepEqual(admin.groups.map(x=>x.matches),[1,1]);
+  assert.doesNotMatch(JSON.stringify(admin),/123@g\.us|456@g\.us|a{64}/);
+  const names=await fs.readdir(path.join(directory,'matches'));
+  assert.equal(names.length,3);
+  assert.ok(names.every(name=>!name.includes(pair[0]) && !name.includes(pair[1])));
 });
