@@ -163,7 +163,7 @@
 (defn- comando-outro-eu [prefixo acao]
   (str "```" prefixo "retrospectiva outro-eu " acao "```"))
 
-(defn- linha-outro-eu [{:keys [outroEu participaOutroEu]}]
+(defn- linha-outro-eu [{:keys [outroEu participaOutroEu recusouOutroEu]}]
   (cond
     outroEu (str "\n\n🪞 *Seu outro eu no grupo: " (:nome outroEu) "*"
                  "\nO que vocês têm em comum? " (if-let [periodo (:periodo outroEu)]
@@ -174,8 +174,10 @@
                    "uso de comandos" "vocês usam comandos com uma frequência parecida"
                    "vocês têm uma atividade parecida")) ".")
     participaOutroEu "\n\n🪞 *Seu outro eu no grupo*\nAinda não encontramos alguém com atividade parecida entre quem aceitou participar."
-    :else (str "\n\n🪞 Quer descobrir seu outro eu? Envie o comando inteiro para aceitar aparecer como par neste grupo:\n\n"
-               (comando-outro-eu config/prefix "participar"))))
+    recusouOutroEu nil
+    :else (str "\n\n🪞 *Quer participar do Outro Eu?* Se aceitar, seu nome poderá aparecer como par neste grupo."
+               "\n\n✅ Participar: " (comando-outro-eu config/prefix "participar")
+               "\n🙅 Agora não: " (comando-outro-eu config/prefix "agora-nao"))))
 
 (defn- texto [ano {:keys [mensagens comandos diaPico mensagensPico mensagensPorDia midias enquetes]} pessoa live]
   (let [{:keys [entrada primeiroRegistro dias mensagensDiaPicoGrupo]} pessoa]
@@ -237,14 +239,36 @@
     1 (when (re-matches #"[2-9][0-9]{3}" (or (first args) "")) (first args))
     nil))
 
-(defn- convite-vinculo [nome prefixo]
+(defn convite-vinculo [nome prefixo oferecer-outro-eu?]
   (str "📊 *Confirme seu nome na Retrospectiva 2026*"
        "\n\nPara incluir mensagens de antes de o Odisseu começar a contar, usamos o histórico das conversas deste grupo exportado do WhatsApp. Ele pode não incluir todas as mensagens do período. O Odisseu guarda só as contagens, não o texto das mensagens."
        "\n\nSe você mudou de nome, algumas mensagens antigas podem ficar de fora. Se outra pessoa usava o mesmo nome, a contagem pode incluir mensagens dela. Se não tiver certeza, não confirme."
        "\n\nIsso vale só para o histórico importado de 2026. Daqui pra frente, o Odisseu conta as mensagens pelo ID da sua conta, mesmo se você mudar de nome."
        "\n\n*Nome identificado:* " (str/replace nome #"[*_~`]" "")
        "\n\n*Você confirma que o nome apresentado é o seu no histórico deste grupo?*"
-       "\n\nSe sim, envie `" prefixo "retrospectiva confirmar` neste grupo em até 10 minutos."))
+       "\n\nResponda neste grupo em até 10 minutos."
+       (if oferecer-outro-eu?
+         (str "\n\n📊 Só vincular meu histórico:\n```" prefixo "retrospectiva confirmar```"
+              "\n\n🪞 Vincular e participar do Outro Eu:\n```" prefixo "retrospectiva confirmar participar```"
+              "\nSe escolher participar, seu nome poderá aparecer como par neste grupo. Você pode sair a qualquer momento."
+              "\nSe o nome não for seu, não confirme. Para entrar só no Outro Eu: "
+              (comando-outro-eu prefixo "participar"))
+         (str "\n\nPara vincular: `" prefixo "retrospectiva confirmar`."))))
+
+(defn- escolher-outro-eu [grupo autor escolha]
+  (if-let [^js collector @live]
+    (-> (.setTwin collector grupo autor escolha)
+        (p/catch (constantly false)))
+    (p/resolved false)))
+
+(defn confirmar-com-outro-eu
+  "A adesão combinada só é tentada após o vínculo ter sido confirmado."
+  [status combinar? salvar]
+  (if (and (= "confirmed" status) combinar?)
+    (-> (p/resolved nil)
+        (p/then (fn [_] (salvar)))
+        (p/catch (constantly false)))
+    (p/resolved nil)))
 
 (defn- nome-whatsapp [^js message]
   (if (fn? (.-getContact message))
@@ -254,8 +278,9 @@
         (p/catch (constantly nil)))
     (p/resolved nil)))
 
-(defn- renderizar-com-vinculo [^js message grupo ano autor raw cartao live-data confirmar? diretorio prefixo]
+(defn- renderizar-com-vinculo [^js message grupo ano autor raw cartao live-data confirmar? combinar? diretorio prefixo]
   (let [normal #(formatar cartao autor live-data)
+        pode-convidar? (and live-data (not (:participaOutroEu live-data)) (not (:recusouOutroEu live-data)))
         somente-atual? (and (:pessoa live-data) (not (get-in cartao [:pessoas autor])))
         parcial #(str (normal)
                       (when somente-atual?
@@ -269,10 +294,27 @@
           (p/then (fn [resultado]
                     (let [{:keys [status aggregate name]} (js->clj resultado :keywordize-keys true)]
                       (case status
-                        "offer" (convite-vinculo name prefixo)
-                        "confirmed" (str "✅ Histórico vinculado.\n\n"
-                                         (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data))
-                        "linked" (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data)
+                        "offer" (convite-vinculo name prefixo pode-convidar?)
+                        "confirmed"
+                        (p/let [aderiu? (confirmar-com-outro-eu status combinar?
+                                          #(escolher-outro-eu grupo autor true))
+                                recusou? (when (and (not combinar?) pode-convidar?)
+                                           (escolher-outro-eu grupo autor "later"))
+                                dados (cond
+                                        aderiu? (assoc live-data :participaOutroEu true)
+                                        recusou? (assoc live-data :recusouOutroEu true)
+                                        :else live-data)]
+                          (str "✅ Histórico vinculado."
+                               (when combinar?
+                                 (if aderiu?
+                                   "\n🪞 Você entrou no Outro Eu deste grupo."
+                                   (str "\nNão consegui ativar o Outro Eu. Para tentar de novo: "
+                                        (comando-outro-eu prefixo "participar"))))
+                               "\n\n" (formatar (assoc-in cartao [:pessoas autor] aggregate) autor dados)))
+                        "linked" (str (when (and combinar? (not (:participaOutroEu live-data)))
+                                        (str "Seu histórico já está vinculado. Para entrar no Outro Eu: "
+                                             (comando-outro-eu prefixo "participar") "\n\n"))
+                                      (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data))
                         "already" (str "Seu histórico já está vinculado.\n\n" (normal))
                         "expired" (str "O prazo de 10 minutos expirou. Envie `" prefixo "retrospectiva` para pedir uma nova confirmação.")
                         "conflict" (if confirmar?
@@ -337,9 +379,10 @@
   (let [grupo (bloqueio/chat-id message)
         diretorio config/retrospectiva-diretorio
         prefixo config/prefix
-        confirmar? (= ["confirmar"] (vec args))
+        combinar? (= ["confirmar" "participar"] (vec args))
+        confirmar? (or combinar? (= ["confirmar"] (vec args)))
         outro-eu (when (and (= 2 (count args)) (= "outro-eu" (first args))
-                            (#{"participar" "sair"} (second args)))
+                            (#{"participar" "sair" "agora-nao"} (second args)))
                    (second args))
         ano (if confirmar? "2026" (selecionar-ano args (ano-atual (js/Date.) config/retrospectiva-timezone)))
         exige-historico? (and (= ano "2026") (contains? config/retrospectiva-historico-obrigatorio grupo))
@@ -348,6 +391,12 @@
     (cond
       (not (and (string? grupo) (re-matches #"[0-9]+(?:-[0-9]+)?@g\.us" grupo)))
       (p/resolved "A retrospectiva está disponível dentro do grupo.")
+      (= "agora-nao" outro-eu)
+      (p/then (escolher-outro-eu grupo autor "later")
+              (fn [ok] (if ok
+                         (str "Tudo bem. Isso não altera sua participação atual. Se quiser entrar depois: "
+                              (comando-outro-eu prefixo "participar"))
+                         "Não consegui salvar sua escolha agora.")))
       outro-eu (consentir-outro-eu grupo autor (= "participar" outro-eu) prefixo)
       (= "outro-eu" (first args))
       (p/resolved (str "🪞 Para participar, copie e envie o comando inteiro, incluindo *participar*:\n\n"
@@ -363,7 +412,7 @@
                       (cond
                         (not= ano (str (:ano cartao))) "Não consegui carregar a retrospectiva agora."
                         (and exige-historico? (not (historico-proprio-valido? cartao autor live-data))) aviso-historico-pendente
-                        :else (renderizar-com-vinculo message grupo ano autor raw cartao live-data confirmar? diretorio prefixo)))))
+                        :else (renderizar-com-vinculo message grupo ano autor raw cartao live-data confirmar? combinar? diretorio prefixo)))))
           (p/catch (fn [erro]
                      (if (= "ENOENT" (.-code erro))
                        (cond

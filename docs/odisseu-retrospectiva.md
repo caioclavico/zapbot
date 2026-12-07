@@ -155,3 +155,10 @@ no mesmo grupo for estritamente mais parecida que o par atual. Consultas da retr
 mas não influenciam o pareamento. Quem ainda não teve par pode encontrar o
 primeiro quando tiver dados suficientes. Sair interrompe as menções, e uma
 nova escolha para o par anterior aguarda outra adesão.
+
+Na primeira consulta sem escolha, a retrospectiva pode sugerir participar ou
+`!retrospectiva outro-eu agora-nao`. Recusar não bloqueia a retrospectiva,
+não desfaz uma adesão existente e não impede aderir depois. No aviso de vínculo,
+`!retrospectiva confirmar` só vincula o histórico; `!retrospectiva confirmar participar`
+vincula e ativa o Outro Eu neste grupo. Um pedido de vínculo expirado,
+inválido ou de outra conta não ativa o Outro Eu.

@@ -126,6 +126,8 @@
                                 (router/processar #js {:body "!retrospectiva" :from "456@g.us" :author membro})]))))
             (p/then (fn [[dono outro vizinho]]
                       (is (re-find #"1 mensagem vinculada a você" dono))
+                      (is (re-find #"!retrospectiva outro-eu participar" dono))
+                      (is (re-find #"!retrospectiva outro-eu agora-nao" dono))
                       (is (not (re-find #"Pares registrados|em todo o Odisseu" dono)))
                       (is (re-find #"desde o início da contagem automática\.$" dono))
                       (is (not (re-find #"Só entram mensagens" dono)))
@@ -134,11 +136,16 @@
                       (with-redefs [config/prefix "!" config/retrospectiva-diretorio dir
                                     bloqueio/bot-bloqueado? (constantly false)
                                     bloqueio/comando-bloqueado? (constantly false)]
-                        (p/let [entrou (router/processar #js {:body "!retrospectiva outro-eu participar" :from grupo :author membro})
+                        (p/let [recusou (router/processar #js {:body "!retrospectiva outro-eu agora-nao" :from grupo :author membro})
+                                sem-convite (router/processar #js {:body "!retrospectiva" :from grupo :author membro})
+                                entrou (router/processar #js {:body "!retrospectiva outro-eu participar" :from grupo :author membro})
                                 resumo (router/processar #js {:body "!retrospectiva" :from grupo :author membro})
                                 saiu (router/processar #js {:body "!retrospectiva outro-eu sair" :from grupo :author membro})
                                 ajuda (router/processar #js {:body "!retrospectiva outro-eu" :from grupo :author membro})
                                 dm (router/processar #js {:body "!retrospectiva outro-eu participar" :from membro :author membro})]
+                          (is (re-find #"Tudo bem" recusou))
+                          (is (re-find #"O ano do grupo" sem-convite))
+                          (is (not (re-find #"Quer participar do Outro Eu" sem-convite)))
                           (is (re-find #"Você entrou no Outro Eu" entrou))
                           (is (re-find #"Ainda não encontramos" resumo))
                           (is (re-find #"Você saiu do Outro Eu" saiu))
@@ -211,15 +218,17 @@
                       (is (string? offer))
                       (when (string? offer)
                         (is (re-find #"Você confirma que o nome apresentado" offer))
-                        (is (re-find #"!retrospectiva confirmar" offer))
+                        (is (re-find #"Só vincular" offer))
+                        (is (re-find #"!retrospectiva confirmar participar" offer))
                         (is (not (re-find #"O ano do grupo|Sua participação|mensagens? vinculadas? a você|Pares registrados" offer))))
-                      (call "!retrospectiva confirmar" "333@lid" grupo)))
+                      (call "!retrospectiva confirmar participar" "333@lid" grupo)))
             (p/then (fn [outro]
                       (is (re-find #"Nenhuma confirmação válida" outro))
                       (is (re-find #"Envie `!retrospectiva`" outro))
-                      (call "!retrospectiva confirmar" membro grupo)))
+                      (call "!retrospectiva confirmar participar" membro grupo)))
             (p/then (fn [ok]
                       (is (re-find #"Histórico vinculado" ok))
+                      (is (re-find #"Você entrou no Outro Eu" ok))
                       (is (re-find #"10 mensagens vinculadas" ok))
                       (is (re-find #"O ano do grupo" ok))
                       (call "!retrospectiva 2026" membro grupo)))
@@ -334,3 +343,19 @@
     (is (= texto (retro/com-mencao-do-outro-eu texto (assoc par :mentionId "456@g.us") "111@lid")))
     (is (= texto (retro/com-mencao-do-outro-eu texto par "222@lid")))
     (is (= texto (retro/com-mencao-do-outro-eu texto nil "111@lid")))))
+
+(deftest adesao-combinada-exige-vinculo-novo-e-consentimento
+  (async done
+    (let [count (atom 0)
+          salvar (fn [] (swap! count inc) (p/resolved true))]
+      (-> (p/let [expirado (retro/confirmar-com-outro-eu "expired" true salvar)
+                  vinculado (retro/confirmar-com-outro-eu "linked" true salvar)
+                  so-historico (retro/confirmar-com-outro-eu "confirmed" false salvar)
+                  ambos (retro/confirmar-com-outro-eu "confirmed" true salvar)]
+            (is (nil? expirado))
+            (is (nil? vinculado))
+            (is (nil? so-historico))
+            (is (= true ambos))
+            (is (= 1 @count)))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally done)))))
