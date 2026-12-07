@@ -38,6 +38,25 @@ const ALLOWED_SPRITE_HOSTS = new Set([
 /** PNGs estáticos do legado (treinador/loja/joy/professor). */
 const ASSETS_DIR = path.join(__dirname, '..', '..', 'assets');
 
+const MENU_BANNER_FILE = 'pokemon-odisseu-menu.png';
+let menuBanner;
+
+async function renderPokemonMenuBanner() {
+  if (menuBanner) return menuBanner;
+  try {
+    // Asset pronto para envio: sem rede, Sharp ou composição a cada !pk.
+    const buffer = await fs.promises.readFile(path.join(ASSETS_DIR, MENU_BANNER_FILE));
+    return (menuBanner = Object.freeze({
+      base64: buffer.toString('base64'),
+      mimeType: 'image/png',
+      filename: MENU_BANNER_FILE
+    }));
+  } catch (err) {
+    console.error('[pokemon-jvm-media] menu banner:', err.code || err.message);
+    return null;
+  }
+}
+
 const STATIC_ASSETS = {
   joy: 'enfermeira-joy.png',
   'joy-tratando': 'enfermeira-joy-tratando.png',
@@ -1931,6 +1950,7 @@ module.exports = {
   renderStartersCard,
   renderTeamGrid,
   renderStaticAsset,
+  renderPokemonMenuBanner,
   renderTrainerCard,
   renderRaidBattleCard,
   renderRaidEggReminder,

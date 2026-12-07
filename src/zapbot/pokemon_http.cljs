@@ -2307,9 +2307,12 @@
 
                 "menu"
                 (p/let [data (desempenho/medir! ctx "pokemon_jvm_onboarding"
-                                #(.getOnboarding jvm #js {:chatId chat-id :playerId player-id}))]
+                                #(.getOnboarding jvm #js {:chatId chat-id :playerId player-id}))
+                        img (render-seguro! ctx "pokemon_jvm_media_menu"
+                              #(.renderPokemonMenuBanner jvm-media))]
                   (envelope-jvm pedido
-                                (.formatMainMenu jvm-present data (str config/prefix "pk"))))
+                                (.formatMainMenu jvm-present data (str config/prefix "pk"))
+                                img))
 
                 "iniciar"
                 (p/let [op-id (.stableOperationId jvm-transport
