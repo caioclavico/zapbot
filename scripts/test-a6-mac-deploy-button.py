@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -81,6 +82,19 @@ printf '%s\n' '{"deployComplete":true,"blocked":[],"hold":"true"}'
         self.assertEqual(status, 0)
         self.assertTrue(sent)
         self.assertTrue(result["deployComplete"])
+
+    def test_progress_ignores_a_previous_window_and_other_revision(self):
+        snapshot = {"windowId": self.window, "binding": {"imageSha": self.sha}, "steps": ["backup"]}
+        self.assertIsNone(app.progress_snapshot(json.dumps(snapshot), "otra-janela", self.sha))
+        self.assertIsNone(app.progress_snapshot(json.dumps(snapshot), self.window, "b" * 40))
+
+    def test_progress_takes_only_observed_steps_and_safe_fields(self):
+        snapshot = {"windowId": self.window, "binding": {"imageSha": self.sha},
+                    "steps": ["backup", "unexpected", "manifest"], "pending": {"op": "restore_isolated",
+                    "debug": "not for UI"}, "next": "update_jvm", "deployComplete": True}
+        self.assertEqual(app.progress_snapshot(json.dumps(snapshot), self.window, self.sha),
+                         {"steps": ["backup", "manifest"], "current": "restore_isolated",
+                          "next": "update_jvm"})
 
     def test_other_prompt_does_not_receive_confirmation(self):
         self.write("#!/bin/bash\nprintf 'palavra diferente: '; exit 12\n")
