@@ -560,3 +560,44 @@ test('central de ajuda inclui ações públicas que faltavam e não lista a liga
   assert.equal(present.resolveCommand(['rev', '2']), 'reviver');
   assert.doesNotMatch(guia, /!pk ajuda (liga|recibo)\b/);
 });
+
+test('Kanto separa insígnia e território e só oferece desafio disponível', () => {
+  const g = { id: 'pedra', nome: '🪨 Pedra', nivel: 10, liderNpc: 'Brock', desbloqueado: true };
+  const protectedGym = present.formatGymDetail({ gym: {
+    ...g, ocupacao: { nome: 'Misty', playerId: 'outra', saveId: 'privado', protecao: '12 min' }
+  } });
+  assert.match(protectedGym, /Insígnia[\s\S]*Território[\s\S]*protegido/);
+  assert.match(protectedGym, /!pk gym npc pedra/);
+  assert.doesNotMatch(protectedGym, /gym desafiar|privado/);
+  assert.doesNotMatch(present.formatGymDetail({ gym: { ...g, desbloqueado: false } }), /gym npc|gym desafiar/);
+  assert.match(present.formatGymDetail({ gym: g }), /!pk gym desafiar pedra/);
+  const overview = present.formatGymsOverview({ gyms: Array.from({ length: 8 }, () => ({ ...g, insignia: {} })), gymDefenseCount: 3 });
+  assert.match(overview, /3 ocupados \(limite 2\)/);
+  assert.match(overview, /!pk elite/);
+  assert.doesNotMatch(present.formatGymsOverview({ gyms: [g], desafioHabilitado: false }), /gym npc/);
+});
+
+test('turno de ginásio não sugere golpe bloqueado e preserva modo Elite', () => {
+  const b = { kind: 'gym', modo: 'elite', liderNome: 'Lorelei', reservasX: 1,
+    pokemonX: { nome: 'Pikachu', hp: 30, golpes: [
+      { nome: 'Investida', poder: 40, indisponivel: true },
+      { nome: 'Choque do Trovão', poder: 40, tipo: 'electric' }
+    ] }, pokemonO: { nome: 'Dewgong', hp: 50 }, hp: { x: 22, o: 40 } };
+  const text = present.formatGymChallengeStart({ battle: b });
+  assert.match(text, /ELITE DOS QUATRO/);
+  assert.equal((text.match(/Próximos comandos/g) || []).length, 1);
+  assert.match(text, /!pk elite atk 2/);
+  assert.doesNotMatch(text, /!pk elite atk 1|!pk gym atk/);
+  assert.match(present.formatBattleState({ ...b, hp: { ...b.hp, x: 0 } }), /sem HP/);
+  assert.doesNotMatch(present.formatBattleState({ ...b, hp: { ...b.hp, x: 0 } }), /!pk elite atk/);
+});
+
+test('resultado de ginásio orienta após vitória, empate e derrota', () => {
+  const b = { kind: 'gym', gymId: 'pedra', gymNome: 'Pedra', active: false };
+  const win = present.formatBattleTurn({ battle: { ...b, outcome: 'win' }, gymResolve: { venceu: true, premio: 'primeira' } });
+  assert.match(win, /Nova insígnia[\s\S]*Próximos comandos[\s\S]*!pk insignias/);
+  const draw = present.formatBattleTurn({ battle: { ...b, outcome: 'draw' }, gymResolve: { venceu: false } });
+  assert.match(draw, /EMPATE[\s\S]*Próximos comandos[\s\S]*!pk gym/);
+  const loss = present.formatBattleTurn({ battle: { ...b, outcome: 'lose', modo: 'campeao' }, gymResolve: { venceu: false } }, '/pk');
+  assert.match(loss, /DERROTA NO DESAFIO DO CAMPEÃO[\s\S]*Próximos comandos[\s\S]*\/pk joy[\s\S]*\/pk campeao/);
+});

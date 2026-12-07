@@ -2610,7 +2610,7 @@
                                              :gymId gym-id
                                              :indice indice
                                              :item sub}))]
-                        (envelope-jvm pedido (.formatGymHeal jvm-present data))))
+                        (envelope-jvm pedido (.formatGymHeal jvm-present data prefix-pk))))
 
                     (= "atk" sub)
                     (atacar-ginasio! jvm ctx pedido chat-id player-id args-gin prefix-pk)

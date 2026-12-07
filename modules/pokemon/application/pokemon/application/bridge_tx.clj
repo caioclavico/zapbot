@@ -77,6 +77,7 @@
       {:battle-id (:battle-id battle)
        :kind (name (:kind battle :wild))
        :gym-id (:gym-id battle)
+       :modo (some-> (:modo battle) name)
        :gym-nome (:gym-nome battle)
        :lider-nome (:lider-nome battle)
        :active (boolean (:active? battle))

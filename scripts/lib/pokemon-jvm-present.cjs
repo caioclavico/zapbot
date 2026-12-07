@@ -1964,6 +1964,26 @@ function formatHuntStorageHint(plan) {
  * Estado de batalha estilo legado (HP barras + menu de golpes numerados).
  * Retorna texto ou mensagem de erro controlado se HP/golpes faltarem.
  */
+
+function gymFooter(commands) {
+  const rows = commands.filter(Boolean);
+  return rows.length ? ['', '📌 *Próximos comandos*', ...rows] : [];
+}
+
+function gymBattleMode(b) {
+  const mode = String(b?.modo || '').replace(/^:/, '');
+  return mode === 'elite' || mode === 'campeao' ? mode : 'gym';
+}
+
+function gymBattleTitle(b) {
+  const mode = gymBattleMode(b);
+  if (mode === 'elite') return '❄️ *ELITE DOS QUATRO*';
+  if (mode === 'campeao') return '👑 *DESAFIO DO CAMPEÃO*';
+  if (b.modo === 'insignia') return '🎖️ *DESAFIO DE INSÍGNIA*';
+  if (b.modo === 'territorio') return '🏰 *DISPUTA DE TERRITÓRIO*';
+  return '🏟️ *BATALHA DE GINÁSIO*';
+}
+
 function formatBattleState(battle, prefix = '!pk', opts = {}) {
   const b = battle || {};
   const x = b.pokemonX || (b.pokemons && b.pokemons.x) || {};
@@ -1973,8 +1993,7 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
   const area = b.area || opts.area || {};
   const clima = b.clima || opts.clima || {};
   const gym = b.kind === 'gym' || Boolean(b.gymId);
-  const modo = String(b.modo || '');
-  const verbo = (modo === 'elite' || modo === 'campeao') ? modo : 'gym';
+  const verbo = gymBattleMode(b);
   const hpX = hpPair(x, hp.x);
   const hpO = hpPair(o, hp.o);
   if (!hpX || !hpO) {
@@ -1984,19 +2003,41 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
   const comandoGolpe = gym ? `${prefix} ${verbo} atk` : `${prefix} atacar`;
   const golpes = menuGolpes(x, o.tipos || [], o.habilidade, comandoGolpe);
   if (!golpes) {
-    return `❌ Golpes ausentes para *${nomePokemon(x)}*. Reinicie a batalha.`;
+    return gym ? [`❌ Golpes ausentes para *${nomePokemon(x)}*.`, ...gymFooter([
+      `\`${prefix} ${verbo} batalha\` — voltar ao painel`
+    ])].join('\n') : `❌ Golpes ausentes para *${nomePokemon(x)}*. Reinicie a batalha.`;
+  }
+  if (gym) {
+    const firstReady = (x.golpes || []).findIndex(g => slotGolpeDisponivel(g, verbo));
+    const podeAtacar = hpX.atual > 0 && firstReady >= 0;
+    const podeTrocar = Number(b.reservasX) > 0;
+    return [
+      gymBattleTitle(b),
+      b.gymNome ? `📍 ${b.gymNome}` : null,
+      b.liderNome ? `👤 Adversário: *${b.liderNome}*` : null,
+      '',
+      `🐾 Seu Pokémon: *${nomePokemon(x)}*${emojiStatus(status.x)}${x.raridade ? ` · ${textoRaridade(x)}` : ''}`,
+      barraHp(hpX.atual, hpX.max),
+      `👾 Adversário: *${nomePokemon(o)}*${emojiStatus(status.o)}${o.raridade ? ` · ${textoRaridade(o)}` : ''}`,
+      barraHp(hpO.atual, hpO.max),
+      b.reservasX != null || b.reservasO != null ? `🔄 Reservas: você ${b.reservasX ?? '?'} · adversário ${b.reservasO ?? '?'}` : null,
+      '',
+      `⚔️ *Golpes de ${nomePokemon(x)}*`,
+      podeAtacar ? golpes : (hpX.atual <= 0 ? 'Seu Pokémon está sem HP.' : 'Nenhum golpe está disponível neste turno.'),
+      ...gymFooter([
+        podeAtacar ? `\`${prefix} ${verbo} atk ${firstReady + 1}\` — exemplo; escolha um golpe disponível acima` : null,
+        podeTrocar ? (verbo === 'gym' ? `\`${prefix} gym trocar\` — veja as opções de troca` : `\`${prefix} ${verbo} trocar <n>\` — informe o número da reserva`) : null,
+        `\`${prefix} ${verbo} batalha\` — reabra este painel`,
+        `\`${prefix} ${verbo} ${verbo === 'gym' ? 'sair' : 'desistir'}\` — encerre sua participação`
+      ])
+    ].filter(v => v != null).join('\n');
   }
   const nGolpes = ((x.golpes) || []).length;
-  const cabecalho = gym
-    ? `🏛️ *${b.gymNome || b.gymId || 'Ginásio'}* — vs ${b.liderNome || 'líder'}`
-    : [
+  const cabecalho = [
       area.nome
         ? `${area.emoji || '🗺️'} *${area.nome}*${clima.nome ? ` • ${clima.emoji || '☁️'} ${clima.nome}` : ''}`
         : null
     ].filter(Boolean).join('\n');
-  const reservas = gym && (b.reservasX != null || b.reservasO != null)
-    ? `Reservas: você ${b.reservasX != null ? b.reservasX : '?'} · líder ${b.reservasO != null ? b.reservasO : '?'}`
-    : null;
   // Raridade do mon do jogador = persistida nele (nunca fallback do adversário).
   const rarX = x.raridade ? ` · ${textoRaridade(x)}` : '';
   const rarO = o.raridade ? ` · ${textoRaridade(o)}` : '';
@@ -2007,17 +2048,11 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
     barraHp(hpX.atual, hpX.max),
     `👾 *${nomePokemon(o)}*${emojiStatus(status.o)}${rarO}`,
     barraHp(hpO.atual, hpO.max),
-    reservas,
     '',
-    gym
-      ? `Escolha: ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ${verbo} trocar · ${prefix} ${verbo} ${verbo === 'gym' ? 'sair' : 'desistir'} · ${prefix} ${verbo} batalha`
-      : `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
-    gym ? `Golpes de *${nomePokemon(x)}*:` : null,
+    `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
     golpes,
     '',
-    gym
-      ? `📖 Ações: ${prefix} ${verbo} batalha · ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ajuda ${verbo}`
-      : `📖 Ações: ${prefix} atacar ajuda · ${prefix} defender · ${prefix} pocao · ${prefix} sair`
+    `📖 Ações: ${prefix} atacar ajuda · ${prefix} defender · ${prefix} pocao · ${prefix} sair`
   ].filter(v => v !== null).join('\n');
 }
 
@@ -2199,16 +2234,23 @@ function formatGymPokemonRewards(gymResolve) {
   return lines;
 }
 
-function formatGymResolve(gymResolve, battle, data) {
+function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
   if (!gymResolve) return null;
   const nome = (battle && battle.gymNome) || 'ginásio';
   const peLines = formatGymPeBreakdown(gymResolve);
   const pokeLines = formatGymPokemonRewards(gymResolve);
   const piLines = formatConfirmedPiLines(data || gymResolve || {});
+  const mode = gymBattleMode(battle);
+  const resultName = mode === 'elite' ? 'NA ELITE' : (mode === 'campeao' ? 'NO DESAFIO DO CAMPEÃO' : 'NO GINÁSIO');
+  const regularNext = gymResolve.premio === 'primeira'
+    ? `\`${prefix} insignias\` — veja sua nova insígnia`
+    : (gymResolve.occupied && battle?.gymId ? `\`${prefix} gym ${battle.gymId}\` — veja o seu território` : null);
+  const next = mode === 'elite' ? `\`${prefix} elite progresso\` — confira em que ponto da Elite você está`
+    : (mode === 'campeao' ? `\`${prefix} campeao\` — confira o campeão do grupo` : `\`${prefix} gym\` — veja os desafios disponíveis`);
   if (gymResolve.venceu) {
     const rew = gymResolve.reward || {};
     return [
-      `🏆 *VITÓRIA NO GINÁSIO!*`,
+      `🏆 *VITÓRIA ${resultName}!*`,
       `🏛️ *${nome}*`,
       gymResolve.premio === 'primeira'
         ? 'Nova insígnia conquistada e próximo ginásio liberado!'
@@ -2226,14 +2268,15 @@ function formatGymResolve(gymResolve, battle, data) {
       gymResolve.occupied
         ? '🏛️ Você é o novo líder. Seus Pokémon continuam na coleção e podem caçar, raidear e batalhar.'
         : null,
-      pokeLines.length || peLines.length || piLines.length ? '📈 *Recompensas recebidas!*' : null
-    ].filter(Boolean).join('\n');
+      pokeLines.length || peLines.length || piLines.length ? '📈 *Recompensas recebidas!*' : null,
+      ...gymFooter([regularNext, next])
+    ].filter(v => v != null).filter((v, i, arr) => v !== '' || arr[i - 1] !== '').join('\n');
   }
   if ((battle && battle.outcome) === 'draw') {
-    return `⚖️ Empate no ginásio *${nome}*. Sem ocupação nem recompensa diária.`;
+    return [`⚖️ *EMPATE ${resultName}*`, `🏟️ *${nome}*`, 'Sem conquista de território nem recompensa diária.', ...gymFooter([next])].join('\n');
   }
   return [
-    `💥 *DERROTA NO GINÁSIO!*`,
+    `💥 *DERROTA ${resultName}!*`,
     `🏛️ *${nome}*`,
     '',
     ...peLines,
@@ -2241,12 +2284,8 @@ function formatGymResolve(gymResolve, battle, data) {
     ...pokeLines,
     ...piLines,
     '',
-    'Cure o time com `!pk joy` ou uma poção antes de tentar de novo.',
-    '',
-    '*📌 Próximos comandos*',
-    '`!pk joy` — Curar na Enfermaria.',
-    '`!pk gym` — Ver o ginásio e o líder atual.',
-    '`!pk gym desafiar` — Preparar outra tentativa.'
+    'Recupere a equipe antes do próximo desafio.',
+    ...gymFooter([`\`${prefix} joy\` — ver a Enfermaria`, next])
   ].filter((line, idx, arr) => {
     if (line === '' && (idx === 0 || arr[idx - 1] === '')) return false;
     return line != null;
@@ -2272,7 +2311,7 @@ function formatGymChallengeStart(data, prefix = '!pk') {
   const b = (data && data.battle) || {};
   const intro = `🏛️ Desafio contra *${b.liderNome || 'líder'}*!`;
   if (b.pokemonX && ((b.pokemonX.golpes) || []).length && b.pokemonO) {
-    return `${intro}\n\n${formatBattleState(b, prefix)}`;
+    return formatBattleState(b, prefix);
   }
   const x = b.pokemonX || {};
   const o = b.pokemonO || {};
@@ -2282,7 +2321,7 @@ function formatGymChallengeStart(data, prefix = '!pk') {
     `HP: ${b.hp && b.hp.x != null ? b.hp.x : '?'} · ${b.hp && b.hp.o != null ? b.hp.o : '?'}`,
     `Reservas: você ${b.reservasX != null ? b.reservasX : 2} · líder ${b.reservasO != null ? b.reservasO : 2}`,
     golpesLinha(x) ? `Seus golpes: ${golpesLinha(x)}` : null,
-    `Ataque: ${prefix} gym atk <1-4> · painel: ${prefix} gym batalha`
+    ...gymFooter([`\`${prefix} ${gymBattleMode(b)} batalha\` — abra o painel para ver golpes e HP`])
   ].filter(Boolean).join('\n');
 }
 
@@ -2352,7 +2391,7 @@ function formatBattleTurn(data, prefix = '!pk') {
   const area = b.area || {};
   const gym = b.kind === 'gym' || Boolean(b.gymId);
   if (data.gymResolve || (!b.active && gym && b.outcome)) {
-    return formatGymResolve(data.gymResolve || { venceu: b.outcome === 'win' }, b, data);
+    return formatGymResolve(data.gymResolve || { venceu: b.outcome === 'win' }, b, data, prefix);
   }
   const bolsaCheiaLiberou = Boolean(
     data.selvagemLiberadoBolsaCheia || b.selvagemLiberadoBolsaCheia
@@ -2763,127 +2802,91 @@ function resolveGymSubcommand(token) {
 
 function formatGymsOverview(data, prefix = '!pk') {
   const gyms = data.gyms || [];
-  const badges = gyms.filter((g) => g.insignia).length;
+  const badges = gyms.filter(g => g.insignia).length;
   const terr = Number(data.gymDefenseCount || 0);
+  const permitido = data.desafioHabilitado !== false;
+  const proximo = gyms.find(g => !g.insignia && g.desbloqueado);
+  const tudo = badges >= 8;
   const lines = [
     '🏟️ *LIGA POKÉMON DE KANTO*',
-    `🎖️ Suas insígnias: ${badges}/8`,
-    `🏰 Seus territórios: ${terr}/2`,
-    ''
+    `🎖️ Insígnias: *${badges}/8*  ·  🏰 Territórios: *${terr > 2 ? `${terr} ocupados (limite 2)` : `${terr}/2`}*`,
+    '',
+    ...gyms.map(g => {
+      const flag = g.insignia ? '✅' : (g.desbloqueado ? '🔓' : '🔒');
+      const lider = g.ocupacao?.nome || g.liderNpc;
+      return `${flag} ${g.nome}${lider && (g.insignia || g.desbloqueado) ? ` · 🏰 ${lider}` : ''}`;
+    }),
+    '',
+    '🎯 *Seu próximo objetivo*',
+    !permitido ? '🚧 Desafios pausados pra manutenção. Você ainda pode consultar a liga.'
+      : proximo ? `Disputar a insígnia de *${proximo.nome}* contra o NPC.`
+      : tudo ? 'As oito insígnias são suas. A Elite dos Quatro é o próximo passo!'
+      : 'Confira o álbum para saber quais insígnias faltam.',
+    ...gymFooter([
+      permitido && proximo ? `\`${prefix} gym npc ${proximo.id}\` — dispute a insígnia` : null,
+      permitido && tudo ? `\`${prefix} elite\` — veja o desafio da Elite` : null,
+      proximo ? `\`${prefix} gym ${proximo.id}\` — veja os detalhes` : null,
+      `\`${prefix} gym ranking\` — veja o ranking de territórios`,
+      `\`${prefix} ajuda gym\` — entenda insígnia e território`
+    ])
   ];
-  if (data.desafioHabilitado === false) {
-    lines.push(`🚧 Desafios temporariamente suspensos. ${data.desafioBloqueio || ''}`.trim());
-    lines.push('');
-  }
-  let proximo = null;
-  for (const g of gyms) {
-    const lider = g.ocupacao
-      ? `Líder territorial: ${g.ocupacao.nome || g.ocupacao.playerId}`
-      : `Líder territorial: ${g.liderNpc}`;
-    if (g.insignia) {
-      lines.push(`✅ ${g.nome}`);
-      lines.push(lider);
-    } else if (g.desbloqueado) {
-      lines.push(`🔓 ${g.nome}`);
-      lines.push('Disponível para conquistar insígnia.');
-      if (!proximo) proximo = g;
-    } else {
-      lines.push(`🔒 ${g.nome}`);
-      if (!proximo) {
-        lines.push('Requer a insígnia anterior.');
-        proximo = g;
-      }
-    }
-  }
-  lines.push('');
-  lines.push('🎯 *Seu próximo objetivo*');
-  lines.push(proximo
-    ? `Conquistar a insígnia do ginásio ${String(proximo.nome || '').replace(/^[^ ]+ /, '')}.`
-    : 'Você já tem as oito insígnias. A Elite dos Quatro é o próximo passo.');
-  lines.push('');
-  lines.push('📌 *Próximos comandos*');
-  if (proximo) {
-    lines.push(`\`${prefix} gym ${proximo.id}\` — Ver detalhes.`);
-    lines.push(`\`${prefix} gym npc ${proximo.id}\` — Desafiar o NPC.`);
-  } else {
-    lines.push(`\`${prefix} gym fogo\` — Ver um ginásio.`);
-  }
-  lines.push(`\`${prefix} gym ranking\` — Ver classificação.`);
-  lines.push(`\`${prefix} ajuda gym\` — Diferença entre insígnia e território.`);
   return lines.join('\n');
-}
-
-function barraMotivacao(pct) {
-  const n = Math.max(0, Math.min(100, Number(pct) || 0));
-  const filled = Math.round(n / 10);
-  return `${'█'.repeat(filled)}${'░'.repeat(10 - filled)}`;
 }
 
 function formatGymDetail(data, prefix = '!pk') {
   const g = data.gym || {};
-  if (!g.id) return '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta, venenoso, psiquico, fogo ou terrestre.';
+  if (!g.id) return ['❓ Ginásio desconhecido.', ...gymFooter([`\`${prefix} gym\` — veja os oito ginásios`])].join('\n');
   const ocup = g.ocupacao;
+  const dono = Boolean(data.playerId && ocup?.playerId === data.playerId);
+  const protegido = Boolean(ocup?.protecao || Number(ocup?.protecaoRestanteMs) > 0);
+  const permitido = data.desafioHabilitado !== false;
   const lines = [
-    `🏟️ *GINÁSIO* ${g.nome} — Nv.${g.nivel}`,
-    g.desbloqueado ? null : '🔒 Vença os ginásios anteriores primeiro.',
-    ocup
-      ? `Líder: *${ocup.nome || ocup.playerId}* (save ${ocup.saveId})`
-      : `Líder NPC: *${g.liderNpc}* · equipe ${((g.timeNpc) || []).join(', ')}`,
-    `Insígnia / pedra: ${g.item}`,
-    data.desafioHabilitado === false
-      ? `🚧 Desafiar bloqueado: ${data.desafioBloqueio || 'combate 3×3 pendente no JVM.'}`
-      : null,
-    `Nível efetivo máximo: ${g.nivel}. Quem passa disso luta com os atributos reduzidos a esse nível, sem perder o nível real.`,
-    g.desbloqueado
-      ? `Insígnia (não muda o líder): \`${prefix} gym npc ${g.id}\``
-      : null,
-    `Território (não dá insígnia): \`${prefix} gym desafiar ${g.id}\``,
-    `Equipe defensora: \`${prefix} gym defender ${g.id}\``
+    `🏟️ *GINÁSIO ${g.nome}* · Nv. ${g.nivel}`,
+    '',
+    '🎖️ *Insígnia*',
+    `👤 Líder NPC: *${g.liderNpc || 'Líder'}*`,
+    g.insignia ? '✅ Você já conquistou esta insígnia.'
+      : g.desbloqueado ? '🔓 Insígnia disponível contra o NPC.' : '🔒 Conquiste a insígnia anterior para liberar.',
+    g.item ? `🎁 Prêmio: ${g.item}` : null,
+    '',
+    '🏰 *Território*',
+    `👑 Líder atual: *${ocup?.nome || (dono ? 'Você' : (ocup ? 'Treinador' : (g.liderNpc || 'NPC')))}*`,
+    `⚖️ Nível efetivo até ${g.nivel} neste território. Seu nível real não muda.`,
+    protegido ? `🛡️ Território protegido${ocup?.protecao ? ` por ${ocup.protecao}` : ''}.` : null,
+    ocup?.tempoDefesa ? `⏱️ Defendendo há ${ocup.tempoDefesa}.` : null,
+    !permitido ? '🚧 Desafios pausados pra manutenção.' : null
   ];
-  if (ocup && Array.isArray(ocup.time) && ocup.time.length) {
-    lines.push('');
-    if (ocup.tempoDefesa) {
-      lines.push(`⏱️ Defendendo: ${ocup.tempoDefesa}`);
-    }
-    lines.push('*Defensores*');
+  if (Array.isArray(ocup?.time) && ocup.time.length) {
+    lines.push('', '🛡️ *Equipe defensora*');
     ocup.time.forEach((p, i) => {
-      const mot = (ocup.motivacao && ocup.motivacao[i] != null)
-        ? ocup.motivacao[i]
-        : (p.motivacaoGinasio != null ? p.motivacaoGinasio : '?');
-      const nivel = p.nivel != null ? p.nivel : (p.level != null ? p.level : '?');
-      lines.push(`${i + 1}. ${p.nome || '?'} — Nv. ${nivel}`);
-      lines.push(`   ❤️ Motivação: ${mot}%`);
-      if (Number.isFinite(Number(mot))) {
-        lines.push(`   ${barraMotivacao(mot)}`);
-      }
+      const mot = ocup.motivacao?.[i] ?? p.motivacaoGinasio;
+      lines.push(`${i + 1}. *${p.nome || 'Pokémon'}* · Nv. ${p.nivel ?? p.level ?? '?'}${mot != null ? ` · ❤️ ${mot}% de motivação` : ''}`);
     });
-    if (ocup.protecao) {
-      lines.push(`🛡️ Proteção: ${ocup.protecao}. Nesse período dá para disputar a insígnia contra o NPC, se você estiver elegível.`);
-    }
     if (ocup.economiaPermanenciaAtiva && ocup.recompensaEstimada != null) {
-      lines.push(`💰 Permanência estimada: ${ocup.recompensaEstimada} moedas`);
+      lines.push(`💰 Permanência estimada: ${ocup.recompensaEstimada} moedas.`);
     }
   }
-  lines.push('');
-  lines.push('📌 *Próximos comandos*');
-  lines.push(`\`${prefix} gym npc ${g.id}\``);
-  lines.push(`\`${prefix} gym desafiar ${g.id}\``);
-  lines.push(`\`${prefix} gym defender ${g.id}\``);
-  return lines.filter(Boolean).join('\n');
+  return [...lines, ...gymFooter([
+    permitido && g.desbloqueado && !g.insignia ? `\`${prefix} gym npc ${g.id}\` — jogue pela insígnia; não muda o território` : null,
+    permitido && g.desbloqueado && !dono && !protegido && Number(data.gymDefenseCount || 0) < 2 ?
+      `\`${prefix} gym desafiar ${g.id}\` — dispute o território; não dá insígnia` : null,
+    permitido && dono ? `\`${prefix} gym defender ${g.id}\` — atualize sua defesa com o trio salvo` : null,
+    permitido && g.desbloqueado && g.insignia ? `\`${prefix} gym npc ${g.id}\` — jogue a revanche` : null,
+    `\`${prefix} gym\` — volte à Liga de Kanto`
+  ])].filter(v => v != null).join('\n');
 }
 
 function formatGymTeam(data, prefix = '!pk') {
   if (!data.completo) {
     return [
       '❓ Time de ginásio incompleto.',
-      `Use ${prefix} gym time 1 2 3 (números da coleção) ou ${prefix} gym time auto.`
+      ...gymFooter([`\`${prefix} gym time 1 2 3\` — exemplo para salvar o trio`, `\`${prefix} gym time auto\` — montar automaticamente`])
     ].join('\n');
   }
   const nomes = (data.membros || []).map(p => `*${p.nome || '?'}*`).join(', ');
   return [
     `✅ Time de ginásio: ${nomes}`,
-    `Insígnia: ${prefix} gym npc <tipo>`,
-    `Território: ${prefix} gym desafiar <tipo>`
+    ...gymFooter([`\`${prefix} gym\` — veja a próxima insígnia ou território`, `\`${prefix} gym time 1 2 3\` — exemplo para trocar o trio`])
   ].join('\n');
 }
 
@@ -2891,8 +2894,7 @@ function formatGymTeamSaved(data, prefix = '!pk') {
   const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
   return [
     `✅ Time de ginásio salvo (índices coleção: ${idxs || '?'}).`,
-    `Consulte: ${prefix} gym time`,
-    `Usar na defesa: ${prefix} gym defender <tipo>`
+    ...gymFooter([`\`${prefix} gym time\` — confira o trio`, `\`${prefix} gym\` — escolha um desafio`])
   ].join('\n');
 }
 
@@ -2903,17 +2905,19 @@ function formatGymDefenderTeam(data, gymId, prefix = '!pk', provided = false) {
     `✅ ${equipe} (coleção: ${idxs}).`,
     data.defenseUpdated
       ? `🛡️ Defesa de *${gymId}* atualizada.`
-      : `Equipe apta para *${gymId}*. Para disputar o território: \`${prefix} gym desafiar ${gymId}\`.`
+      : `🏰 Equipe preparada para *${gymId}*.`,
+    ...gymFooter([data.defenseUpdated ? `\`${prefix} gym ${gymId}\` — veja os defensores` : `\`${prefix} gym desafiar ${gymId}\` — dispute o território`, `\`${prefix} gym time\` — confira o trio salvo`])
   ].join('\n');
 }
 
-function formatGymHeal(data) {
+function formatGymHeal(data, prefix = '!pk') {
   return [
     `🧪 Defensor ${Number(data.indice) + 1} recuperou motivação no ginásio *${data.gymId}*:`,
     `${data.antes}% → ${data.depois}%`,
     `${data.label || data.item} consumida.`,
-    data.duplicate ? '_idempotente: mesma operação já persistida_' : null
-  ].filter(Boolean).join('\n');
+    data.duplicate ? '_idempotente: mesma operação já persistida_' : null,
+    ...gymFooter([`\`${prefix} gym ${data.gymId}\` — veja a equipe defensora`])
+  ].filter(x => x != null).join('\n');
 }
 
 function formatGymBlocked(action) {
