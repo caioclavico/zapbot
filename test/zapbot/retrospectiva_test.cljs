@@ -359,3 +359,19 @@
             (is (= 1 @count)))
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally done)))))
+
+(deftest roteador-aceita-o-padrao-de-comando-em-outros-modulos
+  (async done
+    (let [mensagem (fn [texto] #js {:body texto :from "789@g.us" :author "222@lid"})]
+      (with-redefs [config/prefix "!"
+                    bloqueio/bot-bloqueado? (constantly false)
+                    bloqueio/comando-bloqueado? (constantly false)]
+        (let [ajuda-antiga (router/processar (mensagem "```!ajuda```"))
+              ajuda-nova (router/processar (mensagem "*!ajuda*"))]
+          (is (nil? (router/processar (mensagem "> *!ajuda*"))))
+          (-> (p/let [antiga ajuda-antiga
+                      nova ajuda-nova]
+                (is (string? antiga))
+                (is (= antiga nova)))
+              (p/catch (fn [erro] (is false (str erro))))
+              (p/finally done)))))))
