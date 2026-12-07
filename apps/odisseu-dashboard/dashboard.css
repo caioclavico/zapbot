@@ -73,3 +73,110 @@ h1 { font-size: clamp(2.2rem, 6vw, 4.75rem); line-height: 1.02; letter-spacing: 
 .login input { min-width: 0; flex: 1 1 12rem; min-height: 44px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: .4rem; font: inherit; padding: .5rem; }
 .login input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .status-box .button[hidden] { display: none; }
+
+/* Identidade do app Deploy Odisseu. O Pokemômetro mantém seu próprio tema. */
+body[data-view="admin"] {
+  --od-navy: #142949;
+  --od-deep: #0d1b31;
+  --od-red: #b8213b;
+  --od-cream: #fff7e3;
+  --od-gold: #ffd454;
+  --od-forest: #20543f;
+  --od-slate: #42556f;
+  --bg: var(--od-navy);
+  --panel: var(--od-deep);
+  --ink: var(--od-cream);
+  --muted: #c2cee2;
+  --line: #456587;
+  --accent: var(--od-gold);
+  --warm: var(--od-gold);
+  --error: #ffb6b2;
+  background: radial-gradient(ellipse at 70% 0, #223e61, var(--od-navy) 65%);
+}
+[data-view="admin"] .top {
+  background: var(--od-red);
+  border-bottom: 5px solid var(--od-deep);
+}
+[data-view="admin"] .top-inner { min-height: 5.15rem; }
+[data-view="admin"] .brand { gap: .65rem; color: #fffaf0; }
+[data-view="admin"] .brand strong { display: block; font-size: 1.15rem; letter-spacing: .12em; line-height: 1.1; }
+[data-view="admin"] .brand small { display: block; font-size: .78rem; color: #fffaf0; font-weight: 600; }
+[data-view="admin"] .admin-mark { display: block; flex: none; max-width: 100%; }
+[data-view="admin"] .admin-nav { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+[data-view="admin"] .admin-nav nav a { color: #fffaf0; font-weight: 650; }
+[data-view="admin"] .admin-nav nav a:hover { text-decoration: underline; }
+[data-view="admin"] .admin-tag {
+  border-radius: 99px;
+  background: var(--od-gold);
+  color: var(--od-navy);
+  font: 750 .71rem/1.15 ui-monospace, monospace;
+  letter-spacing: .06em;
+  padding: .48rem .68rem;
+}
+[data-view="admin"] .intro {
+  align-items: center;
+  border: 1px solid #f2da9b;
+  border-radius: 1.10rem;
+  background: var(--od-cream);
+  color: var(--od-navy);
+  margin-block: 1.55rem 1.25rem;
+  padding: clamp(1.1rem, 3vw, 2.25rem);
+  box-shadow: 0 .8rem 2rem #020e2060;
+}
+[data-view="admin"] .intro h1 {
+  font-weight: 850;
+  font-size: clamp(2.05rem, 5vw, 3.7rem);
+  letter-spacing: -.045em;
+}
+[data-view="admin"] .intro .kicker { color: #82304a; }
+[data-view="admin"] .intro-copy { color: var(--od-slate); }
+[data-view="admin"] .signal {
+  display: inline-block;
+  vertical-align: middle;
+  width: .6rem; height: .6rem;
+  margin-inline-end: .4rem;
+  border: 2px solid var(--od-navy);
+  border-radius: 50%;
+  background: var(--od-gold);
+}
+[data-view="admin"] .status-box {
+  background: #f3e8c8;
+  color: var(--od-navy);
+  border-color: #b5a879;
+  border-radius: .88rem;
+  align-self: center;
+}
+[data-view="admin"] #updated { color: var(--od-slate); }
+[data-view="admin"] .badge { background: var(--od-navy); color: #fff7e3; border-color: transparent; }
+[data-view="admin"] .badge[data-state="ok"] { background: var(--od-forest); }
+[data-view="admin"] .badge[data-state="stale"] { background: var(--od-gold); color: var(--od-navy); border-color: #a88836; }
+[data-view="admin"] .badge[data-state="error"] { background: var(--od-red); }
+[data-view="admin"] .button {
+  background: var(--od-gold); color: var(--od-navy); border-color: #bb953a; border-radius: .6rem; font-weight: 720;
+}
+[data-view="admin"] .intro :focus-visible { outline-color: var(--od-navy); }
+[data-view="admin"] .login { margin-bottom: 1.75rem; padding: 1.15rem; border-radius: 1rem; }
+[data-view="admin"] .login-kicker { margin: 0 0 .5rem; color: var(--od-gold); letter-spacing: .12em; font-size: .68rem; font-weight: 800; }
+[data-view="admin"] .metric-group h2 { display: flex; align-items: center; gap: .5rem; }
+[data-view="admin"] .metric-group h2::before {
+  content: ""; width: .54rem; height: .54rem; flex: none; border-radius: 50%; background: var(--od-gold);
+}
+[data-view="admin"] .card {
+  color: var(--od-navy);
+  background: var(--od-cream);
+  border: 1px solid #f0dca7;
+  border-radius: .87rem;
+  padding: .95rem;
+  --muted: var(--od-slate);
+  --line: #ad9d76;
+  --accent: #a32640;
+}
+[data-view="admin"] .card dd { font-weight: 790; }
+[data-view="admin"] select { background: var(--od-deep); border-radius: .6rem; }
+@media (max-width: 34rem) {
+  [data-view="admin"] .top-inner { min-height: auto; gap: .2rem .6rem; }
+  [data-view="admin"] .admin-mark { width: 46px; height: 46px; }
+  [data-view="admin"] .admin-tag { font-size: .61rem; padding: .39rem .5rem; }
+  [data-view="admin"] .intro { margin-block-start: 1rem; gap: 1rem; }
+  [data-view="admin"] .status-box .button, [data-view="admin"] .login button { width: 100%; }
+}
