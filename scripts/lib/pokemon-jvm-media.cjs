@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
 const { renderConquistaCard, pokebola, trainerPokemonName } = require('./pokemon-conquista-card.cjs');
+const { renderKantoBadgeCells } = require('./pokemon-kanto-badges.cjs');
 const {tmpdir} = require('node:os');
 const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
 
@@ -1958,30 +1959,20 @@ function escaparXml(s) {
 }
 
 async function renderBadgeAlbum({ nome, conquistadas, total, proximo } = {}) {
-  const nomes = ['Pedra', 'Água', 'Elétrico', 'Planta', 'Venenoso', 'Psíquico', 'Fogo', 'Terra'];
-  const cores = ['#d6d3d1', '#0284c7', '#eab308', '#16a34a', '#7e22ce', '#db2777', '#ea580c', '#ca8a04'];
-  const tem = new Set((conquistadas || []).map((id) => String(id)));
-  const ids = ['pedra', 'agua', 'eletrico', 'planta', 'venenoso', 'psiquico', 'fogo', 'terrestre'];
-  const cells = nomes.map((n, i) => {
-    const on = tem.has(ids[i]);
-    const x = 40 + (i % 4) * 180;
-    const y = 140 + Math.floor(i / 4) * 150;
-    return `<g><circle cx="${x + 60}" cy="${y + 36}" r="46" fill="${on ? cores[i] : '#1e293b'}" stroke="${on ? '#f8fafc' : '#475569'}" stroke-width="6"/>`
-      + `<text x="${x + 60}" y="${y + 108}" text-anchor="middle" fill="#e2e8f0" font-size="18" font-family="sans-serif">${n}</text></g>`;
-  }).join('');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="480">`
-    + `<rect width="760" height="480" rx="28" fill="#142949"/>`
-    + `<rect x="18" y="18" width="724" height="444" rx="20" fill="none" stroke="#ffd454" opacity=".55"/>`
-    + pokebola(697, 60, 0.30)
-    + `<text x="40" y="58" fill="#f8fafc" font-size="32" font-family="sans-serif">${escaparXml(nome || 'Treinador')}</text>`
-    + `<text x="40" y="96" fill="#94a3b8" font-size="20" font-family="sans-serif">${total || 0}/8 insígnias${proximo ? ' · próxima: ' + escaparXml(proximo) : ''}</text>`
-    + cells + `</svg>`;
+  const cells = renderKantoBadgeCells(conquistadas || []);
+  const trainer = escaparXml(Array.from(String(nome || 'Treinador')).slice(0, 32).join(''));
+  const progress = Number.isInteger(total) ? Math.min(8, Math.max(0, total)) : 0;
+  const hint = proximo && progress === 8 ? ' • Elite: ' + escaparXml(String(proximo).slice(0, 29)) : '';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="510" font-family="DejaVu Sans, sans-serif">
+    <defs><filter id="badge-muted"><feColorMatrix type="saturate" values="0"/></filter></defs>
+    <rect width="760" height="510" rx="28" fill="#142949"/>
+    <rect x="18" y="18" width="724" height="474" rx="20" fill="none" stroke="#ffd454" opacity=".55"/>
+    <text x="35" y="65" fill="#fff7e3" font-size="33" font-weight="700">Álbum de Kanto</text>
+    <text x="35" y="98" fill="#bfcde2" font-size="18">${trainer} • ${progress}/8 insígnias${hint}</text>
+    ${pokebola(697, 63, 0.29)}
+    ${cells}</svg>`;
   const buffer = await sharp(Buffer.from(svg)).png().toBuffer();
-  return {
-    base64: buffer.toString('base64'),
-    mimeType: 'image/png',
-    filename: 'insignias.png'
-  };
+  return { base64: buffer.toString('base64'), mimeType: 'image/png', filename: 'insignias.png' };
 }
 
 module.exports = {
