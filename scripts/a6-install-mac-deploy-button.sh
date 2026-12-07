@@ -6,6 +6,8 @@ umask 077
 src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 test -r "$src/a6_mac_deploy_button.py"
 test -r "$src/a6-mac-deploy-ui.swift"
+icon="$src/../assets/odisseu-deploy/icone.png.b64"
+test -r "$icon"
 /usr/bin/xcrun --find swiftc >/dev/null
 python=""
 for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
@@ -25,6 +27,16 @@ trap 'rm -r -- "$work"' EXIT
 app="$work/Deploy Odisseu.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 600 "$src/a6_mac_deploy_button.py" "$app/Contents/Resources/deploy.py"
+/usr/bin/base64 -D -i "$icon" -o "$app/Contents/Resources/Odisseu.png"
+icon="$app/Contents/Resources/Odisseu.png"
+iconset="$work/Odisseu.iconset"
+mkdir "$iconset"
+for n in 16 32 128 256 512; do
+  /usr/bin/sips -z "$n" "$n" "$icon" --out "$iconset/icon_${n}x${n}.png" >/dev/null
+  retina=$((n * 2))
+  /usr/bin/sips -z "$retina" "$retina" "$icon" --out "$iconset/icon_${n}x${n}@2x.png" >/dev/null
+done
+/usr/bin/iconutil -c icns "$iconset" -o "$app/Contents/Resources/Odisseu.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,7 +46,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>Deploy Odisseu</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleExecutable</key><string>deploy-odisseu</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleIconFile</key><string>Odisseu.icns</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>
 PLIST
