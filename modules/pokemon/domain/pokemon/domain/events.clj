@@ -281,9 +281,36 @@
        "🍓 Consiga Frutas Frambo e itens de captura.\n\n"
        "📜 Consulte:\n`!pk missoes evento`"))
 
+(def ^:private event-finales
+  {"festival-dragoes"
+   ["🐉" "OS DRAGÕES VOLTARAM"
+    "O último bater de asas ecoou pelo vale. Os dragões voltaram às montanhas, e o bônus de aparição chegou ao fim."
+    "Valeu a quem encarou os céus. Que venham os próximos voos!"]
+   "tempestade-eletrica"
+   ["⚡" "A TEMPESTADE PASSOU"
+    "O último trovão sumiu no horizonte. O céu abriu, e os Pokémon Elétricos voltaram ao ritmo normal de aparição."
+    "Valeu a quem saiu pra caçar mesmo com o céu carregado!"]
+   "mare-misteriosa"
+   ["🌊" "A MARÉ BAIXOU"
+    "O mar recuou e deixou conchas na areia. O bônus de aparição dos Pokémon de Água se despediu com a última onda."
+    "Valeu a quem explorou a costa. Até a próxima maré!"]
+   "despertar-floresta"
+   ["🌿" "A FLORESTA RESPIRA"
+    "A luz atravessou as copas e a trilha ficou quieta de novo. Os Pokémon Planta e Inseto voltaram ao ritmo normal de aparição."
+    "Valeu a quem se aventurou entre as árvores!"]
+   "era-fosseis"
+   ["🦴" "A PEDRA GUARDA A HISTÓRIA"
+    "A poeira baixou no cânion. A expedição acabou e o bônus de aparição terminou, mas os Pokémon que vocês encontraram continuam com vocês."
+    "Valeu a quem desenterrou um pedaço dessa história!"]
+   "eclipse-mistico"
+   ["🌙" "A LUA SE DESPEDIU"
+    "O último anel de luz se apagou, e o céu voltou a clarear. O bônus de aparição dos Pokémon Psíquicos, Fantasmas e Fadas terminou."
+    "Valeu a quem saiu à caça sob o eclipse!"]})
+
 (defn announce-end-text
   [event]
-  (if (= "noite-sombras" (:id event))
+  (cond
+    (= "noite-sombras" (:id event))
     (str "🌅 *AS SOMBRAS RECUARAM*\n"
          "_Noite das Sombras · Capítulo final_\n\n"
          "O sol voltou a nascer. Os Pokémon Fantasma e Sombrio voltaram a aparecer no ritmo normal, "
@@ -291,6 +318,16 @@
          "Valeu a quem encarou a escuridão. Até a próxima, treinadores!\n\n"
          "📌 *Próximo comando*\n"
          "`!pk cacar` para partir pra próxima caçada.")
+
+    (contains? event-finales (:id event))
+    (let [[emoji title story farewell] (get event-finales (:id event))]
+      (str emoji " *" title "*\n"
+           "_" (:nome event) " · Capítulo final_\n\n"
+           story "\n\n" farewell "\n\n"
+           "📌 *Próximo comando*\n"
+           "`!pk cacar` para partir pra próxima caçada."))
+
+    :else
     (str "🏁 *" (str/upper-case (:nome event)) " ENCERRADO!*\n\n"
          "O bônus de aparição terminou.\n"
          "Obrigado a todos os treinadores que participaram!")))

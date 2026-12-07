@@ -4344,7 +4344,7 @@
 
         (.isThematicFinale jvm-media kind (:id evento))
         (-> (p/let [media-info (.loadThematicFinale jvm-media kind (:id evento))
-                    _ (enviar-imagem! media-info "noite-das-sombras-final.jpg")]
+                    _ (enviar-imagem! media-info "evento-encerrado.jpg")]
               nil)
             (p/catch (fn [erro]
                        (js/console.warn "[PokemonJVM] Arte de encerramento falhou; texto:"

@@ -18,7 +18,7 @@ test('não aplica a arte à abertura, a outros eventos ou a IDs malformados', as
   const read = () => assert.fail('não deve tentar ler a arte');
   for (const [eventKind, eventId] of [
     ['thematic-event-started', id],
-    [kind, id.replace('noite-sombras', 'festival-dragoes')],
+    [kind, id.replace('noite-sombras', 'evento-desconhecido')],
     [kind, id + ':extra'],
     [kind, 'thematic-end:../../noite-sombras'],
     [kind, null],
@@ -33,4 +33,20 @@ test('arte ausente ou inválida permite entregar só a legenda', async () => {
     read: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
   }), null);
   assert.equal(await loadThematicFinale(kind, id, { read: async () => Buffer.from('invalid') }), null);
+});
+
+test('os sete eventos do catálogo têm artes locais diferentes', async () => {
+  const names = ['noite-sombras','festival-dragoes','tempestade-eletrica','mare-misteriosa',
+    'despertar-floresta','era-fosseis','eclipse-mistico'];
+  const files = new Set(), images = new Set();
+  for (const name of names) {
+    const eventId=id.replace('noite-sombras',name);
+    assert.equal(isThematicFinale(kind,eventId),true);
+    const media=await loadThematicFinale(kind,eventId);
+    assert.ok(media,name+' arte local ausente');
+    files.add(media.filename);
+    images.add(media.base64);
+  }
+  assert.equal(files.size,names.length);
+  assert.equal(images.size,names.length);
 });
