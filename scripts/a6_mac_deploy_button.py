@@ -9,12 +9,13 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import signal
 import stat
 import subprocess
 import sys
 import time
-import termios
+import threading
 
 ROOT = Path.home() / "Library/Application Support/OdisseuDeploy"
 CHALLENGE = b"Digite confirmo-alterar-vm-a6 para alterar a VM: "
@@ -104,12 +105,86 @@ end run"""
     return r.returncode == 0 and r.stdout.strip() == "APPROVED"
 
 
-def alert(message):
-    script = 'on run argv\ndisplay dialog (item 1 of argv) with title "Odisseu · Deploy" buttons {"OK"} default button "OK" giving up after 120\nend run'
-    subprocess.run([OSASCRIPT, "-e", script, message], timeout=130, env=SAFE_ENV, check=False)
+STEPS = ("authorization", "preflight", "images", "node_maintenance", "jvm_drain",
+         "quiescence", "stop_jvm", "exclusive", "backup", "manifest", "restore_isolated",
+         "update_jvm", "validate_jvm", "update_node", "validate_whatsapp", "v3_release_gate",
+         "resume", "confirm_open", "validate_game")
+EVENT_LOCK = threading.Lock()
 
 
-def run_window(launcher, log, *, approved, timeout_before_confirmation=180):
+def event(kind, **values):
+    with EVENT_LOCK:
+        try:
+            print(json.dumps({"kind": kind, **values}, ensure_ascii=False), flush=True)
+        except BrokenPipeError:
+            # Losing the display must not interrupt a window already started.
+            pass
+
+
+def progress_snapshot(raw, window, sha):
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("windowId") != window:
+        return None
+    binding = data.get("binding")
+    if not isinstance(binding, dict) or binding.get("imageSha") != sha:
+        return None
+    steps = data.get("steps")
+    if not isinstance(steps, list):
+        return None
+    pending = data.get("pending")
+    current = pending.get("op") if isinstance(pending, dict) else None
+    upcoming = data.get("next")
+    return {"steps": [s for s in STEPS if s in steps],
+            "current": current if current in STEPS else None,
+            "next": upcoming if upcoming in STEPS else None}
+
+
+def read_progress(window, sha):
+    raw = subprocess.check_output([
+        "/opt/homebrew/bin/gcloud", "--quiet", "--project=project-e8cd7809-1145-4be9-b8d",
+        "compute", "instances", "describe", "odisseu-core", "--zone=us-central1-a",
+        "--format=value(id,networkInterfaces[0].accessConfigs[0].natIP)"], env=SAFE_ENV,
+        timeout=8, text=True, stderr=subprocess.DEVNULL)
+    machine, ip = raw.split()
+    from ipaddress import IPv4Address
+    ip = str(IPv4Address(ip))
+    if not re.fullmatch(r"[0-9]+", machine):
+        return None
+    code = """import json,sys
+from pathlib import Path
+p=Path.home()/".odisseu-a6-window/a6-window-checkpoint.json"
+if not p.is_file(): sys.exit(0)
+d=json.loads(p.read_text())
+b=d.get("binding")
+if d.get("windowId")!=sys.argv[1] or not isinstance(b,dict) or b.get("imageSha")!=sys.argv[2]: sys.exit(0)
+print(json.dumps({"windowId":d["windowId"],"binding":{"imageSha":b["imageSha"]},"steps":d.get("steps"),"next":d.get("next"),"pending":{"op":(d.get("pending") or {}).get("op")}}))
+"""
+    remote = "/usr/bin/python3 -B -c " + " ".join(shlex.quote(v) for v in (code, window, sha))
+    raw = subprocess.check_output(["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "UserKnownHostsFile=" + str(Path.home()/".ssh/google_compute_known_hosts"),
+        "-o", "HostKeyAlias=compute."+machine, "-o", "ConnectTimeout=5",
+        "-i", str(Path.home()/".ssh/google_compute_engine"), "caiohclavico_gmail_com@"+ip, remote],
+        env=SAFE_ENV, text=True, timeout=8, stderr=subprocess.DEVNULL)
+    return progress_snapshot(raw, window, sha) if raw.strip() else None
+
+
+def watch_progress(window, sha, stop):
+    last = None
+    while not stop.is_set():
+        try:
+            snapshot = read_progress(window, sha)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            snapshot = None
+        if snapshot is not None and snapshot != last and not stop.is_set():
+            event("progress", **snapshot)
+            last = snapshot
+        elif snapshot is None and not stop.is_set():
+            event("waiting", message="Aguardando atualização da VM. A janela continua no servidor.")
+        stop.wait(6)
+
+
+def run_window(launcher, log, *, approved, timeout_before_confirmation=180, on_start=None):
     if approved is not True:
         raise Blocked("Deploy não confirmado.")
     pid, fd = pty.fork()
@@ -157,6 +232,8 @@ def run_window(launcher, log, *, approved, timeout_before_confirmation=180):
             if not sent and pending == CHALLENGE:
                 os.write(fd, ANSWER)
                 sent = True
+                if on_start is not None:
+                    on_start()
             if len(pending) > 65536:
                 pending = b"!"
     finally:
@@ -189,26 +266,45 @@ def main():
     with os.fdopen(fd, "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         m, launcher = loaded()
+        event("release", revision=m["sha"][:12], label=m["label"], window=m["window"])
         logs = ROOT / "logs"
         private_dir(logs)
         logfile = logs / (m["window"] + "-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + ".log")
+        event("log", path=str(logfile))
         with logfile.open("xb") as log:
+            event("checking", message="Conferindo CI, imagens, rollback e espaço.")
             r = subprocess.run(["/bin/bash", str(launcher), "--preflight"], stdout=log,
                                stderr=subprocess.STDOUT, timeout=180, env=SAFE_ENV)
             if r.returncode:
                 raise Blocked("As checagens iniciais falharam. Nada foi implantado. Consulte o log.")
+            event("confirmation", message="Checagens iniciais passaram. Confirme a revisão para iniciar.")
             if not confirm(f'{m["label"]}\nRevisão: {m["sha"][:12]}\n\nO bot pode pausar durante o backup e as validações. Continuar?'):
+                event("cancelled", message="Janela não iniciada.")
                 return
             m2, l2 = loaded()
             if (m, launcher) != (m2, l2):
                 raise Blocked("O próximo release mudou. Abra o botão novamente.")
-            status, sent, result = run_window(launcher, log, approved=True)
+            stop = threading.Event()
+            def started():
+                event("running", message="Confirmação recebida. Aguardando o diário oficial da janela.")
+                threading.Thread(target=watch_progress, args=(m["window"], m["sha"], stop),
+                                 daemon=True).start()
+            try:
+                status, sent, result = run_window(launcher, log, approved=True, on_start=started)
+            finally:
+                stop.set()
         if (status == 0 and sent and result and result.get("deployComplete") is True
                 and result.get("blocked") == [] and result.get("hold") == "true"
                 and {"restore_isolated", "validate_whatsapp", "validate_game"}.issubset(result.get("steps") or [])):
-            alert(f'Deploy concluído: {m["label"]} ({m["sha"][:12]}). WhatsApp e jogo validados.')
+            event("success", steps=result["steps"], message="Deploy concluído. WhatsApp e jogo validados.")
         else:
-            alert("Deploy não confirmado. Não repita sem conferir o estado da janela e o log.")
+            if result:
+                codes = result.get("blocked")
+                codes = [c for c in codes if isinstance(c, str) and re.fullmatch(r"[a-z0-9_:-]{1,120}", c)] if isinstance(codes, list) else []
+                event("blocked", reason=codes[0] if codes else None, message="Deploy não confirmado. Consulte o log antes de repetir.")
+            else:
+                event("blocked", reason=None, message="Sem recibo da janela. Confira o estado antes de repetir.")
+            raise SystemExit(2)
 
 
 if __name__ == "__main__":
@@ -217,7 +313,7 @@ if __name__ == "__main__":
     except (Blocked, OSError, ValueError, subprocess.TimeoutExpired) as error:
         msg = str(error) if isinstance(error, Blocked) else "O deploy não foi confirmado. Consulte o log antes de tentar novamente."
         if sys.platform == "darwin" and sys.argv[1:] == ["open"]:
-            alert(msg)
+            event("blocked", message=msg)
         else:
             print(msg, file=sys.stderr)
         sys.exit(2)
