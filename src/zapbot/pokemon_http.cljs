@@ -1105,7 +1105,9 @@
                                  :moveIndex move-idx}))
                   img (when-not texto?
                         (render-seguro! ctx "pokemon_jvm_media_raid_atk"
-                        #(.renderRaidBattleCard jvm-media
+                        #(if (true? (.-venceu data))
+                           (.renderBattleConquista jvm-media "raid" (some-> data .-raid .-chefe))
+                           (.renderRaidBattleCard jvm-media
                            #js {:ginasio (or (.-nomeGinasio (.-raid data))
                                              (.-ginasio (.-raid data)))
                                 :chefe (some-> (.-raid data) .-chefe)
@@ -1120,7 +1122,7 @@
                                                 (.-vezHp raid))
                                 :fase (.-fase (.-raid data))
                                 :turnIndex (.-turnIndex (.-raid data))
-                                :renderPhase "raid-attack"})))
+                                :renderPhase "raid-attack"}))))
                   egg-img (when (and (not texto?) (.shouldRenderEggGrant jvm-present data))
                             (render-seguro! ctx "pokemon_jvm_media_egg_grant"
                               #(.renderEggGrantCard jvm-media data
@@ -1205,7 +1207,8 @@
                           #(.renderCaptureBall jvm-media
                               #js {:bola (or (.-bola data) "pokebola")
                                    :capturou (boolean (.-capturou data))
-                                   :fugiu false}))]
+                                   :fugiu false
+                                   :pokemon (.-chefe data)}))]
               (envelope-jvm pedido
                             (append-trainer-level-ups
                              (.formatRaidCapture jvm-present data prefix) data) img)))))
@@ -1422,7 +1425,15 @@
                       #(.renderEggGrantCard jvm-media data
                          #js {:filename "ovo.png"
                               :category (.eggGrantCategory jvm-present data)})))
+          venceu? (or (= "win" (or (.-outcome data) (some-> b .-outcome)))
+                      (true? (some-> data .-gymResolve .-venceu)))
+          gym? (or (= "gym" (some-> b .-kind))
+                   (some-> b .-gymId) (.-gymId encontro))
           img (or egg-img
+                  (when venceu?
+                    (render-seguro! ctx "pokemon_jvm_media_conquista"
+                      #(.renderBattleConquista jvm-media (if gym? "gym" "wild")
+                         (or (some-> b .-pokemonO) (.-pokemonO encontro)))))
                   (render-seguro! ctx "pokemon_jvm_media_turn"
                     #(.renderHuntArena jvm-media
                     #js {:area (or (some-> b .-area) (.-area encontro))
@@ -2307,9 +2318,12 @@
 
                 "menu"
                 (p/let [data (desempenho/medir! ctx "pokemon_jvm_onboarding"
-                                #(.getOnboarding jvm #js {:chatId chat-id :playerId player-id}))]
+                                #(.getOnboarding jvm #js {:chatId chat-id :playerId player-id}))
+                        img (render-seguro! ctx "pokemon_jvm_media_menu"
+                              #(.renderPokemonMenuBanner jvm-media))]
                   (envelope-jvm pedido
-                                (.formatMainMenu jvm-present data (str config/prefix "pk"))))
+                                (.formatMainMenu jvm-present data (str config/prefix "pk"))
+                                img))
 
                 "iniciar"
                 (p/let [op-id (.stableOperationId jvm-transport
@@ -2886,7 +2900,9 @@
                                     #(.renderCaptureBall jvm-media
                                         #js {:bola (or (.-bola data) "pokebola")
                                              :capturou (boolean (.-capturou data))
-                                             :fugiu (boolean (.-fugiu data))})))]
+                                             :fugiu (boolean (.-fugiu data))
+                                             :pokemon (or (.-registro data)
+                                                          (some-> data .-encounter .-pokemonO))})))]
                       (envelope-jvm pedido
                                     (append-trainer-level-ups texto data) img))))
 

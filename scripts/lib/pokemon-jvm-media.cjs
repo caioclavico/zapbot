@@ -9,6 +9,8 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
+const { renderConquistaCard, pokebola, trainerPokemonName } = require('./pokemon-conquista-card.cjs');
+const { renderKantoBadgeCells } = require('./pokemon-kanto-badges.cjs');
 const {tmpdir} = require('node:os');
 const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
 
@@ -37,6 +39,25 @@ const ALLOWED_SPRITE_HOSTS = new Set([
 ]);
 /** PNGs estáticos do legado (treinador/loja/joy/professor). */
 const ASSETS_DIR = path.join(__dirname, '..', '..', 'assets');
+
+const MENU_BANNER_FILE = 'pokemon-odisseu-menu.png';
+let menuBanner;
+
+async function renderPokemonMenuBanner() {
+  if (menuBanner) return menuBanner;
+  try {
+    // Asset pronto para envio: sem rede, Sharp ou composição a cada !pk.
+    const buffer = await fs.promises.readFile(path.join(ASSETS_DIR, MENU_BANNER_FILE));
+    return (menuBanner = Object.freeze({
+      base64: buffer.toString('base64'),
+      mimeType: 'image/png',
+      filename: MENU_BANNER_FILE
+    }));
+  } catch (err) {
+    console.error('[pokemon-jvm-media] menu banner:', err.code || err.message);
+    return null;
+  }
+}
 
 const STATIC_ASSETS = {
   joy: 'enfermeira-joy.png',
@@ -967,8 +988,28 @@ async function renderHuntArena({
 /**
  * Cartão da Pokébola (sucesso / falha / fuga).
  */
-async function renderCaptureBall({ bola = 'pokebola', capturou = false, fugiu = false } = {}) {
+async function renderBattleConquista(kind, pokemon) {
   try {
+    // Resultado final só tenta o sprite no cache. Sem rede nos golpes.
+    const url = pokemon && battleSpriteUrl(pokemon);
+    const sprite = pokemon && (await battleSprites.read(battleSpriteKey(pokemon)) || (url && cacheGet(url)));
+    return await renderConquistaCard(kind, {
+      name: pokemon && (pokemon.nome || pokemon.species || pokemon.name),
+      shiny: Boolean(pokemon && (pokemon.shiny || pokemon['shiny?'])),
+      sprite: sprite || null
+    });
+  } catch (err) {
+    console.error('[pokemon-jvm-media] conquista:', err.message || err);
+    return null;
+  }
+}
+
+async function renderCaptureBall({ bola = 'pokebola', capturou = false, fugiu = false, pokemon = null } = {}) {
+  try {
+    if (capturou && !fugiu) {
+      const card = await renderBattleConquista('capture', pokemon);
+      if (card) return card;
+    }
     const buf = await sharp(Buffer.from(svgBolaCaptura(bola, capturou, fugiu)))
       .png()
       .toBuffer();
@@ -1023,6 +1064,7 @@ function svgPokedexShell(width, height, screen) {
       + `<circle cx="84" cy="30" r="6" fill="#C62828" stroke="#7F0000" stroke-width="2"/>`
       + `<circle cx="104" cy="30" r="6" fill="#F9A825" stroke="#F57F17" stroke-width="2"/>`
       + `<circle cx="124" cy="30" r="6" fill="#2E7D32" stroke="#1B5E20" stroke-width="2"/>`
+      + pokebola(width - 39, 38, 0.24)
       + `<rect x="${x - 6}" y="${y - 6}" width="${w + 12}" height="${h + 12}" rx="${rx + 4}" fill="#7F0000"/>`
       + `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="#E8EEF5"/>`
       + `<rect x="${Math.round(width * 0.18)}" y="${height - 36}" width="${Math.round(width * 0.28)}" height="10" rx="4" fill="#8B0000"/>`
@@ -1247,7 +1289,7 @@ async function renderRaidOpenedReveal(media = {}, { filename } = {}) {
 }
 
 /**
- * Perfil do treinador (legado): fundo vermelho + Ash + Pokémon ativo.
+ * Perfil do treinador: paleta Odisseu com Ash e Pokémon ativo.
  */
 async function renderTrainerCard(pokemon, {
   filename = 'treinador-pokemon.png',
@@ -1259,12 +1301,16 @@ async function renderTrainerCard(pokemon, {
       `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="400">
         <defs>
           <linearGradient id="f" x1="0" y1="0" x2="1" y2="1">
-            <stop stop-color="#7f1d1d"/><stop offset=".48" stop-color="#dc2626"/>
-            <stop offset="1" stop-color="#450a0a"/>
+            <stop stop-color="#244566"/><stop offset=".48" stop-color="#142949"/>
+            <stop offset="1" stop-color="#0a1223"/>
           </linearGradient>
         </defs>
         <rect width="760" height="400" rx="28" fill="url(#f)"/>
-        <path d="M0 296H760" stroke="#fee2e2" stroke-width="10" opacity=".2"/>
+        <rect x="14" y="14" width="732" height="372" rx="22" fill="none" stroke="#ffd454" opacity=".6"/>
+        <path d="M32 296H728" stroke="#ffd454" stroke-width="2" opacity=".32"/>
+        ${pokebola(710, 47, 0.26)}
+        ${pokemon ? trainerPokemonName(pokemon.nome || pokemon.species || pokemon.name) : ''}
+        <text x="32" y="48" fill="#fff7e3" font-size="18" font-weight="700" font-family="sans-serif">Cartão de treinador</text>
       </svg>`
     );
     const overlays = [];
@@ -1280,8 +1326,22 @@ async function renderTrainerCard(pokemon, {
     }
     if (pokemon) {
       try {
-        const { buffer } = await spriteProporcional(pokemon, 280);
-        overlays.push({ input: buffer, left: 410, top: 88 });
+        // O retrato preenche o espaço do card, independente da altura da espécie.
+        const source = await baixarBuffer(spriteUrl(pokemon));
+        if (source) {
+          const sprite = sharp(source, SHARP_REMOTE_OPTS);
+          const { width, height } = await sprite.metadata();
+          const kernel = Math.max(width || 0, height || 0) <= 128 ? 'nearest' : 'lanczos3';
+          const { data, info } = await sprite.ensureAlpha()
+            .trim({ background: '#00000000' })
+            .resize(255, 198, { fit: 'inside', kernel })
+            .png()
+            .toBuffer({ resolveWithObject: true });
+          overlays.push({ input: data, left: 550 - Math.floor(info.width / 2), top: 288 - info.height });
+        } else {
+          const { buffer, tamanho } = await spriteProporcional(null, 236);
+          overlays.push({ input: buffer, left: 550 - Math.floor(tamanho / 2), top: 288 - tamanho });
+        }
       } catch (_) { /* sprite opcional */ }
     }
     const buffer = await sharp(svg).composite(overlays).png().toBuffer();
@@ -1522,7 +1582,9 @@ async function renderTeamGrid(pokemons, {
 
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${largura}" height="${altura}">`
       + `<rect width="100%" height="100%" fill="#0f172a"/>`
-      + `<rect width="100%" height="100" fill="#1e293b"/>`
+      + `<rect width="100%" height="100" fill="#142949"/>`
+      + `<path d="M24 100H976" stroke="#ffd454" opacity=".65"/>`
+      + pokebola(938, 50, 0.32)
       + `<text x="35" y="45" font-size="32" font-family="Arial,sans-serif" font-weight="bold" `
       + `fill="#f8fafc">${escapeXml(title)}</text>`
       + `<text x="35" y="76" font-size="18" font-family="Arial,sans-serif" fill="#cbd5e1">`
@@ -1897,40 +1959,34 @@ function escaparXml(s) {
 }
 
 async function renderBadgeAlbum({ nome, conquistadas, total, proximo } = {}) {
-  const nomes = ['Pedra', 'Água', 'Elétrico', 'Planta', 'Venenoso', 'Psíquico', 'Fogo', 'Terra'];
-  const cores = ['#d6d3d1', '#0284c7', '#eab308', '#16a34a', '#7e22ce', '#db2777', '#ea580c', '#ca8a04'];
-  const tem = new Set((conquistadas || []).map((id) => String(id)));
-  const ids = ['pedra', 'agua', 'eletrico', 'planta', 'venenoso', 'psiquico', 'fogo', 'terrestre'];
-  const cells = nomes.map((n, i) => {
-    const on = tem.has(ids[i]);
-    const x = 40 + (i % 4) * 180;
-    const y = 140 + Math.floor(i / 4) * 150;
-    return `<g><circle cx="${x + 60}" cy="${y + 36}" r="46" fill="${on ? cores[i] : '#1e293b'}" stroke="${on ? '#f8fafc' : '#475569'}" stroke-width="6"/>`
-      + `<text x="${x + 60}" y="${y + 108}" text-anchor="middle" fill="#e2e8f0" font-size="18" font-family="sans-serif">${n}</text></g>`;
-  }).join('');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="480">`
-    + `<rect width="760" height="480" rx="28" fill="#0f172a"/>`
-    + `<text x="40" y="58" fill="#f8fafc" font-size="32" font-family="sans-serif">${escaparXml(nome || 'Treinador')}</text>`
-    + `<text x="40" y="96" fill="#94a3b8" font-size="20" font-family="sans-serif">${total || 0}/8 insígnias${proximo ? ' · próxima: ' + escaparXml(proximo) : ''}</text>`
-    + cells + `</svg>`;
+  const cells = renderKantoBadgeCells(conquistadas || []);
+  const trainer = escaparXml(Array.from(String(nome || 'Treinador')).slice(0, 32).join(''));
+  const progress = Number.isInteger(total) ? Math.min(8, Math.max(0, total)) : 0;
+  const hint = proximo && progress === 8 ? ' • Elite: ' + escaparXml(String(proximo).slice(0, 29)) : '';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="510" font-family="DejaVu Sans, sans-serif">
+    <defs><filter id="badge-muted"><feColorMatrix type="saturate" values="0"/></filter></defs>
+    <rect width="760" height="510" rx="28" fill="#142949"/>
+    <rect x="18" y="18" width="724" height="474" rx="20" fill="none" stroke="#ffd454" opacity=".55"/>
+    <text x="35" y="65" fill="#fff7e3" font-size="33" font-weight="700">Álbum de Kanto</text>
+    <text x="35" y="98" fill="#bfcde2" font-size="18">${trainer} • ${progress}/8 insígnias${hint}</text>
+    ${pokebola(697, 63, 0.29)}
+    ${cells}</svg>`;
   const buffer = await sharp(Buffer.from(svg)).png().toBuffer();
-  return {
-    base64: buffer.toString('base64'),
-    mimeType: 'image/png',
-    filename: 'insignias.png'
-  };
+  return { base64: buffer.toString('base64'), mimeType: 'image/png', filename: 'insignias.png' };
 }
 
 module.exports = {
   renderHuntArena,
   renderBadgeAlbum,
   renderCaptureBall,
+  renderBattleConquista,
   renderSpriteCard,
   renderPokemonPortraitCard,
   renderPokedexCard,
   renderStartersCard,
   renderTeamGrid,
   renderStaticAsset,
+  renderPokemonMenuBanner,
   renderTrainerCard,
   renderRaidBattleCard,
   renderRaidEggReminder,
