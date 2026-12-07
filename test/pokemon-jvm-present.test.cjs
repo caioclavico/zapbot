@@ -526,6 +526,8 @@ test('mochila mostra só o total de ovos, sem raridade e sem misturar os slots',
 
 test('central de ajuda inclui ações públicas que faltavam e não lista a liga inativa', () => {
   const guia = present.formatHelp(null, '!pk');
+  assert.match(guia, /!pk ajuda mt/);
+  assert.doesNotMatch(guia, /`!pk mt`/);
   const exemplos = {
     item: ['item pedra da lua txt', 'item equipado [n]'],
     times: ['times salvar defesa 1,2,3', 'times usar defesa ginasio', 'gym time'],

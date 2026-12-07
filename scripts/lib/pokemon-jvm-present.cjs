@@ -5746,7 +5746,7 @@ function formatHelp(topicRaw, prefix = '!pk') {
     }
     lines.push('_Escolha uma categoria para ver os comandos._');
     lines.push(
-      `Também: \`${p} raid ajuda\` · \`${p} ginasio ajuda\` · \`${p} mochila ajuda\` · \`${p} mt\``
+      `Também: \`${p} raid ajuda\` · \`${p} ginasio ajuda\` · \`${p} mochila ajuda\``
     );
     return lines.join('\n');
   }
