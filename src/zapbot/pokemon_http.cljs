@@ -3500,20 +3500,28 @@
                                    (re-matches #"[1-9][0-9]*" (str (last args-item))))
                       item (str/join " " (if pagina? (butlast args-item) args-item))
                       pagina (if pagina? (last args-item) 1)]
-                  (if (.resolveEvolutionItem item-eligibility item)
-                    (p/let [col (desempenho/medir! ctx "pokemon_jvm_collection"
-                                   #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))
-                            resultado (.buildItemEligibility item-eligibility col item prefix pagina txt?)
-                            grid (.-grid resultado)
-                            img (when (and (not txt?) grid (pos? (alength grid)))
-                                  (render-seguro! ctx "pokemon_jvm_media_item"
-                                    #(.renderTeamGrid jvm-media grid
-                                                      #js {:filename "pokemon-por-item.png"
-                                                           :title (.-title resultado)
-                                                           :subtitle (.-subtitle resultado)
-                                                           :ativoIndex -1})))]
-                      (envelope-jvm pedido (if img (.-caption resultado) (.-text resultado)) img))
-                    (envelope-jvm pedido (.formatItemEligibility item-eligibility nil item prefix pagina))))
+                  (if (= "equipado" (first resto))
+                    (let [idx (second resto)]
+                      (if (and (<= (count resto) 2)
+                               (or (nil? idx) (re-matches #"[1-9][0-9]*" idx)))
+                        (p/let [col (desempenho/medir! ctx "pokemon_jvm_collection"
+                                       #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))]
+                          (envelope-jvm pedido (.formatHeldItem item-eligibility col idx prefix)))
+                        (envelope-jvm pedido (.formatHeldItem item-eligibility nil "invalid" prefix))))
+                    (if (.resolveEvolutionItem item-eligibility item)
+                      (p/let [col (desempenho/medir! ctx "pokemon_jvm_collection"
+                                     #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))
+                              resultado (.buildItemEligibility item-eligibility col item prefix pagina txt?)
+                              grid (.-grid resultado)
+                              img (when (and (not txt?) grid (pos? (alength grid)))
+                                    (render-seguro! ctx "pokemon_jvm_media_item"
+                                      #(.renderTeamGrid jvm-media grid
+                                                        #js {:filename "pokemon-por-item.png"
+                                                             :title (.-title resultado)
+                                                             :subtitle (.-subtitle resultado)
+                                                             :ativoIndex -1})))]
+                        (envelope-jvm pedido (if img (.-caption resultado) (.-text resultado)) img))
+                      (envelope-jvm pedido (.formatItemEligibility item-eligibility nil item prefix pagina)))))
 
                 "evoluir"
                 (let [prefix (str config/prefix "pk")

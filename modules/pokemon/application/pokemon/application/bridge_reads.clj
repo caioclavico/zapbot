@@ -1156,6 +1156,9 @@
         inv (when slot (ports/list-inventory store chat-id player-id slot))
         cap (when save (shop/capacidade-mochila-save save))
         occ (shop/ocupacao-mochila (or inv []))
+        ovos-total (eggs/inventariados-count (adv/get-account store chat-id player-id))
+        doces (when slot (:cards (ports/professor-cards store chat-id player-id slot)))
+        doces-total (reduce + 0 (filter #(and (integer? %) (pos? %)) (vals doces)))
         linhas (mapv (fn [{:keys [item-id qty]}]
                        (let [meta (or (shop/item item-id) {})]
                          {:item-id item-id
@@ -1172,4 +1175,6 @@
      :ocupacao-mochila occ
      :livres (when cap (max 0 (- (long cap) occ)))
      :expansoes-mochila-50 (long (:expansoes-mochila-50 save 0))
+     :ovos-total ovos-total
+     :doces-total doces-total
      :itens linhas}))

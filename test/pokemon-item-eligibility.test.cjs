@@ -79,3 +79,16 @@ test('card and txt share the same numbered matches and preserve text mode on pag
   assert.match(text.text, /#10 \*Clefairy\* → Clefable/);
   assert.equal(buildItemEligibility({ collection: [] }, 'pedra da lua').grid, undefined);
 });
+
+test('item equipado lê o ativo ou a posição da coleção e trata número ausente', () => {
+  const { formatHeldItem } = require('../scripts/lib/pokemon-item-eligibility.cjs');
+  const data = { ativoIndex: 1, collection: [
+    { nome: 'Pikachu', collectionIndex: 10 },
+    { nome: 'Clefairy', collectionIndex: 30, item: 'exp-share' }
+  ] };
+  assert.match(formatHeldItem(data), /#2 \*Clefairy\* · ativo[\s\S]*Exp\. Share/);
+  assert.match(formatHeldItem(data, '1'), /#1 \*Pikachu\*[\s\S]*nenhum item/);
+  assert.match(formatHeldItem(data, '3'), /Não achei esse número/);
+  assert.match(formatHeldItem(data, '1a'), /item equipado 2/);
+  assert.match(formatHeldItem({ collection: [] }), /não tem Pokémon/);
+});

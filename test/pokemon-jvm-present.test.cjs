@@ -510,3 +510,16 @@ test('ajuda lista a busca por item sem promover a liga não integrada', () => {
   assert.match(present.formatHelp('liga', '!pk'), /ainda não são usadas nas batalhas/);
   assert.doesNotMatch(present.formatTeams({ teams: [{ name: 'Meu time' }] }), /\[liga\|ginasio\]/);
 });
+
+test('mochila mostra só o total de ovos, sem raridade e sem misturar os slots', () => {
+  const text = present.formatInventory({ coins: 4, capacidadeMochila: 50, ocupacaoMochila: 1,
+    ovosTotal: 3, docesTotal: 5, eggs: [{ category: 'raro' }, { category: 'comum' }],
+    itens: [{ nome: 'Pokébola', qty: 1 }] });
+  assert.match(text, /1\/50 slots/);
+  assert.match(text, /Ovos: \*3\*/);
+  assert.match(text, /Doces Pokémon: \*5\*/);
+  assert.doesNotMatch(text, /raro|comum|category/);
+  const empty = present.formatInventory({ ovosTotal: 0, docesTotal: 0 });
+  assert.match(empty, /Ovos: \*0\*/);
+  assert.match(empty, /Doces Pokémon: \*0\*/);
+});

@@ -4397,11 +4397,16 @@ function formatInventory(data, prefix = '!mochila') {
     ''
   ];
   if (!itens.length) {
-    lines.push('Vazia. Compre em !loja.');
+    lines.push('Sem outros itens. Veja a loja com !loja.');
   } else {
     for (const it of itens) {
       lines.push(`${it.emoji || '•'} ${it.nome || it.itemId} ×${it.qty}`);
     }
+  }
+  if (Number.isSafeInteger(data.ovosTotal) || Number.isSafeInteger(data.docesTotal)) {
+    lines.push('');
+    if (Number.isSafeInteger(data.ovosTotal)) lines.push(`🥚 Ovos: *${data.ovosTotal}* · \`!pk ovos\``);
+    if (Number.isSafeInteger(data.docesTotal)) lines.push(`🍬 Doces Pokémon: *${data.docesTotal}* · \`!pk professor doces\``);
   }
   const pendentes = (data && data.pendingRewards) || [];
   lines.push('');
@@ -5353,6 +5358,7 @@ const HELP_TOPICS = {
       '',
       `\`${p} item pedra da lua\` — lista os Pokémon compatíveis, com o número da coleção e a evolução.`,
       `\`${p} item pedra da lua txt\` — mostra a mesma lista em texto, sem imagem.`,
+      `\`${p} item equipado [n]\` — consulta o que o Pokémon está segurando; sem número, consulta o ativo.`,
       'A consulta não gasta o item. Para evoluir, use o comando indicado no resultado.',
       '',
       '📌 *Próximo comando*',

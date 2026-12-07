@@ -110,4 +110,39 @@ function formatItemEligibility(...args) {
   return buildItemEligibility(...args).text;
 }
 
-module.exports = { resolveEvolutionItem, buildItemEligibility, formatItemEligibility };
+const nomesEquipados = new Map(Object.entries({
+  'exp-share': 'Exp. Share', restos: 'Restos', banda: 'Banda Musculosa',
+  oculos: 'Óculos Sábios', 'faixa-foco': 'Faixa de Foco',
+  'revestimento-metalico': 'Revestimento Metálico', 'escama-dragao': 'Escama de Dragão',
+  'pedra-rei': 'Pedra do Rei'
+}));
+
+function formatHeldItem(data, rawIndex, prefix = '!pk') {
+  const raw = rawIndex == null ? '' : String(rawIndex);
+  const menu = `\`${prefix} time\` — ver os números da coleção`;
+  const heading = '🎒 *Item equipado*';
+  const usage = [heading, '', 'Use o número do Pokémon ou consulte o ativo.', '',
+    '📌 *Próximos comandos*', `\`${prefix} item equipado\` — Pokémon ativo`,
+    `\`${prefix} item equipado 2\` — Pokémon nº 2`, menu].join('\n');
+  if (raw && !/^[1-9]\d*$/.test(raw)) return usage;
+  const collection = data?.collection;
+  if (!Array.isArray(collection)) return [heading, '', 'Não consegui consultar sua coleção.', '', menu].join('\n');
+  if (collection.length === 0) return [heading, '', 'Seu save ativo ainda não tem Pokémon na coleção.', '',
+    `\`${prefix} inicial\` — começar`].join('\n');
+  const index = raw ? Number(raw) - 1 : Number(data.ativoIndex ?? 0);
+  if (!Number.isSafeInteger(index) || index < 0 || index >= collection.length || !collection[index]) {
+    const why = raw ? 'Não achei esse número na sua coleção.' : 'Não achei o Pokémon ativo no seu save.';
+    return [heading, '', why, '', '📌 *Próximo comando*', menu].join('\n');
+  }
+  const poke = collection[index];
+  const nome = label(poke.nome || poke.species || 'Pokémon') || 'Pokémon';
+  const id = typeof poke.item === 'string' ? normalizarItem(poke.item) : '';
+  const item = id ? (nomesEquipados.get(id) || label(titleCase(id))) : '';
+  return [heading, '', `#${index + 1} *${nome}*${!raw ? ' · ativo' : ''}`,
+    item ? `Segura: *${item}*` : 'Não está segurando nenhum item.',
+    '', '📌 *Próximos comandos*',
+    `\`${prefix} mochila\` — ver os seus itens`,
+    `\`${prefix} equipar ${index + 1} <item>\` — equipar ou trocar`].join('\n');
+}
+
+module.exports = { resolveEvolutionItem, buildItemEligibility, formatItemEligibility, formatHeldItem };

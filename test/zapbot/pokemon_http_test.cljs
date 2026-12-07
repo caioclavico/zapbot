@@ -794,3 +794,33 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest item-equipado-consulta-colecao-sem-alterar-o-save
+  (async done
+    (let [respostas (atom []) leituras (atom []) original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          msg (fn [id] #js {:id #js {:_serialized id} :from "grupo@g.us" :author "ash@lid"
+                             :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))})
+          client #js {:getCollection
+                      (fn [req]
+                        (swap! leituras conj [(.-chatId req) (.-playerId req)])
+                        (p/resolved #js {:ativoIndex 1
+                                         :collection #js [#js {:nome "Pikachu"}
+                                                          #js {:nome "Clefairy" :item "faixa-foco"}]}))}]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm client)
+      (-> (isolado!
+           (fn []
+             (p/let [_ (http/executar (msg "segura-ativo") "pk" "item equipado")
+                     _ (http/executar (msg "segura-1") "pk" "item equipado 1")
+                     _ (http/executar (msg "segura-invalido") "pk" "item equipado abc")]
+               (is (= [["grupo@g.us" "ash@lid"] ["grupo@g.us" "ash@lid"]] @leituras))
+               (is (re-find #"Clefairy.*ativo" (nth @respostas 0)))
+               (is (re-find #"Faixa de Foco" (nth @respostas 0)))
+               (is (re-find #"Não está segurando nenhum item" (nth @respostas 1)))
+               (is (re-find #"item equipado 2" (nth @respostas 2))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
