@@ -7,12 +7,14 @@
   (não inventamos destino).
 
   Stats-base e dex-ids alinhados ao catálogo PokeAPI usado pelo legado."
-  (:require [clojure.string :as str]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
             [pokemon.domain.evolution :as evolution]
             [pokemon.domain.species-hp :as species-hp]
             [pokemon.domain.xp :as xp]))
 
-(def catalog-version "pokeapi-level-evolutions-2026-11")
+(def catalog-version "pokeapi-level-evolutions-linear-v2")
 
 (defn- slug [x]
   (-> (or x "") str/lower-case str/trim
@@ -24,7 +26,7 @@
       str/capitalize))
 
 ;; source → {:target :nivel-min :amizade-min? :hp :ataque :defesa :atq-esp :def-esp :veloc :tipos :habilidade :dex-id}
-(def ^:private rules
+(def ^:private regras-legadas
   {;; Kanto starters
    "bulbasaur"  {:target "ivysaur"    :nivel-min 16 :hp 60 :ataque 62 :defesa 63 :atq-esp 80 :def-esp 80 :veloc 60 :tipos ["grass" "poison"] :habilidade "overgrow" :dex-id 2}
    "ivysaur"    {:target "venusaur"   :nivel-min 32 :hp 80 :ataque 82 :defesa 83 :atq-esp 100 :def-esp 100 :veloc 80 :tipos ["grass" "poison"] :habilidade "overgrow" :dex-id 3}
@@ -105,6 +107,12 @@
    "gible"      {:target "gabite"     :nivel-min 24 :hp 68 :ataque 90 :defesa 65 :atq-esp 50 :def-esp 55 :veloc 82 :tipos ["dragon" "ground"] :habilidade "sand-veil" :dex-id 444}
    "gabite"     {:target "garchomp"   :nivel-min 48 :hp 108 :ataque 130 :defesa 95 :atq-esp 80 :def-esp 85 :veloc 102 :tipos ["dragon" "ground"] :habilidade "sand-veil" :dex-id 445}})
 
+(def ^:private regras-lineares
+  (-> "pokemon/domain/data/level_evolution_linear_v1.edn" io/resource slurp edn/read-string :rules))
+
+;; O catálogo aditivo não altera a escolha de evoluções já em produção.
+(def ^:private rules (merge regras-lineares regras-legadas))
+
 (defn- rule-for [registro]
   (let [source (slug (or (:species registro) (:nome registro)))]
     (get rules source)))
@@ -112,9 +120,9 @@
 (defn proxima
   "Próxima evolução por nível conhecida (somente leitura). Nil se ausente/especial/ramificada."
   [registro]
-  (when-let [{:keys [target nivel-min amizade-min]} (rule-for registro)]
+  (when-let [{:keys [target nome-oficial nivel-min amizade-min]} (rule-for registro)]
     {:species target
-     :nome (display-name target)
+     :nome (or nome-oficial (display-name target))
      :nivel-min (long (or nivel-min 1))
      :amizade-min (long (or amizade-min 0))
      :catalog-version catalog-version}))
@@ -144,7 +152,7 @@
             dex-id (:dex-id rule)
             artwork (str "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/" dex-id ".png")
             shiny-artwork (str "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/shiny/" dex-id ".png")]
-        {:dados {:nome-novo (display-name target)
+        {:dados {:nome-novo (or (:nome-oficial rule) (display-name target))
                  :imagem artwork
                  :imagem-shiny shiny-artwork
                  :tipos (:tipos rule)
