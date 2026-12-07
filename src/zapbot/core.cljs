@@ -49,8 +49,11 @@
             (let [opcoes-seguras (js/Object.assign
                                   #js {}
                                   (or opcoes #js {})
-                                  #js {:sendSeen false})]
-              (telemetria/medir-resposta! #(enviar-original chat-id conteudo opcoes-seguras)))))
+                                  #js {:sendSeen false})
+                  texto (if (string? conteudo) (router/formatar-exemplos conteudo) conteudo)]
+              (when (string? (.-caption opcoes-seguras))
+                (set! (.-caption opcoes-seguras) (router/formatar-exemplos (.-caption opcoes-seguras))))
+              (telemetria/medir-resposta! #(enviar-original chat-id texto opcoes-seguras)))))
     client))
 
 (defn- on-qr [qr]
@@ -417,7 +420,7 @@
   o comando aparentemente travado."
   [message resposta]
   (let [ctx         (desempenho/contexto-de message)
-        texto       (or (:texto resposta) "")
+        texto       (router/formatar-exemplos (or (:texto resposta) ""))
         mentions    (:mentions resposta)
         texto-longo? (> (count texto) limite-legenda-midia)
         legenda     (if texto-longo?
@@ -495,7 +498,7 @@
 
 (defn- on-message [message]
   (telemetria/recebido! message)
-  (let [prefixado? (str/starts-with? (str/trim (or (.-body message) "")) config/prefix)
+  (let [prefixado? (str/starts-with? (str/trim (router/texto-comando (or (.-body message) ""))) config/prefix)
         despachar (fn [is-group?]
                     (when (permitido-pelo-ambiente? message is-group?)
                       (when is-group? (retrospectiva/observar! message))

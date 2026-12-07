@@ -379,3 +379,22 @@ test('nova adesão empatada ou pior não troca o par, e só recém-inscrito pode
   await c.setTwin(group,strong,true);
   assert.equal(get(),'Eva');
 });
+
+test('Agora não é privado, sobrevive a reinício e não desfaz uma adesão existente', async t => {
+  const { c, options } = await setup(t);
+  const me = '222@lid', peer = '333@lid';
+  assert.equal(c.summary(group, me, '2026').recusouOutroEu, undefined);
+  assert.equal(await c.setTwin(group, me, 'later'), true);
+  assert.equal(c.summary(group, me, '2026').recusouOutroEu, true);
+  assert.equal(c.summary(group, me, '2026').participaOutroEu, undefined);
+  assert.equal(c.summary(group, peer, '2026').recusouOutroEu, undefined);
+  await c.close();
+  const reboot = createCollector(options);
+  t.after(() => reboot.close());
+  assert.equal(await reboot.initialized, true);
+  assert.equal(reboot.summary(group, me, '2026').recusouOutroEu, true);
+  assert.equal(await reboot.setTwin(group, me, true), true);
+  assert.equal(await reboot.setTwin(group, me, 'later'), true);
+  assert.equal(reboot.summary(group, me, '2026').participaOutroEu, true);
+  assert.equal(reboot.summary(group, me, '2026').recusouOutroEu, undefined);
+});

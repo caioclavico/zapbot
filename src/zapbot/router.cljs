@@ -92,10 +92,28 @@
   (str "🤖 *" config/bot-name "*\n"
        "_Seu assistente!_\n\n"
        (str/join "\n\n" (map formatar-comando comandos))
-       "\n\n✨ Digite um comando para começar."))
+       "\n\n💡 Nos modelos, <campo> é obrigatório e [campo] é opcional. Troque esses campos por valores antes de enviar."
+       "\n\n✨ Exemplos prontos pra copiar:\n"
+       "*" config/prefix "pk ajuda raid*\n"
+       "*" config/prefix "retrospectiva*\n"
+       "*" config/prefix "musica rock*"))
 
 (defn- remover-acentos [s]
   (-> s (.normalize "NFD") (str/replace #"[\u0300-\u036f]" "")))
+
+(def ^:private formato-comando (js/require "../scripts/lib/odisseu-command-format.cjs"))
+
+(def ^:private nomes-comandos
+  (clj->js (vec (into #{"tempo" "clima" "definir" "resumo" "resumir" "resume"
+                   "lembretes" "cancelarlembrete" "votar" "stop" "pokemometro"
+                   "dex" "pdx" "presentes"}
+                 (map #(first (str/split (:uso %) #"\s+"))) comandos))))
+
+(defn texto-comando [texto]
+  (.unwrap formato-comando texto config/prefix nomes-comandos))
+
+(defn formatar-exemplos [texto]
+  (.style formato-comando texto config/prefix nomes-comandos))
 
 (defn- comando? [texto]
   (str/starts-with? (str/trim texto) config/prefix))
@@ -183,7 +201,7 @@
   (string) a ser enviada, ou nil caso a mensagem não seja um comando ou o
   bot/comando esteja bloqueado nesse chat (ver zapbot.bloqueio)."
   [message]
-  (let [texto (or (.-body message) "")]
+  (let [texto (texto-comando (or (.-body message) ""))]
     (when (comando? texto)
       (let [[cmd & args] (tokenizar texto)
             cmd          (-> cmd remover-acentos str/lower-case)

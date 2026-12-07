@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { unwrap } = require('./odisseu-retrospective-command.cjs');
 const { createHmac, randomUUID } = require('node:crypto');
 
 const GROUP = /^[0-9]+(?:-[0-9]+)?@g\.us$/;
@@ -99,6 +100,9 @@ function validate(x) {
     && Object.entries(x.people).every(([k, v]) => SHA.test(k) && validDays(v))
     && (x.twins === undefined || (Array.isArray(x.twins) && x.twins.length <= MAX_PEOPLE
       && new Set(x.twins).size === x.twins.length && x.twins.every(id => typeof id === 'string' && SHA.test(id))))
+    && (x.twinDeclined === undefined || (Array.isArray(x.twinDeclined) && x.twinDeclined.length <= MAX_PEOPLE
+      && new Set(x.twinDeclined).size === x.twinDeclined.length
+      && x.twinDeclined.every(id => typeof id === 'string' && SHA.test(id))))
     && validTwinState(x.twinGeneration, x.twinPairs, x.twinExclusions, x.twinJoined)
     && validPeriods(x.periods) && validPolls(x.polls) && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
       Array.isArray(pair) && pair.length === 2 && SHA.test(pair[0]) && Number.isSafeInteger(pair[1]));
@@ -262,7 +266,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     if (seen.size >= MAX_SEEN) { state.overflow++; dirty = true; later(); return false; }
     seen.set(id, ms);
     const prm = typeof prefix === 'string' && prefix ? prefix : '!';
-    const body = typeof message.body === 'string' ? message.body.trimStart() : '';
+    const body = typeof message.body === 'string' ? unwrap(message.body, prm).trimStart() : '';
     const isCommand = body.startsWith(prm) && /^\p{L}/u.test(body.slice(prm.length, prm.length + 2));
     function increment(counts) {
       const row = counts[d] ?? (counts[d] = [0, 0]);
@@ -495,22 +499,31 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
 
   async function setTwin(groupId, author, enabled) {
     if (!ready || closed || groupId !== group || typeof author !== 'string'
-      || !AUTHOR.test(author) || typeof enabled !== 'boolean') return false;
+      || !AUTHOR.test(author) || ![true, false, 'later'].includes(enabled)) return false;
     const id = hash('autor', author);
     const values = new Set(state.twins ?? []);
-    if (enabled === values.has(id)) return true;
-    if (enabled && (values.size >= MAX_PEOPLE || state.twinGeneration === Number.MAX_SAFE_INTEGER)) return false;
-    if (enabled) {
+    const declined = new Set(state.twinDeclined ?? []);
+    // Skipping an invitation is not the same as asking to leave an active match.
+    if (enabled === 'later' && values.has(id)) return true;
+    const join = enabled === true;
+    if ((join && values.has(id)) || (!join && !values.has(id) && declined.has(id))) return true;
+    if (!join && !declined.has(id) && declined.size >= MAX_PEOPLE && !values.has(id)) return false;
+    if (join && (values.size >= MAX_PEOPLE || state.twinGeneration === Number.MAX_SAFE_INTEGER)) return false;
+    if (join) {
+      declined.delete(id);
       values.add(id);
       state.twinGeneration = (state.twinGeneration ?? 0) + 1;
       state.twinJoined ??= {};
       state.twinJoined[id] = state.twinGeneration;
     } else {
-      values.delete(id);
-      if (state.twinJoined) delete state.twinJoined[id];
-      for (const assignments of Object.values(state.twinPairs ?? {})) delete assignments[id];
+      if (declined.size < MAX_PEOPLE) declined.add(id);
+      if (values.delete(id)) {
+        if (state.twinJoined) delete state.twinJoined[id];
+        for (const assignments of Object.values(state.twinPairs ?? {})) delete assignments[id];
+      }
     }
     state.twins = [...values];
+    state.twinDeclined = [...declined];
     dirty = true;
     if (inFlight) await inFlight;
     await flush();
@@ -540,7 +553,8 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     return { inicio: year === from.slice(0, 4) ? from : year + '-01-01',
       inicioEventoEpochMs: Math.floor(state.startedAt / 1000) * 1000, timezone,
       grupo: { ...stats(state.days, state.media?.days), ...(enquetes ? { enquetes } : {}) }, pessoa: counts ? stats(counts, state.media?.people[person]) : null, incompleto: state.overflow > 0,
-      ...(participaOutroEu ? { participaOutroEu, ...(outroEu ? { outroEu } : {}) } : {}) };
+      ...(participaOutroEu ? { participaOutroEu, ...(outroEu ? { outroEu } : {}) }
+        : person && state.twinDeclined?.includes(person) ? { recusouOutroEu: true } : {}) };
   }
 
   const initialized = load().then(() => { later(); return true; })
@@ -609,7 +623,7 @@ function createMultiCollector({ group, allGroups = false, warn = () => {}, ...op
     if (!slot) return false;
     if (slot.ready) return slot.collector.observe(message, prefix);
     if (slot.pending >= maxPending) return false;
-    const body = typeof message.body === 'string' ? message.body.trimStart() : '';
+    const body = typeof message.body === 'string' ? unwrap(message.body, prefix).trimStart() : '';
     const command = body.startsWith(prefix) && /^\p{L}/u.test(body.slice(prefix.length, prefix.length + 2));
     const brief = {from: g, fromMe: false, isStatus: !!message.isStatus, type: message.type, timestamp: message.timestamp,
       id: typeof message.id === 'string' ? message.id : message.id?._serialized || message.id?.id,
