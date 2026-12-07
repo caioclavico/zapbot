@@ -76,10 +76,7 @@ function trainerPokemonName(name) {
   const visible = chars.length > 24 ? [...chars.slice(0, 23), '…'] : chars;
   const font = Math.min(44, Math.floor(248 / (visible.length * 0.83)));
   const label = xml(visible.join(''));
-  const attrs = `x="550" y="355" text-anchor="middle" transform="rotate(-5 550 355)" font-family="DejaVu Sans, sans-serif" font-size="${font}" font-weight="900" font-style="italic" stroke-linejoin="round"`;
-  return `<text ${attrs} fill="#11264b" stroke="#11264b" stroke-width="11">${label}</text>
-    <text ${attrs} fill="#2661b6" stroke="#2661b6" stroke-width="7">${label}</text>
-    <text ${attrs} fill="#ffde38">${label}</text>`;
+  return `<text x="550" y="355" text-anchor="middle" font-family="DejaVu Sans, sans-serif"\n    font-size="${font}" font-weight="700" fill="${GOLD}">${label}</text>`;
 }
 
 module.exports = { renderConquistaCard, pokebola, trainerPokemonName };
