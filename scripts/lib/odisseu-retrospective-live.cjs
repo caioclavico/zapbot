@@ -372,7 +372,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       const label = pollLabel(nome, 48);
       if (!/\p{L}/u.test(label) || /^(?:alguém|você|\[contato\]|\[link\])$/iu.test(label)) continue;
       const nameKey = normalized(label);
-      const entry = { person: hash('autor', id), label };
+      const entry = { person: hash('autor', id), label, mentionId: id };
       names.set(nameKey, names.has(nameKey) ? null : entry);
     }
     // If the transport has both LID and phone forms of one user, don't treat
@@ -406,7 +406,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
         best = { ...entry, distance, reason, period };
       }
     }
-    return best ? { nome: best.label, motivo: best.reason, pair: [me, best.person],
+    return best ? { nome: best.label, motivo: best.reason, pair: [me, best.person], mentionId: best.mentionId,
       ...(best.period ? { periodo: best.period } : {}) } : null;
   }
 

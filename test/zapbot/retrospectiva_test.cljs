@@ -318,3 +318,16 @@
     (is (re-find #"Ainda não encontramos" (retro/formatar-automatico "2026" dados)))
     (is (re-find #"outro-eu participar"
                  (retro/formatar-automatico "2026" (dissoc dados :participaOutroEu))))))
+
+
+(deftest mencao-do-outro-eu-so-em-resumo-com-par
+  (let [par {:nome "Bia" :mentionId "222@lid"}
+        texto "🎉 *RETROSPECTIVA 2026*\n\n🪞 *Seu outro eu no grupo: Bia*\nTexto seguinte."
+        convite "📊 Confirme seu nome na Retrospectiva 2026"]
+    (is (= {:texto "🎉 *RETROSPECTIVA 2026*\n\n🪞 *Seu outro eu no grupo:* @222\nTexto seguinte."
+            :mentions ["222@lid"]}
+           (retro/com-mencao-do-outro-eu texto par "111@lid")))
+    (is (= convite (retro/com-mencao-do-outro-eu convite par "111@lid")))
+    (is (= texto (retro/com-mencao-do-outro-eu texto (assoc par :mentionId "456@g.us") "111@lid")))
+    (is (= texto (retro/com-mencao-do-outro-eu texto par "222@lid")))
+    (is (= texto (retro/com-mencao-do-outro-eu texto nil "111@lid")))))

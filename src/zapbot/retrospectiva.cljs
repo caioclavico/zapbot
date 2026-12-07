@@ -323,6 +323,18 @@
         (p/catch (constantly resposta)))
     (p/resolved resposta)))
 
+(defn com-mencao-do-outro-eu [resposta outro-eu autor]
+  (let [id (:mentionId outro-eu)
+        nome (:nome outro-eu)
+        destaque (str "🪞 *Seu outro eu no grupo: " nome "*")]
+    (if (and (string? resposta) (seq nome) (string? id)
+             (not= autor id) (re-matches #"[0-9]+@(?:c\.us|lid)" id)
+             (str/includes? resposta destaque))
+      {:texto (str/replace-first resposta destaque
+                (str "🪞 *Seu outro eu no grupo:* @" (first (str/split id #"@"))))
+       :mentions [id]}
+      resposta)))
+
 (defn executar [^js message args]
   (let [grupo (bloqueio/chat-id message)
         diretorio config/retrospectiva-diretorio
@@ -360,4 +372,5 @@
                                           "\n\n🔎 Seu resumo pessoal inclui só mensagens desde o início da contagem automática."))
                          :else (str "Este grupo ainda não tem uma retrospectiva para " ano ".\n\n" aviso-registros))
                        "Não consegui carregar a retrospectiva agora."))))]
-        (contar-matches resposta grupo ano live-data diretorio)))))
+        (p/then (contar-matches resposta grupo ano live-data diretorio)
+          #(com-mencao-do-outro-eu % (:outroEu live-data) autor))))))

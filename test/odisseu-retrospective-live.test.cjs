@@ -219,7 +219,8 @@ test('Outro Eu usa só o ano e o grupo pedidos e exclui quem não aceitou ou sai
   assert.equal(c.summary(group, other, '2026', roster).outroEu, undefined);
   assert.equal(c.summary('456@g.us', me, '2026', roster), null);
   assert.equal(c.summary(group, me, '2025', roster), null);
-  const { pair, ...twin } = c.summary(group, me, '2026', roster).outroEu;
+  const { pair, mentionId, ...twin } = c.summary(group, me, '2026', roster).outroEu;
+  assert.equal(mentionId, peer);
   assert.deepEqual(twin, { nome: 'Bia', motivo: 'dias ativos', periodo: 'manhã' });
   assert.equal(pair.length, 2);
   assert.ok(pair.every(id => /^[a-f0-9]{64}$/.test(id)));
