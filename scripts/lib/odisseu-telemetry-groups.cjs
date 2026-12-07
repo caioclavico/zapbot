@@ -31,13 +31,16 @@ function cachedMembershipsInPage() {
     try { source = array(window.Store?.Chat); } catch { /* Source unavailable. */ }
   }
   if (!source?.length) return {available:false};
-  const result = {available:true, complete:source.length <= MAX_CHATS, groupCoverageComplete:source.length <= MAX_CHATS, groups:[]};
+  const result = {available:true, complete:source.length <= MAX_CHATS, groupCoverageComplete:source.length <= MAX_CHATS, groups:[], formerGroups:[]};
   let remaining = MAX_MEMBERS;
   for (let n = 0; n < Math.min(source.length, MAX_CHATS); n++) {
     const chat = source[n], id = wid(chat?.id);
     if (!id || !/@g\.us$/i.test(id)) continue;
     const info = chat.groupMetadata;
-    if (chat.isReadOnly === true || info?.iAmNotInGroup === true || info?.isMember === false) continue;
+    if (chat.isReadOnly === true || info?.iAmNotInGroup === true || info?.isMember === false) {
+      if (result.formerGroups.length < MAX_GROUPS) result.formerGroups.push(id);
+      continue;
+    }
     if (result.groups.length >= MAX_GROUPS) { result.complete = false; result.groupCoverageComplete = false; break; }
     // True/false features are checked by value; methods are not invoked.
     const member = info?.isMember === true || info?.iAmNotInGroup === false || chat.isReadOnly === false;
@@ -55,11 +58,36 @@ function cachedMembershipsInPage() {
   return result;
 }
 
+// Match PN aliases to PN, and LID aliases to LID. Never infer a mapping
+// between PN and LID from coincident digits or from an admin's author ID.
+function accountAddress(value) {
+  if (value && typeof value === 'object') {
+    value = value._serialized || (typeof value.user === 'string' && typeof value.server === 'string'
+      ? `${value.user}@${value.server}` : null);
+  }
+  if (typeof value !== 'string') return null;
+  const m = /^(\d{5,24})(?::\d{1,5})?@(c\.us|s\.whatsapp\.net|lid)$/i.exec(value);
+  return m ? `${m[1]}@${m[2].toLowerCase() === 'lid' ? 'lid' : 'pn'}` : null;
+}
+
+function selfMembershipChange(info, notification, present) {
+  const group = notification?.chatId;
+  if (typeof group !== 'string' || !/^\d{5,24}(?:-\d{5,24})?@g\.us$/i.test(group)) return null;
+  const validTypes = present ? ['add', 'invite', 'linked_group_join'] : ['remove', 'leave'];
+  if (!validTypes.includes(notification.type)) return null;
+  const own = new Set([info?.wid, info?.phoneNumber, info?.lid].map(accountAddress).filter(Boolean));
+  let recipients = Array.isArray(notification.recipientIds) ? notification.recipientIds : [];
+  // On a voluntary leave with no recipients WhatsApp identifies the leaver as author.
+  if (notification.type === 'leave' && !recipients.length) recipients = [notification.author];
+  if (!recipients.some(id => own.has(accountAddress(id)))) return null;
+  return group;
+}
+
 function startGroupSampling(client, telemetry, options = {}) {
   const candidate = Number(options.intervalMs);
   const intervalMs = Number.isSafeInteger(candidate) && candidate >= 300_000 && candidate <= 3_600_000
     ? candidate : 900_000;
-  let timer = null, generation = 0, flight = false, ready = false, stopped = false;
+  let timer = null, generation = 0, flight = false, ready = false, stopped = false, resample = false;
   const schedule = ms => {
     clearTimeout(timer);
     if (stopped || !ready || flight || !telemetry.identifiersAvailable) return;
@@ -83,7 +111,8 @@ function startGroupSampling(client, telemetry, options = {}) {
     } catch { /* Leave the last observation stale; never log WIDs/names or recover Chromium. */ }
     finally {
       flight = false;
-      schedule(intervalMs);
+      schedule(resample ? 1000 : intervalMs);
+      resample = false;
     }
   }
   function up() {
@@ -98,12 +127,28 @@ function startGroupSampling(client, telemetry, options = {}) {
     clearTimeout(timer);
     telemetry.setWhatsAppRunning(false);
   }
+  function onMembership(present, notification) {
+    if (stopped || !ready) return;
+    const group = selfMembershipChange(client.info, notification, present);
+    if (!group) return;
+    if (!telemetry.noteGroupMembership(group, present, notification.timestamp)) return;
+    // An in-flight snapshot predating this change must not resurrect it.
+    generation++;
+    if (flight) resample = true;
+    else schedule(1000);
+  }
+  const onJoin = event => onMembership(true, event);
+  const onLeave = event => onMembership(false, event);
+  client.on('group_join', onJoin);
+  client.on('group_leave', onLeave);
   for (const event of ['disconnected','auth_failure']) client.on(event,down);
   return {ready:up, stop() {
     stopped = true;
     down();
+    client.removeListener('group_join', onJoin);
+    client.removeListener('group_leave', onLeave);
     for (const event of ['disconnected','auth_failure']) client.removeListener(event,down);
   }};
 }
 
-module.exports = {cachedMembershipsInPage,startGroupSampling};
+module.exports = {cachedMembershipsInPage,selfMembershipChange,startGroupSampling};

@@ -6,8 +6,9 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const {EventEmitter} = require('node:events');
 const {createTelemetry, phoneAddress} = require('../scripts/lib/odisseu-telemetry.cjs');
-const {cachedMembershipsInPage} = require('../scripts/lib/odisseu-telemetry-groups.cjs');
+const {cachedMembershipsInPage,selfMembershipChange,startGroupSampling} = require('../scripts/lib/odisseu-telemetry-groups.cjs');
 
 const secret = 'telemetry unit test key that is not a production secret';
 const uid = n => `670000000${n}@c.us`;
@@ -190,6 +191,7 @@ test('serialized discovery reads cached group projection only and excludes known
     {window:{require:() => ({Chat:{getModelsArray:() => models}})}});
   assert.equal(result.available,true);
   assert.equal(result.groups.length,1);
+  assert.deepEqual(Array.from(result.formerGroups),[gid(2)]);
   assert.equal(result.groups[0].participants.length,2);
   assert.equal(forbidden,0);
   assert.doesNotMatch(JSON.stringify(result),/hidden|messages|participant name/);
@@ -213,4 +215,91 @@ test('scheduled reach yields to the event loop and drops a disconnected observat
   assert.equal(latest.reach.uniqueEstimated,501);
   assert.equal(latest.reach.complete,true);
   assert.equal(latest.usage.groups.connected,1);
+});
+
+test('listener distinguishes the bot from other users, including PN and LID aliases', async t => {
+  const now = 1_800_000_000_000;
+  const x = await using(t,{now:()=>now});
+  const client = new EventEmitter();
+  client.info = {wid:{_serialized:uid(0)}};
+  const sampling = startGroupSampling(client,x);
+  t.after(()=>sampling.stop());
+  sampling.ready();
+  command(x,uid(1),gid(1));
+  command(x,uid(1),gid(2));
+  const own = uid(0).replace('@c.us',':2@s.whatsapp.net');
+  const remove = {chatId:gid(1),type:'remove',author:uid(0),timestamp:now/1000};
+  client.emit('group_leave',{...remove,recipientIds:[uid(1)]});
+  client.emit('group_leave',{...remove,recipientIds:[uid(0).replace('@c.us','@lid')]});
+  assert.equal(x.refresh().usage.groups.active24h,2);
+  assert.equal(selfMembershipChange({lid:{_serialized:'890001234567@lid'}},{...remove,recipientIds:['890001234567@lid']},false),gid(1));
+  assert.equal(selfMembershipChange(client.info,{...remove,recipientIds:[],type:'leave'},false),gid(1));
+  client.emit('group_leave',{...remove,author:uid(2),recipientIds:[own]});
+  assert.equal(x.snapshot().usage.groups.active24h,1);
+  assert.equal(x.snapshot().traffic.commandsValid,2);
+  sampling.stop();
+  assert.equal(client.listenerCount('group_leave'),0);
+  assert.equal(client.listenerCount('group_join'),0);
+});
+
+test('self removal is immediate, survives reload, and rejoin requires new counted activity', async t => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(),'odisseu-membership-'));
+  t.after(() => fs.rm(tmp,{recursive:true,force:true}));
+  let now = 1_800_000_000_000;
+  const options={file:path.join(tmp,'telem.json'),now:()=>now,whatsappRunning:true};
+  const x=await using(t,options);
+  command(x,uid(1),gid(1));
+  command(x,uid(2),gid(2));
+  x.setReach({available:true,complete:true,groupCoverageComplete:true,self:{id:uid(0)},groups:[1,2].map(n=>({id:gid(n),member:true,participants:[{id:uid(n)}]}))});
+  assert.equal(x.snapshot().usage.groups.connected,2);
+  now+=1000;
+  const leftAt=now/1000;
+  assert.equal(x.noteGroupMembership(gid(1),false,leftAt),true);
+  assert.equal(x.noteGroupMembership(gid(1),false,leftAt),false);
+  assert.equal(x.snapshot().usage.groups.connected,null);
+  assert.deepEqual([x.snapshot().usage.groups.active24h,x.snapshot().usage.groups.active7d,x.snapshot().usage.groups.active30d],[1,1,1]);
+  command(x,uid(1),gid(1)); // late delivery cannot revive activity after removal
+  assert.equal(x.refresh().usage.groups.active30d,1);
+  await x.flush();
+  assert.doesNotMatch(await fs.readFile(options.file,'utf8'),/6700000001|g\.us/);
+  await x.stop();
+  const y=await using(t,options);
+  assert.equal(y.snapshot().usage.groups.active30d,1);
+  now+=1000;
+  assert.equal(y.noteGroupMembership(gid(1),true,now/1000),true);
+  assert.equal(y.noteGroupMembership(gid(1),false,leftAt),false); // older than confirmed rejoin
+  assert.equal(y.snapshot().usage.groups.active30d,1);
+  command(y,uid(1),gid(1));
+  assert.equal(y.refresh().usage.groups.active30d,2);
+  assert.equal(y.snapshot().traffic.commandsValid,4);
+});
+
+test('cache reconciliation drops explicit former groups even when the sample is partial', async t => {
+  const now=1_800_000_000_000;
+  const x=await using(t,{now:()=>now});
+  command(x,uid(1),gid(1));
+  command(x,uid(2),gid(2));
+  x.setReach({available:true,complete:false,groupCoverageComplete:false,formerGroups:[gid(1)],
+    groups:[{id:gid(2),member:true,participants:[{id:uid(2)}]}]});
+  assert.equal(x.snapshot().usage.groups.active30d,1);
+  assert.equal(x.snapshot().traffic.commandsValid,2);
+});
+
+test('offline departure in two complete snapshots is reconciled; partial cache is not proof of departure', async t => {
+  let now=1_800_000_000_000;
+  const x=await using(t,{now:()=>now});
+  command(x,uid(1),gid(1));
+  command(x,uid(2),gid(2));
+  const remaining={id:gid(2),member:true,participants:[{id:uid(2)}]};
+  const snap={available:true,complete:true,groupCoverageComplete:true,groups:[remaining]};
+  x.setReach({...snap,complete:false,groupCoverageComplete:false});
+  assert.equal(x.snapshot().usage.groups.active30d,2);
+  now+=1000;
+  x.setReach(snap);
+  assert.equal(x.snapshot().usage.groups.active30d,1);
+  now+=1000;
+  x.setReach(snap);
+  x.setWhatsAppRunning(false);
+  assert.equal(x.refresh().usage.groups.active30d,1);
+  assert.equal(x.snapshot().traffic.commandsValid,2);
 });

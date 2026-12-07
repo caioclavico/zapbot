@@ -156,7 +156,8 @@ function createTelemetry(options = {}) {
   const refreshMs = bounded(options.refreshMs, 5000, 1000, 60_000);
   const persistMs = bounded(options.persistMs, 60_000, 15_000, 900_000);
   const reachStaleMs = bounded(options.reachStaleMs, 45 * MINUTE, 5 * MINUTE, 180 * MINUTE);
-  const users = new Map(), groups = new Map();
+  const users = new Map(), groups = new Map(), groupTransitions = new Map();
+  let confirmedGroups = null, membershipCheckedAt = null;
   const seconds = new Map(), minutes = new Map(), hours = new Map();
   const registers = new Uint8Array(HLL_SIZE);
   const ctxStore = new AsyncLocalStorage();
@@ -210,7 +211,10 @@ function createTelemetry(options = {}) {
       activeUsersPartial = true;
       lastUserOmission = t;
     }
-    if (g) addIdentity(groups, digest('group', g).toString('hex', 0, 12), t, 'group');
+    if (g) {
+      const key = digest('group', g).toString('hex', 0, 12);
+      if (groupTransitions.get(key)?.present !== false) addIdentity(groups, key, t, 'group');
+    }
   }
   function latencyStage(stage, ms) {
     if (!ready || stopped || !STAGES.has(stage) || !Number.isFinite(ms) || ms < 0) return;
@@ -315,21 +319,97 @@ function createTelemetry(options = {}) {
       if (start !== null) latencyStage('bridge', Math.max(0, mono() - start));
     };
   }
+  function groupHash(id) {
+    const address = groupAddress(id);
+    return address && digest('group', address).toString('hex', 0, 12);
+  }
+  function storeMembership(key, present, at) {
+    const prev = groupTransitions.get(key);
+    if (prev && (prev.at > at || (prev.at === at && (!prev.present || present)))) return false;
+    // Bound memory and persistence. Already tracked groups are always evicted
+    // from the active map even when the transition map has reached the ceiling.
+    if (groupTransitions.has(key) || groupTransitions.size < identityLimit)
+      groupTransitions.set(key, {present,at});
+    if (!present) groups.delete(key);
+    if (confirmedGroups) {
+      if (present) confirmedGroups.add(key); else confirmedGroups.delete(key);
+    }
+    dirty = true;
+    return true;
+  }
+  function noteGroupMembership(id, present, secondsAt) {
+    if (!ready || stopped || !secret || typeof present !== 'boolean') return false;
+    const key = groupHash(id), t = now(), at = secondsAt == null ? t : secondsAt * 1000;
+    if (!key || (secondsAt != null && typeof secondsAt !== 'number') ||
+        !Number.isSafeInteger(at) || at > t + 60000 || at < t - 30 * DAY ||
+        (!groupTransitions.has(key) && (groups.get(key) || 0) > at + 999) ||
+        !storeMembership(key,present,at)) return false;
+    // The reach total needs to be recomputed; do not present a stale number as current.
+    reach = EMPTY_REACH;
+    refresh();
+    return true;
+  }
+  function projectMembership(sample) {
+    if (!sample || sample.available !== true || !Array.isArray(sample.groups)) return sample;
+    const former = new Set();
+    for (const id of (Array.isArray(sample.formerGroups) ? sample.formerGroups.slice(0,300) : [])) {
+      const key = groupHash(id);
+      if (key) former.add(key);
+    }
+    const current = new Set();
+    const visible = sample.groups.filter(group => {
+      const key = groupHash(group?.id);
+      if (!key) return true;
+      if (former.has(key) || groupTransitions.get(key)?.present === false) return false;
+      if (group.member === true) current.add(key);
+      return true;
+    });
+    return {projection:{...sample,groups:visible}, former, current};
+  }
+  function commitReach(result, outcome, sampledAt) {
+    reach = result;
+    for (const key of outcome.former) {
+      const recent = groupTransitions.get(key);
+      // Don't undo a confirmed, recent rejoin while WhatsApp syncs cached metadata.
+      if (!(recent?.present && recent.at >= sampledAt - 60000))
+        storeMembership(key,false,sampledAt);
+    }
+    if (result.groupCoverageComplete) {
+      if (confirmedGroups) {
+        // Two complete observations with no membership and no new activity
+        // reconcile a group that disappeared while the bot was offline.
+        for (const [key, seenAt] of groups)
+          if (seenAt <= membershipCheckedAt && !confirmedGroups.has(key) && !outcome.current.has(key))
+            groups.delete(key);
+      }
+      confirmedGroups = outcome.current;
+      membershipCheckedAt = sampledAt;
+    } else {
+      confirmedGroups = null;
+      membershipCheckedAt = null;
+    }
+    dirty = true;
+    refresh();
+  }
   function setReach(sample) {
     if (!ready || stopped || !secret) return;
-    const snapshot = calculateReach(sample, digest, now());
-    if (snapshot) { reach = snapshot; dirty = true; }
+    const at=now(),outcome=projectMembership(sample);
+    if (!outcome?.projection) return;
+    const snapshot = calculateReach(outcome.projection, digest, at);
+    if (snapshot) commitReach(snapshot,outcome,at);
   }
   async function setReachAsync(sample, valid) {
-    if (!ready || stopped || !secret) return;
-    const cursor = reduceReach(sample,digest,now());
+    if (!ready || stopped || !secret || !valid()) return;
+    const at=now(),outcome=projectMembership(sample);
+    if (!outcome?.projection) return;
+    const cursor = reduceReach(outcome.projection,digest,at);
     let step = cursor.next();
     while (!step.done) {
       await new Promise(resolve => setImmediate(resolve));
       if (stopped || !valid()) return;
       step = cursor.next();
     }
-    if (valid() && step.value) { reach = step.value; dirty = true; }
+    if (valid() && step.value) commitReach(step.value,outcome,at);
   }
   function setWhatsAppRunning(running) {
     whatsappRunning = !!running;
@@ -341,6 +421,7 @@ function createTelemetry(options = {}) {
     for (const key of hours.keys()) if (key < floor(t, HOUR) - 24 * retentionDays + 1) { hours.delete(key); dirty = true; }
     for (const [key, seenAt] of users) if (seenAt < t - 30 * DAY) { users.delete(key); dirty = true; }
     for (const [key, seenAt] of groups) if (seenAt < t - 30 * DAY) { groups.delete(key); dirty = true; }
+    for (const [key, transition] of groupTransitions) if (transition.at < t - 30 * DAY) { groupTransitions.delete(key); dirty = true; }
     if (lastUserOmission != null && lastUserOmission < t - 30 * DAY) {
       activeUsersPartial = false; lastUserOmission = null; dirty = true;
     }
@@ -348,14 +429,16 @@ function createTelemetry(options = {}) {
       activeGroupsPartial = false; lastGroupOmission = null; dirty = true;
     }
   }
-  function active(target, t) {
+  function active(target, t, include = () => true) {
     if (!secret) return {active24h:null,active7d:null,active30d:null};
-    let active24h = 0, active7d = 0;
-    for (const time of target.values()) {
+    let active24h = 0, active7d = 0, active30d = 0;
+    for (const [key,time] of target) {
+      if (!include(key,time)) continue;
+      active30d++;
       if (time >= t - DAY) active24h++;
       if (time >= t - 7 * DAY) active7d++;
     }
-    return {active24h, active7d, active30d:target.size};
+    return {active24h, active7d, active30d};
   }
   function refresh() {
     if (!ready) return null;
@@ -388,7 +471,8 @@ function createTelemetry(options = {}) {
         historicalUsersEstimated:true, detailedStageSamplePercent:detailed ? detailSample : 0,
         latencyQuantiles:'fixed_bucket_upper_bound', minuteWindows:'UTC bucketed'},
       usage:{users:{...active(users,t),totalObserved:secret ? estimateHll(registers) : null},
-        groups:{...active(groups,t),connected:visibleReach.stale || !visibleReach.groupCoverageComplete ? null : visibleReach.groupsObserved}},
+        groups:{...active(groups,t,(key,seenAt)=>groupTransitions.get(key)?.present !== false &&
+          (visibleReach.stale || !confirmedGroups || confirmedGroups.has(key) || seenAt > membershipCheckedAt)),connected:visibleReach.stale || !visibleReach.groupCoverageComplete ? null : visibleReach.groupsObserved}},
       reach:visibleReach,
       traffic:{...traffic,pending,commandRps1m:rps(60,0),commandRps5m:rps(300,0),
         internalHttpRps1m:rps(60,1),internalHttpRps5m:rps(300,1)},
@@ -422,6 +506,16 @@ function createTelemetry(options = {}) {
       if (secret) {
         loadIdentity(raw.users, users, t);
         loadIdentity(raw.groups, groups, t);
+        for (const pair of Array.isArray(raw.groupTransitions) ? raw.groupTransitions.slice(0,identityLimit) : []) {
+          if (!Array.isArray(pair)) continue;
+          const [key,value] = pair;
+          if (typeof key === 'string' && /^[a-f0-9]{24}$/.test(key) &&
+              typeof value?.present === 'boolean' && Number.isSafeInteger(value.at) &&
+              value.at >= t - 30 * DAY && value.at <= t + 60000) {
+            groupTransitions.set(key,value);
+            if (!value.present) groups.delete(key);
+          }
+        }
         if (typeof raw.registers === 'string' && raw.registers.length <= HLL_SIZE * 2) {
           const data = Buffer.from(raw.registers, 'base64');
           if (data.length === HLL_SIZE && data.every(v => v <= 29)) registers.set(data);
@@ -481,7 +575,7 @@ function createTelemetry(options = {}) {
     dirty = false;
     const payload = JSON.stringify({version:1,secretTag,startedAt,users:[...users],groups:[...groups],
       registers:Buffer.from(registers).toString('base64'),unresolvedCommands,lastUserOmission,lastGroupOmission,
-      hours:[...hours],seconds:[...seconds],minutes:[...minutes],reach});
+      hours:[...hours],seconds:[...seconds],minutes:[...minutes],reach,groupTransitions:[...groupTransitions]});
     const pendingPath = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     saving = (async () => {
       try {
@@ -523,7 +617,7 @@ function createTelemetry(options = {}) {
   }
   return {ready:readyPromise, snapshot, refresh, flush, stop, recordValid,
     observeIncoming:() => increment('messagesReceived'), observeHttp:() => increment('internalHttp'),
-    trackCommand, acceptCommand, recordCommandError, trackReply, beginBridge, latencyStage, measureStage, setReach, setReachAsync, setWhatsAppRunning, identifiersAvailable:!!secret};
+    trackCommand, acceptCommand, recordCommandError, trackReply, beginBridge, latencyStage, measureStage, setReach, setReachAsync, noteGroupMembership, setWhatsAppRunning, identifiersAvailable:!!secret};
 }
 
 let current = null;
