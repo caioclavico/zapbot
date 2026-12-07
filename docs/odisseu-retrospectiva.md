@@ -150,3 +150,9 @@ pedido no grupo e no Odisseu; repetir o comando ou inverter os participantes nã
 soma o mesmo par de novo. O painel privado mostra totais históricos por grupo e
 no Odisseu, sem nome, número ou dados individuais. Matches anteriores à ativação
 do registro não são estimados.
+
+Depois de exibir um par, o Outro Eu mantém a escolha enquanto não houver uma
+nova adesão no mesmo grupo. Consultas da retrospectiva continuam no resumo,
+mas não influenciam o pareamento. Quem ainda não teve par pode encontrar o
+primeiro quando tiver dados suficientes. Sair interrompe as menções, e uma
+nova escolha para o par anterior aguarda outra adesão.

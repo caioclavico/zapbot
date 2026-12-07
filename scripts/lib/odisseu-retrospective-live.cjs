@@ -15,6 +15,7 @@ const MEDIA_FIELDS = ['figurinhas', 'fotos', 'videos', 'audios'];
 const RETENTION_YEARS = 3;
 const PERIODS = ['madrugada', 'manhã', 'tarde', 'noite'];
 const MIN_PERIOD_EVENTS = 5;
+const TWIN_REASONS = ['dias ativos', 'ritmo de mensagens', 'uso de comandos'];
 const MAX_PEOPLE = 512;
 const MAX_SEEN = 8192;
 const REPLAY_MS = 5 * 60 * 1000;
@@ -57,6 +58,25 @@ function validPeriods(periods) {
         && Array.isArray(counts) && counts.length === PERIODS.length
         && counts.every(n => Number.isSafeInteger(n) && n >= 0))));
 }
+function validTwinState(generation, pairs, exclusions) {
+  const gen = generation ?? 0;
+  return Number.isSafeInteger(gen) && gen >= 0
+    && (pairs === undefined || (pairs && typeof pairs === 'object' && !Array.isArray(pairs)
+      && Object.keys(pairs).length <= RETENTION_YEARS
+      && Object.entries(pairs).every(([year, people]) => /^20[0-9]{2}$/.test(year) && people
+        && typeof people === 'object' && !Array.isArray(people) && Object.keys(people).length <= MAX_PEOPLE
+        && Object.entries(people).every(([id, item]) => SHA.test(id) && item
+          && SHA.test(item.peer ?? '') && item.peer !== id && Number.isSafeInteger(item.g)
+          && item.g >= 0 && item.g <= gen && TWIN_REASONS.includes(item.reason)
+          && (item.period === null || PERIODS.includes(item.period))))))
+    && (exclusions === undefined || (exclusions && typeof exclusions === 'object'
+      && !Array.isArray(exclusions) && Object.keys(exclusions).length <= MAX_PEOPLE
+      && Object.entries(exclusions).every(([id, counts]) => SHA.test(id) && validMediaDays(counts))));
+}
+function isRecapCommand(body, prefix) {
+  return typeof body === 'string' && body.startsWith(prefix)
+    && /^retrospectiva(?:\s|$)/iu.test(body.slice(prefix.length));
+}
 function validPolls(polls) {
   return !polls || (Number.isSafeInteger(polls.startedAt) && polls.items
     && typeof polls.items === 'object' && !Array.isArray(polls.items)
@@ -76,6 +96,7 @@ function validate(x) {
     && Object.entries(x.people).every(([k, v]) => SHA.test(k) && validDays(v))
     && (x.twins === undefined || (Array.isArray(x.twins) && x.twins.length <= MAX_PEOPLE
       && new Set(x.twins).size === x.twins.length && x.twins.every(id => typeof id === 'string' && SHA.test(id))))
+    && validTwinState(x.twinGeneration, x.twinPairs, x.twinExclusions)
     && validPeriods(x.periods) && validPolls(x.polls) && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
       Array.isArray(pair) && pair.length === 2 && SHA.test(pair[0]) && Number.isSafeInteger(pair[1]));
 }
@@ -97,7 +118,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
   const root = path.join(directory, 'automatico');
   const file = path.join(root, hash('arquivo', 'group') + '.json');
   let state, seen, ready = false, closed = false, dirty = false, timer, inFlight;
-  let pruneDay;
+  let pruneDay, pairVersion = 0, durablePairVersion = 0;
   const pollTimers = new Map();
   const refreshing = new Set();
 
@@ -148,6 +169,15 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       }
       if (!Object.keys(years).length) { delete state.periods[id]; dirty = true; }
     }
+    for (const [id, rows] of Object.entries(state.twinExclusions ?? {})) {
+      for (const d of Object.keys(rows)) {
+        if (d < from) { delete rows[d]; dirty = true; }
+      }
+      if (!Object.keys(rows).length) { delete state.twinExclusions[id]; dirty = true; }
+    }
+    for (const y of Object.keys(state.twinPairs ?? {})) {
+      if (y < from.slice(0, 4)) { delete state.twinPairs[y]; dirty = true; }
+    }
     for (const id of Object.keys(state.people)) {
       if (!Object.keys(state.people[id]).length) delete state.people[id];
     }
@@ -165,6 +195,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     if (inFlight) return inFlight;
     if (!dirty) return Promise.resolve();
     dirty = false;
+    const pairSnapshotVersion = pairVersion;
     const payload = JSON.stringify({ ...state, seen: [...seen] });
     const tmp = file + '.' + randomUUID() + '.tmp';
     inFlight = (async () => {
@@ -177,6 +208,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
         await fd.close();
         fd = null;
         await fs.rename(tmp, file);
+        durablePairVersion = pairSnapshotVersion;
       } catch (err) {
         dirty = true;
         throw err;
@@ -255,7 +287,14 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
         state.periods ??= {};
         const byYear = state.periods[person] ?? (state.periods[person] = {});
         const counts = byYear[parts.year] ?? (byYear[parts.year] = [0, 0, 0, 0]);
-        counts[Math.floor(Number(parts.hour) / 6)]++;
+        const bucket = Math.floor(Number(parts.hour) / 6);
+        counts[bucket]++;
+        if (isRecapCommand(body, prm)) {
+          state.twinExclusions ??= {};
+          const exclusions = state.twinExclusions[person] ?? (state.twinExclusions[person] = {});
+          const perDay = exclusions[d] ?? (exclusions[d] = [0, 0, 0, 0]);
+          perDay[bucket]++;
+        }
       }
       if (tipoMidia != null && state.people[person]) {
         somarMidia(state.media.people[person] ?? (state.media.people[person] = {}));
@@ -350,15 +389,24 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     const me = hash('autor', author);
     if (!enrolled.has(me) || !Array.isArray(roster)) return null;
     const profile = id => {
-      const rows = Object.entries(state.people[id] ?? {}).filter(([d, [n]]) => d.startsWith(year + '-') && n > 0);
+      const rows = Object.entries(state.people[id] ?? {}).filter(([d]) => d.startsWith(year + '-'))
+        .map(([d, [n, commands]]) => {
+          const excluded = (state.twinExclusions?.[id]?.[d] ?? []).reduce((a,b) => a+b, 0);
+          return [d, [Math.max(0,n-excluded), Math.max(0,commands-excluded)]];
+        }).filter(([, [n]]) => n > 0);
       const n = rows.reduce((a, [, [n]]) => a + n, 0);
       if (rows.length < 1 || n < 5) return null;
       const commands = rows.reduce((a, [, [, c]]) => a + c, 0);
       return [Math.log1p(rows.length), Math.log1p(n / rows.length), commands / n];
     };
     const periods = id => {
-      const counts = state.periods?.[id]?.[year];
-      const total = counts?.reduce((a, n) => a + n, 0) ?? 0;
+      const recorded = state.periods?.[id]?.[year];
+      if (!recorded) return null;
+      const counts = recorded.slice();
+      for (const [d, excluded] of Object.entries(state.twinExclusions?.[id] ?? {})) {
+        if (d.startsWith(year + '-')) excluded.forEach((n,i) => { counts[i] = Math.max(0,counts[i]-n); });
+      }
+      const total = counts.reduce((a, n) => a + n, 0);
       return total >= MIN_PERIOD_EVENTS ? counts.map(n => n / total) : null;
     };
     const own = profile(me), ownPeriods = periods(me);
@@ -379,6 +427,15 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     // one as a new person solely because the raw identifiers differ.
     const ownName = [...names].find(([, entry]) => entry?.person === me)?.[0];
     if (!ownName) return null;
+    const generation = state.twinGeneration ?? 0;
+    const cached = state.twinPairs?.[year]?.[me];
+    const show = (entry, reason, period) => entry ? {
+      nome: entry.label, motivo: reason, pair: [me, entry.person], mentionId: entry.mentionId,
+      ...(period ? {periodo: period} : {})
+    } : null;
+    const oldEntry = cached && enrolled.has(cached.peer)
+      ? [...names.values()].find(entry => entry?.person === cached.peer) : null;
+    if (cached && cached.g === generation) return show(oldEntry, cached.reason, cached.period);
     let best = null;
     for (const entry of names.values()) {
       if (!entry || entry.person === me || !enrolled.has(entry.person)) continue;
@@ -392,10 +449,9 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       // Older records without period counters still work; do not assume their schedule.
       const distance = timeDistance === null ? base : 0.75 * base + timeDistance;
       if (distance > 1.25) continue;
-      const reasonLabels = ['dias ativos', 'ritmo de mensagens', 'uso de comandos'];
       // The same single day is not evidence of a similar attendance pattern.
       const candidates = own[0] === Math.log1p(1) && other[0] === Math.log1p(1) ? [1, 2] : [0, 1, 2];
-      const reason = reasonLabels[candidates.reduce((best, i) => diffs[i] < diffs[best] ? i : best)];
+      const reason = TWIN_REASONS[candidates.reduce((best, i) => diffs[i] < diffs[best] ? i : best)];
       const preferred = ownPeriods?.indexOf(Math.max(...(ownPeriods ?? [])));
       const period = timeDistance !== null && timeDistance <= 0.25
         && ownPeriods[preferred] >= 0.55 && candidatePeriods[preferred] >= 0.55
@@ -406,8 +462,24 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
         best = { ...entry, distance, reason, period };
       }
     }
-    return best ? { nome: best.label, motivo: best.reason, pair: [me, best.person], mentionId: best.mentionId,
-      ...(best.period ? { periodo: best.period } : {}) } : null;
+    if (!best && !cached) return null; // A first match can appear as data arrives.
+    const chosen = best ? {peer:best.person, reason:best.reason, period:best.period, g:generation}
+      : {...cached, g:generation};
+    state.twinPairs ??= {};
+    const assignments = state.twinPairs[year] ?? (state.twinPairs[year] = {});
+    if (!cached && Object.keys(assignments).length >= MAX_PEOPLE) return null;
+    assignments[me] = chosen;
+    dirty = true;
+    pairVersion++;
+    later();
+    return show(best ?? oldEntry, chosen.reason, chosen.period);
+  }
+
+  async function persistPair() {
+    try {
+      if (pairVersion > durablePairVersion && inFlight) await inFlight;
+      if (pairVersion > durablePairVersion) await flush();
+    } catch { warn('retrospectiva_pair_write_failed'); }
   }
 
   async function setTwin(groupId, author, enabled) {
@@ -415,9 +487,15 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       || !AUTHOR.test(author) || typeof enabled !== 'boolean') return false;
     const id = hash('autor', author);
     const values = new Set(state.twins ?? []);
-    if (enabled && !values.has(id) && values.size >= MAX_PEOPLE) return false;
-    if (enabled) values.add(id);
-    else values.delete(id);
+    if (enabled === values.has(id)) return true;
+    if (enabled && (values.size >= MAX_PEOPLE || state.twinGeneration === Number.MAX_SAFE_INTEGER)) return false;
+    if (enabled) {
+      values.add(id);
+      state.twinGeneration = (state.twinGeneration ?? 0) + 1;
+    } else {
+      values.delete(id);
+      for (const assignments of Object.values(state.twinPairs ?? {})) delete assignments[id];
+    }
     state.twins = [...values];
     dirty = true;
     if (inFlight) await inFlight;
@@ -464,7 +542,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     if (inFlight) await inFlight;
     if (dirty) await flush();
   }
-  return { initialized, observe, observePoll, summary, setTwin, close };
+  return { initialized, observe, observePoll, summary, setTwin, persistPair, close };
 }
 
 function createMultiCollector({ group, allGroups = false, warn = () => {}, ...options }) {
@@ -473,7 +551,9 @@ function createMultiCollector({ group, allGroups = false, warn = () => {}, ...op
     if (!pilot) return null;
     return { ...pilot, summary: async (...args) => {
       await pilot.initialized;
-      return pilot.summary(...args);
+      const result = pilot.summary(...args);
+      await pilot.persistPair();
+      return result;
     }, setTwin: async (...args) => await pilot.initialized && pilot.setTwin(...args) };
   }
   if (typeof options.key !== 'string' || !/^[a-f0-9]{64}$/i.test(options.key)) return null;
@@ -515,12 +595,12 @@ function createMultiCollector({ group, allGroups = false, warn = () => {}, ...op
     if (!slot) return false;
     if (slot.ready) return slot.collector.observe(message, prefix);
     if (slot.pending >= maxPending) return false;
-    const command = typeof message.body === 'string' && message.body.trimStart().startsWith(prefix)
-      && /^\p{L}/u.test(message.body.trimStart().slice(prefix.length, prefix.length + 2));
+    const body = typeof message.body === 'string' ? message.body.trimStart() : '';
+    const command = body.startsWith(prefix) && /^\p{L}/u.test(body.slice(prefix.length, prefix.length + 2));
     const brief = {from: g, fromMe: false, isStatus: !!message.isStatus, type: message.type, timestamp: message.timestamp,
       id: typeof message.id === 'string' ? message.id : message.id?._serialized || message.id?.id,
       author: typeof message.author === 'string' ? message.author : message.author?._serialized,
-      body: typeof message.body === 'string' && message.body ? (command ? '!a' : 'a') : ''};
+      body: body ? (isRecapCommand(body, prefix) ? '!retrospectiva' : command ? '!a' : 'a') : ''};
     slot.pending++;
     slot.collector.initialized.then(ok => {
       if (ok) slot.collector.observe(brief, '!');
@@ -536,7 +616,11 @@ function createMultiCollector({ group, allGroups = false, warn = () => {}, ...op
 
   async function summary(g, author, year, roster) {
     const slot = admit(g);
-    if (slot && await slot.collector.initialized) return slot.collector.summary(g, author, year, roster);
+    if (slot && await slot.collector.initialized) {
+      const result = slot.collector.summary(g, author, year, roster);
+      await slot.collector.persistPair();
+      return result;
+    }
     return null;
   }
 

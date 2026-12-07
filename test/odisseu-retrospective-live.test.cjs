@@ -279,6 +279,7 @@ test('Outro Eu diferencia ritmos iguais pelas faixas locais, inclusive após rei
   await again.close();
 
   delete stored.periods;
+  delete stored.twinPairs;
   await fs.writeFile(location, JSON.stringify(stored));
   const legacy = createCollector(options);
   assert.equal(await legacy.initialized, true);
@@ -311,4 +312,45 @@ test('ledger conta par único nos dois sentidos, por grupo/ano e através de rei
   const names=await fs.readdir(path.join(directory,'matches'));
   assert.equal(names.length,3);
   assert.ok(names.every(name=>!name.includes(pair[0]) && !name.includes(pair[1])));
+});
+
+
+test('par permanece após novas mensagens e reinício, mas nova adesão pode trocar o par', async t => {
+  const {c,msg,options}=await setup(t);
+  const own='101@lid', bia='202@lid', clara='303@lid';
+  const roster=[{id:own,nome:'Ana'},{id:bia,nome:'Bia'},{id:clara,nome:'Clara'}];
+  await c.setTwin(group,own,true);
+  await c.setTwin(group,bia,true);
+  for (const id of [own,bia,clara]) {
+    for (let n=0;n<5;n++) c.observe(msg(id+'-a-'+n,id));
+  }
+  assert.equal(c.summary(group,own,'2026',roster).outroEu.nome,'Bia');
+  for(let n=0;n<15;n++) c.observe(msg('bia-b-'+n,bia,{body:'!pk ajuda'}));
+  assert.equal(await c.setTwin(group,bia,true),true); // not a new participant
+  assert.equal(c.summary(group,own,'2026',roster).outroEu.nome,'Bia');
+  await c.close();
+  const again=createCollector(options);
+  assert.equal(await again.initialized,true);
+  assert.equal(again.summary(group,own,'2026',roster).outroEu.nome,'Bia');
+  await again.setTwin(group,clara,true);
+  assert.equal(again.summary(group,own,'2026',roster).outroEu.nome,'Clara');
+  await again.setTwin(group,clara,false);
+  assert.equal(again.summary(group,own,'2026',roster).outroEu,undefined);
+  await again.close();
+});
+
+test('consultas da retrospectiva não completam a amostra do Outro Eu', async t => {
+  const {c,msg}=await setup(t);
+  const own='101@lid', bia='202@lid';
+  const roster=[{id:own,nome:'Ana'},{id:bia,nome:'Bia'}];
+  for(const id of [own,bia]){
+    await c.setTwin(group,id,true);
+    for(let n=0;n<4;n++) c.observe(msg(id+'-real-'+n,id));
+    for(const [i,body] of ['!retrospectiva','!Retrospectiva 2026','!retrospectiva outro-eu participar'].entries())
+      c.observe(msg(id+'-query-'+i,id,{body}));
+  }
+  assert.equal(c.summary(group,own,'2026',roster).pessoa.mensagens,7);
+  assert.equal(c.summary(group,own,'2026',roster).outroEu,undefined);
+  for(const id of [own,bia]) c.observe(msg(id+'-fifth',id));
+  assert.equal(c.summary(group,own,'2026',roster).outroEu.nome,'Bia');
 });
