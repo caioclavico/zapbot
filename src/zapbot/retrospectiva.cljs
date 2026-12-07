@@ -241,19 +241,21 @@
 
 (defn convite-vinculo [nome prefixo oferecer-outro-eu?]
   (str "📊 *Confirme seu nome na Retrospectiva 2026*"
-       "\n\nPara incluir mensagens de antes de o Odisseu começar a contar, usamos o histórico das conversas deste grupo exportado do WhatsApp. Ele pode não incluir todas as mensagens do período. O Odisseu guarda só as contagens, não o texto das mensagens."
-       "\n\nSe você mudou de nome, algumas mensagens antigas podem ficar de fora. Se outra pessoa usava o mesmo nome, a contagem pode incluir mensagens dela. Se não tiver certeza, não confirme."
-       "\n\nIsso vale só para o histórico importado de 2026. Daqui pra frente, o Odisseu conta as mensagens pelo ID da sua conta, mesmo se você mudar de nome."
        "\n\n*Nome identificado:* " (str/replace nome #"[*_~`]" "")
        "\n\n*Você confirma que o nome apresentado é o seu no histórico deste grupo?*"
-       "\n\nResponda neste grupo em até 10 minutos."
+       "\nSe não tiver certeza ou se outra pessoa usava o mesmo nome, não confirme."
+       "\nResponda neste grupo em até 10 minutos."
        (if oferecer-outro-eu?
          (str "\n\n📊 Só vincular meu histórico:\n*" prefixo "retrospectiva confirmar*"
               "\n\n🪞 Vincular e participar do Outro Eu:\n*" prefixo "retrospectiva confirmar participar*"
-              "\nSe escolher participar, seu nome poderá aparecer como par neste grupo. Você pode sair a qualquer momento."
-              "\nSe o nome não for seu, não confirme. Para entrar só no Outro Eu: "
-              (comando-outro-eu prefixo "participar"))
-         (str "\n\nPara vincular: *" prefixo "retrospectiva confirmar*."))))
+              "\nAo participar, seu nome pode aparecer como par neste grupo. Você pode sair a qualquer momento.")
+         (str "\n\nPara vincular:\n*" prefixo "retrospectiva confirmar*"))
+       "\n\nℹ️ Usamos o histórico deste grupo exportado do WhatsApp para contar mensagens anteriores à coleta do Odisseu. Guardamos só as contagens, não o texto das mensagens."
+       "\nO histórico pode não cobrir todo o período. Se você mudou de nome, algumas mensagens antigas podem ficar de fora. Se outra pessoa usava o mesmo nome, a contagem pode incluir mensagens dela."
+       "\nO vínculo vale só para o histórico importado de 2026. As mensagens novas são contadas pelo ID da sua conta, mesmo se você mudar de nome."
+       (when oferecer-outro-eu?
+         (str "\n\nSe não quiser vincular o histórico, dá pra entrar só no Outro Eu:\n"
+              (comando-outro-eu prefixo "participar")))))
 
 (defn- escolher-outro-eu [grupo autor escolha]
   (if-let [^js collector @live]

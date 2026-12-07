@@ -220,6 +220,12 @@
                         (is (re-find #"Você confirma que o nome apresentado" offer))
                         (is (re-find #"Só vincular" offer))
                         (is (re-find #"!retrospectiva confirmar participar" offer))
+                        (is (< (.indexOf offer "Nome identificado")
+                               (.indexOf offer "Só vincular meu histórico")
+                               (.indexOf offer "Vincular e participar do Outro Eu")
+                               (.indexOf offer "Usamos o histórico")))
+                        (is (re-find #"Se não tiver certeza" offer))
+                        (is (re-find #"seu nome pode aparecer como par" offer))
                         (is (not (re-find #"O ano do grupo|Sua participação|mensagens? vinculadas? a você|Pares registrados" offer))))
                       (call "!retrospectiva confirmar participar" "333@lid" grupo)))
             (p/then (fn [outro]
