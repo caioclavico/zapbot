@@ -5352,6 +5352,7 @@ const HELP_TOPICS = {
       'Descubra quais Pokémon do seu save ativo podem usar uma pedra ou o Catalisador Evolutivo, sem abrir cada ficha.',
       '',
       `\`${p} item pedra da lua\` — lista os Pokémon compatíveis, com o número da coleção e a evolução.`,
+      `\`${p} item pedra da lua txt\` — mostra a mesma lista em texto, sem imagem.`,
       'A consulta não gasta o item. Para evoluir, use o comando indicado no resultado.',
       '',
       '📌 *Próximo comando*',

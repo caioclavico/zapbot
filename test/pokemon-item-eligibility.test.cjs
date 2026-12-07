@@ -62,3 +62,20 @@ test('catalisador lista só Sinistea e aponta para evoluir especial', () => {
   assert.match(msg, /ainda confirma a cadeia/);
   assert.doesNotMatch(msg, /Pikachu/);
 });
+
+test('card and txt share the same numbered matches and preserve text mode on pagination', () => {
+  const { buildItemEligibility } = require('../scripts/lib/pokemon-item-eligibility.cjs');
+  const data = { collection: [{ species: 'pikachu' }, ...Array.from({ length: 9 }, () => ({
+    species: 'clefairy', collectionIndex: 99, nivelProximaEvolucao: 50
+  }))] };
+  const card = buildItemEligibility(data, 'pedra da lua');
+  const text = buildItemEligibility(data, 'pedra da lua', '!pk', 2, true);
+  assert.equal(card.grid[0].collectionIndex, 1);
+  assert.equal(card.grid[0].proximaEvolucao, 'Clefable');
+  assert.equal(card.grid[0].nivelProximaEvolucao, null);
+  assert.match(card.caption, /!pk item pedra-lua txt/);
+  assert.doesNotMatch(card.caption, /Clefairy/);
+  assert.match(text.text, /!pk item pedra-lua 1 txt/);
+  assert.match(text.text, /#10 \*Clefairy\* → Clefable/);
+  assert.equal(buildItemEligibility({ collection: [] }, 'pedra da lua').grid, undefined);
+});

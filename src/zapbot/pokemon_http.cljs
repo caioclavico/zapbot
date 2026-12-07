@@ -3494,14 +3494,25 @@
 
                 "item"
                 (let [prefix (str config/prefix "pk")
-                      pagina? (and (> (count resto) 1)
-                                   (re-matches #"[1-9][0-9]*" (str (last resto))))
-                      item (str/join " " (if pagina? (butlast resto) resto))
-                      pagina (if pagina? (last resto) 1)]
+                      txt? (contains? #{"txt" "texto"} (last resto))
+                      args-item (if txt? (butlast resto) resto)
+                      pagina? (and (> (count args-item) 1)
+                                   (re-matches #"[1-9][0-9]*" (str (last args-item))))
+                      item (str/join " " (if pagina? (butlast args-item) args-item))
+                      pagina (if pagina? (last args-item) 1)]
                   (if (.resolveEvolutionItem item-eligibility item)
                     (p/let [col (desempenho/medir! ctx "pokemon_jvm_collection"
-                                   #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))]
-                      (envelope-jvm pedido (.formatItemEligibility item-eligibility col item prefix pagina)))
+                                   #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))
+                            resultado (.buildItemEligibility item-eligibility col item prefix pagina txt?)
+                            grid (.-grid resultado)
+                            img (when (and (not txt?) grid (pos? (alength grid)))
+                                  (render-seguro! ctx "pokemon_jvm_media_item"
+                                    #(.renderTeamGrid jvm-media grid
+                                                      #js {:filename "pokemon-por-item.png"
+                                                           :title (.-title resultado)
+                                                           :subtitle (.-subtitle resultado)
+                                                           :ativoIndex -1})))]
+                      (envelope-jvm pedido (if img (.-caption resultado) (.-text resultado)) img))
                     (envelope-jvm pedido (.formatItemEligibility item-eligibility nil item prefix pagina))))
 
                 "evoluir"

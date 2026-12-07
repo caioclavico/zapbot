@@ -1455,7 +1455,8 @@ async function renderTeamGrid(pokemons, {
   filename = 'meu-time-pokemon.png',
   trainerLevel = 1,
   ativoIndex = 0,
-  title = 'Meu Time Pokémon'
+  title = 'Meu Time Pokémon',
+  subtitle = null
 } = {}) {
   try {
     const list = Array.isArray(pokemons) ? pokemons.slice(0, 12) : [];
@@ -1525,7 +1526,7 @@ async function renderTeamGrid(pokemons, {
       + `<text x="35" y="45" font-size="32" font-family="Arial,sans-serif" font-weight="bold" `
       + `fill="#f8fafc">${escapeXml(title)}</text>`
       + `<text x="35" y="76" font-size="18" font-family="Arial,sans-serif" fill="#cbd5e1">`
-      + `Nível de treinador: ${trainerLevel} • ${list.length} Pokémon</text>`
+      + `${escapeXml(subtitle ?? `Nível de treinador: ${trainerLevel} • ${list.length} Pokémon`)}</text>`
       + cards
       + `</svg>`;
 

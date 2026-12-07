@@ -742,32 +742,55 @@
 
 (deftest item-evolutivo-chega-pelo-comando-whatsapp
   (async done
-    (let [respostas (atom []) leituras (atom []) original @http/cliente-jvm
+    (let [respostas (atom []) leituras (atom []) renders (atom [])
+          media (js/require "../scripts/lib/pokemon-jvm-media.cjs")
+          render-original (.-renderTeamGrid media)
+          original @http/cliente-jvm
           original-config http/jvm-configurado?
           message (fn [id] #js {:id #js {:_serialized id} :from "grupo@g.us" :author "ash@lid"
                                  :mentionedIds #js []
-                                 :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))})
+                                  :reply (fn [corpo & args]
+                                          (swap! respostas conj (if (string? corpo)
+                                                                 {:texto corpo}
+                                                                 {:imagem true :texto (.-caption (second args))}))
+                                          (p/resolved nil))})
           col #js {:saveId "a" :count 2
                    :collection #js [#js {:collectionIndex 0 :nome "Pikachu" :species "pikachu" :nivel 12}
                                     #js {:collectionIndex 1 :nome "Clefairy" :species "clefairy" :nivel 14}]}
           client #js {:getCollection (fn [pedido]
                                         (swap! leituras conj [(.-chatId pedido) (.-playerId pedido)])
                                         (p/resolved col))}]
+      (set! (.-renderTeamGrid media)
+            (fn [grid options]
+              (swap! renders conj {:num (.-collectionIndex (aget grid 0))
+                                   :evo (.-proximaEvolucao (aget grid 0))
+                                   :title (.-title options)})
+              (p/resolved (when (= 1 (count @renders))
+                            #js {:base64 "aW1hZ2Vt" :mimeType "image/png" :filename "item.png"}))))
       (set! http/jvm-configurado? (constantly true))
       (reset! http/cliente-jvm client)
       (-> (isolado!
            (fn []
              (p/let [_ (http/executar (message "itens-ajuda") "pk" "ajuda item")
                      _ (http/executar (message "itens-basico") "pk" "item")
-                     _ (http/executar (message "itens-lua") "pk" "item pedra da lua")]
-               (is (= [["grupo@g.us" "ash@lid"]] @leituras))
-               (is (= 3 (count @respostas)))
-               (is (re-find #"!pk item pedra da lua" (first @respostas)))
-               (is (re-find #"Clefairy" (last @respostas)))
-               (is (re-find #"Clefable" (last @respostas)))
-               (is (not (re-find #"Pikachu" (last @respostas)))))))
+                     _ (http/executar (message "itens-lua") "pk" "item pedra da lua")
+                     _ (http/executar (message "itens-txt") "pk" "item pedra da lua txt")
+                     _ (http/executar (message "itens-fallback") "pk" "item pedra da lua")]
+               (is (= (repeat 3 ["grupo@g.us" "ash@lid"]) @leituras))
+               (is (= 2 (count @renders)))
+               (is (= {:num 1 :evo "Clefable" :title "Pedra da Lua"} (first @renders)))
+               (is (= 5 (count @respostas)))
+               (is (re-find #"!pk item pedra da lua" (:texto (first @respostas))))
+               (is (true? (:imagem (nth @respostas 2))))
+               (is (re-find #"!pk item pedra-lua txt" (:texto (nth @respostas 2))))
+               (doseq [out (drop 3 @respostas)]
+                 (is (nil? (:imagem out)))
+                 (is (re-find #"Clefairy" (:texto out)))
+                 (is (re-find #"Clefable" (:texto out)))
+                 (is (not (re-find #"Pikachu" (:texto out))))))))
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally (fn []
+                       (set! (.-renderTeamGrid media) render-original)
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
