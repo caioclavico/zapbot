@@ -220,3 +220,23 @@ test('contagem do Outro Eu é acessível apenas no dashboard autenticado', async
     assert.equal(reads,1);
   });
 });
+
+test('admin shares the Odisseu mark without changing CSP or exposing metrics', async () => {
+  const dashboard = createDashboard({adminToken: token, adminOnly:true, now:() => NOW,
+    readPokemon: async () => game});
+  await dashboard.load();
+  await withHttp(dashboard, async url => {
+    const admin = await fetch(url + '/admin');
+    const markup = await admin.text();
+    assert.match(markup, /rel="icon"[^>]+\/dashboard-assets\/odisseu-marca\.svg/);
+    assert.match(markup, /data-view="admin"/);
+    assert.match(markup, /id="admin-token"/);
+    assert.match(admin.headers.get('content-security-policy'), /script-src 'self'; style-src 'self'/);
+    const mark = await fetch(url + '/dashboard-assets/odisseu-marca.svg');
+    assert.equal(mark.status, 200);
+    assert.match(mark.headers.get('content-type'), /^image\/svg\+xml/);
+    assert.doesNotMatch(await mark.text(), /<script|https?:\/\/[^"']+\.(png|jpg|webp)|<foreignObject/i);
+    assert.equal((await fetch(url + '/api/admin/metrics')).status, 401);
+    assert.equal((await fetch(url + '/pokemometro')).status, 404);
+  });
+});
