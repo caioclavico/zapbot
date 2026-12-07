@@ -354,3 +354,28 @@ test('consultas da retrospectiva não completam a amostra do Outro Eu', async t 
   for(const id of [own,bia]) c.observe(msg(id+'-fifth',id));
   assert.equal(c.summary(group,own,'2026',roster).outroEu.nome,'Bia');
 });
+
+
+test('nova adesão empatada ou pior não troca o par, e só recém-inscrito pode substituí-lo',async t=>{
+  const {c,msg}=await setup(t);
+  const ids=['101@lid','202@lid','303@lid','404@lid','505@lid'];
+  const [me,bia,old,weak,strong]=ids;
+  const roster=ids.map((id,i)=>({id,nome:['Ana','Bia','Clara','Dora','Eva'][i]}));
+  const add=(id,n,label,body='oi')=>{
+    for(let i=0;i<n;i++) assert.equal(c.observe(msg(id+label+i,id,{body})),true);
+  };
+  await c.setTwin(group,me,true);
+  await c.setTwin(group,bia,true);
+  await c.setTwin(group,old,true);
+  add(me,5,'init');add(bia,5,'init');add(old,12,'init');
+  const get=()=>c.summary(group,me,'2026',roster).outroEu?.nome;
+  assert.equal(get(),'Bia');
+  add(strong,5,'same');await c.setTwin(group,strong,true);
+  assert.equal(get(),'Bia'); // exact tie never swaps the current pair
+  add(bia,19,'later','!pk ajuda');
+  add(weak,14,'late','!pk ajuda');await c.setTwin(group,weak,true);
+  assert.equal(get(),'Bia'); // newcomer is outside threshold; existing Eva is not eligible
+  await c.setTwin(group,strong,false);
+  await c.setTwin(group,strong,true);
+  assert.equal(get(),'Eva');
+});

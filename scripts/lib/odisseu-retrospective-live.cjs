@@ -58,7 +58,7 @@ function validPeriods(periods) {
         && Array.isArray(counts) && counts.length === PERIODS.length
         && counts.every(n => Number.isSafeInteger(n) && n >= 0))));
 }
-function validTwinState(generation, pairs, exclusions) {
+function validTwinState(generation, pairs, exclusions, joined) {
   const gen = generation ?? 0;
   return Number.isSafeInteger(gen) && gen >= 0
     && (pairs === undefined || (pairs && typeof pairs === 'object' && !Array.isArray(pairs)
@@ -69,6 +69,9 @@ function validTwinState(generation, pairs, exclusions) {
           && SHA.test(item.peer ?? '') && item.peer !== id && Number.isSafeInteger(item.g)
           && item.g >= 0 && item.g <= gen && TWIN_REASONS.includes(item.reason)
           && (item.period === null || PERIODS.includes(item.period))))))
+    && (joined === undefined || (joined && typeof joined === 'object' && !Array.isArray(joined)
+      && Object.keys(joined).length <= MAX_PEOPLE && Object.entries(joined).every(([id, g]) =>
+        SHA.test(id) && Number.isSafeInteger(g) && g>0 && g<=gen)))
     && (exclusions === undefined || (exclusions && typeof exclusions === 'object'
       && !Array.isArray(exclusions) && Object.keys(exclusions).length <= MAX_PEOPLE
       && Object.entries(exclusions).every(([id, counts]) => SHA.test(id) && validMediaDays(counts))));
@@ -96,7 +99,7 @@ function validate(x) {
     && Object.entries(x.people).every(([k, v]) => SHA.test(k) && validDays(v))
     && (x.twins === undefined || (Array.isArray(x.twins) && x.twins.length <= MAX_PEOPLE
       && new Set(x.twins).size === x.twins.length && x.twins.every(id => typeof id === 'string' && SHA.test(id))))
-    && validTwinState(x.twinGeneration, x.twinPairs, x.twinExclusions)
+    && validTwinState(x.twinGeneration, x.twinPairs, x.twinExclusions, x.twinJoined)
     && validPeriods(x.periods) && validPolls(x.polls) && validMedia(x.media) && Array.isArray(x.seen) && x.seen.length <= MAX_SEEN && x.seen.every(pair =>
       Array.isArray(pair) && pair.length === 2 && SHA.test(pair[0]) && Number.isSafeInteger(pair[1]));
 }
@@ -436,11 +439,9 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     const oldEntry = cached && enrolled.has(cached.peer)
       ? [...names.values()].find(entry => entry?.person === cached.peer) : null;
     if (cached && cached.g === generation) return show(oldEntry, cached.reason, cached.period);
-    let best = null;
-    for (const entry of names.values()) {
-      if (!entry || entry.person === me || !enrolled.has(entry.person)) continue;
+    const score = entry => {
       const other = profile(entry.person);
-      if (!other) continue;
+      if (!other) return null;
       const diffs = [Math.abs(own[0] - other[0]), Math.abs(own[1] - other[1]), 2 * Math.abs(own[2] - other[2])];
       const base = diffs.reduce((a, b) => a + b, 0);
       const candidatePeriods = periods(entry.person);
@@ -448,7 +449,6 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
         ? ownPeriods.reduce((sum, n, i) => sum + Math.abs(n - candidatePeriods[i]), 0) / 2 : null;
       // Older records without period counters still work; do not assume their schedule.
       const distance = timeDistance === null ? base : 0.75 * base + timeDistance;
-      if (distance > 1.25) continue;
       // The same single day is not evidence of a similar attendance pattern.
       const candidates = own[0] === Math.log1p(1) && other[0] === Math.log1p(1) ? [1, 2] : [0, 1, 2];
       const reason = TWIN_REASONS[candidates.reduce((best, i) => diffs[i] < diffs[best] ? i : best)];
@@ -456,10 +456,21 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
       const period = timeDistance !== null && timeDistance <= 0.25
         && ownPeriods[preferred] >= 0.55 && candidatePeriods[preferred] >= 0.55
         ? PERIODS[preferred] : null;
-      if (!best || distance < best.distance
-        || (distance === best.distance && (Boolean(period) > Boolean(best.period)
-          || (Boolean(period) === Boolean(best.period) && entry.person < best.person)))) {
-        best = { ...entry, distance, reason, period };
+      return {...entry,distance,reason,period};
+    };
+    const incumbent = oldEntry ? score(oldEntry) : null;
+    let best = null;
+    for (const entry of names.values()) {
+      if (!entry || entry.person === me || !enrolled.has(entry.person)) continue;
+      if (cached && ((state.twinJoined?.[entry.person] ?? 0) <= cached.g
+        || entry.person === cached.peer)) continue;
+      const candidate = score(entry);
+      if (!candidate || candidate.distance > 1.25) continue;
+      if (incumbent && candidate.distance >= incumbent.distance) continue;
+      if (!best || candidate.distance < best.distance
+        || (candidate.distance === best.distance && (Boolean(candidate.period) > Boolean(best.period)
+          || (Boolean(candidate.period) === Boolean(best.period) && entry.person < best.person)))) {
+        best = candidate;
       }
     }
     if (!best && !cached) return null; // A first match can appear as data arrives.
@@ -492,8 +503,11 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     if (enabled) {
       values.add(id);
       state.twinGeneration = (state.twinGeneration ?? 0) + 1;
+      state.twinJoined ??= {};
+      state.twinJoined[id] = state.twinGeneration;
     } else {
       values.delete(id);
+      if (state.twinJoined) delete state.twinJoined[id];
       for (const assignments of Object.values(state.twinPairs ?? {})) delete assignments[id];
     }
     state.twins = [...values];

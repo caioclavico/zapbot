@@ -145,14 +145,13 @@ ele for ambíguo, quando faltarem dados ou quando ninguém for suficientemente p
 
 
 A comparação pode começar no primeiro dia, com pelo menos cinco mensagens
-automáticas de cada pessoa. A retrospectiva exibe os pares registrados no ano
-pedido no grupo e no Odisseu; repetir o comando ou inverter os participantes não
-soma o mesmo par de novo. O painel privado mostra totais históricos por grupo e
-no Odisseu, sem nome, número ou dados individuais. Matches anteriores à ativação
-do registro não são estimados.
+automáticas de cada pessoa. O WhatsApp mostra só o par atual. Repetir
+o comando ou inverter os participantes não soma o mesmo par de novo no painel.
+O painel privado mostra totais históricos por grupo e no Odisseu, sem nome,
+número ou dados individuais. Matches anteriores à ativação do registro não são estimados.
 
-Depois de exibir um par, o Outro Eu mantém a escolha enquanto não houver uma
-nova adesão no mesmo grupo. Consultas da retrospectiva continuam no resumo,
+Depois de exibir um par, o Outro Eu só o troca se uma pessoa recém-inscrita
+no mesmo grupo for estritamente mais parecida que o par atual. Consultas da retrospectiva continuam no resumo,
 mas não influenciam o pareamento. Quem ainda não teve par pode encontrar o
 primeiro quando tiver dados suficientes. Sair interrompe as menções, e uma
 nova escolha para o par anterior aguarda outra adesão.

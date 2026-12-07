@@ -310,21 +310,16 @@
         (p/catch (constantly "Não consegui alterar sua participação agora.")))
     (p/resolved "O Outro Eu ainda não está disponível neste grupo.")))
 
-(defn- contar-matches [resposta grupo ano live-data diretorio]
-  ;; Invite-only and blocked replies do not publish or count a match.
-  (if-let [^js ledger (when (and (string? resposta)
-                                (str/includes? resposta "🎉 *RETROSPECTIVA "))
-                       (match-ledger diretorio))]
-    (-> (p/let [par (get-in live-data [:outroEu :pair])
-                _ (when (and par (str/includes? resposta "🪞 *Seu outro eu no grupo: "))
-                    (.record ledger grupo ano (clj->js par)))
-                ^js totais (.total ledger grupo ano)]
-          (let [linha (str "🪞 Pares registrados em " ano
-                           " · nesse grupo: " (numero (.-group totais))
-                           " · em todo o Odisseu: " (numero (.-total totais)))]
-            (str/replace-first resposta aviso-registros (str linha "\n\n" aviso-registros))))
-        (p/catch (constantly resposta)))
-    (p/resolved resposta)))
+(defn- registrar-match [resposta grupo ano live-data diretorio]
+  ;; Keep the receipt private. The WhatsApp reply displays only the current match.
+  (let [par (get-in live-data [:outroEu :pair])]
+    (if-let [^js ledger (when (and par (string? resposta)
+                                  (str/includes? resposta "🪞 *Seu outro eu no grupo: "))
+                         (match-ledger diretorio))]
+      (-> (.record ledger grupo ano (clj->js par))
+          (p/then (constantly resposta))
+          (p/catch (constantly resposta)))
+      (p/resolved resposta))))
 
 (defn com-mencao-do-outro-eu [resposta outro-eu autor]
   (let [id (:mentionId outro-eu)
@@ -379,5 +374,5 @@
                                           "\n\n🔎 Seu resumo pessoal inclui só mensagens desde o início da contagem automática."))
                          :else (str "Este grupo ainda não tem uma retrospectiva para " ano ".\n\n" aviso-registros))
                        "Não consegui carregar a retrospectiva agora."))))]
-        (p/then (contar-matches resposta grupo ano live-data diretorio)
+        (p/then (registrar-match resposta grupo ano live-data diretorio)
           #(com-mencao-do-outro-eu % (:outroEu live-data) autor))))))
