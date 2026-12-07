@@ -9,6 +9,7 @@
 const sharp = require('sharp');
 const { createHash } = require('node:crypto');
 
+const { pokebola } = require('./pokemon-conquista-card.cjs');
 const CARD_WIDTH = 640;
 const CARD_HEIGHT = 820;
 const MAX_PNG_BYTES = 180 * 1024;
@@ -392,14 +393,17 @@ function hatchRevealSvg({ speciesName = 'Pokémon', shiny = false } = {}) {
   const name = esc(speciesName);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_WIDTH}" height="${CARD_HEIGHT}" viewBox="0 0 ${CARD_WIDTH} ${CARD_HEIGHT}">
   <defs>
-    <linearGradient id="hbg" x2="0" y2="1"><stop stop-color="#1a2a55"/><stop offset="1" stop-color="#0a142c"/></linearGradient>
+    <linearGradient id="hbg" x2="0" y2="1"><stop stop-color="#142949"/><stop offset="1" stop-color="#0a142c"/></linearGradient>
     <radialGradient id="glow" cx="50%" cy="42%" r="45%"><stop stop-color="#fff7c2" stop-opacity=".55"/><stop offset="1" stop-color="#fff7c2" stop-opacity="0"/></radialGradient>
   </defs>
   <rect width="640" height="820" rx="28" fill="url(#hbg)"/>
   <circle cx="320" cy="340" r="210" fill="url(#glow)"/>
-  <text x="42" y="55" fill="#8edbff" font-family="sans-serif" font-size="18" font-weight="700" letter-spacing="2">ODISSEU • POKÉMON</text>
-  <text x="320" y="120" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="36" font-weight="700">${esc(title)}</text>
-  <text x="320" y="158" text-anchor="middle" fill="#fbbf24" font-family="sans-serif" font-size="22" font-weight="700">${name}</text>
+  <rect x="20" y="20" width="600" height="780" rx="23" fill="none" stroke="#547192"/>
+  ${pokebola(194, 59, 0.19)}
+  <text x="221" y="67" fill="#fff7e3" font-family="sans-serif" font-size="24" font-weight="700">Pokémon Odisseu</text>
+  <rect x="104" y="101" width="432" height="48" rx="24" fill="#b8213b"/>
+  <text x="320" y="134" text-anchor="middle" fill="#fff7e3" font-family="sans-serif" font-size="25" font-weight="700">${esc(title)}</text>
+  <text x="320" y="207" text-anchor="middle" fill="#ffd454" font-family="sans-serif" font-size="37" font-weight="700">${name}</text>
   <ellipse cx="320" cy="537" rx="182" ry="49" fill="#c4d1df" stroke="#f7fafb" stroke-width="5"/>
   <!-- fragmentos -->
   <path d="M150 430 L190 400 L175 460 Z" fill="#f7fafb" stroke="#c5ced6"/>
