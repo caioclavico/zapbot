@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { unwrap } = require('./odisseu-retrospective-command.cjs');
 const { createHmac, randomUUID } = require('node:crypto');
 
 const GROUP = /^[0-9]+(?:-[0-9]+)?@g\.us$/;
@@ -265,7 +266,7 @@ function createCollector({ group, key, directory, timezone, now = Date.now, flus
     if (seen.size >= MAX_SEEN) { state.overflow++; dirty = true; later(); return false; }
     seen.set(id, ms);
     const prm = typeof prefix === 'string' && prefix ? prefix : '!';
-    const body = typeof message.body === 'string' ? message.body.trimStart() : '';
+    const body = typeof message.body === 'string' ? unwrap(message.body, prm).trimStart() : '';
     const isCommand = body.startsWith(prm) && /^\p{L}/u.test(body.slice(prm.length, prm.length + 2));
     function increment(counts) {
       const row = counts[d] ?? (counts[d] = [0, 0]);
@@ -622,7 +623,7 @@ function createMultiCollector({ group, allGroups = false, warn = () => {}, ...op
     if (!slot) return false;
     if (slot.ready) return slot.collector.observe(message, prefix);
     if (slot.pending >= maxPending) return false;
-    const body = typeof message.body === 'string' ? message.body.trimStart() : '';
+    const body = typeof message.body === 'string' ? unwrap(message.body, prefix).trimStart() : '';
     const command = body.startsWith(prefix) && /^\p{L}/u.test(body.slice(prefix.length, prefix.length + 2));
     const brief = {from: g, fromMe: false, isStatus: !!message.isStatus, type: message.type, timestamp: message.timestamp,
       id: typeof message.id === 'string' ? message.id : message.id?._serialized || message.id?.id,

@@ -495,7 +495,7 @@
 
 (defn- on-message [message]
   (telemetria/recebido! message)
-  (let [prefixado? (str/starts-with? (str/trim (or (.-body message) "")) config/prefix)
+  (let [prefixado? (str/starts-with? (str/trim (router/texto-comando (or (.-body message) ""))) config/prefix)
         despachar (fn [is-group?]
                     (when (permitido-pelo-ambiente? message is-group?)
                       (when is-group? (retrospectiva/observar! message))

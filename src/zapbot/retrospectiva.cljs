@@ -161,7 +161,7 @@
 (def ^:private aviso-registros "ℹ️ Os números podem estar incompletos, pois dependem do histórico disponível no Odisseu.")
 
 (defn- comando-outro-eu [prefixo acao]
-  (str "```" prefixo "retrospectiva outro-eu " acao "```"))
+  (str "*" prefixo "retrospectiva outro-eu " acao "*"))
 
 (defn- linha-outro-eu [{:keys [outroEu participaOutroEu recusouOutroEu]}]
   (cond
@@ -248,12 +248,12 @@
        "\n\n*Você confirma que o nome apresentado é o seu no histórico deste grupo?*"
        "\n\nResponda neste grupo em até 10 minutos."
        (if oferecer-outro-eu?
-         (str "\n\n📊 Só vincular meu histórico:\n```" prefixo "retrospectiva confirmar```"
-              "\n\n🪞 Vincular e participar do Outro Eu:\n```" prefixo "retrospectiva confirmar participar```"
+         (str "\n\n📊 Só vincular meu histórico:\n*" prefixo "retrospectiva confirmar*"
+              "\n\n🪞 Vincular e participar do Outro Eu:\n*" prefixo "retrospectiva confirmar participar*"
               "\nSe escolher participar, seu nome poderá aparecer como par neste grupo. Você pode sair a qualquer momento."
               "\nSe o nome não for seu, não confirme. Para entrar só no Outro Eu: "
               (comando-outro-eu prefixo "participar"))
-         (str "\n\nPara vincular: `" prefixo "retrospectiva confirmar`."))))
+         (str "\n\nPara vincular: *" prefixo "retrospectiva confirmar*."))))
 
 (defn- escolher-outro-eu [grupo autor escolha]
   (if-let [^js collector @live]
@@ -316,12 +316,12 @@
                                              (comando-outro-eu prefixo "participar") "\n\n"))
                                       (formatar (assoc-in cartao [:pessoas autor] aggregate) autor live-data))
                         "already" (str "Seu histórico já está vinculado.\n\n" (normal))
-                        "expired" (str "O prazo de 10 minutos expirou. Envie `" prefixo "retrospectiva` para pedir uma nova confirmação.")
+                        "expired" (str "O prazo de 10 minutos expirou. Envie *" prefixo "retrospectiva* para pedir uma nova confirmação.")
                         "conflict" (if confirmar?
                                      "Não vinculei o histórico: esse nome já está associado a outra conta."
                                      (parcial))
                         (if confirmar?
-                          (str "Nenhuma confirmação válida. Envie `" prefixo "retrospectiva` para conferir se há histórico disponível.")
+                          (str "Nenhuma confirmação válida. Envie *" prefixo "retrospectiva* para conferir se há histórico disponível.")
                           (parcial))))))
           (p/catch (fn [_] (if confirmar? "Não consegui confirmar seu histórico agora." (parcial)))))
       (p/resolved (if confirmar? "Este grupo não tem uma confirmação de histórico disponível." (parcial))))))
@@ -345,8 +345,8 @@
         (p/then (fn [ok]
                   (cond
                     (not ok) "Não consegui alterar sua participação agora."
-                    entrar? (str "🪞 Você entrou no Outro Eu deste grupo. Use `" prefixo
-                                 "retrospectiva` para ver se já encontramos um par. Para sair, envie:\n\n"
+                    entrar? (str "🪞 Você entrou no Outro Eu deste grupo. Use *" prefixo
+                                 "retrospectiva* para ver se já encontramos um par. Para sair, envie:\n\n"
                                  (comando-outro-eu prefixo "sair"))
                     :else "Você saiu do Outro Eu deste grupo.")))
         (p/catch (constantly "Não consegui alterar sua participação agora.")))

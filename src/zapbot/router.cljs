@@ -97,6 +97,11 @@
 (defn- remover-acentos [s]
   (-> s (.normalize "NFD") (str/replace #"[\u0300-\u036f]" "")))
 
+(def ^:private comando-retrospectiva (js/require "../scripts/lib/odisseu-retrospective-command.cjs"))
+
+(defn texto-comando [texto]
+  (.unwrap comando-retrospectiva texto config/prefix))
+
 (defn- comando? [texto]
   (str/starts-with? (str/trim texto) config/prefix))
 
@@ -183,7 +188,7 @@
   (string) a ser enviada, ou nil caso a mensagem não seja um comando ou o
   bot/comando esteja bloqueado nesse chat (ver zapbot.bloqueio)."
   [message]
-  (let [texto (or (.-body message) "")]
+  (let [texto (texto-comando (or (.-body message) ""))]
     (when (comando? texto)
       (let [[cmd & args] (tokenizar texto)
             cmd          (-> cmd remover-acentos str/lower-case)

@@ -138,9 +138,9 @@
                                     bloqueio/comando-bloqueado? (constantly false)]
                         (p/let [recusou (router/processar #js {:body "!retrospectiva outro-eu agora-nao" :from grupo :author membro})
                                 sem-convite (router/processar #js {:body "!retrospectiva" :from grupo :author membro})
-                                entrou (router/processar #js {:body "!retrospectiva outro-eu participar" :from grupo :author membro})
+                                entrou (router/processar #js {:body "```!retrospectiva outro-eu participar```" :from grupo :author membro})
                                 resumo (router/processar #js {:body "!retrospectiva" :from grupo :author membro})
-                                saiu (router/processar #js {:body "!retrospectiva outro-eu sair" :from grupo :author membro})
+                                saiu (router/processar #js {:body "*!retrospectiva outro-eu sair*" :from grupo :author membro})
                                 ajuda (router/processar #js {:body "!retrospectiva outro-eu" :from grupo :author membro})
                                 dm (router/processar #js {:body "!retrospectiva outro-eu participar" :from membro :author membro})]
                           (is (re-find #"Tudo bem" recusou))
@@ -149,7 +149,7 @@
                           (is (re-find #"Você entrou no Outro Eu" entrou))
                           (is (re-find #"Ainda não encontramos" resumo))
                           (is (re-find #"Você saiu do Outro Eu" saiu))
-                          (is (re-find #"```!retrospectiva outro-eu participar```" ajuda))
+                          (is (re-find #"\*!retrospectiva outro-eu participar\*" ajuda))
                           (is (not (re-find #"Você entrou" ajuda)))
                           (is (re-find #"dentro do grupo" dm))))))
             (p/then (fn [_]
@@ -224,8 +224,8 @@
                       (call "!retrospectiva confirmar participar" "333@lid" grupo)))
             (p/then (fn [outro]
                       (is (re-find #"Nenhuma confirmação válida" outro))
-                      (is (re-find #"Envie `!retrospectiva`" outro))
-                      (call "!retrospectiva confirmar participar" membro grupo)))
+                      (is (re-find #"Envie \*!retrospectiva\*" outro))
+                      (call "*!retrospectiva confirmar participar*" membro grupo)))
             (p/then (fn [ok]
                       (is (re-find #"Histórico vinculado" ok))
                       (is (re-find #"Você entrou no Outro Eu" ok))
