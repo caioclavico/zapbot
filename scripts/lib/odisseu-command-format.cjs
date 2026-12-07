@@ -2,8 +2,9 @@
 
 const head = text => text.split(/\s+/, 1)[0].normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const oneLine = text => !/[\r\n\u2028\u2029]/u.test(text);
-const codeMarker = '\x60\x60\x60';
-const markers = [codeMarker, '\x60', '*'];
+// WhatsApp: one backtick is inline code; three only select monospace.
+const codeMarker = '\x60';
+const markers = ['\x60\x60\x60', codeMarker, '*'];
 
 function parse(text, prefix, names) {
   if (!prefix || !text.startsWith(prefix) || !oneLine(text)) return null;
@@ -40,7 +41,14 @@ function style(body, prefix, names) {
     // Explicit examples (including inline), followed by plain command lines.
     return part.replace(/(\x60|\*)([^\x60*\r\n]+)\1/gu,
       (raw, _marker, content) => candidate(content, true) ?? raw)
-      .replace(/^(\s*(?:[•›→📌✅][\t ]+)?)((?:[^\s*\x60]+)(?:[\t ]+[^\r\n]+)?)(\r?)$/gmu,
+      .replace(/^(?:[ \t]*(?:(?:Texto|CSV|Card visual):[ \t]+|(?:➡\uFE0F?|⬅\uFE0F?)[ \t]+))[^\r\n]*$/gmu, line =>
+        line.split(' · ').map(part => {
+          const m = /^([ \t]*(?:(?:Texto|CSV|Card visual):[ \t]+|(?:➡\uFE0F?|⬅\uFE0F?)[ \t]+))(.+?)\s*$/u.exec(part);
+          if (!m) return part;
+          const formatted = candidate(m[2], true);
+          return formatted ? m[1] + formatted : part;
+        }).join(' · '))
+      .replace(/^([ \t]*(?:[•›→📌✅][\t ]+)?)((?:[^\s*\x60]+)(?:[\t ]+[^\r\n]+)?)(\r?)$/gmu,
         (raw, indent, content, cr) => {
           const sep = /[\t ]+(?:[—–]|-)[\t ]+/u.exec(content);
           // A line without a separator must not look like a natural sentence.
