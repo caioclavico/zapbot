@@ -5,6 +5,8 @@ umask 077
 [[ "$(uname -s)" == Darwin ]] || { echo "Execute no Mac."; exit 2; }
 src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 test -r "$src/a6_mac_deploy_button.py"
+test -r "$src/a6-mac-deploy-ui.swift"
+/usr/bin/xcrun --find swiftc >/dev/null
 python=""
 for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
   if [[ -x "$candidate" ]] && "$candidate" -c 'import sys; raise SystemExit(sys.version_info < (3, 9))' 2>/dev/null; then
@@ -33,11 +35,12 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleExecutable</key><string>deploy-odisseu</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>LSUIElement</key><true/>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>
 PLIST
-printf '#!/bin/bash\nset -euo pipefail\nexec %q -B "$(dirname -- "$0")/../Resources/deploy.py" open\n' "$python" > "$app/Contents/MacOS/deploy-odisseu"
-chmod 700 "$app/Contents/MacOS/deploy-odisseu"
+printf '#!/bin/bash\nset -euo pipefail\nexec %q -B "$(dirname -- "$0")/../Resources/deploy.py" open\n' "$python" > "$app/Contents/MacOS/deploy-backend"
+chmod 700 "$app/Contents/MacOS/deploy-backend"
+/usr/bin/xcrun swiftc -swift-version 5 -framework AppKit -framework SwiftUI -o "$app/Contents/MacOS/deploy-odisseu" "$src/a6-mac-deploy-ui.swift"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 mv -n "$app" "$dest"
 test ! -e "$app"
