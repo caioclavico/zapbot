@@ -6,6 +6,7 @@
  */
 
 const PAGE_SIZE = 12;
+const { availableEggs, summarizeEggInventory } = require('./egg-inventory-summary.cjs');
 const nomesGolpe = require('./move-names.cjs');
 const efeitosGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effects.json'), 'utf8'));
 const auditoriaGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effect-audit.json'), 'utf8'));
@@ -4036,22 +4037,25 @@ function progressBar(pct) {
 }
 
 function formatAdventureStatus(data, prefix = '!pk') {
-  const eggs = (data && data.eggs) || [];
-  const available = eggs.filter((e) => e.state === 'inventory');
+  const { available, occupied, capacity, incubating, ready, deliveryPending, queued, withoutDetails } =
+    summarizeEggInventory(data);
   const lines = [
-    '🥚 *Ovos disponíveis*',
-    `Inventário total: ${data.inventarioCount != null ? data.inventarioCount : eggs.filter((e) => e.state !== 'hatched').length}/${data.limiteInventario || 9}`,
-    `Para incubar agora: *${available.length}*`
+    '🥚 *Meus ovos*',
+    `Vagas ocupadas: *${occupied}/${capacity}*`,
+    `Disponíveis para incubar: *${available.length}*`
   ];
-  if (data.pendingEggGrants > 0) {
-    lines.push(`⏳ Ovos aguardando espaço: ${data.pendingEggGrants}`);
-  }
+  if (incubating > 0) lines.push(`🪺 Em incubação: ${incubating}`);
+  if (ready > 0) lines.push(`✅ Prontos para chocar: ${ready}`);
+  if (deliveryPending > 0) lines.push(`🐣 Nascimento pendente: ${deliveryPending}`);
+  if (withoutDetails > 0) lines.push(`Ovos ocupando vaga sem detalhes: ${withoutDetails}`);
+  if (queued > 0) lines.push(`⏳ Na fila, fora dessas vagas: ${queued}`);
+  lines.push('');
   if (!available.length) {
     lines.push('Nenhum ovo disponível. Progresso fica em `' + prefix + ' incubadoras`.');
   } else {
     available.forEach((e, i) => {
       const n = i + 1;
-      const cat = e.category || '?';
+      const cat = e.category || e.categoria || '?';
       lines.push(`${n}. *${cat}* · \`${prefix} incubar ${n}\``);
     });
   }
@@ -4285,7 +4289,7 @@ function assertIncubatorUsable(selection, prefix = '!pk') {
 
 function resolveEggIndex(data, oneBased) {
   // Índices de !pk incubar N acompanham só ovos em inventory (mesma ordem do card).
-  const eggs = ((data && data.eggs) || []).filter((e) => e.state === 'inventory');
+  const eggs = availableEggs(data);
   const n = Number(oneBased);
   if (!Number.isFinite(n) || n < 1 || n > eggs.length) return null;
   return eggs[n - 1];
