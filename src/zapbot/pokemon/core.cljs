@@ -5540,7 +5540,6 @@
             "• " config/prefix "pokemon eventos\n"
             "• " config/prefix "presente @amigo\n\n"
             "*Comandos*\n"
-            "• " config/prefix "pokemon liga [nome|time <n1,n2,n3>]\n"
             "• " config/prefix "pokemon inicial\n"
             "• " config/prefix "pokemon cacar\n"
             "• " config/prefix "pokemon cacar <área> | clima\n"

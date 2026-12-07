@@ -16,6 +16,7 @@
 (def ^:private jvm-present (js/require "../scripts/lib/pokemon-jvm-present.cjs"))
 (def ^:private jvm-media (js/require "../scripts/lib/pokemon-jvm-media.cjs"))
 (def ^:private ^js node-maintenance (js/require "../scripts/lib/a6-maintenance.cjs"))
+(def ^:private item-eligibility (js/require "../scripts/lib/pokemon-item-eligibility.cjs"))
 (def ^:private pokeapi (js/require "../scripts/lib/pokemon-pokeapi.cjs"))
 (def ^:private pokedex-species (js/require "../scripts/lib/pokemon-pokedex-species.cjs"))
 (def ^:private pokedex-pilot (js/require "../scripts/lib/pokedex-species-pilot.cjs"))
@@ -1827,7 +1828,7 @@
                 "ajuda"
                 (envelope-jvm pedido
                               (.formatHelp jvm-present
-                                           (str (or (first resto) ""))
+                                           (str (or (some-> help-req .-topic) ""))
                                            (str config/prefix "pk")))
 
                 "amizade"
@@ -2084,7 +2085,11 @@
                               d (.useTeam jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId a)
                                                    :fenceGeneration (.-fenceGeneration a) :operationId (op-id (str "team-use:" nome ":" dest))
                                                    :name nome :destination (if (= dest "ginásio") "ginasio" dest)})]
-                        (envelope-jvm pedido (str "✅ Escalação *" nome "* preparada para " dest "."))))
+                        (envelope-jvm pedido (if (= dest "liga")
+                                                 (str "✅ Escalação *" nome "* guardada para a categoria de liga."
+                                                      "\nO PvP atual não usa esse time: começa com o Pokémon ativo."
+                                                      "\n\n📌 *Próximo comando*\n`" config/prefix "pk ajuda pvp`")
+                                                 (str "✅ Escalação *" nome "* preparada para " dest ".")))))
                     (contains? #{"excluir" "apagar" "remover"} sub)
                     (let [nome (team-name restp)]
                       (p/let [a (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
@@ -2106,7 +2111,9 @@
                     (envelope-jvm pedido
                                   (str "🏆 *Ligas*\n"
                                        (str/join "\n" (map (fn [[n [lo hi]]] (str "• " n ": níveis " lo "–" hi)) league-map))
-                                       "\n\nUse " config/prefix "pk liga <nome>."))
+                                       "\n\nEstas categorias e escalações podem ser salvas, mas ainda não são usadas nas batalhas."
+                                       "\n\n📌 *Próximos comandos*\n`" config/prefix "pk ajuda pvp` — batalhar com o Pokémon ativo."
+                                       "\n`" config/prefix "pk gym` — jogar a Liga de Kanto."))
                     (if-not (contains? league-map selected)
                       (envelope-jvm pedido "❓ Liga inválida. Consulte !pk liga.")
                       (p/let [a (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
@@ -2114,7 +2121,9 @@
                                                         :fenceGeneration (.-fenceGeneration a)
                                                         :operationId (.stableOperationId jvm-transport (:requestId pedido) (str "league:" selected))
                                                         :leagueId selected})]
-                        (envelope-jvm pedido (str "✅ Liga " selected " selecionada. Use " config/prefix "pk times usar <nome> liga."))))))
+                        (envelope-jvm pedido (str "✅ Categoria " selected " salva no seu save."
+                                                  "\nEla ainda não altera suas batalhas."
+                                                  "\n\n📌 *Próximo comando*\n`" config/prefix "pk ajuda pvp` — ver como batalhar hoje."))))))
 
                 "pokedex"
                 (let [prefix (str config/prefix "pk")
@@ -3482,6 +3491,18 @@
                                            :operationId op-id
                                            :collectionIndex idx}))]
                       (envelope-jvm pedido (.formatSetActive jvm-present data prefix)))))
+
+                "item"
+                (let [prefix (str config/prefix "pk")
+                      pagina? (and (> (count resto) 1)
+                                   (re-matches #"[1-9][0-9]*" (str (last resto))))
+                      item (str/join " " (if pagina? (butlast resto) resto))
+                      pagina (if pagina? (last resto) 1)]
+                  (if (.resolveEvolutionItem item-eligibility item)
+                    (p/let [col (desempenho/medir! ctx "pokemon_jvm_collection"
+                                   #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))]
+                      (envelope-jvm pedido (.formatItemEligibility item-eligibility col item prefix pagina)))
+                    (envelope-jvm pedido (.formatItemEligibility item-eligibility nil item prefix pagina))))
 
                 "evoluir"
                 (let [prefix (str config/prefix "pk")

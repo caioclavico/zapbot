@@ -1147,7 +1147,7 @@ function formatTeams(data, prefix = '!pk') {
     const indices = Array.isArray(team.indices) ? team.indices.map((i) => i == null ? '?' : Number(i) + 1) : [];
     return `• *${team.name || '?'}*: ${indices.length ? indices.join(', ') : ids.join(', ')}`;
   });
-  return `👥 *Escalações salvas*\n${lines.join('\n')}\n\nUse ${prefix} times usar <nome> [liga|ginasio].`;
+  return `👥 *Escalações salvas*\n${lines.join('\n')}\n\n📌 \`${prefix} times usar <nome> ginasio\` — prepara o time para Kanto.`;
 }
 
 function formatDiscoveries(data, prefix = '!pk') {
@@ -5105,6 +5105,7 @@ const HELP_TOPICS = {
         itens: [
           ['pokemon', 'Time, PC e ativo'],
           ['evoluir', 'Evolução e pedras'],
+          ['item', 'Pokémon compatíveis com itens de evolução'],
           ['mt', 'Máquinas Técnicas']
         ]
       },
@@ -5344,6 +5345,30 @@ const HELP_TOPICS = {
       `Também: \`${p} mochila ajuda\``
     ].join('\n')
   },
+  item: {
+    aliases: [],
+    titulo: '🪨 *Ajuda — Pokémon por item de evolução*',
+    corpo: (p) => [
+      'Descubra quais Pokémon do seu save ativo podem usar uma pedra ou o Catalisador Evolutivo, sem abrir cada ficha.',
+      '',
+      `\`${p} item pedra da lua\` — lista os Pokémon compatíveis, com o número da coleção e a evolução.`,
+      'A consulta não gasta o item. Para evoluir, use o comando indicado no resultado.',
+      '',
+      '📌 *Próximo comando*',
+      `\`${p} item pedra da lua\``
+    ].join('\n')
+  },
+  liga: {
+    aliases: ['ligas', 'lig'],
+    titulo: '🏆 *Categorias de liga*',
+    corpo: (p) => [
+      'As categorias e escalações salvas ainda não são usadas nas batalhas. A Liga de Kanto é separada.',
+      '',
+      '📌 *Próximos comandos*',
+      `\`${p} ajuda pvp\` — ver como batalhar agora`,
+      `\`${p} gym\` — jogar a Liga de Kanto`
+    ].join('\n')
+  },
   evoluir: {
     aliases: ['evolucao', 'evolução', 'evo'],
     titulo: '💎 *Ajuda — Evolução*',
@@ -5352,6 +5377,7 @@ const HELP_TOPICS = {
       '',
       `\`${p} pokedex <n|nome>\` — vê requisitos na ficha`,
       `\`${p} evoluir <n> [item]\` — ex.: \`${p} evoluir 1 pedra-trovao\``,
+      `\`${p} item pedra da lua\` — encontra os Pokémon da sua coleção que podem usar essa pedra.`,
       `\`${p} evoluir <n> especial [destino]\` — Catalisador`,
       `\`${p} professor usar <n>\` — Doce (+3 XP)`,
       `\`${p} amizade [n]\` — amizade do Pokémon`,
@@ -5481,13 +5507,13 @@ const HELP_TOPICS = {
     corpo: (p) => [
       'Desafie outro treinador do chat.',
       '',
-      `\`${p} batalhar @jogador\` — abre desafio`,
-      `\`${p} batalhar aceitar\` · \`${p} batalhar cancelar\``,
+      `\`${p} escolher <n>\` — escolha o Pokémon ativo`,
+      `\`${p} batalhar\` — abre ou aceita um desafio no grupo`,
       `\`${p} atacar 1\` … — na sua vez`,
       `\`${p} trocar <número>\` — escolha no \`${p} time\` durante a luta`,
       `\`${p} sair\` — abandona (regras do desafio)`,
       '',
-      'O desafio começa com seu Pokémon ativo.',
+      'O desafio começa com seu Pokémon ativo e mostra a faixa de níveis aceita. Não usa a escalação salva de liga.',
       'Cada treinador pode trocar três vezes, com 60s entre trocas. Trocar passa a vez e exige até 3 níveis de diferença do adversário em campo.',
       '1 desafio/batalha PvP por chat.'
     ].join('\n')
@@ -5656,6 +5682,7 @@ const ALIASES = {
   espaco: 'espaco', espaço: 'espaco',
   times: 'times',
   liga: 'liga', ligas: 'liga', lig: 'liga',
+  item: 'item',
   pokedex: 'pokedex', dex: 'pokedex', colecao: 'pokedex', 'coleção': 'pokedex',
   favorito: 'favorito', fav: 'favorito',
   save: 'save',

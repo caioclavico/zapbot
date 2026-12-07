@@ -499,3 +499,14 @@ test('retrospectiva exibe só troféus conhecidos e distingue empate e ano em cu
   assert.match(formatPokemonRetrospective({...data, leaderSoFar: false}), /Seus troféus do ano/);
   assert.doesNotMatch(formatPokemonRetrospective({...data, trophies: []}), /🏆/);
 });
+
+test('ajuda lista a busca por item sem promover a liga não integrada', () => {
+  assert.deepEqual(present.resolveHelpRequest(['ajuda', 'item']), { topic: 'item' });
+  assert.equal(present.resolveCommand(['item', 'pedra', 'da', 'lua']), 'item');
+  const indice = present.formatHelp(null, '!pk');
+  assert.match(indice, /!pk ajuda item/);
+  assert.doesNotMatch(indice, /!pk ajuda liga\b/);
+  assert.match(present.formatHelp('item', '!pk'), /!pk item pedra da lua/);
+  assert.match(present.formatHelp('liga', '!pk'), /ainda não são usadas nas batalhas/);
+  assert.doesNotMatch(present.formatTeams({ teams: [{ name: 'Meu time' }] }), /\[liga\|ginasio\]/);
+});

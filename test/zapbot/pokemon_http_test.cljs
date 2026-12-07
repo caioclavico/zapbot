@@ -739,3 +739,35 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest item-evolutivo-chega-pelo-comando-whatsapp
+  (async done
+    (let [respostas (atom []) leituras (atom []) original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          message (fn [id] #js {:id #js {:_serialized id} :from "grupo@g.us" :author "ash@lid"
+                                 :mentionedIds #js []
+                                 :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))})
+          col #js {:saveId "a" :count 2
+                   :collection #js [#js {:collectionIndex 0 :nome "Pikachu" :species "pikachu" :nivel 12}
+                                    #js {:collectionIndex 1 :nome "Clefairy" :species "clefairy" :nivel 14}]}
+          client #js {:getCollection (fn [pedido]
+                                        (swap! leituras conj [(.-chatId pedido) (.-playerId pedido)])
+                                        (p/resolved col))}]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm client)
+      (-> (isolado!
+           (fn []
+             (p/let [_ (http/executar (message "itens-ajuda") "pk" "ajuda item")
+                     _ (http/executar (message "itens-basico") "pk" "item")
+                     _ (http/executar (message "itens-lua") "pk" "item pedra da lua")]
+               (is (= [["grupo@g.us" "ash@lid"]] @leituras))
+               (is (= 3 (count @respostas)))
+               (is (re-find #"!pk item pedra da lua" (first @respostas)))
+               (is (re-find #"Clefairy" (last @respostas)))
+               (is (re-find #"Clefable" (last @respostas)))
+               (is (not (re-find #"Pikachu" (last @respostas)))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
