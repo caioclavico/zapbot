@@ -58,24 +58,26 @@
    {:emoji "🚫" :uso "ban"                :desc "Remove quem for mencionado/citado do grupo (apenas admins)"}
    {:emoji "📊" :uso "status"             :desc "Mostra versão, últimas mudanças, consumo de recursos e uptime da VM"}
    {:emoji "🧩" :uso "quiz [letra|sair]"  :desc "Pergunta de múltipla escolha: responda com a letra (a/b/c/d) ou cancele com 'sair'"}
-   {:emoji "⚡" :uso "pokemon [inicial|cacar [area]|clima|treinador|titulo|amizade|pokedex [n|descobertas]|ginasio|liga|time|mochila|saves|save <nome|n>|novo save [nome]|renomear save <nome|n> <novo>|recuperar [v1|v2|ambos]|atacar|sair]" :desc "Batalhe, explore áreas com clima e complete sua Pokédex"}
+   {:emoji "⚡" :uso "pokemon [inicial|cacar [area]|clima|treinador|titulo|amizade|pokedex [n|descobertas]|ginasio|time|mochila|item|saves|save <nome|n>|novo save [nome]|renomear save <nome|n> <novo>|recuperar [v1|v2|ambos]|atacar|sair]" :desc "Batalhe, explore áreas com clima e complete sua Pokédex"}
    {:emoji "🎉" :uso "pk retrospectiva [ano]" :desc "Mostra o ano do seu treinador Pokémon neste chat"}
    {:emoji "📊" :uso "pk pokemometro" :desc "Mostra as estatísticas do jogo aqui no WhatsApp"}
    {:emoji "🐛" :uso "pk bug" :desc "Registra no Cassandra a mensagem respondida ou a anterior, junto da versão atual"}
    {:emoji "📖" :uso "pokedex [nome|numero]" :desc "Mostra tipo, altura, peso, habilidades e status de um Pokémon em português (sem args, sorteia um)"}
-   {:emoji "📚" :uso "pokemon ajuda [batalhas|ginasios|cacadas|ligas|time|evolucao|shiny|semanais|raid]" :desc "Guias de como jogar, com passos, regras e exemplos; também aceita pokemon <módulo> ajuda"}
-   {:emoji "🏛️" :uso "pokemon ginasio [nome|time <1,2,3>|desafiar <nome>|fruta <nome> <1-3>]" :desc "Cinco líderes 3 × 3, motivação, insígnias e pedras"}
+   {:emoji "📚" :uso "pk ajuda [tema]" :desc "Central de ajuda Pokémon; por exemplo: !pk ajuda item, !pk ajuda time ou !pk ajuda raid"}
+   {:emoji "🏛️" :uso "pokemon ginasio [nome|time <1,2,3>|desafiar <nome>|fruta <nome> <1-3>]" :desc "Oito ginásios de Kanto: insígnias de NPC e disputa por território"}
    {:emoji "🏛️" :uso "pokemon ginasio ranking [nome]" :desc "Líderes com mais defesas e maior permanência em cada ginásio"}
    {:emoji "🛡️" :uso "pokemon ginasio historico [nome]" :desc "Últimas defesas, desafiantes e resultados"}
    {:emoji "✨" :uso "pokemon shiny" :desc "Coleção shiny histórica; fotos dos disponíveis com pokemon time shiny"}
    {:emoji "📅" :uso "missoes semanais [resgatar]" :desc "Objetivos semanais de ginásios, capturas e PvP com moedas"}
-   {:emoji "🤝" :uso "pokemon raid [abrir <liga>|entrar [n]|iniciar|atacar <1-4>|sair|cancelar]" :desc "Enfrente Snorlax com 2 a 6 jogadores da mesma liga; regras em pokemon ajuda raid"}
+   {:emoji "🤝" :uso "pk raid [abrir <ginasio>|entrar [n]|iniciar|atacar <1-4>|sair|cancelar]" :desc "Enfrente um chefe em grupo; consulte !pk ajuda raid para ver as regras"}
+   {:emoji "🪨" :uso "pk item <nome> [txt]" :desc "Lista os Pokémon compatíveis com o item de evolução; use txt para ver sem card"}
+   {:emoji "🎒" :uso "pk item equipado [n]" :desc "Mostra o item que o Pokémon segura; sem número, consulta o ativo"}
    {:emoji "💎" :uso "pokemon evoluir <número> <pedra>" :desc "Evolua espécies compatíveis usando uma pedra da mochila"}
    {:emoji "🔄" :uso "pk troca <seu nº> <nº do outro> @pessoa" :desc "Proponha uma troca (#N); aceite/confirme/recuse com !pk troca aceitar|confirmar|recusar N"}
    {:emoji "🎉" :uso "pokemon eventos" :desc "Confira as espécies em destaque nas caçadas e o tempo restante do evento"}
    {:emoji "🎁" :uso "presente @amigo" :desc "Envie um cartão comprado na loja com bolas sorteadas para um amigo"}
    {:emoji "📋" :uso "missoes [resgatar]" :desc "Missões diárias com XP de treinador, Pokébolas e chance de Grande ou Ultra Bola"}
-   {:emoji "🎒" :uso "mochila [kit|diario|resgatar]" :desc "Veja itens e bolas, resgate o kit inicial, o bônus diário ou recompensas pendentes"}
+   {:emoji "🎒" :uso "mochila [kit|diario|resgatar]" :desc "Veja itens e os totais de ovos e doces; resgate o kit inicial, o bônus diário ou recompensas pendentes"}
    {:emoji "🏪" :uso "loja [comprar|detalhes <item>]" :desc "Compre curas, MT, itens equipáveis e expansões de mochila; consulte preços e efeitos"}
    {:emoji "🏆" :uso "rank"                :desc "Mostra o rank de pontos desse chat (vitórias em !velha, !naval, !pokemon e !quiz)"}
    {:emoji "🔇" :uso "bloquear [comando|jogos|tudo|listar]" :desc "(admin) Bloqueia um comando, todos os jogos ou o bot inteiro nesse chat"}

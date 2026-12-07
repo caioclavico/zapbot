@@ -523,3 +523,38 @@ test('mochila mostra só o total de ovos, sem raridade e sem misturar os slots',
   assert.match(empty, /Ovos: \*0\*/);
   assert.match(empty, /Doces Pokémon: \*0\*/);
 });
+
+test('central de ajuda inclui ações públicas que faltavam e não lista a liga inativa', () => {
+  const guia = present.formatHelp(null, '!pk');
+  const exemplos = {
+    item: ['item pedra da lua txt', 'item equipado [n]'],
+    times: ['times salvar defesa 1,2,3', 'times usar defesa ginasio', 'gym time'],
+    professor: ['professor doces', 'professor confirmar <código>'],
+    joy: ['joy', 'joy 1,2'],
+    golpes: ['aprender', 'reaprender', 'removergolpe <1-4>'],
+    retrospectiva: ['retrospectiva', 'retrospectiva 2025'],
+    pokemometro: ['pokemometro'],
+    mochila: ['mochila', 'item equipado [n]', 'ovos', 'professor doces', 'reviver [n]'],
+    pokemon: ['time txt', 'time csv', 'shiny'],
+    treinador: ['ativar <nome|número>', 'renomear save <número> <novo-nome>', 'amizade [n]']
+  };
+  for (const [tema, comandos] of Object.entries(exemplos)) {
+    assert.ok(guia.includes('!pk ajuda ' + tema));
+    const resposta = present.formatHelp(tema, '!pk');
+    for (const cmd of comandos) {
+      assert.ok(resposta.includes('!pk ' + cmd), tema + ': ' + cmd);
+      // Casos interceptados pelo adaptador CLJS, fora do resolvedor de aliases.
+      if (!/^(renomear save |pokemometro$)/.test(cmd)) {
+        assert.ok(present.resolveCommand(cmd.split(' ')), 'Comando não roteado: ' + cmd);
+      }
+    }
+  }
+  for (const [alias, tema] of Object.entries({
+    enfermaria: 'joy', doces: 'professor', aprender: 'golpes',
+    reaprender: 'golpes', removergolpe: 'golpes', reviver: 'mochila',
+    amizade: 'treinador', shiny: 'pokemon', equipar: 'mochila'
+  })) assert.equal(present.resolveHelpTopic(alias), tema);
+  assert.equal(present.resolveCommand(['reviver', '2']), 'reviver');
+  assert.equal(present.resolveCommand(['rev', '2']), 'reviver');
+  assert.doesNotMatch(guia, /!pk ajuda (liga|recibo)\b/);
+});

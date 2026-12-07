@@ -5101,6 +5101,8 @@ const HELP_TOPICS = {
         nome: 'TREINADOR E PERFIL',
         itens: [
           ['treinador', 'Perfil, saves e títulos'],
+          ['retrospectiva', 'Sua jornada Pokémon no ano'],
+          ['pokemometro', 'Números do jogo no WhatsApp'],
           ['recompensas', 'Moedas, PE e conquistas']
         ]
       },
@@ -5108,9 +5110,12 @@ const HELP_TOPICS = {
         emoji: '🎒',
         nome: 'POKÉMON E COLEÇÃO',
         itens: [
-          ['pokemon', 'Time, PC e ativo'],
+          ['pokemon', 'Time, Pokédex e ativo'],
+          ['times', 'Escalações salvas para ginásios'],
+          ['professor', 'Transferências e Doces Pokémon'],
           ['evoluir', 'Evolução e pedras'],
-          ['item', 'Pokémon compatíveis com itens de evolução'],
+          ['item', 'Itens de evolução e item equipado'],
+          ['golpes', 'Aprender, reaprender e remover golpes'],
           ['mt', 'Máquinas Técnicas']
         ]
       },
@@ -5134,7 +5139,8 @@ const HELP_TOPICS = {
         nome: 'LOJA E ITENS',
         itens: [
           ['loja', 'Catálogo e compras'],
-          ['mochila', 'Inventário e resgates']
+          ['mochila', 'Inventário, ovos, doces e resgates'],
+          ['joy', 'Tratamento e retirada de Pokémon']
         ]
       },
       {
@@ -5313,11 +5319,24 @@ const HELP_TOPICS = {
       `Também: \`${p} gym ranking\` · \`${p} ajuda gym\``
     ].join('\n')
   },
+  pokemometro: {
+    aliases: ['pokemômetro'],
+    titulo: '📊 *Ajuda — Pokemômetro*',
+    corpo: (p) => [
+      'Veja as estatísticas registradas do jogo aqui no WhatsApp.',
+      '',
+      '📌 *Próximo comando*',
+      `\`${p} pokemometro\``
+    ].join('\n')
+  },
   pokemon: {
-    aliases: ['time', 'tm', 'equipe', 'pc', 'colecao', 'coleção'],
+    aliases: ['time', 'tm', 'equipe', 'pc', 'colecao', 'coleção', 'shiny', 'favorito', 'fav', 'escolher', 'espaco', 'espaco-pokemon'],
     titulo: '🎒 *Ajuda — Pokémon / Time*',
     corpo: (p) => [
       'Gerencie sua coleção, o ativo e o espaço.',
+      `\`${p} time txt\` — veja a coleção sem imagens`,
+      `\`${p} time csv\` — baixe a planilha da coleção`,
+      `\`${p} shiny\` — liste seus Pokémon shiny`,
       '',
       `\`${p} time\` / \`${p} tm\` — coleção (páginas e filtros)`,
       `\`${p} time 2\` · \`${p} time fogo >\` · \`${p} time shiny\``,
@@ -5326,16 +5345,16 @@ const HELP_TOPICS = {
       `\`${p} pokedex\` / \`${p} dex\` — Pokédex e descobertas`,
       `\`${p} espaco\` · \`${p} espaco comprar\` — +50 vagas`,
       `\`${p} joy <n,n>\` — Enfermeira Joy`,
-      `\`${p} professor enviar <n>\` — troca por Doces (definitivo)`,
+      `\`${p} ajuda professor\` — transferências e Doces Pokémon`,
       '',
       `Comece com \`${p} inicial\` se ainda não tiver treinador.`
     ].join('\n')
   },
   mochila: {
-    aliases: ['inventario', 'inventário', 'mch', 'itens', 'recompensas'],
+    aliases: ['inventario', 'inventário', 'mch', 'itens', 'equipar', 'reviver', 'pocao', 'pocao-maxima', 'curar'],
     titulo: '🎒 *Ajuda — Mochila*',
     corpo: (p) => [
-      'Itens, bolas, poções e recompensas pendentes.',
+      'Itens, bolas, poções, recompensas pendentes e os totais de ovos e doces.',
       '',
       `\`${p} mochila\` ou \`!mochila\` — inventário`,
       `\`${p} mochila resgatar\` — coleta recompensas pendentes`,
@@ -5346,13 +5365,84 @@ const HELP_TOPICS = {
       '',
       'Bolas: Pokébola, Grande Bola, Ultra Bola.',
       'Frambo aumenta a chance da próxima captura.',
+      `\`${p} item equipado [n]\` — consulte o item do Pokémon; sem número, usa o ativo`,
+      `\`${p} ovos\` — veja a lista e as raridades dos ovos`,
+      `\`${p} professor doces\` — veja os doces por família`,
       '',
       `Também: \`${p} mochila ajuda\``
     ].join('\n')
   },
+  times: {
+    aliases: ["escalacao","escalações","escalacoes"],
+    titulo: "👥 *Ajuda — Escalações salvas*",
+    corpo: (p) => [
+      "Guarde três Pokémon do seu save ativo para reutilizar no ginásio.",
+      "",
+      `\`${p} time\` — veja os números na coleção`,
+      `\`${p} times\` — liste as escalações`,
+      `\`${p} times salvar defesa 1,2,3\` — salve o trio com o nome defesa`,
+      `\`${p} times usar defesa ginasio\` — carregue o trio para o ginásio`,
+      `\`${p} times excluir defesa\` — apague a escalação, não os Pokémon`,
+      "",
+      "📌 *Próximo comando*",
+      `\`${p} gym time\` — confira o trio carregado`
+    ].join('\n')
+  },
+  golpes: {
+    aliases: ["aprender","reaprender","removergolpe","apr","reap","rmg"],
+    titulo: "⚔️ *Ajuda — Golpes do Pokémon*",
+    corpo: (p) => [
+      "As ações abaixo usam seu Pokémon ativo. Escolha outro primeiro se for preciso.",
+      "",
+      `\`${p} escolher <n>\` — troque o Pokémon ativo`,
+      `\`${p} aprender\` — veja os golpes oferecidos`,
+      `\`${p} aprender <1-4>\` — escolha o slot indicado no menu`,
+      `\`${p} reaprender\` — veja os golpes que pode recuperar`,
+      `\`${p} removergolpe <1-4>\` — marque a remoção de um golpe`,
+      `\`${p} cancelar\` — cancele uma remoção pendente`,
+      "",
+      "📌 *Próximo comando*",
+      `\`${p} ajuda mt\` — veja como ensinar golpes com MT`
+    ].join('\n')
+  },
+  professor: {
+    aliases: ["doces","doce","prof"],
+    titulo: "🍬 *Ajuda — Professor e Doces*",
+    corpo: (p) => [
+      `\`${p} professor doces\` — veja quantos doces tem de cada família`,
+      `\`${p} professor usar <n>\` — use um doce da família e ganhe 3 XP no Pokémon`,
+      `\`${p} professor enviar <n>\` — prepare a transferência de um Pokémon`,
+      `\`${p} professor confirmar <código>\` — confirme o envio com o código exibido`,
+      `\`${p} professor cancelar\` — cancele antes de confirmar`,
+      "",
+      "A transferência confirmada é definitiva e dá um doce da família evolutiva.",
+      `\`${p} mochila\` — veja o total de doces no save ativo`
+    ].join('\n')
+  },
+  joy: {
+    aliases: ["enfermeira","enfermaria","hospital"],
+    titulo: "💚 *Ajuda — Enfermeira Joy*",
+    corpo: (p) => [
+      `\`${p} joy\` — veja a fila e recolha os Pokémon prontos`,
+      `\`${p} joy 1,2\` — envie os Pokémon nº 1 e nº 2 para tratamento`,
+      "",
+      "📌 *Próximo comando*",
+      `\`${p} time\` — veja os números da coleção`
+    ].join('\n')
+  },
+  retrospectiva: {
+    aliases: [],
+    titulo: "🎉 *Ajuda — Retrospectiva Pokémon*",
+    corpo: (p) => [
+      `\`${p} retrospectiva\` — veja sua jornada Pokémon no ano atual`,
+      `\`${p} retrospectiva 2025\` — consulte outro ano, se houver registros`,
+      "",
+      "É a retrospectiva do Pokémon, não a retrospectiva das mensagens do grupo. Os números dependem do histórico disponível no Odisseu."
+    ].join('\n')
+  },
   item: {
     aliases: [],
-    titulo: '🪨 *Ajuda — Pokémon por item de evolução*',
+    titulo: '🪨 *Ajuda — Itens de evolução e equipamento*',
     corpo: (p) => [
       'Descubra quais Pokémon do seu save ativo podem usar uma pedra ou o Catalisador Evolutivo, sem abrir cada ficha.',
       '',
@@ -5569,7 +5659,7 @@ const HELP_TOPICS = {
     ].join('\n')
   },
   treinador: {
-    aliases: ['perfil', 'tre', 'save', 'saves'],
+    aliases: ['perfil', 'tre', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
     titulo: '👤 *Ajuda — Treinador*',
     corpo: (p) => [
       'Perfil, progresso e saves.',
@@ -5578,6 +5668,9 @@ const HELP_TOPICS = {
       `\`${p} titulo\` · \`${p} titulo <n>\` — títulos`,
       `\`${p} saves\` · \`${p} save <nome>\` — saves`,
       `\`${p} novo save [nome]\` — cria save`,
+      `\`${p} ativar <nome|número>\` — selecione um save`,
+      `\`${p} renomear save <número> <novo-nome>\` — renomeie um save`,
+      `\`${p} amizade [n]\` — veja a amizade; sem número, usa o ativo`,
       `\`${p} iniciar\` — começa a jornada`,
       '',
       `Menu geral: \`${p}\` ou \`${p} menu\``
@@ -5719,6 +5812,7 @@ const ALIASES = {
   chocar: 'chocar', nascer: 'chocar', hatch: 'chocar',
   loja: 'loja', shop: 'loja',
   equipar: 'equipar',
+  reviver: 'reviver', rev: 'reviver',
   mochila: 'mochila', mch: 'mochila', inventario: 'mochila', inventário: 'mochila',
   missoes: 'missoes', 'missões': 'missoes', mis: 'missoes',
   presente: 'presente', presentes: 'presente', pre: 'presente',
