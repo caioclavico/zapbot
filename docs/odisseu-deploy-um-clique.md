@@ -4,7 +4,7 @@ O aplicativo **Deploy Odisseu** é uma interface para a janela oficial A6. Ele n
 
 ## Uma vez por Mac
 
-A partir de uma cópia de código revisada, execute `bash scripts/a6-install-mac-deploy-button.sh`. O aplicativo fica em `~/Applications/Deploy Odisseu.app`. Pode ficar no Dock. Use a mesma conta do Mac que já opera a janela A6.
+A partir de uma cópia de código revisada, execute `bash scripts/a6-install-mac-deploy-button.sh`. O aplicativo fica em `~/Applications/Deploy Odisseu.app`. Pode ficar no Dock. A instalação requer macOS 12 ou superior e as ferramentas de linha de comando do Xcode (Swift). Use a mesma conta do Mac que já opera a janela A6.
 
 ## Preparar o botão de um release
 
@@ -22,9 +22,9 @@ O código copia o lançador para uma pasta privada e fixa o hash. O menu de depl
 
 - A preparação e a janela continuam verificando HOLD, CI, as duas imagens, espaço, backup, restauração isolada, saúde e rollback. O aplicativo não muda HOLD, não acessa o Datomic diretamente e não remove backups.
 - O aplicativo só passa a confirmação para o prompt exato do lançador oficial fixado. Sem essa autorização local ou com a saída inesperada, falha sem confirmação. Não chama `expect`, não usa senha, não roda no GitHub Actions e não tenta de novo sozinho.
-- O resultado aparece no final; logs ficam privados. Uma falha depois da confirmação não deve ser repetida sem verificar o recibo e a saúde da VM.
+- O painel acompanha as etapas observadas no diário oficial da janela por SSH somente leitura. Não inventa porcentagem nem declara sucesso sem recibo. A janela não é interrompida ao minimizar o painel. O resultado aparece no final e o botão Abrir log localiza o arquivo privado. Uma falha depois da confirmação não deve ser repetida sem verificar o recibo e a saúde da VM.
 - Se macOS não conseguir abrir o diálogo ou se a rede do Mac estiver indisponível, a janela não é confirmada. O fluxo não promete deploy pelo iPhone.
 
 ## Validar antes do primeiro uso real
 
-`python3 -B scripts/test-a6-mac-deploy-button.py`: ensaio de PTY sem credenciais ou VM; testa autorização exata, cancelamento, arquivos adulterados e prompt incorreto. No Mac, instalar e testar o diálogo e o lançador com uma janela simulada primeiro. Testar o primeiro release real somente com a sua autorização explícita pelo botão e acompanhar o recibo A6 e WhatsApp após a janela.
+`python3 -B scripts/test-a6-mac-deploy-button.py`: ensaio de PTY sem credenciais ou VM; testa autorização exata, cancelamento, arquivos adulterados e prompt incorreto. No Mac, instalar e abrir o binário do app com o argumento `--demo` para visualizar as etapas simuladas, sem acessar a VM. Depois testar o diálogo e o lançador com uma janela simulada. Testar o primeiro release real somente com a sua autorização explícita pelo botão e acompanhar o recibo A6 e WhatsApp após a janela.
