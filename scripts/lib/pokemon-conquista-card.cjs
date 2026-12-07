@@ -3,10 +3,10 @@
 // Identidade dos resultados finais; não participa da renderização de turnos.
 const sharp = require('sharp');
 const STYLE = Object.freeze({
-  capture: ['CAPTURA', 'Capturou!', '#ffd454', 'Entrou para a coleção', 'captura-concluida.png'],
-  raid: ['RAID', 'Vitória na raid!', '#ffd454', 'Chefe derrotado', 'vitoria-raid.png'],
-  gym: ['GINÁSIO', 'Vitória no ginásio!', '#f8aba6', 'Desafio concluído', 'vitoria-ginasio.png'],
-  wild: ['CAÇADA', 'Vitória na caçada!', '#a4dfb3', 'Batalha concluída', 'vitoria-cacada.png']
+  capture: ['CAPTURA CONCLUÍDA', '#ffd454', 'Entrou para a coleção', 'captura-concluida.png'],
+  raid: ['VITÓRIA NA RAID', '#ffd454', 'Chefe derrotado', 'vitoria-raid.png'],
+  gym: ['VITÓRIA NO GINÁSIO', '#f8aba6', 'Desafio concluído', 'vitoria-ginasio.png'],
+  wild: ['VITÓRIA NA CAÇADA', '#a4dfb3', 'Batalha concluída', 'vitoria-cacada.png']
 });
 const WIDTH = 760;
 const HEIGHT = 400;
@@ -30,32 +30,26 @@ function pokebola(x, y, scale) {
 }
 
 function backdrop(kind, name, { hasSprite, shiny }) {
-  const [mode, title, accent, note] = STYLE[kind];
+  const [title, accent, note] = STYLE[kind];
   const chars = Array.from(String(name || 'Pokémon').replace(/[\u0000-\u001f]/g, ' ').trim() || 'Pokémon');
-  const visible = chars.length > 22 ? [...chars.slice(0, 21), '…'] : chars;
-  const nameFont = Math.min(43, Math.floor(219 / (visible.length * 0.72)));
-  const nameText = xml(visible.join(''));
-  const nameStyle = `x="179" y="327" text-anchor="middle" transform="rotate(-5 179 327)" font-size="${nameFont}" font-weight="900" font-style="italic" stroke-linejoin="round"`;
-  const illustration = hasSprite ? '' : pokebola(179, 186, 0.87);
+  const displayed = chars.length > 30 ? chars.slice(0, 29).join('') + '…' : chars.join('');
+  const font = chars.length <= 12 ? 53 : chars.length <= 21 ? 36 : 25;
+  const illustration = hasSprite ? '' : pokebola(179, 208, 0.95);
   return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}">
     <rect width="760" height="400" fill="${INK}"/>
     <path d="M0 4H760" stroke="#b8213b" stroke-width="8"/>
     <rect x="22" y="24" width="716" height="352" rx="24" fill="none" stroke="#547192"/>
     <rect x="45" y="47" width="269" height="305" rx="21" fill="#192f50" stroke="#3e5b7d"/>
-    <circle cx="179" cy="184" r="113" fill="#1e385b" stroke="#587593" stroke-dasharray="5 8"/>
-    <circle cx="179" cy="184" r="96" fill="none" stroke="#385475"/>
+    <circle cx="179" cy="202" r="113" fill="#1e385b" stroke="#587593" stroke-dasharray="5 8"/>
+    <circle cx="179" cy="202" r="96" fill="none" stroke="#385475"/>
     <path d="M179 77l4 12 12 4-12 4-4 12-4-12-12-4 12-4z" fill="${accent}"/>
-    <ellipse cx="179" cy="277" rx="92" ry="14" fill="#10223d"/>
+    <ellipse cx="179" cy="308" rx="92" ry="14" fill="#10223d"/>
     ${illustration}
-    <!-- Contornos em camadas, sem depender de fonte externa ou paint-order. -->
-    <text ${nameStyle} fill="#11264b" stroke="#11264b" stroke-width="11">${nameText}</text>
-    <text ${nameStyle} fill="#2661b6" stroke="#2661b6" stroke-width="7">${nameText}</text>
-    <text ${nameStyle} fill="#ffde38">${nameText}</text>
     ${pokebola(362, 91, 0.17)}
     <text x="387" y="97" fill="${CREAM}" font-size="18" font-weight="700">Pokémon Odisseu</text>
-    <rect x="346" y="137" width="125" height="35" rx="17" fill="#b8213b"/>
-    <text x="361" y="160" fill="${CREAM}" font-size="15" font-weight="700" letter-spacing="1.2">${mode}</text>
-    <text x="344" y="239" fill="${accent}" font-size="37" font-weight="700">${title}</text>
+    <rect x="346" y="137" width="282" height="35" rx="17" fill="#b8213b"/>
+    <text x="361" y="160" fill="${CREAM}" font-size="15" font-weight="700" letter-spacing="1.2">${title}</text>
+    <text x="344" y="239" fill="${accent}" font-size="${font}" font-weight="700">${xml(displayed)}</text>
     <path d="M347 265H710" stroke="#547192"/>
     <text x="347" y="296" fill="${CREAM}" font-size="18">${note}</text>
     ${shiny ? '<text x="347" y="327" fill="#ffd454" font-size="17" font-weight="700">★ Shiny</text>' : ''}
@@ -66,13 +60,26 @@ async function renderConquistaCard(kind, { name, sprite = null, shiny = false, f
   if (!Object.hasOwn(STYLE, kind)) return null;
   const layers = [];
   if (sprite) {
-    const { data, info } = await sharp(sprite, { limitInputPixels: 4096 * 4096, failOn: 'error' }).ensureAlpha().trim({ background: '#00000000' }).resize(203, 181, { fit: 'inside' })
+    const { data, info } = await sharp(sprite, { limitInputPixels: 4096 * 4096, failOn: 'error' }).ensureAlpha().trim({ background: '#00000000' }).resize(215, 205, { fit: 'inside' })
       .png().toBuffer({ resolveWithObject: true });
-    layers.push({ input: data, left: Math.round(179 - info.width / 2), top: 275 - info.height });
+    layers.push({ input: data, left: Math.round(179 - info.width / 2), top: 302 - info.height });
   }
   const card = sharp(backdrop(kind, name, { hasSprite: layers.length > 0, shiny }));
   const buffer = await (layers.length ? card.composite(layers) : card).png({ palette: true }).toBuffer();
-  return { filename: filename || STYLE[kind][4], mimeType: 'image/png', base64: buffer.toString('base64'), bytes: buffer.length };
+  return { filename: filename || STYLE[kind][3], mimeType: 'image/png', base64: buffer.toString('base64'), bytes: buffer.length };
 }
 
-module.exports = { renderConquistaCard, pokebola };
+function trainerPokemonName(name) {
+  if (!name) return '';
+  const chars = Array.from(String(name).replace(/[\u0000-\u001f]/g, ' ').trim());
+  if (!chars.length) return '';
+  const visible = chars.length > 24 ? [...chars.slice(0, 23), '…'] : chars;
+  const font = Math.min(44, Math.floor(248 / (visible.length * 0.83)));
+  const label = xml(visible.join(''));
+  const attrs = `x="550" y="355" text-anchor="middle" transform="rotate(-5 550 355)" font-family="DejaVu Sans, sans-serif" font-size="${font}" font-weight="900" font-style="italic" stroke-linejoin="round"`;
+  return `<text ${attrs} fill="#11264b" stroke="#11264b" stroke-width="11">${label}</text>
+    <text ${attrs} fill="#2661b6" stroke="#2661b6" stroke-width="7">${label}</text>
+    <text ${attrs} fill="#ffde38">${label}</text>`;
+}
+
+module.exports = { renderConquistaCard, pokebola, trainerPokemonName };

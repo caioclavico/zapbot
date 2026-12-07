@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
-const { renderConquistaCard, pokebola } = require('./pokemon-conquista-card.cjs');
+const { renderConquistaCard, pokebola, trainerPokemonName } = require('./pokemon-conquista-card.cjs');
 const {tmpdir} = require('node:os');
 const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
 
@@ -1308,6 +1308,7 @@ async function renderTrainerCard(pokemon, {
         <rect x="14" y="14" width="732" height="372" rx="22" fill="none" stroke="#ffd454" opacity=".6"/>
         <path d="M32 296H728" stroke="#ffd454" stroke-width="2" opacity=".32"/>
         ${pokebola(710, 47, 0.26)}
+        ${pokemon ? trainerPokemonName(pokemon.nome || pokemon.species || pokemon.name) : ''}
         <text x="32" y="48" fill="#fff7e3" font-size="18" font-weight="700" font-family="sans-serif">Cartão de treinador</text>
       </svg>`
     );
@@ -1324,8 +1325,8 @@ async function renderTrainerCard(pokemon, {
     }
     if (pokemon) {
       try {
-        const { buffer } = await spriteProporcional(pokemon, 280);
-        overlays.push({ input: buffer, left: 410, top: 88 });
+        const { buffer, tamanho } = await spriteProporcional(pokemon, 236);
+        overlays.push({ input: buffer, left: 550 - Math.floor(tamanho / 2), top: 305 - tamanho });
       } catch (_) { /* sprite opcional */ }
     }
     const buffer = await sharp(svg).composite(overlays).png().toBuffer();
