@@ -13,6 +13,9 @@ const { renderConquistaCard, pokebola, trainerPokemonName } = require('./pokemon
 const { renderKantoBadgeCells } = require('./pokemon-kanto-badges.cjs');
 const {tmpdir} = require('node:os');
 const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
+const {createSilhouetteStore} = require('./pokemon-silhouettes.cjs');
+const battleSilhouettes = createSilhouetteStore(process.env.ODISSEU_SILHOUETTE_DIR ||
+  path.join(__dirname, '..', '..', 'assets', 'pokemon-silhouettes'));
 
 const battleSprites = createSpriteCache(process.env.ODISSEU_SPRITE_CACHE_DIR ||
   path.join(tmpdir(), `odisseu-sprites-v1-${process.getuid?.() ?? 'local'}`));
@@ -495,8 +498,8 @@ function battleSpriteUrl(pokemon) {
 }
 
 function battleSpriteKey(pokemon) {
-  const species = String(pokemon?.species || pokemon?.speciesId || '').trim().toLowerCase();
-  const form = String(pokemon?.formId || pokemon?.form || '').trim().toLowerCase();
+  const species = String(pokemon?.species || pokemon?.speciesId || pokemon?.['species-id'] || '').trim().toLowerCase();
+  const form = String(pokemon?.formId || pokemon?.['form-id'] || pokemon?.form || '').trim().toLowerCase();
   if (species && species.length <= 120 && form.length <= 120) {
     return JSON.stringify(['battle-front-v1', species, form, isShiny(pokemon)]);
   }
@@ -542,25 +545,38 @@ async function loadBattleSprite(pokemon, key, localOnly) {
   return compact || buffer;
 }
 
+async function battleSilhouetteFallback(pokemon, tamanho, phase, details) {
+  const silhouette = await battleSilhouettes.read(pokemon);
+  let buffer = null;
+  if (silhouette) {
+    try {
+      buffer = await sharp(silhouette, SHARP_REMOTE_OPTS).resize(tamanho, tamanho, {
+        fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 }
+      }).png().toBuffer();
+    } catch (_) { /* Uma máscara ilegível não impede a resposta da batalha. */ }
+  }
+  const source = buffer ? 'pokemon_silhouette' : 'sprite_unavailable';
+  // Sem identidade verificável, deixa a arte vazia. Nunca desenha a bola
+  // genérica nem usa a silhueta de uma outra espécie/forma.
+  if (!buffer) {
+    buffer = await sharp({ create: { width: tamanho, height: tamanho, channels: 4,
+      background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+  }
+  logSpriteDiag(phase, {
+    source, ...details, width: tamanho, height: tamanho, hasAlpha: true, placeholder: true,
+    species: pokemon?.species || null
+  });
+  return { buffer, tamanho, hasAlpha: true, placeholder: true, source };
+}
+
 async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleMode = null) {
   const tamanho = tamanhoVisual(pokemon, maximo);
   const url = spriteUrl(pokemon);
   const buf = battleMode === null
     ? await baixarBuffer(url)
     : await loadBattleSprite(pokemon, battleSpriteKey(pokemon), battleMode === 'local');
-  if (!buf) {
-    const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
-    logSpriteDiag(diagPhase, {
-      source: 'silhouette_fallback',
-      cache: url ? 'miss' : 'no_url',
-      width: tamanho,
-      height: tamanho,
-      hasAlpha: true,
-      placeholder: true,
-      species: pokemon && (pokemon.species || pokemon.nome) || null
-    });
-    return { buffer: out, tamanho, placeholder: true, source: 'silhouette_fallback' };
-  }
+  if (!buf) return battleSilhouetteFallback(pokemon, tamanho, diagPhase,
+    { cache: url ? 'miss' : 'no_url' });
   try {
     const meta = await sharp(buf, SHARP_REMOTE_OPTS).metadata();
     let pipeline = sharp(buf, SHARP_REMOTE_OPTS);
@@ -592,14 +608,10 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleM
     };
   } catch (err) {
     // eslint-disable-next-line no-console
-    console.warn('[pokemon-jvm-media] sprite inválido, placeholder:', err.message || err);
-    const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
-    logSpriteDiag(diagPhase, {
-      source: 'silhouette_fallback',
-      error: String(err && err.message || err).slice(0, 120),
-      placeholder: true
+    console.warn('[pokemon-jvm-media] sprite inválido, fallback:', err.message || err);
+    return battleSilhouetteFallback(pokemon, tamanho, diagPhase, {
+      error: String(err && err.message || err).slice(0, 120)
     });
-    return { buffer: out, tamanho, placeholder: true, source: 'silhouette_fallback' };
   }
 }
 

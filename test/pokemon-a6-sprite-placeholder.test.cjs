@@ -9,16 +9,16 @@ const media = require('../scripts/lib/pokemon-jvm-media.cjs');
   assert.ok(Buffer.isBuffer(r.buffer));
   // PNG signature
   assert.equal(r.buffer[0], 0x89);
-  // Silhueta indigo (sem xadrez) — não caixa preta.
+  // Sem espécie ou URL confiável, não renderiza bola nem atribui outra espécie.
   assert.equal(r.placeholder, true);
-  assert.equal(r.source, 'silhouette_fallback');
+  assert.equal(r.source, 'sprite_unavailable');
   const sharp = require('sharp');
   const { data, info } = await sharp(r.buffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  let nonBlack = 0;
+  let visible = 0;
   for (let i = 0; i < data.length; i += info.channels) {
-    if (data[i] > 20 || data[i + 1] > 20 || data[i + 2] > 20) nonBlack++;
+    if (data[i+3] > 0) visible++;
   }
-  assert.ok(nonBlack > 10, 'placeholder should not be solid black box');
+  assert.equal(visible, 0, 'fallback sem identidade é inteiramente transparente');
   assert.equal(await media.looksLikeCheckerboard(r.buffer), false, 'no checkerboard fallback');
-  console.log('pokemon-a6-sprite-placeholder.test.cjs OK', { nonBlack, size: r.buffer.length });
+  console.log('pokemon-a6-sprite-placeholder.test.cjs OK', { visible, size: r.buffer.length });
 })().catch((e) => { console.error(e); process.exit(1); });
