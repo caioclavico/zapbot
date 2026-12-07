@@ -25,6 +25,54 @@ function unwrap(body, prefix, names) {
   return body;
 }
 
+// Bound bare examples before prose, links and another command. Explicit
+// formatting remains the source of truth when free-text arguments are ambiguous.
+function bareExamples(text, prefix, names, candidate) {
+  const prefixes = prefix === '!' ? [prefix] : [prefix, '!'];
+  const escape = str => str.replace(/[.*+?^$\{\}()|[\]\\]/g, '\\$&');
+  const prefixRe = new RegExp(prefixes.map(escape).join('|'), 'gu');
+  const open = c => c === '<' ? '>' : c === '[' ? ']' : c === '{' ? '}' : '';
+  const left = c => c === '' || /[\s:(,;\/+]/u.test(c);
+  const word = /\p{L}[\p{L}\p{N}_-]*/uy;
+  const cue = /^[ \t]+(?:(?:para|pra|antes de|depois de|após|com um(?:a)?|e escolha|e encerre|de novo|novamente|deste grupo|neste grupo)(?=[ \t]|$)|(?:ou|e|\/|\+)[ \t]+(?:[!]))/iu;
+  const nextExample = /^(?:[ \t]*(?:[,;]|·|[—–])|[ \t]+\(|[ \t]+(?:https?:\/\/|use[ \t]+|envie[ \t]+)|\.\s+(?=[\p{Lu}¡¿]))/u;
+  let out = '', last = 0, mark;
+  while ((mark = prefixRe.exec(text))) {
+    const i = mark.index, p = mark[0];
+    if (!left(text[i - 1] ?? '') || i < last) continue;
+    if (i > 0 && !/\s/u.test(text[i - 1])) {
+      const prior = text.slice(Math.max(0, text.lastIndexOf(' ', i - 1) + 1), i);
+      if (/:\/\/|www\./iu.test(prior)) continue;
+    }
+    word.lastIndex = i + p.length;
+    const root = word.exec(text);
+    if (!root || !names.has(head(root[0]))) continue;
+    let j = word.lastIndex;
+    if (/[\/\w]/u.test(text[j] ?? '')) continue;
+    const stack = [];
+    for (; j < text.length; j++) {
+      const c = text[j];
+      if (/[\r\n\u2028\u2029\x60*]/u.test(c)) break;
+      if (stack.length && c === stack.at(-1)) { stack.pop(); continue; }
+      if (open(c) && (c !== '<' || /[\p{L}\p{N}]/u.test(text[j + 1] ?? ''))) { stack.push(open(c)); continue; }
+      if (stack.length) continue;
+      const rest = text.slice(j);
+      if (cue.test(rest) || nextExample.test(rest)) break;
+      if (j > i + p.length && prefixes.some(q => rest.startsWith(q)) && left(text[j - 1])) break;
+      if (c === ')' || c === '»' || c === '”') break;
+    }
+    let end = j;
+    while (end > i && /[ \t.,;!?…]/u.test(text[end - 1])) end--;
+    if (stack.length) continue;
+    const formatted = candidate(text.slice(i, end), true);
+    if (formatted === null) continue;
+    out += text.slice(last, i) + formatted;
+    last = end;
+    prefixRe.lastIndex = Math.max(prefixRe.lastIndex, end);
+  }
+  return out + text.slice(last);
+}
+
 function style(body, prefix, names) {
   if (typeof body !== 'string' || !prefix) return body;
   const candidate = (text, allowLegacy) => {
@@ -56,7 +104,9 @@ function style(body, prefix, names) {
           const command = sep ? content.slice(0, sep.index) : content;
           const rendered = candidate(command, true);
           return rendered ? indent + rendered + (sep ? content.slice(sep.index) : '') + cr : raw;
-        });
+        })
+      .split(/(\x60[^\x60\r\n]+\x60)/u)
+      .map((piece, i) => i % 2 ? piece : bareExamples(piece, prefix, names, candidate)).join('');
   }).join('');
 }
 
