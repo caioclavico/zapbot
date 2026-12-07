@@ -138,11 +138,9 @@ function formatHeldItem(data, rawIndex, prefix = '!pk') {
   const nome = label(poke.nome || poke.species || 'Pokémon') || 'Pokémon';
   const id = typeof poke.item === 'string' ? normalizarItem(poke.item) : '';
   const item = id ? (nomesEquipados.get(id) || label(titleCase(id))) : '';
-  return [heading, '', `#${index + 1} *${nome}*${!raw ? ' · ativo' : ''}`,
-    item ? `Segura: *${item}*` : 'Não está segurando nenhum item.',
-    '', '📌 *Próximos comandos*',
-    `\`${prefix} mochila\` — ver os seus itens`,
-    `\`${prefix} equipar ${index + 1} <item>\` — equipar ou trocar`].join('\n');
+  return item
+    ? `🎒 *${nome}*${!raw ? ' (ativo)' : ''} está segurando *${item}*.`
+    : `🎒 *${nome}*${!raw ? ' (ativo)' : ''} está sem item equipado.`;
 }
 
 module.exports = { resolveEvolutionItem, buildItemEligibility, formatItemEligibility, formatHeldItem };

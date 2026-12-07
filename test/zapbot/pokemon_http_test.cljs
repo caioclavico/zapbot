@@ -817,7 +817,7 @@
                (is (= [["grupo@g.us" "ash@lid"] ["grupo@g.us" "ash@lid"]] @leituras))
                (is (re-find #"Clefairy.*ativo" (nth @respostas 0)))
                (is (re-find #"Faixa de Foco" (nth @respostas 0)))
-               (is (re-find #"Não está segurando nenhum item" (nth @respostas 1)))
+               (is (re-find #"sem item equipado" (nth @respostas 1)))
                (is (re-find #"item equipado 2" (nth @respostas 2))))))
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally (fn []

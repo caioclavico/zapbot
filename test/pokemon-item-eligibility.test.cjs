@@ -86,8 +86,8 @@ test('item equipado lê o ativo ou a posição da coleção e trata número ause
     { nome: 'Pikachu', collectionIndex: 10 },
     { nome: 'Clefairy', collectionIndex: 30, item: 'exp-share' }
   ] };
-  assert.match(formatHeldItem(data), /#2 \*Clefairy\* · ativo[\s\S]*Exp\. Share/);
-  assert.match(formatHeldItem(data, '1'), /#1 \*Pikachu\*[\s\S]*nenhum item/);
+  assert.equal(formatHeldItem(data), '🎒 *Clefairy* (ativo) está segurando *Exp. Share*.');
+  assert.equal(formatHeldItem(data, '1'), '🎒 *Pikachu* está sem item equipado.');
   assert.match(formatHeldItem(data, '3'), /Não achei esse número/);
   assert.match(formatHeldItem(data, '1a'), /item equipado 2/);
   assert.match(formatHeldItem({ collection: [] }), /não tem Pokémon/);
