@@ -5,19 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="robots" content="noindex, nofollow">
-  <title>Odisseu Control Center</title>
+  <meta name="theme-color" content="#b8213b">
+  <title>Central Odisseu · Admin</title>
+  <link rel="icon" type="image/svg+xml" href="/dashboard-assets/odisseu-marca.svg">
   <link rel="stylesheet" href="/dashboard-assets/dashboard.css">
   <script src="/dashboard-assets/dashboard.js" defer></script>
 </head>
 <body data-view="admin">
 <a class="skip" href="#conteudo">Pular para o painel</a>
 <header class="top"><div class="shell top-inner">
-  <a class="brand" href="/admin"><span class="mark" aria-hidden="true">O</span> Odisseu <span class="brand-label">/ Operações</span></a>
-  <nav aria-label="Painéis"><a href="/pokemometro">Pokemômetro público <span aria-hidden="true">↗</span></a></nav>
+  <a class="brand" href="/admin"><img class="admin-mark" src="/dashboard-assets/odisseu-marca.svg" width="54" height="54" alt="">
+    <span><strong>ODISSEU</strong><small>Central de operações</small></span></a>
+  <div class="admin-nav">
+    <span class="admin-tag">ACESSO ADMINISTRATIVO</span>
+    <nav aria-label="Painéis"><a href="/pokemometro">Pokemômetro <span aria-hidden="true">↗</span></a></nav>
+  </div>
 </div></header>
 <main class="shell" id="conteudo">
   <section class="intro">
-    <div><p class="kicker">CENTRAL DE OPERAÇÕES</p><h1>Control Center</h1><p class="intro-copy">Alcance, tráfego, desempenho e saúde do Odisseu.</p></div>
+    <div class="admin-heading"><p class="kicker"><span aria-hidden="true" class="signal"></span> POKÉDEX DE OPERAÇÕES</p><h1>Painel do Odisseu</h1><p class="intro-copy">Acompanhe a saúde do bot, o movimento da comunidade e os números do jogo.</p></div>
     <aside class="status-box" aria-label="Estado da coleta">
       <p id="status" role="status" class="badge">Carregando</p>
       <p id="updated">Buscando o último retrato disponível…</p>
@@ -25,6 +31,7 @@
     </aside>
   </section>
   <form id="admin-login" class="login" autocomplete="off">
+    <p class="login-kicker">ÁREA PRIVADA</p>
     <label for="admin-token">Token de acesso administrativo</label>
     <div class="login-fields">
       <input id="admin-token" type="password" autocomplete="off" required spellcheck="false">
