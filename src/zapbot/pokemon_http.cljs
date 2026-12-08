@@ -1582,8 +1582,25 @@
                                   :category (.eggGrantCategory jvm-present data)})))]
             (envelope-jvm pedido texto img)))))))
 
+(defn- nome-presente!
+  [message target]
+  (com-limite
+   (fn []
+     (let [client @cliente-whatsapp
+           lookup (cond
+                    (and client (fn? (.-getContactById client)))
+                    (.getContactById client target)
+
+                    (fn? (.-getMentions message))
+                    (.getMentions message)
+
+                    :else nil)]
+       (p/let [contacts lookup]
+         (.giftRecipientName jvm-present target contacts))))
+   650 ""))
+
 (defn- executar-presente-jvm!
-  [jvm ctx pedido chat-id player-id]
+  [jvm message ctx pedido chat-id player-id]
   (let [target (first (get-in pedido [:context :mentionedIds]))]
     (when (str/blank? (str target))
       (throw (erro-contrato (str "🎁 Use " config/prefix "presente @amigo."))))
@@ -1593,8 +1610,12 @@
                    #(.sendGift jvm #js {:chatId chat-id :playerId player-id
                                          :saveId (.-activeSaveId ativo)
                                          :fenceGeneration (.-fenceGeneration ativo)
-                                         :operationId op-id :targetPlayerId target}))]
-      (envelope-jvm pedido (.formatGift jvm-present data (str config/prefix "presente"))))))
+                                         :operationId op-id :targetPlayerId target}))
+            ;; Só depois de confirmar o envio. Nome e mídia não alteram a transação.
+            [nome img] (p/all [(nome-presente! message target)
+                                (render-seguro! ctx "pokemon_jvm_media_gift"
+                                  #(.renderGiftCard jvm-media))])]
+      (envelope-jvm pedido (.formatGift jvm-present data (str config/prefix "presente") nome) img))))
 
 (defn- executar-jvm! [message ctx pedido args]
   ;; Identidade só do contexto WhatsApp; formatação/mídia só no Node.
@@ -2424,7 +2445,7 @@
                 (executar-missoes-jvm! jvm ctx pedido chat-id player-id resto)
 
                 "presente"
-                (executar-presente-jvm! jvm ctx pedido chat-id player-id)
+                (executar-presente-jvm! jvm message ctx pedido chat-id player-id)
 
                 "insignias"
                 (executar-liga! jvm ctx pedido chat-id player-id player-name "insignias" resto)

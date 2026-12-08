@@ -4904,14 +4904,44 @@ function formatMissionClaim(data, kind, prefix = '!pk') {
   return lines.join('\n');
 }
 
-function formatGift(data, prefix = '!presente') {
+function cleanGiftName(value) {
+  if (typeof value !== 'string') return '';
+  const name = Array.from(value.replace(/[\p{Cc}\p{Cf}*_~`@<>]/gu, '').replace(/\s+/gu, ' ').trim())
+    .slice(0, 48).join('');
+  return /\p{L}/u.test(name) &&
+    !/@(?:lid|c\.us|s\.whatsapp\.net)\b/i.test(value) ? name : '';
+}
+
+function giftRecipientName(target, contacts) {
+  for (const contact of Array.isArray(contacts) ? contacts : [contacts]) {
+    const id = contact?.id;
+    const serialized = typeof id === 'string' ? id : id?._serialized || id?.$1;
+    if (serialized !== target) continue;
+    const name = cleanGiftName(contact.pushname) || cleanGiftName(contact.verifiedName);
+    if (name) return name;
+  }
+  return '';
+}
+
+function formatGift(data, prefix = '!presente', recipientName = '') {
   const result = missionResult(data);
-  const target = String(result.targetPlayerId || '?').split('@')[0];
-  const lines = [`🎁 Presente enviado para @${target}!`, `🎁 ${formatMissionItems(result.items || [])}`];
-  if (result.pending && result.pending.length) lines.push(`🎒 Itens sem espaço ficaram pendentes: ${formatMissionItems(result.pending)}.`);
-  lines.push('📋 Envio registrado nas missões diárias e semanais.');
-  if (result.duplicate || data && data.reconciled) lines.push('_Mesma operação já confirmada._');
-  lines.push(`${prefix} @amigo`);
+  const name = cleanGiftName(recipientName);
+  const lines = ['🎁 *Presente enviado!*', '',
+    name ? `💌 Para: *${name}*` : '💌 Para a pessoa que você marcou',
+    `📦 No pacote: *${formatMissionItems(result.items || [])}*`];
+  if (Array.isArray(result.added) && Array.isArray(result.items)) {
+    const added = new Map(result.added.map(row => [row.itemId || row['item-id'], Number(row.qty)]));
+    const pendingGift = result.items.map(row => {
+      const itemId = row.itemId || row['item-id'];
+      return {itemId, qty: Number(row.qty) - (added.get(itemId) || 0)};
+    }).filter(row => row.qty > 0);
+    if (pendingGift.length) {
+      lines.push(`🎒 Ficou pendente por falta de espaço: ${formatMissionItems(pendingGift)}. Quem recebeu pode resgatar com \`!mochila resgatar\`.`);
+    }
+  }
+  lines.push('', '✅ Contou pras missões diárias e semanais.');
+  if (result.duplicate || data && data.reconciled) lines.push('_Esse envio já estava confirmado._');
+  lines.push('', 'Quer mandar outro? `' + prefix + ' @amigo`');
   return lines.join('\n');
 }
 
@@ -6565,6 +6595,7 @@ module.exports = {
   formatTrainerLevelUps,
   appendTrainerLevelUps,
   formatGift,
+  giftRecipientName,
   formatTradeCreated,
   formatTradeAccepted,
   formatTradeCompleted,

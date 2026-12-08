@@ -63,6 +63,21 @@ async function renderPokemonMenuBanner() {
   }
 }
 
+let giftCard;
+
+async function renderGiftCard() {
+  if (giftCard) return giftCard;
+  const filename = 'presente-odisseu.jpg';
+  try {
+    const buffer = await fs.promises.readFile(path.join(ASSETS_DIR, filename));
+    return (giftCard = Object.freeze({
+      base64: buffer.toString('base64'), mimeType: 'image/jpeg', filename
+    }));
+  } catch (_) {
+    return null;
+  }
+}
+
 const STATIC_ASSETS = {
   joy: 'enfermeira-joy.png',
   'joy-tratando': 'enfermeira-joy-tratando.png',
@@ -1999,6 +2014,7 @@ module.exports = {
   renderStartersCard,
   renderTeamGrid,
   renderStaticAsset,
+  renderGiftCard,
   renderPokemonMenuBanner,
   renderTrainerCard,
   renderRaidBattleCard,

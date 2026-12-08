@@ -99,7 +99,7 @@ test('apresentação filtra todas, diárias e semanais sem misturar grupos', () 
   const claim = present.formatMissionClaim({ kind: 'daily', ids: ['capturas'], xp: 3,
     items: [{ itemId: 'pokebola', qty: 4 }], pending: [{ itemId: 'grande-bola', qty: 1 }] }, 'daily');
   assert.match(claim, /\+3 PE/); assert.match(claim, /Pokébola/); assert.match(claim, /mochila resgatar/);
-  assert.match(present.formatGift({ sent: true, targetPlayerId: 'misty@c.us', items: [{ itemId: 'pokebola', qty: 3 }], pending: [] }), /misty/);
+  assert.match(present.formatGift({ sent: true, targetPlayerId: 'misty@c.us', items: [{ itemId: 'pokebola', qty: 3 }], pending: [] }, '!presente', 'Misty'), /Para: \*Misty\*/);
   assert.match(present.formatMissionPending({ added: [{ itemId: 'pokebola', qty: 2 }], pending: [] }), /recolhidas/);
 });
 
@@ -123,4 +123,38 @@ test('missões de evento mostram os novos prêmios só para resgates pendentes',
   assert.match(output, /4 Ultra Bolas \+ 6 doces de uma família do evento/);
   assert.match(output, /Desafio do Eclipse — 7\/7/);
   assert.doesNotMatch(output, /Doce Ralts/);
+});
+
+test('presente nunca exibe ID do WhatsApp nem usa o nome de outra menção', () => {
+  const target = '12345678901234@lid';
+  const data = { sent: true, targetPlayerId: target, items: [{ itemId: 'pokebola', qty: 3 }],
+    added: [{ itemId: 'pokebola', qty: 2 }],
+    pending: [{ itemId: 'pokebola', qty: 9 }] };
+  const contacts = [{ id: { _serialized: 'other@c.us' }, pushname: 'Brock' },
+    { id: { $1: target }, pushname: 'Misty *✨*', name: 'Apelido privado' }];
+  const name = present.giftRecipientName(target, contacts);
+  assert.equal(name, 'Misty ✨');
+  const caption = present.formatGift(data, '!presente', name);
+  assert.match(caption, /Para: \*Misty ✨\*/);
+  assert.match(caption, /3× Pokébola/);
+  assert.match(caption, /Ficou pendente por falta de espaço: 1× Pokébola/);
+  assert.doesNotMatch(caption, /12345678901234|Brock|Apelido privado|9×/);
+  const fallback = present.formatGift(data, '!presente', present.giftRecipientName(target, contacts[0]));
+  assert.match(fallback, /Para a pessoa que você marcou/);
+  assert.doesNotMatch(fallback, /12345678901234/);
+  assert.equal(present.giftRecipientName(target, { id: target, pushname: '+55 (11) 99888-0000' }), '');
+});
+
+test('cartão de presente já vem no pacote e preserva a confirmação como legenda', async () => {
+  const media = require('../scripts/lib/pokemon-jvm-media.cjs');
+  const image = await media.renderGiftCard();
+  assert.equal(image.mimeType, 'image/jpeg');
+  const jpg = Buffer.from(image.base64, 'base64');
+  assert.equal(jpg.readUInt16BE(0), 0xffd8);
+  assert.ok(jpg.length < 150_000);
+  const caption = present.formatGift({sent: true, items: [{itemId:'pokebola', qty:3}]}, '!presente', 'Misty');
+  const result = present.envelope('gift', caption, {image});
+  assert.equal(result.messages.length, 1);
+  assert.equal(result.messages[0].type, 'image');
+  assert.equal(result.messages[0].text, caption);
 });

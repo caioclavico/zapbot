@@ -114,7 +114,11 @@
           message-gift #js {:id #js {:_serialized "msg-presente"}
                             :from "grupo@g.us" :author "ash@c.us"
                             :mentionedIds #js ["misty@c.us"]
-                            :reply (fn [texto & _] (swap! envios conj texto) (p/resolved nil))}
+                            :getMentions (fn [] (p/resolved #js [#js {:id #js {:_serialized "misty@c.us"}
+                                                                       :pushname "Misty"}]))
+                            :reply (fn [payload _ opts]
+                                     (swap! envios conj (if (string? payload) payload (.-caption opts)))
+                                     (p/resolved nil))}
           missions #js {:daily #js {:period "2026-10-21" :level 1
                                     :missions #js [#js {:id "capturas" :nome "Colecionador"
                                                         :objetivo "Capturar" :progresso 2 :meta 2
@@ -146,7 +150,7 @@
                                :fenceGeneration 7 :operationId "msg-presente:gift-send:misty@c.us"
                                :targetPlayerId "misty@c.us"}]] @chamados))
                (is (some #(re-find #"missão\(ões\) resgatada" %) @envios))
-               (is (some #(re-find #"Presente enviado para @misty" %) @envios)))))
+               (is (some #(re-find #"Para: \*Misty\*" %) @envios)))))
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally (fn []
                        (set! http/jvm-configurado? jvm?)
