@@ -4936,7 +4936,11 @@ function formatGift(data, prefix = '!presente', recipientName = '') {
       return {itemId, qty: Number(row.qty) - (added.get(itemId) || 0)};
     }).filter(row => row.qty > 0);
     if (pendingGift.length) {
-      lines.push(`🎒 Ficou pendente por falta de espaço: ${formatMissionItems(pendingGift)}. Quem recebeu pode resgatar com \`!mochila resgatar\`.`);
+      const full = !result.added.some(row => Number(row.qty) > 0);
+      lines.push('', '🎒 *Sua mochila ficou cheia!*',
+        full ? 'O presente inteiro ficou guardado.' : `O restante ficou guardado: ${formatMissionItems(pendingGift)}.`,
+        'Abra espaço na mochila e use `!mochila resgatar` no save que recebeu o presente.');
+
     }
   }
   lines.push('', '✅ Contou pras missões diárias e semanais.');

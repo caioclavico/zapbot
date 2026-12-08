@@ -137,7 +137,12 @@ test('presente nunca exibe ID do WhatsApp nem usa o nome de outra menção', () 
   const caption = present.formatGift(data, '!presente', name);
   assert.match(caption, /Para: \*Misty ✨\*/);
   assert.match(caption, /3× Pokébola/);
-  assert.match(caption, /Ficou pendente por falta de espaço: 1× Pokébola/);
+  assert.match(caption, /Sua mochila ficou cheia!/);
+  assert.match(caption, /O restante ficou guardado: 1× Pokébola/);
+  assert.match(caption, /Abra espaço na mochila e use `!mochila resgatar` no save que recebeu/);
+  const full = present.formatGift({...data, added: []}, '!presente', name);
+  assert.match(full, /O presente inteiro ficou guardado/);
+  assert.doesNotMatch(full, /O restante/);
   assert.doesNotMatch(caption, /12345678901234|Brock|Apelido privado|9×/);
   const fallback = present.formatGift(data, '!presente', present.giftRecipientName(target, contacts[0]));
   assert.match(fallback, /Para a pessoa que você marcou/);
