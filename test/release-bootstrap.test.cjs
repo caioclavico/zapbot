@@ -192,3 +192,41 @@ test('group batches require opt-in, exclude removed groups and never use DMs',as
   assert.equal((await run(live)).count,0);
   assert.deepEqual(seen,['11111@g.us','22222@g.us']);
 });
+
+test('post-deploy receipt queues the approved announcement and freezes active groups in WhatsApp',async t=>{
+  const {makePublisher,STEPS}=require('../scripts/lib/release-announcement-receipt.cjs');
+  const announcement=require('../docs/fixtures/release-events-gifts-v0.21.1.json');
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  fs.unlinkSync(f.intentPath);
+  const plan={windowId:'exact-window',imageSha:'a'.repeat(40),rollbackSha:'b'.repeat(40)};
+  for(const [i,k] of ['nodeDigest','jvmDigest','rollbackNodeDigest','rollbackJvmDigest'].entries())
+    plan[k]='sha256:'+String(i+1).repeat(64);
+  const official={deployComplete:true,hold:'true',blocked:[],next:null,datomicRestored:false,steps:STEPS.slice()};
+  const journal={binding:{...plan},windowId:plan.windowId,deployComplete:true,holdRestored:true,
+    blocked:[],pending:null,lastCompleted:'validate_game',steps:STEPS.slice()};
+  const live={...plan,version:'0.21.1',ready:true,whatsapp:'READY',maintenance:'open',
+    announcementEnabled:true,groupBatch:true};
+  const pub=makePublisher({plan,expectedPreview:previewDigest(announcement),announcement,
+    approvalMessageId:'test-owner-message',file:f.intentPath,deferMembership:true,
+    readJournal:async()=>journal,readHold:async()=>'true',observe:async()=>live,
+    verifyBackup:async()=>({windowId:plan.windowId,verified:true,isolatedRestore:true,rollbackReady:true,manifestSha256:'c'.repeat(64)})});
+  let active=['11111@g.us','22222@g.us','99999@c.us'];
+  const options={...f.options,allowGroupBatch:true,runningVersion:'0.21.1',activeGroupIds:async()=>active,
+    expectedWindow:plan.windowId,expectedImageSha:plan.imageSha};
+  const bot=createReleaseBootstrap(options);
+  assert.equal((await pub({...official,hold:'false'})).status,'official-receipt-not-confirmed');
+  assert.equal((await bot.onWhatsAppReady()).status,'no-release-intent');
+  assert.equal(f.sends,0);
+  assert.equal((await pub(official)).status,'announcement-queued');
+  const wrongRevision=createReleaseBootstrap({...options,expectedImageSha:'0'.repeat(40)});
+  assert.equal((await wrongRevision.onWhatsAppReady()).status,'invalid-group-scope');
+  assert.equal(f.sends,0);
+  assert.deepEqual(await bot.onWhatsAppReady(),{status:'completed',count:2});
+  assert.equal(f.sends,2);
+  assert.deepEqual([...f.rows.values()].map(row=>row.chatId).sort(),['11111@g.us','22222@g.us']);
+  active=['11111@g.us','33333@g.us'];
+  const restarted=createReleaseBootstrap(options);
+  assert.equal((await restarted.onWhatsAppReady()).count,0);
+  assert.equal(f.sends,2);
+});
