@@ -912,196 +912,262 @@ def _unstarted(record):
 
 def _abortable_before_cutover(record, window_id):
     """Backup e manifesto gravados, sem restore e sem troca de imagens."""
-    if not isinstance(record, dict) or reco…16259 tokens truncated…        self.assertEqual(forward["recovery"], "forward_only")
-            self.assertIn("rollback_incompatible_battle_edn", forward["blocked"])
-            self.assertFalse(forward["datomicRestored"])
-            self.assertEqual(forward_hold.read(), "true")
-            self.assertFalse(any(len(command) >= 2 and command[-2] == "start" for command in forward["commands"]))
-            env = dict(SUPERVISED.ENV)
-            env.pop("A6_RESUME_EXPLICIT")
-            missing_phrase, phrase_hold = _run(SUPERVISED.World(), root / "phrase", env=env)
-            self.assertIn("window_not_authorized", missing_phrase["blocked"])
-            self.assertEqual(phrase_hold.writes, [])
-            world = SUPERVISED.World()
-            resume_hold = MemoryHold("true")
-            observed = []
-
-            def fail_resume(args):
-                if "/ops/maintenance/resume" in " ".join(args):
-                    observed.append(resume_hold.read())
-                    return SUPERVISED.Result('{"ok":false,"error":{"code":"maintenance_resume_blocked"}}\n409')
-                return world.runner(args)
-
-            export = root / "resume" / "export"
-            export.mkdir(parents=True)
-            (export / "save.edn").write_text(SUPERVISED.SAVE, encoding="utf-8")
-            resume = execute_window(
-                fail_resume, resume_hold, _confirm, SUPERVISED.SHA, SUPERVISED.JVM_DIGEST,
-                SUPERVISED.NODE_DIGEST, dict(SUPERVISED.ENV), root / "resume" / "backup", export,
-                window_id="janela-isolada-1", materialize=SUPERVISED.materialize,
-            )
-            self.assertIn("resume_failed", resume["blocked"])
-            self.assertEqual(observed, ["true"])
-            self.assertEqual(resume_hold.read(), "true")
-            self.assertIn("hold_restored", resume["decisions"])
-            self.assertFalse(resume["deployComplete"])
-            self.assertFalse(resume["datomicRestored"])
-
-    def test_same_window_resumes_after_a_drain_timeout(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            world = SUPERVISED.World()
-            world.writes = 1
-            first, hold = _run(world, root, window_id="janela-retomada")
-            self.assertIn("jvm_drain_timeout", first["blocked"])
-            self.assertEqual(hold.read(), "true")
-            self.assertFalse(any("stop" in command and command[-1] == "odisseu-a6-jvm" for command in first["commands"]))
-            world.writes = 0
-            second, again = _run(world, root, window_id="janela-retomada")
-            self.assertTrue(second["deployComplete"], second.get("blocked"))
-            self.assertEqual(again.read(), "true")
-            self.assertEqual((root / "export" / "save.edn").read_text(encoding="utf-8"), SUPERVISED.SAVE)
-            self.assertFalse(second["datomicRestored"])
-
-    def test_checkpoint_blocks_another_window_and_a_divergent_vm(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            export = root / "export"
-            export.mkdir()
-            (export / "save.edn").write_text(SUPERVISED.SAVE, encoding="utf-8")
-            open_window = {
-                "windowId": "janela-antiga",
-                "vmHostname": "odisseu-core",
-                "deployComplete": False,
-                "steps": ["authorization", "preflight"],
-                "holdReleased": True,
-                "holdRestored": False,
-            }
-            hold = MemoryHold("false")
-            busy = execute_window(
-                SUPERVISED.World().runner, hold, _confirm, SUPERVISED.SHA, SUPERVISED.JVM_DIGEST,
-                SUPERVISED.NODE_DIGEST, dict(SUPERVISED.ENV), root / "backup", export,
-                window_id="janela-nova", prior=open_window, materialize=SUPERVISED.materialize,
-            )
-            self.assertIn("window_already_open", busy["blocked"])
-            self.assertEqual(hold.read(), "true")
-            self.assertEqual(hold.writes, ["true"])
-            incompatible = execute_window(
-                SUPERVISED.World().runner, MemoryHold("true"), _confirm, SUPERVISED.SHA, SUPERVISED.JVM_DIGEST,
-                SUPERVISED.NODE_DIGEST, dict(SUPERVISED.ENV), root / "backup", export,
-                window_id="janela-isolada-1", materialize=SUPERVISED.materialize,
-                prior={"windowId": "janela-isolada-1", "vmHostname": "outra-vm", "deployComplete": False, "steps": ["preflight"]},
-            )
-            self.assertIn("checkpoint_incompatible", incompatible["blocked"])
-            self.assertEqual(incompatible["commands"], [])
-            done = execute_window(
-                SUPERVISED.World().runner, MemoryHold("true"), _confirm, SUPERVISED.SHA, SUPERVISED.JVM_DIGEST,
-                SUPERVISED.NODE_DIGEST, dict(SUPERVISED.ENV), root / "backup", export,
-                window_id="janela-isolada-1", materialize=SUPERVISED.materialize,
-                prior={"windowId": "janela-isolada-1", "vmHostname": "odisseu-core", "deployComplete": True, "steps": ["validate_game"]},
-            )
-            self.assertIn("window_already_complete", done["blocked"])
-            self.assertEqual(done["commands"], [])
-
-    def test_push_and_shell_cannot_start_the_window(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            pushed, hold = _run(SUPERVISED.World(), root, event="push")
-            self.assertIn("push_not_authorized", pushed["blocked"])
-            self.assertEqual(hold.writes, [])
-            os.environ["GITHUB_ACTIONS"] = "true"
-            inherited, inherited_hold = _run(SUPERVISED.World(), root / "ci")
-            self.assertIn("push_not_authorized", inherited["blocked"])
-            self.assertEqual(inherited_hold.writes, [])
-            os.environ.pop("GITHUB_ACTIONS", None)
-        script = ROOT / "scripts" / "a6-operational-window.sh"
-        env = os.environ.copy()
-        for key in ("GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "A6_HOLD_STORE", "A6_EXECUTE"):
-            env.pop(key, None)
-        refused = subprocess.run(["bash", str(script)], check=False, capture_output=True, text=True, env=env)
-        self.assertEqual(refused.returncode, 2)
-        self.assertIn("window_not_authorized", refused.stderr)
-        env.update({
-            "GITHUB_ACTIONS": "true",
-            "A6_EXECUTE": "1",
-            "A6_SUPERVISED_WINDOW": "janela-supervisionada-a6",
-            "A6_SUPERVISED_CONFIRM": "executar-janela-a6",
-            "PRODUCTION_AUTHORIZATION": "autorizar-producao-a6",
-            "ODISSEU_A6_DELIVERY_VALIDATED": "true",
-            "A6_LIVE_BACKUP": "autorizar-backup-producao-a6",
-            "A6_RESUME_EXPLICIT": "confirmar-resume-a6",
-            "A6_WINDOW_ID": "janela-ci",
-            "A6_HOLD_STORE": "github",
-            "A6_IMAGE_SHA": "abc",
-            "A6_JVM_DIGEST": "sha256:" + ("ab" * 32),
-            "A6_NODE_DIGEST": "sha256:" + ("cd" * 32),
-            "A6_BACKUP_DESTINATION": "/var/backups/odisseu-a6/janela-ci/data",
-            "A6_NODE_SECCOMP_PATH": "/etc/odisseu-a6/chromium-seccomp.json",
-            "A6_NODE_SECCOMP_SHA256": "4e4980dbebe8f2853a3e1df17489a00cf027237bfc044516e4b7e84fc610fa10",
-        })
-        ci = subprocess.run(["bash", str(script), "--window"], check=False, capture_output=True, text=True, env=env)
-        self.assertEqual(ci.returncode, 2)
-        self.assertIn("push_not_authorized", ci.stderr)
-        env.pop("GITHUB_ACTIONS")
-        interactive = subprocess.run(["bash", str(script), "--window"], check=False, capture_output=True, text=True, env=env)
-        self.assertEqual(interactive.returncode, 2)
-        self.assertIn("interactive_confirmation_required", interactive.stderr)
-        recovery = ROOT / "scripts" / "a6-hold-recovery.sh"
-        env["GITHUB_ACTIONS"] = "true"
-        recovery_ci = subprocess.run(["bash", str(recovery)], check=False, capture_output=True, text=True, env=env)
-        self.assertEqual(recovery_ci.returncode, 2)
-        self.assertIn("push_not_authorized", recovery_ci.stderr)
-        env.pop("GITHUB_ACTIONS")
-        env.pop("A6_HOLD_STORE")
-        recovery_store = subprocess.run(["bash", str(recovery)], check=False, capture_output=True, text=True, env=env)
-        self.assertEqual(recovery_store.returncode, 2)
-        self.assertIn("hold_store_required", recovery_store.stderr)
-        workflow = (ROOT / ".github" / "workflows" / "a6-pr-validation.yml").read_text(encoding="utf-8")
-        self.assertNotIn(CONFIRM, workflow)
-        self.assertNotIn("A6_HOLD_STORE", workflow)
-        self.assertNotIn("- master", workflow.split("pull_request:")[0])
-        dry = (ROOT / "scripts" / "a6-supervised-deploy.sh").read_text(encoding="utf-8")
-        self.assertIn("apply_requires_live_recheck", dry)
-        self.assertNotIn("a6_operational_window", dry)
-
-    def test_github_hold_commands_do_not_carry_a_credential(self):
-        state = {"value": "true"}
-
-        def runner(args):
-            if args[:2] == ["gh", "api"] and args[2].endswith(
-                "/actions/variables/ODISSEU_PRODUCTION_DEPLOY_HOLD"
-            ) and args[-2:] == ["--jq", ".value"]:
-                return SUPERVISED.Result(state["value"] + "\n")
-            if args[2] == "set":
-                state["value"] = args[-1]
-                return SUPERVISED.Result("")
-            return SUPERVISED.Result("", 1)
-
-        hold = GithubHold(runner)
-        self.assertEqual(hold.read(), "true")
-        hold.release()
-        self.assertEqual(hold.read(), "false")
-        hold.restore()
-        self.assertEqual(hold.read(), "true")
-        recorded = []
-
-        def recording(args):
-            recorded.append(list(args))
-            return runner(args)
-
-        gate = GithubHold(recording)
-        gate.release()
-        gate.restore()
-        joined = "\n".join(" ".join(command) for command in recorded)
-        self.assertNotIn("TOKEN=", joined)
-        self.assertIn("api repos/caioclavico/zapbot/actions/variables/ODISSEU_PRODUCTION_DEPLOY_HOLD --jq .value", joined)
-        self.assertNotIn("variable get", joined)
-        self.assertIn("--body false", joined)
-        self.assertIn("--body true", joined)
+    if not isinstance(record, dict) or record.get("windowId") != window_id:
+        return False
+    steps = record.get("steps")
+    post = record.get("postV3") if isinstance(record.get("postV3"), dict) else {}
+    return (record.get("deployComplete") is not True
+            and record.get("phase") == "PREPARATION"
+            and record.get("pending") is None
+            and record.get("lastCompleted") == "manifest"
+            and record.get("next") == "restore_isolated"
+            and isinstance(steps, list)
+            and "backup" in steps and "manifest" in steps and "stop_jvm" in steps
+            and "restore_isolated" not in steps
+            and "update_jvm" not in steps and "update_node" not in steps
+            and not post.get("proof"))
 
 
-from a6_release_announcement_test import ReceiptTests
+def _backup_evidence(record, evidence=None):
+    """Confere o backup pelo helper root. O operador não lê /var/backups."""
+    binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+    destination = binding.get("destination")
+    window = str(record.get("windowId") or "")
+    root = "/var/backups/odisseu-a6"
+    if destination != root + "/" + window + "/data" or ".." in window:
+        raise DeployError("abort_backup_missing")
+    if evidence is None:
+        from a6_admin_backup_client import status as evidence
+    try:
+        report = evidence(destination)
+    except Exception as exc:
+        raise DeployError("abort_backup_missing") from exc
+    if (not isinstance(report, dict) or report.get("manifestVerified") is not True
+            or report.get("sourcePreserved") is not True
+            or report.get("restoreIsolated") is not True
+            or report.get("intentPreserved") is not True):
+        raise DeployError("abort_backup_missing")
+    return {"manifest": "backup-manifest.txt", "restoreIsolated": "restore-isolated",
+            "intent": window + ".post-v3-intent.json"}
+
+
+def _confirm_origin_open(runner, rollback_jvm, rollback_node):
+    """O par original está no ar, saudável, em open, e é o único writer."""
+    from a6_maintenance_ops import jvm_health, node_status
+    from a6_production_deploy import _prefix
+
+    if not callable(runner):
+        raise DeployError("abort_origin_not_open")
+    direct = getattr(runner(["docker", "info"]), "returncode", 1) == 0
+    if not direct and getattr(runner(["sudo", "-n", "docker", "info"]), "returncode", 1) != 0:
+        raise DeployError("abort_origin_not_open")
+    prefix = _prefix(direct)
+
+    def inspected(name, template):
+        result = runner(prefix + ["inspect", "--format", template, name])
+        if getattr(result, "returncode", 1) != 0:
+            raise DeployError("abort_origin_not_open")
+        return str(getattr(result, "stdout", "") or "").strip()
+
+    for service, digest in (("jvm", rollback_jvm), ("node", rollback_node)):
+        name = "odisseu-a6-" + service
+        if (inspected(name, "{{.Image}}") != digest
+                or inspected(name, "{{.State.Running}}") != "true"
+                or inspected(name, "{{.State.Health.Status}}") != "healthy"):
+            raise DeployError("abort_origin_not_open")
+    holders = runner(prefix + [
+        "ps", "-a", "--filter", "volume=odisseu-a6-cutover-datomic",
+        "--format", "{{.Names}}\t{{.Status}}"])
+    if getattr(holders, "returncode", 1) != 0:
+        raise DeployError("abort_origin_not_open")
+    lines = [line for line in str(getattr(holders, "stdout", "") or "").splitlines() if line.strip()]
+    status = lines[0].split("\t", 1)[1] if len(lines) == 1 and lines[0].startswith("odisseu-a6-jvm\t") else ""
+    if status != "running" and not status.startswith("Up"):
+        raise DeployError("abort_origin_not_open")
+    if jvm_health(runner, prefix).get("phase") != "open" or node_status(runner, prefix).get("phase") != "open":
+        raise DeployError("abort_origin_not_open")
+    ready = runner(prefix + ["exec", "odisseu-a6-node", "node", "/app/scripts/healthcheck.js"])
+    try:
+        body = json.loads(str(getattr(ready, "stdout", "") or ""))
+    except ValueError as exc:
+        raise DeployError("abort_origin_not_open") from exc
+    if getattr(ready, "returncode", 1) != 0 or body.get("whatsapp") != "READY":
+        raise DeployError("abort_origin_not_open")
+
+
+def abort_before_cutover(state, window_id, runner, plan, evidence=None):
+    """Arquiva a janela depois do manifesto e antes da troca. Não apaga o backup.
+
+    deployComplete permanece false. O diário ativo sai do caminho para outra
+    janela poder abrir. Não para containers e não altera o hold.
+    """
+    if not re.fullmatch(r"gha-[0-9]{1,20}|gha-[A-Za-z0-9][A-Za-z0-9_-]{0,63}", window_id):
+        raise DeployError("window_abort_refused")
+    if (not isinstance(plan, dict)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(plan.get("rollbackJvmDigest") or ""))
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(plan.get("rollbackNodeDigest") or ""))):
+        raise DeployError("window_abort_refused")
+    directory = state_dir(state)
+    with WindowLock(directory):
+        record = load(directory)
+        if not _abortable_before_cutover(record, window_id):
+            raise DeployError("window_abort_refused")
+        evidence_report = _backup_evidence(record, evidence)
+        _confirm_origin_open(runner, plan["rollbackJvmDigest"], plan["rollbackNodeDigest"])
+        binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+        journal = WindowJournal(directory, window_id, binding, data=record)
+        journal.update(abortedBeforeCutover=True, deployComplete=False)
+        saved = load(directory)
+        if (saved is None or saved.get("abortedBeforeCutover") is not True
+                or saved.get("deployComplete") is True):
+            raise DeployError("checkpoint_write_failed")
+        target = retire_aborted(directory, saved)
+        if (directory / JOURNAL).exists() or not target.is_file():
+            raise DeployError("checkpoint_write_failed")
+    return {"windowId": window_id, "archived": True, "deleted": False,
+            "deployComplete": False, "containersTouched": False, "holdChanged": False,
+            "journal": target.name, "backupPreserved": True, "evidence": evidence_report}
+
+
+def close_before_authorization(state):
+    """Arquiva a janela aberta antes de authorization. Preserva o diário e não mexe no hold."""
+    directory = state_dir(state)
+    with WindowLock(directory):
+        record = load(directory)
+        if not _unstarted(record):
+            raise DeployError("window_close_refused")
+        window_id = record.get("windowId")
+        binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+        WindowJournal(directory, window_id, binding, data=record).update(closedBeforeAuthorization=True)
+        saved = load(directory)
+        if saved is None or saved.get("closedBeforeAuthorization") is not True:
+            raise DeployError("checkpoint_write_failed")
+        target = retire_unstarted(directory, saved)
+        if (directory / JOURNAL).exists() or not target.is_file():
+            raise DeployError("checkpoint_write_failed")
+    return {"windowId": window_id, "archived": True, "deleted": False,
+            "journal": target.name, "containersTouched": False}
+
+
+def cli(argv=None):
+    """Entrada do processo. CI e um terminal sem confirmação não chegam aqui pelo shell."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("GITHUB_EVENT_NAME") == "push":
+        print("push_not_authorized", file=sys.stderr)
+        return 2
+    try:
+        if argv[:1] == ["--oauth-runtime-status"]:
+            print(json.dumps(oauth_runtime_status(), ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--oauth-checkpoint-status"] and len(argv) == 2:
+            print(json.dumps(oauth_checkpoint_status(_state_from_env(), argv[1]), ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--oauth-checkpoint-hash"] and len(argv) == 1:
+            print(json.dumps(oauth_checkpoint_hash(_state_from_env()), ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--record-oauth-snapshot"] and len(argv) == 2:
+            evidence = _read_evidence(argv[1], _state_from_env(), "snapshot")
+            result = record_oauth_snapshot(_state_from_env(), evidence.get("windowId"), evidence)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--record-oauth-pause"] and len(argv) == 2:
+            evidence = _read_evidence(argv[1], _state_from_env(), "pause")
+            result = pause_for_oauth(_state_from_env(), evidence.get("windowId"), evidence)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--record-oauth-scope-ready"] and len(argv) == 2:
+            evidence = _read_evidence(argv[1], _state_from_env(), "scope-ready")
+            result = record_oauth_scope_ready(_state_from_env(), evidence.get("windowId"), evidence)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--abort-before-cutover"] and len(argv) == 2:
+            from a6_admin_backup_client import post_v3
+
+            def host_runner(args):
+                return subprocess.run(args, capture_output=True, text=True, check=False)
+
+            report = post_v3("/var/backups/odisseu-a6/%s/data" % argv[1], "preflight")
+            result = abort_before_cutover(
+                _state_from_env(), argv[1], host_runner, report.get("plan"))
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--close-before-authorization"] and len(argv) == 1:
+            result = close_before_authorization(_state_from_env())
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--verify-github-app"]:
+            result = verify_github_app(_state_from_env())
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+    except (DeployError, OSError, ValueError) as exc:
+        print(str(exc) or type(exc).__name__, file=sys.stderr)
+        return 2
+    protection_stage = os.environ.get("A6_OAUTH_STAGE") == "protection"
+    expected_store = "external-github-read" if protection_stage else "github"
+    if os.environ.get("A6_HOLD_STORE") != expected_store:
+        print("hold_store_required", file=sys.stderr)
+        return 2
+    if argv[:1] == ["--recover-hold"]:
+        try:
+            audit = recover_hold(github_hold(), _state_from_env())
+        except DeployError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps(audit, ensure_ascii=False))
+        return 0 if not audit.get("decisions") else 2
+    if not sys.stdin.isatty():
+        print("interactive_confirmation_required", file=sys.stderr)
+        return 2
+    from a6_runtime_materialize import Materializer
+    direct = _subprocess_runner(["docker", "info"]).returncode == 0
+    prefix = ["docker"] if direct else ["sudo", "-n", "docker"]
+    profiles = {}
+    for service in ("jvm", "node"):
+        path = os.environ.get("A6_" + service.upper() + "_SECCOMP_PATH")
+        digest = os.environ.get("A6_" + service.upper() + "_SECCOMP_SHA256")
+        if path and digest:
+            profiles[service] = (path, digest)
+    materializer = Materializer(prefix, profiles=profiles,
+                               v3_release=os.environ.get(RELEASE_ENV) == RELEASE_MODE,
+                               private_dashboard_profile=os.environ.get("A6_PRIVATE_DASHBOARD_PROFILE"),
+                               raid_text_pilot_group=os.environ.get("A6_RAID_TEXT_PILOT_GROUP"),
+                               retrospective_group=os.environ.get("A6_RETROSPECTIVA_LIVE_GROUP"),
+                               retrospective_all=os.environ.get("A6_RETROSPECTIVA_ALL_GROUPS"),
+                               retrospective_require_history=os.environ.get("A6_RETROSPECTIVA_REQUIRE_HISTORY_GROUPS"),
+                               announcement_window=os.environ.get("A6_WINDOW_ID") if
+                               os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None,
+                               announcement_sha=os.environ.get("A6_IMAGE_SHA") if
+                               os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None)
+    window_hold = MemoryHold("true") if protection_stage else github_hold()
+    report = execute_window(
+        _subprocess_runner,
+        window_hold,
+        input,
+        os.environ.get("A6_IMAGE_SHA") or "",
+        os.environ.get("A6_JVM_DIGEST") or "",
+        os.environ.get("A6_NODE_DIGEST") or "",
+        dict(os.environ),
+        os.environ.get("A6_BACKUP_DESTINATION") or "",
+        None,
+        window_id=os.environ.get("A6_WINDOW_ID"),
+        state=_state_from_env(),
+        materialize=materializer,
+    )
+    public = {
+        key: report.get(key)
+        for key in ("deployComplete", "blocked", "hold", "steps", "next", "datomicRestored", "decisions")
+    }
+    if (not protection_stage and os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt"
+            and report.get("deployComplete") is True):
+        try:
+            from a6_release_announcement import post_confirmed
+            public["announcement"] = post_confirmed(report, dict(os.environ), _state_from_env(),
+                                                      prefix, window_hold)
+        except (DeployError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            public["announcement"] = "announcement-verification-pending"
+    print(json.dumps(public, ensure_ascii=False))
+    return 0 if report.get("deployComplete") else 2
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    raise SystemExit(cli())

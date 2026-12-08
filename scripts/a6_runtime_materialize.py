@@ -42,10 +42,18 @@ def _tmpfs(path):
 class Materializer:
     def __init__(self, prefix, root='/dev/shm', profiles=None, v3_release=False,
                  private_dashboard_profile=None, raid_text_pilot_group=None, retrospective_group=None, retrospective_all=None,
-                 retrospective_require_history=None):
+                 retrospective_require_history=None, announcement_window=None, announcement_sha=None):
         self.prefix = list(prefix)
         self.v3_release = v3_release is True
         self.root = Path(root) / ('odisseu-a6-runtime-' + str(os.geteuid()))
+        if announcement_window is not None or announcement_sha is not None:
+            if not (isinstance(announcement_window, str)
+                    and re.fullmatch(r'[a-z0-9-]{4,63}', announcement_window)
+                    and isinstance(announcement_sha, str)
+                    and re.fullmatch(r'[a-f0-9]{40}', announcement_sha)):
+                raise DeployError('announcement_release_binding_invalid')
+        self.announcement_window = announcement_window
+        self.announcement_sha = announcement_sha
         self.profiles = profiles or {}
         self.private_dashboard_profile = private_dashboard_profile
         if raid_text_pilot_group is not None and not (
@@ -221,6 +229,14 @@ class Materializer:
             env = [item for item in env if item.split('=', 1)[0] not in overrides]
             env += [key + '=' + val for key, val in overrides.items()]
         overrides = self._private_dashboard(service)
+        if service == 'node' and self.announcement_window is not None:
+            overrides.update(RELEASE_ANNOUNCER_ENABLED='true',
+                             RELEASE_ANNOUNCEMENT_GROUP_BATCH='true',
+                             RELEASE_ANNOUNCEMENT_WINDOW_ID=self.announcement_window,
+                             RELEASE_ANNOUNCEMENT_IMAGE_SHA=self.announcement_sha,
+                             RELEASE_ANNOUNCEMENT_INTENT_PATH='/app/data/validated-release/' +
+                                 self.announcement_window + '.intent.json',
+                             RELEASE_ANNOUNCEMENT_CONTROL_PATH='/app/data/validated-release/control.json')
         pilot_key = 'POKEMON_RAID_TEXT_EXPERIMENT_GROUPS'
         if service == 'node' and (self.raid_text_pilot_group or
                                   any(item.startswith(pilot_key + '=') for item in env)):
