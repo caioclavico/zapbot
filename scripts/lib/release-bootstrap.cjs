@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const { idempotencyKey } = require('./release-announcer.cjs');
+const { idempotencyKey, validPreviewApproval } = require('./release-announcer.cjs');
 const { ReleaseAnnouncerRuntime } = require('./release-runtime.cjs');
 const { createReleaseTransport } = require('./whatsapp-release-transport.cjs');
 const { makeControl } = require('./release-announcer-control.cjs');
@@ -23,7 +23,7 @@ function validIntent(intent) {
 }
 
 function createReleaseBootstrap({
-  enabled = false, intentPath = '', controlPath = '', pilotChatId = '', isChatAuthorized = () => false,
+  enabled = false, runningVersion = require('../../package.json').version, intentPath = '', controlPath = '', pilotChatId = '', isChatAuthorized = () => false,
   client, platform, checkJvmHealth = async () => false, isWhatsAppReady = () => false,
   isNodeHealthy = () => true, workerId = `release-node-${process.pid}`,
   logger = () => {}
@@ -36,6 +36,7 @@ function createReleaseBootstrap({
     ? createReleaseTransport({ client, platform, logger })
     : null;
   let inFlight = null;
+  let polling = null;
 
   async function onWhatsAppReady() {
     if (!enabled) return { status: 'disabled' };
@@ -53,10 +54,12 @@ function createReleaseBootstrap({
       if (!validIntent(intent)) return { status: 'invalid-release-intent' };
       const release = intent.release;
       if (release.announcementPolicy?.enabled === false) return { status: 'release-disabled' };
+      if (release.version.replace(/^v/, '') !== String(runningVersion).replace(/^v/, '')) return { status: 'running-version-mismatch' };
       const chatId = String(intent.chatId || '');
       if (!chatId || chatId !== String(pilotChatId) || !isChatAuthorized(chatId)) {
         return { status: 'group-not-authorized' };
       }
+      if (!validPreviewApproval(intent)) return { status: 'approval-required' };
       if (!client || !platform || !transport) return { status: 'delivery-unavailable' };
 
       let jvmHealthy = false;
@@ -104,7 +107,16 @@ function createReleaseBootstrap({
     return inFlight;
   }
 
-  return { onWhatsAppReady, transport, publicationControl };
+  // A confirmação oficial pode chegar depois do evento READY.
+  function startPolling(run, intervalMs = 60000) {
+    if (!enabled || polling || typeof run !== 'function') return;
+    polling = setInterval(() => {
+      if (isWhatsAppReady()) run();
+    }, intervalMs);
+    polling.unref();
+  }
+
+  return { onWhatsAppReady, startPolling, transport, publicationControl };
 }
 
 module.exports = { createReleaseBootstrap, readIntent, validIntent };

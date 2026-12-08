@@ -364,19 +364,21 @@
       (telemetria/whatsapp-pronto!)
       (pokemon/iniciar! client)
       (lembretes/iniciar! client)
-      ;; READY é só gate operacional. Announcer exige intent confirmado + piloto + gates.
-      (when (and release-coordinator (.begin node-maintenance))
-        (-> (.onWhatsAppReady release-coordinator)
-            (p/then (fn [resultado]
-                      (when-not (#{"disabled" "no-release-intent" "already-completed"}
-                                  (some-> resultado .-status))
-                        (js/console.log "[release-announcer]" (or (some-> resultado .-status) "attempted")))
-                      nil))
-            (p/catch (fn [err]
-                       (js/console.warn "[release-announcer] isolated failure"
-                                        (or (.-code err) "announcement_error"))
-                       nil))
-            (p/finally #(.end node-maintenance)))))))))
+      ;; Depois do READY, confira também recibos gravados ao fim da janela.
+      (when release-coordinator
+        (let [tentar-anunciar
+              (fn []
+                (when (.begin node-maintenance)
+                  (-> (.onWhatsAppReady release-coordinator)
+                      (p/then (fn [resultado]
+                                (when (= "completed" (some-> resultado .-status))
+                                  (js/console.log "[release-announcer] completed"))))
+                      (p/catch (fn [err]
+                                 (js/console.warn "[release-announcer] isolated failure"
+                                                  (or (.-code err) "announcement_error"))))
+                      (p/finally #(.end node-maintenance)))))]
+          (tentar-anunciar)
+          (.startPolling release-coordinator tentar-anunciar))))))))
 
 (defn- chat-id [message]
   (if (.-fromMe message) (.-to message) (.-from message)))

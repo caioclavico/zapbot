@@ -1,6 +1,6 @@
 'use strict';
 
-const { idempotencyKey, ready, render } = require('./release-announcer.cjs');
+const { idempotencyKey, ready, render, validPreviewApproval } = require('./release-announcer.cjs');
 
 class ReleaseAnnouncerRuntime {
   constructor({ enabled = false, pilotChatId = '', isChatAuthorized = () => false,
@@ -25,6 +25,7 @@ class ReleaseAnnouncerRuntime {
       return { status: 'not-ready' };
     }
 
+    if (!validPreviewApproval(intent)) return { status: 'approval-required' };
     const key = idempotencyKey({ version: release.version, contentHash: release.contentHash, chatId });
     if (!this.publicationControl || typeof this.publicationControl.withPublication !== 'function') {
       return { status: 'control-unavailable' };

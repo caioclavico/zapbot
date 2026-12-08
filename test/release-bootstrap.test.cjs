@@ -5,6 +5,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {EventEmitter}=require('node:events');
 const {createReleaseBootstrap}=require('../scripts/lib/release-bootstrap.cjs');
+const {previewDigest, render}=require('../scripts/lib/release-announcer.cjs');
 const {makeControl}=require('../scripts/lib/release-announcer-control.cjs');
 
 function fixture(){
@@ -13,6 +14,7 @@ function fixture(){
   const controlPath=path.join(dir,'release-control.json');
   makeControl(controlPath).initializeOpen();
   const intent={status:'confirmed',deployedVersion:'12.8.31',confirmedVersion:'12.8.31',rollbackComplete:true,chatId:'pilot@g.us',release:{version:'12.8.31',contentHash:'synthetic',highlights:['Ajuda']}};
+  intent.approval={messageId:"synthetic-owner-approval",previewDigest:previewDigest(intent)};
   fs.writeFileSync(intentPath,JSON.stringify(intent));
   const rows=new Map(),calls=[];let sends=0;
   const platform={
@@ -27,7 +29,7 @@ function fixture(){
     async failReleaseAnnouncement(){calls.push('fail');}
   };
   const client=new EventEmitter();client.sendMessage=async()=>{sends++;const message={id:{_serialized:'wam-bootstrap'}};client.emit('message_ack',message,1);return message;};
-  const options={enabled:true,intentPath,controlPath,pilotChatId:'pilot@g.us',isChatAuthorized:id=>id==='pilot@g.us',client,platform,checkJvmHealth:async()=>true,isWhatsAppReady:()=>true,isNodeHealthy:()=>true,workerId:'node-test'};
+  const options={enabled:true,runningVersion:'12.8.31',intentPath,controlPath,pilotChatId:'pilot@g.us',isChatAuthorized:id=>id==='pilot@g.us',client,platform,checkJvmHealth:async()=>true,isWhatsAppReady:()=>true,isNodeHealthy:()=>true,workerId:'node-test'};
   return {dir,intentPath,controlPath,intent,platform,calls,client,options,get sends(){return sends;},rows};
 }
 
@@ -149,4 +151,21 @@ test('missing intent remains inert under an open control',async()=>{
   const result=await createReleaseBootstrap(f.options).onWhatsAppReady();
   assert.equal(result.status,'no-release-intent');
   assert.equal(f.sends,0);assert.deepEqual(f.calls,[]);
+});
+
+test('announces only the exact approved preview and only for the running version',async()=>{
+  const f=fixture(), seen=[];
+  const old=f.client.sendMessage;
+  f.client.sendMessage=async(id,body)=>{seen.push([id,body]);return old(id,body);};
+  const run=(opts={})=>createReleaseBootstrap({...f.options,...opts}).onWhatsAppReady();
+  assert.equal((await run({runningVersion:'12.8.30'})).status,'running-version-mismatch');
+  fs.writeFileSync(f.intentPath,JSON.stringify({...f.intent,approval:null}));
+  assert.equal((await run()).status,'approval-required');
+  fs.writeFileSync(f.intentPath,JSON.stringify({...f.intent,release:{...f.intent.release,fixes:['não aprovado']}}));
+  assert.equal((await run()).status,'approval-required');
+  assert.equal(f.sends,0);assert.deepEqual(f.calls,[]);
+  fs.writeFileSync(f.intentPath,JSON.stringify(f.intent));
+  assert.equal((await run()).status,'completed');
+  assert.equal((await run()).status,'already-completed');
+  assert.deepEqual(seen,[[f.intent.chatId,render(f.intent.release)]]);
 });
