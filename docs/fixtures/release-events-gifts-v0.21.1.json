@@ -3,6 +3,7 @@
   "release": {
     "version": "0.21.1",
     "contentHash": "events-gifts-v0.21.1",
+    "odisseu": ["As atualizações confirmadas agora vêm com um resumo do que mudou aqui no grupo."],
     "highlights": [
       "Os eventos ganharam artes próprias na abertura e no encerramento.",
       "A confirmação de presente ficou mais clara. Se a mochila estiver cheia, o aviso explica como resgatar o que ficou pendente."

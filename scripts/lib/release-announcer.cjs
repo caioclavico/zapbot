@@ -13,11 +13,12 @@ function ready(gates = {}) {
 }
 
 function render(release) {
-  const lines = ['📣 *Pokémon Odisseu atualizado!*', '', '🏷️ *Versão v' + release.version.replace(/^v/, '') + '*'];
+  const lines = ['📣 *Odisseu atualizado!*', '', '🏷️ *Versão v' + release.version.replace(/^v/, '') + '*'];
   for (const [title, entries] of [
-    ['✨ *O que mudou*', release.highlights],
+    ['🧭 *Odisseu*', release.odisseu],
+    ['🎮 *Pokémon*', release.highlights],
     ['🔧 *Correções*', release.fixes],
-    ['🎮 *Pra experimentar*', release.newCommands]
+    ['📌 *Pra experimentar*', release.newCommands]
   ]) {
     if (Array.isArray(entries) && entries.length) lines.push('', title, ...entries.map(item => '• ' + item));
   }
