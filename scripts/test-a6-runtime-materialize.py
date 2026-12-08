@@ -76,6 +76,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("A6_V3_RECONCILIATION_ENABLED", path.read_text())
         cleanup()
 
+    def test_release_batch_scope_is_jvm_only_and_not_inherited(self):
+        key = 'RELEASE_ANNOUNCEMENT_BATCH_SCOPE'
+        scope = '0.21.1|events-gifts-v0.21.1|22222@g.us,33333-44444@g.us'
+        binding = dict(announcement_window='sample-release', announcement_sha='a'*40)
+        for invalid in (scope+'\nBAD=1', '*', '0.21.1|hash|22222@c.us',
+                        '0.21.1|hash|22222@g.us,22222@g.us'):
+            with self.assertRaisesRegex(DeployError, 'announcement_batch_scope_invalid'):
+                Materializer(['docker'], self.temp.name, announcement_batch_scope=invalid, **binding)
+        with self.assertRaisesRegex(DeployError, 'announcement_batch_scope_invalid'):
+            Materializer(['docker'], self.temp.name, announcement_batch_scope=scope)
+        self.m = Materializer(['docker'], self.temp.name, announcement_batch_scope=scope, **binding)
+        self.prepare()
+        for service, required, expected in (
+            ('jvm', JVM_ENV_KEYS, [key+'='+scope]), ('node', NODE_ENV_KEYS, []),
+        ):
+            doc = {'Name': '/odisseu-a6-'+service,
+                   'Config': {'Env': [k+'=dummy' for k in required]+[key+'=stale']}}
+            with patch.object(self.m, '_inspect', return_value=doc), patch.object(self.m, '_seccomp', return_value=None):
+                argv, cleanup = self.m(self.argv, service)
+            lines = Path(argv[argv.index('--env-file') + 1]).read_text().splitlines()
+            self.assertEqual([x for x in lines if x.startswith(key+'=')],expected)
+            cleanup()
+
     def test_raid_text_pilot_is_one_exact_group_and_opt_in(self):
         key = 'POKEMON_RAID_TEXT_EXPERIMENT_GROUPS'
         for invalid in ('', '123@c.us', '123@g.us,456@g.us', '123@g.us\nX=y', '*'):

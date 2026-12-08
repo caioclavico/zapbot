@@ -42,7 +42,8 @@ def _tmpfs(path):
 class Materializer:
     def __init__(self, prefix, root='/dev/shm', profiles=None, v3_release=False,
                  private_dashboard_profile=None, raid_text_pilot_group=None, retrospective_group=None, retrospective_all=None,
-                 retrospective_require_history=None, announcement_window=None, announcement_sha=None):
+                 retrospective_require_history=None, announcement_window=None, announcement_sha=None,
+                 announcement_batch_scope=None):
         self.prefix = list(prefix)
         self.v3_release = v3_release is True
         self.root = Path(root) / ('odisseu-a6-runtime-' + str(os.geteuid()))
@@ -52,6 +53,18 @@ class Materializer:
                     and isinstance(announcement_sha, str)
                     and re.fullmatch(r'[a-f0-9]{40}', announcement_sha)):
                 raise DeployError('announcement_release_binding_invalid')
+        if announcement_batch_scope is not None:
+            fields = announcement_batch_scope.split('|') if isinstance(announcement_batch_scope, str) else []
+            if len(fields) != 3 or announcement_window is None or len(announcement_batch_scope) > 20000:
+                raise DeployError('announcement_batch_scope_invalid')
+            version, content, target_list = fields
+            ids = target_list.split(',')
+            if not (re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', version)
+                    and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', content)
+                    and 1 <= len(ids) <= 300 and len(set(ids)) == len(ids)
+                    and all(re.fullmatch(r'[0-9]{5,24}(?:-[0-9]{5,24})?@g\.us', item) for item in ids)):
+                raise DeployError('announcement_batch_scope_invalid')
+        self.announcement_batch_scope = announcement_batch_scope
         self.announcement_window = announcement_window
         self.announcement_sha = announcement_sha
         self.profiles = profiles or {}
@@ -229,6 +242,11 @@ class Materializer:
             env = [item for item in env if item.split('=', 1)[0] not in overrides]
             env += [key + '=' + val for key, val in overrides.items()]
         overrides = self._private_dashboard(service)
+        batch_key = 'RELEASE_ANNOUNCEMENT_BATCH_SCOPE'
+        # Batch authorization is never inherited from an older window.
+        env = [item for item in env if item.split('=', 1)[0] != batch_key]
+        if service == 'jvm' and self.announcement_batch_scope is not None:
+            overrides[batch_key] = self.announcement_batch_scope
         if service == 'node' and self.announcement_window is not None:
             overrides.update(RELEASE_ANNOUNCER_ENABLED='true',
                              RELEASE_ANNOUNCEMENT_GROUP_BATCH='true',

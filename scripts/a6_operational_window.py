@@ -1127,6 +1127,19 @@ def cli(argv=None):
         digest = os.environ.get("A6_" + service.upper() + "_SECCOMP_SHA256")
         if path and digest:
             profiles[service] = (path, digest)
+    batch_scope = os.environ.get("A6_RELEASE_BATCH_SCOPE")
+    if batch_scope is not None:
+        from a6_release_announcement import _approved
+        try:
+            if os.environ.get("A6_RELEASE_ANNOUNCEMENT") != "after-verified-receipt":
+                raise ValueError("announcement_batch_scope_invalid")
+            approved = _approved(os.environ.get("A6_WINDOW_ID"), os.environ.get("A6_IMAGE_SHA"))
+            release = approved["announcement"]["release"]
+            if batch_scope.split("|", 2)[:2] != [release["version"], release["contentHash"]]:
+                raise ValueError("announcement_batch_scope_invalid")
+        except (OSError, ValueError, KeyError, TypeError):
+            print("announcement_batch_scope_invalid", file=sys.stderr)
+            return 2
     materializer = Materializer(prefix, profiles=profiles,
                                v3_release=os.environ.get(RELEASE_ENV) == RELEASE_MODE,
                                private_dashboard_profile=os.environ.get("A6_PRIVATE_DASHBOARD_PROFILE"),
@@ -1137,7 +1150,8 @@ def cli(argv=None):
                                announcement_window=os.environ.get("A6_WINDOW_ID") if
                                os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None,
                                announcement_sha=os.environ.get("A6_IMAGE_SHA") if
-                               os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None)
+                               os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None,
+                               announcement_batch_scope=batch_scope)
     window_hold = MemoryHold("true") if protection_stage else github_hold()
     report = execute_window(
         _subprocess_runner,
