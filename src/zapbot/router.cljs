@@ -32,6 +32,8 @@
             [zapbot.pokemon-http :as pokemon]
             [zapbot.rank :as rank]))
 
+(def ^:private game-info (js/require "../scripts/lib/odisseu-game-info.cjs"))
+
 (def ^:private comandos
   [{:emoji "🤡" :uso "piada [assunto]"   :desc "Conta uma piada variada, opcionalmente sobre um assunto"}
    {:emoji "🧠" :uso "curiosidade [assunto]" :desc "Conta uma curiosidade variada, opcionalmente sobre um assunto"}
@@ -60,6 +62,7 @@
    {:emoji "🧩" :uso "quiz [letra|sair]"  :desc "Pergunta de múltipla escolha: responda com a letra (a/b/c/d) ou cancele com 'sair'"}
    {:emoji "⚡" :uso "pokemon [inicial|cacar [area]|clima|treinador|titulo|amizade|pokedex [n|descobertas]|ginasio|time|mochila|item|saves|save <nome|n>|novo save [nome]|renomear save <nome|n> <novo>|recuperar [v1|v2|ambos]|atacar|sair]" :desc "Batalhe, explore áreas com clima e complete sua Pokédex"}
    {:emoji "🎉" :uso "pk retrospectiva [ano]" :desc "Mostra o ano do seu treinador Pokémon neste chat"}
+   {:emoji "🎮" :uso "pk info" :desc "Mostra a versão e as informações do Pokémon Odisseu"}
    {:emoji "📊" :uso "pk pokemometro" :desc "Mostra as estatísticas do jogo aqui no WhatsApp"}
    {:emoji "🐛" :uso "pk bug" :desc "Registra no Cassandra a mensagem respondida ou a anterior, junto da versão atual"}
    {:emoji "📖" :uso "pokedex [nome|numero]" :desc "Mostra tipo, altura, peso, habilidades e status de um Pokémon em português (sem args, sorteia um)"}
@@ -173,10 +176,12 @@
     "status"    (status/status-vm)
     "quiz"      (quiz/jogar message (str/join " " args))
     "pokemometro" (.reply message (.commandMessage dashboard))
-    ("pokemon" "pk") (if (and (= 1 (count args))
-                              (= "pokemometro" (str/lower-case (first args))))
-                       (.reply message (.commandMessage dashboard))
-                       (pokemon/jogar message (str/join " " args)))
+    ("pokemon" "pk")
+    (let [sub (when (= 1 (count args)) (str/lower-case (first args)))]
+      (case sub
+        "info" (p/resolved (.message game-info config/prefix))
+        "pokemometro" (.reply message (.commandMessage dashboard))
+        (pokemon/jogar message (str/join " " args))))
     ("pokedex" "dex" "pdx") (pokemon/executar message "pokedex" (str/join " " args))
     ("presente" "presentes") (pokemon/jogar message (str "presente " (str/join " " args)))
     ("missoes" "missões") (pokemon/jogar message (str "missoes " (str/join " " args)))

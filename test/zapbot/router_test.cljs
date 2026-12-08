@@ -150,3 +150,23 @@
                      (is (empty? @executar))
                      (done)))
             (.catch (fn [erro] (is false (str erro)) (done))))))))
+
+(deftest pk-info-mostra-a-versao-do-pacote-sem-consultar-jvm
+  (async done
+    (let [versao (.-version (js/require "../package.json"))
+          chamadas (atom 0)
+          respostas
+          (with-redefs [config/prefix "!"
+                        bloqueio/chat-id (fn [_] "chat@c.us")
+                        bloqueio/bot-bloqueado? (fn [_] false)
+                        bloqueio/comando-bloqueado? (fn [_ _] false)
+                        pokemon/jogar (fn [& _] (swap! chamadas inc))]
+            (mapv #(router/processar (mensagem %)) ["!pk info" "!pokemon INFO" "`!pk info`"]))]
+      (-> (js/Promise.all (clj->js respostas))
+          (.then (fn [resultados]
+                   (doseq [resposta (array-seq resultados)]
+                     (is (.includes resposta (str "v" versao)))
+                     (is (.includes resposta "`!pk ajuda`")))
+                   (is (zero? @chamadas))))
+          (.catch (fn [erro] (is false (str erro))))
+          (.finally done)))))
