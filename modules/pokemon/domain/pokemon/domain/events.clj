@@ -3,7 +3,8 @@
   12.8.0: inativos (flag off + sem janelas).
   12.8.1: ocorrências por chat com janelas; flag POKEMON_THEMATIC_EVENTS_ENABLED."
   (:require [clojure.string :as str]
-            [pokemon.domain.profile :as profile])
+            [pokemon.domain.profile :as profile]
+            [pokemon.domain.raid-gym-theme :as type-theme])
   (:import [java.time Instant]))
 
 (defn thematic-events-enabled?
@@ -271,10 +272,23 @@
   (-> (by-id event-id)
       (assoc :inicio inicio :fim fim)))
 
+(defn- favored-types-text [event]
+  (let [labels (->> (:tipos-favorecidos event)
+                    (keep #(get-in type-theme/type-venues [(type-theme/normalize-type %) :label-pt]))
+                    distinct
+                    sort
+                    (mapv #(str "*" % "*")))]
+    (case (count labels)
+      0 nil
+      1 (str "Pokémon do tipo " (first labels) " aparecem com mais frequência!")
+      (str "Pokémon dos tipos " (str/join ", " (pop labels)) " e " (peek labels)
+           " aparecem com mais frequência!"))))
+
 (defn announce-start-text
   [event duration-label]
   (str (:emoji event) "🔥 *" (str/upper-case (:nome event)) " COMEÇOU!*\n\n"
-       "Pokémon dos tipos favorecidos estão aparecendo com mais frequência!\n\n"
+       (when-let [bonus (favored-types-text event)]
+         (str bonus "\n\n"))
        "⏳ Duração: " duration-label "\n"
        "🎯 Complete missões exclusivas.\n"
        "🍬 Ganhe Doces Pokémon de famílias especiais.\n"
