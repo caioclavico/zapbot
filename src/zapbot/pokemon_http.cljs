@@ -4306,7 +4306,8 @@
   "Retorna a promise do sendMessage — ack JVM só depois do WhatsApp aceitar.
    Aceita outbox de raide (:texto) e notificações idle (:text / payload).
    Lembretes raid-reminder-* → PNG ovo local + legenda.
-   raid-opened → PNG do chefe (revelação) + legenda; fallback texto."
+   raid-opened → PNG do chefe (revelação) + legenda; fallback texto.
+   Eventos temáticos → JPEG local de abertura ou encerramento + legenda."
   [evento]
   (if-let [whatsapp @cliente-whatsapp]
     (let [texto (or (:texto evento)
@@ -4342,12 +4343,12 @@
                                         (or (.-message erro) erro))
                        (.sendMessage whatsapp (:chatId evento) texto opts))))
 
-        (.isThematicFinale jvm-media kind (:id evento))
-        (-> (p/let [media-info (.loadThematicFinale jvm-media kind (:id evento))
-                    _ (enviar-imagem! media-info "evento-encerrado.jpg")]
+        (.isThematicEventArtwork jvm-media kind (:id evento))
+        (-> (p/let [media-info (.loadThematicEventArtwork jvm-media kind (:id evento))
+                    _ (enviar-imagem! media-info "evento-tematico.jpg")]
               nil)
             (p/catch (fn [erro]
-                       (js/console.warn "[PokemonJVM] Arte de encerramento falhou; texto:"
+                       (js/console.warn "[PokemonJVM] Arte de evento temático falhou; texto:"
                                         (or (.-message erro) erro))
                        (.sendMessage whatsapp (:chatId evento) texto opts))))
 

@@ -14,19 +14,31 @@ const FINAL_ASSET = new Map([
   ['era-fosseis', 'era-fosseis-final.jpg'],
   ['eclipse-mistico', 'eclipse-mistico-final.jpg'],
 ]);
-const ID = /^thematic-end:.+:([a-z-]+):\d+$/;
+const START_ASSET = new Map([...FINAL_ASSET.keys()].map(
+  (id) => [id, `${id}-abertura.jpg`],
+));
+const END_ID = /^thematic-end:.+:([a-z-]+):\d+$/;
+const START_ID = /^thematic-start:.+:([a-z-]+):\d+$/;
 const ASSET_DIR = path.join(__dirname, '../../assets/pokemon-events');
 const MAX_BYTES = 768 * 1024;
 
 function finaleFile(kind, id) {
   if (kind !== 'thematic-event-ended' || typeof id !== 'string') return null;
-  return FINAL_ASSET.get(ID.exec(id)?.[1]) || null;
+  return FINAL_ASSET.get(END_ID.exec(id)?.[1]) || null;
 }
 function isThematicFinale(kind, id) {
   return Boolean(finaleFile(kind,id));
 }
-async function loadThematicFinale(kind, id, { read = readFile } = {}) {
-  const filename = finaleFile(kind,id);
+function thematicEventFile(kind, id) {
+  if (kind === 'thematic-event-started' && typeof id === 'string') {
+    return START_ASSET.get(START_ID.exec(id)?.[1]) || null;
+  }
+  return finaleFile(kind, id);
+}
+function isThematicEventArtwork(kind, id) {
+  return Boolean(thematicEventFile(kind, id));
+}
+async function loadArtwork(filename, { read = readFile } = {}) {
   if (!filename) return null;
   try {
     const image = await read(path.join(ASSET_DIR,filename));
@@ -39,4 +51,13 @@ async function loadThematicFinale(kind, id, { read = readFile } = {}) {
   }
 }
 
-module.exports = { isThematicFinale, loadThematicFinale };
+function loadThematicFinale(kind, id, options) {
+  return loadArtwork(finaleFile(kind, id), options);
+}
+function loadThematicEventArtwork(kind, id, options) {
+  return loadArtwork(thematicEventFile(kind, id), options);
+}
+
+module.exports = {
+  isThematicFinale, loadThematicFinale, isThematicEventArtwork, loadThematicEventArtwork,
+};

@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
-const { isThematicFinale, loadThematicFinale } = require('./pokemon-thematic-finale.cjs');
+const { isThematicEventArtwork, loadThematicEventArtwork } = require('./pokemon-thematic-finale.cjs');
 const { renderConquistaCard, pokebola, trainerPokemonName } = require('./pokemon-conquista-card.cjs');
 const { renderKantoBadgeCells } = require('./pokemon-kanto-badges.cjs');
 const {tmpdir} = require('node:os');
@@ -2010,8 +2010,8 @@ module.exports = {
   renderHatchRevealCard,
   isRaidReminderKind,
   isRaidOpenedKind,
-  isThematicFinale,
-  loadThematicFinale,
+  isThematicEventArtwork,
+  loadThematicEventArtwork,
   resolveJoyTheme,
   resolveRevealTheme,
   TYPE_REVEAL_THEMES,

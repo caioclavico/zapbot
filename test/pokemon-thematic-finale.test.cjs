@@ -50,3 +50,44 @@ test('os sete eventos do catálogo têm artes locais diferentes', async () => {
   assert.equal(files.size,names.length);
   assert.equal(images.size,names.length);
 });
+
+const { isThematicEventArtwork, loadThematicEventArtwork } = require('../scripts/lib/pokemon-thematic-finale.cjs');
+const startKind = 'thematic-event-started';
+const startId = 'thematic-start:group@g.us:noite-sombras:1796683200000';
+
+test('carrega sete JPEGs locais de abertura, diferentes entre si e dos encerramentos', async () => {
+  const names = ['noite-sombras', 'festival-dragoes', 'tempestade-eletrica', 'mare-misteriosa',
+    'despertar-floresta', 'era-fosseis', 'eclipse-mistico'];
+  const images = new Set();
+  for (const name of names) {
+    const eventId = startId.replace('noite-sombras', name);
+    assert.equal(isThematicEventArtwork(startKind, eventId), true);
+    const media = await loadThematicEventArtwork(startKind, eventId);
+    assert.equal(media.mimeType, 'image/jpeg');
+    assert.equal(media.filename, name + '-abertura.jpg');
+    assert.ok(Buffer.from(media.base64, 'base64').length > 10000);
+    const finale = await loadThematicEventArtwork(kind, id.replace('noite-sombras', name));
+    assert.notEqual(media.base64, finale.base64);
+    images.add(media.base64);
+  }
+  assert.equal(images.size, names.length);
+});
+
+test('não confunde abertura com encerramento e nunca lê arquivo para IDs inválidos', async () => {
+  const read = () => assert.fail('não deve tentar ler a arte');
+  for (const [eventKind, eventId] of [
+    [startKind, id], [kind, startId], ['raid-started', startId],
+    [startKind, startId.replace('noite-sombras', 'desconhecido')],
+    [startKind, startId.replace('noite-sombras', '../../noite-sombras')],
+    [startKind, startId + ':extra'], [startKind, null],
+  ]) {
+    assert.equal(isThematicEventArtwork(eventKind, eventId), false);
+    assert.equal(await loadThematicEventArtwork(eventKind, eventId, { read }), null);
+  }
+});
+
+test('abertura sem imagem local utilizável retorna null para mandar só a legenda', async () => {
+  for (const read of [async () => { throw new Error('ausente'); }, async () => Buffer.from('inválido')]) {
+    assert.equal(await loadThematicEventArtwork(startKind, startId, { read }), null);
+  }
+});
