@@ -4,6 +4,21 @@ const CLIENT_STATE = new WeakMap();
 const MAX_BUFFERED_IDS = 32;
 const MAX_ACKS_PER_ID = 8;
 const ACK_TTL_MS = 30000;
+const ACK_LOOKUP_TIMEOUT_MS = 1000;
+
+const acceptedAck = ack => Number.isInteger(ack) && ack >= 1 && ack <= 4;
+
+async function waitAtMost(promise, timeoutMs, fallback) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise(resolve => {
+      timer = setTimeout(() => resolve(fallback), timeoutMs);
+      timer.unref?.();
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function stateFor(client, platform, logger) {
   let state = CLIENT_STATE.get(client);
@@ -29,7 +44,7 @@ function stateFor(client, platform, logger) {
     if (!values.length) state.buffer.delete(id);
   };
   const handleAck = async (id, ack) => {
-    if (!id || !Number.isFinite(Number(ack)) || Number(ack) < 1) return { confirmed: false, reason: 'ack_insufficient' };
+    if (!id || !acceptedAck(ack)) return { confirmed: false, reason: 'ack_insufficient' };
     const active = state.active.get(id);
     if (active && !active.associated) {
       active.early.push(Number(ack));
@@ -47,13 +62,14 @@ function stateFor(client, platform, logger) {
       }
       const claimant = active?.claimant || announcement.messageClaimant;
       const fence = active?.fence ?? announcement.messageFence;
-      if (!claimant || !Number.isSafeInteger(Number(fence))) {
+      if (!claimant || !Number.isSafeInteger(fence) || fence <= 0) {
         return { confirmed: false, reason: 'message_claim_missing' };
       }
       const result = await state.platform.ackReleaseMessage(id, Number(ack), claimant, fence);
       if (!active) removeBufferedAck(id, Number(ack));
       if (result?.confirmed === true) active?.resolve?.({ confirmed: true, messageId: id });
-      state.logger({ event: result?.confirmed ? 'release_ack_confirmed' : 'release_ack_rejected', reason: result?.reason || undefined });
+      state.logger({ event: result?.confirmed ? 'release_ack_confirmed' : 'release_ack_rejected',
+        ack, duplicate: result?.duplicate === true, reason: result?.reason || undefined });
       return result;
     } catch (error) {
       bufferAck(id, Number(ack));
@@ -98,6 +114,7 @@ function createReleaseTransport({ client, platform, logger = () => {} }) {
         return { confirmed: false, uncertain: true, reason: 'message_claim_stale', messageId };
       }
       let active = messageId && state.active.get(messageId);
+      let sentAck;
       if (!active) {
         active = { claimant, fence, associated: Boolean(messageId), early: [], resolve: null };
       }
@@ -123,6 +140,7 @@ function createReleaseTransport({ client, platform, logger = () => {} }) {
         }
         messageId = message?.id?._serialized;
         if (!messageId) return { confirmed: false, uncertain: true };
+        sentAck = message.ack;
         active.claimant = claimant;
         active.fence = fence;
         active.associated = false;
@@ -148,23 +166,36 @@ function createReleaseTransport({ client, platform, logger = () => {} }) {
       let resolveAck;
       const ackPromise = new Promise(resolve => { resolveAck = resolve; });
       active.resolve = resolveAck;
-      for (const ack of active.early.splice(0)) await state.handleAck(messageId, ack);
-      const afterReplay = (await platform.getReleaseAnnouncement(key)).announcement;
-      if (afterReplay?.status === 'completed') {
+      try {
+        // WhatsApp may already have populated an ACK before the send promise
+        // resolved, even if no event reached this process.
+        const early = active.early.splice(0);
+        if (acceptedAck(sentAck)) early.push(sentAck);
+        for (const ack of new Set(early)) await state.handleAck(messageId, ack);
+        const afterReplay = (await platform.getReleaseAnnouncement(key)).announcement;
+        if (afterReplay?.status === 'completed') {
+          return { confirmed: true, duplicate: true, messageId };
+        }
+        const uncertain = { confirmed: false, uncertain: true, messageId };
+        const eventResult = await waitAtMost(ackPromise, timeoutMs, null);
+        if (eventResult) return eventResult;
+        if (typeof client.getMessageById === 'function') {
+          // Only query the exact persisted ID. A message object without a
+          // valid ACK is not proof; lookup failure never schedules a resend.
+          const lookup = Promise.resolve().then(() => client.getMessageById(messageId))
+            .then(message => message?.id?._serialized === messageId && acceptedAck(message.ack)
+              ? state.handleAck(messageId, message.ack) : null)
+            .catch(() => null);
+          const result = await waitAtMost(Promise.race([ackPromise, lookup]), ACK_LOOKUP_TIMEOUT_MS, null);
+          if (result?.confirmed === true) return { confirmed: true, messageId };
+        }
+        return uncertain;
+      } catch (error) {
+        error.uncertain = true;
+        throw error;
+      } finally {
         state.active.delete(messageId);
-        return { confirmed: true, duplicate: true, messageId };
       }
-      let timer;
-      const result = await Promise.race([
-        ackPromise,
-        new Promise(resolve => {
-          timer = setTimeout(() => resolve({ confirmed: false, uncertain: true, messageId }), timeoutMs);
-          timer.unref?.();
-        })
-      ]);
-      clearTimeout(timer);
-      state.active.delete(messageId);
-      return result.confirmed ? result : { ...result, uncertain: true, messageId };
     }
   };
 }

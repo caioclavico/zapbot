@@ -53,3 +53,49 @@ test('one listener per client and obsolete fence is rejected',async()=>{
   assert.equal(result.confirmed,false);assert.equal(result.reason,'fence_mismatch');
   await a.reconcileBuffered();
 });
+
+test('uses the send result ACK without an event, only after persisting the message ID',async()=>{
+  const h=harness();h.rows.set('key',{idempotencyKey:'key',status:'claimed',claimant:'w',fence:1});
+  h.client.sendMessage=async(chat,body)=>{
+    h.sends.push({chat,body});
+    return {id:{_serialized:'m-new'},ack:1};
+  };
+  const t=createReleaseTransport({client:h.client,platform:h.platform});
+  const result=await t.sendAndConfirm('pilot','message','key',{claimant:'w',fence:1});
+  assert.equal(result.confirmed,true);
+  assert.equal(h.rows.get('key').status,'completed');
+  assert.equal(h.sends.length,1);
+});
+
+test('missing or unrelated ACK stays uncertain; a late matching event confirms without re-sending',async t=>{
+  const hold=setTimeout(()=>{},500);
+  t.after(()=>clearTimeout(hold));
+  const h=harness();h.rows.set('key',{idempotencyKey:'key',status:'claimed',claimant:'w',fence:1});
+  h.client.getMessageById=async id=>{
+    assert.equal(id,'m-new');
+    return {id:{_serialized:'unrelated'},ack:3};
+  };
+  const tr=createReleaseTransport({client:h.client,platform:h.platform});
+  const result=await tr.sendAndConfirm('pilot','message','key',{timeoutMs:10,claimant:'w',fence:1});
+  assert.deepEqual(result,{confirmed:false,uncertain:true,messageId:'m-new'});
+  assert.equal(h.rows.get('key').status,'uncertain');
+  for(const ack of [0,1.5,5,true,'1']) h.client.emit('message_ack',{id:{_serialized:'m-new'}},ack);
+  await new Promise(setImmediate);
+  assert.equal(h.rows.get('key').status,'uncertain');
+  h.client.emit('message_ack',{id:{_serialized:'m-new'}},1);
+  await new Promise(setImmediate);
+  assert.equal(h.rows.get('key').status,'completed');
+  assert.equal((await tr.sendAndConfirm('pilot','message','key',{claimant:'w',fence:1})).duplicate,true);
+  assert.equal(h.sends.length,1);
+});
+
+test('a timeout may be reconciled with ACK from an exact read-only WhatsApp message lookup',async t=>{
+  const hold=setTimeout(()=>{},500);
+  t.after(()=>clearTimeout(hold));
+  const h=harness();h.rows.set('key',{idempotencyKey:'key',status:'claimed',claimant:'w',fence:1});
+  h.client.getMessageById=async id=>({id:{_serialized:id},ack:2});
+  const tr=createReleaseTransport({client:h.client,platform:h.platform});
+  assert.equal((await tr.sendAndConfirm('pilot','message','key',{timeoutMs:10,claimant:'w',fence:1})).confirmed,true);
+  assert.equal(h.rows.get('key').status,'completed');
+  assert.equal(h.sends.length,1);
+});

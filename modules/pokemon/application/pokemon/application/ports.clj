@@ -128,8 +128,8 @@
   (list-gym-occupations-for-player [this chat-id player-id]
     "Ginásios que o jogador ocupa (qualquer save).")
 
-  (set-gym-team! [this writer-ctx indices]
-    "Salva escalação de 3 índices no save ativo.")
+  (set-gym-team! [this writer-ctx selection]
+    "Salva escalação no save ativo ou aplica a escalação de defesa a um ginásio.")
 
   (list-named-teams [this chat-id player-id save-id]
     "Escalações nomeadas persistidas no save, referenciando IDs canônicos.")

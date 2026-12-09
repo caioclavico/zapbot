@@ -487,8 +487,14 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
         ops._mark(checkpoints, {"step": "v3_release_gate", "verified": True,
                                "postV3Evidence": proof})
         if hold_gate is not None:
-            ops._op("hold_restore", hold_gate.restore)
-            if hold_gate.read() != "true":
+            journal = ops._j()
+            journal.intent("hold_restore")
+            hold_gate.restore()
+            observed_hold = hold_gate.read()
+            # Persist the independently read value in the SAME journal write
+            # that completes this step, before either service resumes.
+            journal.done("hold_restore", hold=observed_hold)
+            if observed_hold != "true":
                 raise DeployError("hold_not_restored")
             meta["holdRestored"] = True
         _checkpoint(state, resumeAttempted=True)

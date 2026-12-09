@@ -2,7 +2,7 @@
 
 /**
  * Pokédex de espécie (top-level !pokedex / !dex / !pdx).
- * Porta o comportamento de zapbot.pokemon.pokedex da master para o adaptador A6:
+ * Porta o comportamento de zapbot.pokemon.legacy.pokedex da master para o adaptador A6:
  * PokeAPI → cache em memória → legenda pt-BR. Sem estado de treinador/Datomic.
  */
 

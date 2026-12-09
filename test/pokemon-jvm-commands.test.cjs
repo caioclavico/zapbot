@@ -53,6 +53,14 @@ function dispatch(client, message, argsTokens) {
   }
   const run = async () => {
     switch (cmd) {
+      case 'retrospectiva': {
+        const year = argsTokens[1];
+        if (argsTokens.length > 2 || (year != null && !/^20[0-9]{2}$/.test(year))) {
+          return present.envelope(identity.requestId, 'Use !pk retrospectiva ou !pk retrospectiva 2025.');
+        }
+        const data = await client.getPokemonRetrospective({ ...identity, year });
+        return present.envelope(identity.requestId, present.formatPokemonRetrospective(data));
+      }
       case 'treinador': {
         const data = await client.getTrainer(identity);
         return present.envelope(identity.requestId, present.formatTrainer(data, 'Misty'));
@@ -292,4 +300,33 @@ test('escrita não integrada, cacar elegível e JVM indisponível', async () => 
   } finally {
     dead.close();
   }
+});
+
+test('retrospectiva Pokémon usa o ano pedido e só a identidade originada da mensagem', async () => {
+  const received = [];
+  await withJvm((req, res) => {
+    received.push({ method: req.method, url: new URL(req.url, 'http://localhost'),
+      token: req.headers.authorization, actor: req.headers['x-actor-player-id'] });
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ok: true, data: {
+      year: 2025, eventCount: 2, activeDays: 2, stats: {wildCaptures: 2}
+    }}));
+  }, async client => {
+    const message = fakeMessage({
+      chatId: '120000000@g.us', playerId: '5511999999999@lid', requestId: 'retro-request',
+      args: 'retrospectiva 2025'
+    });
+    const output = await dispatch(client, message, ['retrospectiva', '2025']);
+    assert.match(JSON.stringify(output.messages), /Capturas selvagens confirmadas: 2/);
+    assert.deepEqual(output.effects, []);
+    const bad = await dispatch(client, message, ['retrospectiva', '2025', '@alguem']);
+    assert.match(JSON.stringify(bad.messages), /Use !pk retrospectiva/);
+  });
+  assert.equal(received.length, 1);
+  assert.equal(received[0].method, 'GET');
+  assert.equal(received[0].token, 'Bearer test-token');
+  assert.equal(received[0].actor, '5511999999999@lid');
+  assert.equal(received[0].url.pathname, '/v1/trainer/retrospective');
+  assert.deepEqual(Object.fromEntries(received[0].url.searchParams),
+    {chatId: '120000000@g.us', playerId: '5511999999999@lid', year: '2025'});
 });

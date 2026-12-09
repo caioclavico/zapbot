@@ -1,6 +1,7 @@
 (ns pokemon.tests.gym-liga-flow-a6-test
   "Abandono territorial, temporada e simulação da economia v2."
   (:require [clojure.test :refer [deftest is]]
+            [datomic.client.api :as d]
             [odisseu.persistence.datomic :as persistence]
             [pokemon.application.bridge-tx :as tx]
             [pokemon.application.collection :as collection]
@@ -147,7 +148,7 @@
      {:operation-id "sem-1" :gym-id "pedra" :venceu? true
       :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
       :pedra-roll 99 :nome "Ash" :modo "territorio" :agora agora})
-    (let [fim (:fim-ms (gym/semana-campo-grande agora))
+    (let [fim (:fim-ms (gym/semana-territorial agora))
           antes (count (ports/list-collection s chat player "a"))
           t1 (league/tick! s fim)
           t2 (league/tick! s (+ fim 1000))]
@@ -281,7 +282,7 @@
       (collection/adicionar-pokemon! s chat "ash" (mon n ["rock"]) 80 nil))
     (with-redefs [gym/permanence-rewards-enabled? (constantly true)]
       (ocupar! s chat "ash" "premio-ocupa" agora)
-      (let [fim (:fim-ms (gym/semana-campo-grande agora))]
+      (let [fim (:fim-ms (gym/semana-territorial agora))]
         (league/tick! s fim)))
     (let [save (ports/get-save s chat "ash" "a")]
       (is (= 50 (:coins save)))
@@ -342,3 +343,27 @@
         (is (= (:motivacao antes) (:motivacao depois)))
         (is (= (:team-edn antes) (:team-edn depois)))
         (is (= (:custodia antes) (:custodia depois)))))))
+
+(deftest temporada-legada-encerra-a-meia-noite-em-sao-paulo
+  (let [s (fresh-store!)
+        chat "chat-fuso"
+        epoch (fn [iso] (.toEpochMilli (java.time.Instant/parse iso)))
+        week "2026-12-07"
+        fim-sp (epoch "2026-12-14T03:00:00Z")
+        fim-antigo (epoch "2026-12-14T04:00:00Z")
+        legado {:chat-id chat :week week :closed? false :ranking {}
+                :inicio-ms (epoch "2026-12-07T04:00:00Z") :fim-ms fim-antigo}]
+    (trainer/bootstrap! s)
+    (d/transact (:conn s)
+                {:tx-data [{:gym-season/key (str chat "|" week)
+                            :gym-season/chat-id chat :gym-season/week week
+                            :gym-season/state-edn (pr-str legado)
+                            :gym-season/revision 1 :gym-season/closed? false}]})
+    (is (= (assoc legado :fim-ms fim-sp :inicio-ms (epoch "2026-12-07T03:00:00Z"))
+           (:estado (league/get-gym-season s chat (dec fim-sp)))))
+    (is (empty? (:processed (league/tick! s (dec fim-sp)))))
+    (is (= [{:chat-id chat :week week}]
+           (mapv #(select-keys % [:chat-id :week]) (:processed (league/tick! s fim-sp)))))
+    (is (= "2026-12-14" (:week (league/get-gym-season s chat fim-sp))))
+    (is (empty? (:processed (league/tick! s fim-antigo))))
+    (is (= fim-antigo (:fim-ms (gym/ajustar-calendario-temporada (assoc legado :closed? true)))))))

@@ -103,10 +103,10 @@
     (is (= "ash" (get-in t [:campeao :player-key])))))
 
 (deftest semana-territorial-dura-sete-dias
-  (let [s (gym/semana-campo-grande 1740000000000)]
+  (let [s (gym/semana-territorial 1740000000000)]
     (is (< (:inicio-ms s) 1740000000000 (:fim-ms s)))
     (is (= (* 7 24 60 60 1000) (- (:fim-ms s) (:inicio-ms s))))
-    (is (= "America/Campo_Grande" (:timezone s)))))
+    (is (= "America/Sao_Paulo" (:timezone s)))))
 
 (deftest simulacao-economica-nao-liga-a-flag
   (let [s (gym/simulacao-economia-v2)]

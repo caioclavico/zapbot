@@ -3,7 +3,8 @@
   12.8.0: inativos (flag off + sem janelas).
   12.8.1: ocorrências por chat com janelas; flag POKEMON_THEMATIC_EVENTS_ENABLED."
   (:require [clojure.string :as str]
-            [pokemon.domain.profile :as profile])
+            [pokemon.domain.profile :as profile]
+            [pokemon.domain.raid-gym-theme :as type-theme])
   (:import [java.time Instant]))
 
 (defn thematic-events-enabled?
@@ -271,18 +272,76 @@
   (-> (by-id event-id)
       (assoc :inicio inicio :fim fim)))
 
+(defn- favored-types-text [event]
+  (let [labels (->> (:tipos-favorecidos event)
+                    (keep #(get-in type-theme/type-venues [(type-theme/normalize-type %) :label-pt]))
+                    distinct
+                    sort
+                    (mapv #(str "*" % "*")))]
+    (case (count labels)
+      0 nil
+      1 (str "Pokémon do tipo " (first labels) " aparecem com mais frequência!")
+      (str "Pokémon dos tipos " (str/join ", " (pop labels)) " e " (peek labels)
+           " aparecem com mais frequência!"))))
+
 (defn announce-start-text
   [event duration-label]
   (str (:emoji event) "🔥 *" (str/upper-case (:nome event)) " COMEÇOU!*\n\n"
-       "Pokémon dos tipos favorecidos estão aparecendo com mais frequência!\n\n"
+       (when-let [bonus (favored-types-text event)]
+         (str bonus "\n\n"))
        "⏳ Duração: " duration-label "\n"
        "🎯 Complete missões exclusivas.\n"
        "🍬 Ganhe Doces Pokémon de famílias especiais.\n"
        "🍓 Consiga Frutas Frambo e itens de captura.\n\n"
        "📜 Consulte:\n`!pk missoes evento`"))
 
+(def ^:private event-finales
+  {"festival-dragoes"
+   ["🐉" "OS DRAGÕES VOLTARAM"
+    "O último bater de asas ecoou pelo vale. Os dragões voltaram às montanhas, e o bônus de aparição chegou ao fim."
+    "Valeu a quem encarou os céus. Que venham os próximos voos!"]
+   "tempestade-eletrica"
+   ["⚡" "A TEMPESTADE PASSOU"
+    "O último trovão sumiu no horizonte. O céu abriu, e os Pokémon Elétricos voltaram ao ritmo normal de aparição."
+    "Valeu a quem saiu pra caçar mesmo com o céu carregado!"]
+   "mare-misteriosa"
+   ["🌊" "A MARÉ BAIXOU"
+    "O mar recuou e deixou conchas na areia. O bônus de aparição dos Pokémon de Água se despediu com a última onda."
+    "Valeu a quem explorou a costa. Até a próxima maré!"]
+   "despertar-floresta"
+   ["🌿" "A FLORESTA RESPIRA"
+    "A luz atravessou as copas e a trilha ficou quieta de novo. Os Pokémon Planta e Inseto voltaram ao ritmo normal de aparição."
+    "Valeu a quem se aventurou entre as árvores!"]
+   "era-fosseis"
+   ["🦴" "A PEDRA GUARDA A HISTÓRIA"
+    "A poeira baixou no cânion. A expedição acabou e o bônus de aparição terminou, mas os Pokémon que vocês encontraram continuam com vocês."
+    "Valeu a quem desenterrou um pedaço dessa história!"]
+   "eclipse-mistico"
+   ["🌙" "A LUA SE DESPEDIU"
+    "O último anel de luz se apagou, e o céu voltou a clarear. O bônus de aparição dos Pokémon Psíquicos, Fantasmas e Fadas terminou."
+    "Valeu a quem saiu à caça sob o eclipse!"]})
+
 (defn announce-end-text
   [event]
-  (str "🏁 *" (str/upper-case (:nome event)) " ENCERRADO!*\n\n"
-       "O bônus de aparição terminou.\n"
-       "Obrigado a todos os treinadores que participaram!"))
+  (cond
+    (= "noite-sombras" (:id event))
+    (str "🌅 *AS SOMBRAS RECUARAM*\n"
+         "_Noite das Sombras · Capítulo final_\n\n"
+         "O sol voltou a nascer. Os Pokémon Fantasma e Sombrio voltaram a aparecer no ritmo normal, "
+         "mas os que você capturou nessa noite continuam com você. 👻\n\n"
+         "Valeu a quem encarou a escuridão. Até a próxima, treinadores!\n\n"
+         "📌 *Próximo comando*\n"
+         "`!pk cacar` para partir pra próxima caçada.")
+
+    (contains? event-finales (:id event))
+    (let [[emoji title story farewell] (get event-finales (:id event))]
+      (str emoji " *" title "*\n"
+           "_" (:nome event) " · Capítulo final_\n\n"
+           story "\n\n" farewell "\n\n"
+           "📌 *Próximo comando*\n"
+           "`!pk cacar` para partir pra próxima caçada."))
+
+    :else
+    (str "🏁 *" (str/upper-case (:nome event)) " ENCERRADO!*\n\n"
+         "O bônus de aparição terminou.\n"
+         "Obrigado a todos os treinadores que participaram!")))

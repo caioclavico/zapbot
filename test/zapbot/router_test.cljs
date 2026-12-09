@@ -3,7 +3,7 @@
             [zapbot.apuracao :as apuracao]
             [zapbot.bloqueio :as bloqueio]
             [zapbot.config :as config]
-            [zapbot.pokemon-http :as pokemon]
+            [zapbot.pokemon.whatsapp.adapter :as pokemon]
             [zapbot.router :as router]))
 
 (defn- mensagem [corpo]
@@ -150,3 +150,29 @@
                      (is (empty? @executar))
                      (done)))
             (.catch (fn [erro] (is false (str erro)) (done))))))))
+
+(deftest pk-info-e-novidades-mostram-a-versao-sem-consultar-jvm
+  (async done
+    (let [versao (.-version (js/require "../package.json"))
+          chamadas (atom 0)
+          respostas
+          (with-redefs [config/prefix "!"
+                        bloqueio/chat-id (fn [_] "chat@c.us")
+                        bloqueio/bot-bloqueado? (fn [_] false)
+                        bloqueio/comando-bloqueado? (fn [_ _] false)
+                        pokemon/jogar (fn [& _] (swap! chamadas inc))]
+            (mapv #(router/processar (mensagem %))
+              ["!pk info" "!pokemon INFO" "`!pk info`" "`!pk novidades`" "!pk changelog V0.21.1"]))]
+      (-> (js/Promise.all (clj->js respostas))
+          (.then (fn [resultados]
+                   (let [[a b c recentes detalhe] (array-seq resultados)]
+                     (doseq [resposta [a b c]]
+                       (is (.includes resposta (str "v" versao)))
+                       (is (.includes resposta "`!pk novidades`")))
+                     (is (.includes recentes (str "v" versao)))
+                     (is (.includes recentes "v0.21.1"))
+                     (is (.includes detalhe "v0.21.1"))
+                     (is (not (.includes detalhe (str "v" versao))))
+                     (is (zero? @chamadas)))))
+          (.catch (fn [erro] (is false (str erro))))
+          (.finally done)))))

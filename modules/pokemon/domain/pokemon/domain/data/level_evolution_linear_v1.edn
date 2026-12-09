@@ -1,0 +1,238 @@
+;; Dados versionados. Somente rotas lineares de nível sem condições extras.
+{:source "https://github.com/PokeAPI/pokeapi/tree/5787c890a4d0650e4c624bf1d17e5e7286b4500c/data/v2/csv"
+ :rules {
+  "sandshrew" {:target "sandslash" :nome-oficial "Sandslash" :nivel-min 22 :hp 75 :ataque 100 :defesa 110 :atq-esp 45 :def-esp 55 :veloc 65 :tipos ["ground"] :habilidade "sand-veil" :dex-id 28}
+  "sentret" {:target "furret" :nome-oficial "Furret" :nivel-min 15 :hp 85 :ataque 76 :defesa 64 :atq-esp 45 :def-esp 55 :veloc 90 :tipos ["normal"] :habilidade "run-away" :dex-id 162}
+  "hoothoot" {:target "noctowl" :nome-oficial "Noctowl" :nivel-min 20 :hp 100 :ataque 50 :defesa 50 :atq-esp 86 :def-esp 96 :veloc 70 :tipos ["normal" "flying"] :habilidade "insomnia" :dex-id 164}
+  "ledyba" {:target "ledian" :nome-oficial "Ledian" :nivel-min 18 :hp 55 :ataque 35 :defesa 50 :atq-esp 55 :def-esp 110 :veloc 85 :tipos ["bug" "flying"] :habilidade "swarm" :dex-id 166}
+  "spinarak" {:target "ariados" :nome-oficial "Ariados" :nivel-min 22 :hp 70 :ataque 90 :defesa 70 :atq-esp 60 :def-esp 70 :veloc 40 :tipos ["bug" "poison"] :habilidade "swarm" :dex-id 168}
+  "chinchou" {:target "lanturn" :nome-oficial "Lanturn" :nivel-min 27 :hp 125 :ataque 58 :defesa 58 :atq-esp 76 :def-esp 76 :veloc 67 :tipos ["water" "electric"] :habilidade "volt-absorb" :dex-id 171}
+  "natu" {:target "xatu" :nome-oficial "Xatu" :nivel-min 25 :hp 65 :ataque 75 :defesa 70 :atq-esp 95 :def-esp 70 :veloc 95 :tipos ["psychic" "flying"] :habilidade "synchronize" :dex-id 178}
+  "marill" {:target "azumarill" :nome-oficial "Azumarill" :nivel-min 18 :hp 100 :ataque 50 :defesa 80 :atq-esp 60 :def-esp 80 :veloc 50 :tipos ["water" "fairy"] :habilidade "thick-fat" :dex-id 184}
+  "hoppip" {:target "skiploom" :nome-oficial "Skiploom" :nivel-min 18 :hp 55 :ataque 45 :defesa 50 :atq-esp 45 :def-esp 65 :veloc 80 :tipos ["grass" "flying"] :habilidade "chlorophyll" :dex-id 188}
+  "skiploom" {:target "jumpluff" :nome-oficial "Jumpluff" :nivel-min 27 :hp 75 :ataque 55 :defesa 70 :atq-esp 55 :def-esp 95 :veloc 110 :tipos ["grass" "flying"] :habilidade "chlorophyll" :dex-id 189}
+  "pineco" {:target "forretress" :nome-oficial "Forretress" :nivel-min 31 :hp 75 :ataque 90 :defesa 140 :atq-esp 60 :def-esp 60 :veloc 40 :tipos ["bug" "steel"] :habilidade "sturdy" :dex-id 205}
+  "snubbull" {:target "granbull" :nome-oficial "Granbull" :nivel-min 23 :hp 90 :ataque 120 :defesa 75 :atq-esp 60 :def-esp 60 :veloc 45 :tipos ["fairy"] :habilidade "intimidate" :dex-id 210}
+  "teddiursa" {:target "ursaring" :nome-oficial "Ursaring" :nivel-min 30 :hp 90 :ataque 130 :defesa 75 :atq-esp 75 :def-esp 75 :veloc 55 :tipos ["normal"] :habilidade "guts" :dex-id 217}
+  "slugma" {:target "magcargo" :nome-oficial "Magcargo" :nivel-min 38 :hp 60 :ataque 50 :defesa 120 :atq-esp 90 :def-esp 80 :veloc 30 :tipos ["fire" "rock"] :habilidade "magma-armor" :dex-id 219}
+  "swinub" {:target "piloswine" :nome-oficial "Piloswine" :nivel-min 33 :hp 100 :ataque 100 :defesa 80 :atq-esp 60 :def-esp 60 :veloc 50 :tipos ["ice" "ground"] :habilidade "oblivious" :dex-id 221}
+  "remoraid" {:target "octillery" :nome-oficial "Octillery" :nivel-min 25 :hp 75 :ataque 105 :defesa 75 :atq-esp 105 :def-esp 75 :veloc 45 :tipos ["water"] :habilidade "suction-cups" :dex-id 224}
+  "houndour" {:target "houndoom" :nome-oficial "Houndoom" :nivel-min 24 :hp 75 :ataque 90 :defesa 50 :atq-esp 110 :def-esp 80 :veloc 95 :tipos ["dark" "fire"] :habilidade "early-bird" :dex-id 229}
+  "phanpy" {:target "donphan" :nome-oficial "Donphan" :nivel-min 25 :hp 90 :ataque 120 :defesa 120 :atq-esp 60 :def-esp 60 :veloc 50 :tipos ["ground"] :habilidade "sturdy" :dex-id 232}
+  "smoochum" {:target "jynx" :nome-oficial "Jynx" :nivel-min 30 :hp 65 :ataque 50 :defesa 35 :atq-esp 115 :def-esp 95 :veloc 95 :tipos ["ice" "psychic"] :habilidade "oblivious" :dex-id 124}
+  "elekid" {:target "electabuzz" :nome-oficial "Electabuzz" :nivel-min 30 :hp 65 :ataque 83 :defesa 57 :atq-esp 95 :def-esp 85 :veloc 105 :tipos ["electric"] :habilidade "static" :dex-id 125}
+  "magby" {:target "magmar" :nome-oficial "Magmar" :nivel-min 30 :hp 65 :ataque 95 :defesa 57 :atq-esp 100 :def-esp 85 :veloc 93 :tipos ["fire"] :habilidade "flame-body" :dex-id 126}
+  "poochyena" {:target "mightyena" :nome-oficial "Mightyena" :nivel-min 18 :hp 70 :ataque 90 :defesa 70 :atq-esp 60 :def-esp 60 :veloc 70 :tipos ["dark"] :habilidade "intimidate" :dex-id 262}
+  "zigzagoon" {:target "linoone" :nome-oficial "Linoone" :nivel-min 20 :hp 78 :ataque 70 :defesa 61 :atq-esp 50 :def-esp 61 :veloc 100 :tipos ["normal"] :habilidade "pickup" :dex-id 264}
+  "silcoon" {:target "beautifly" :nome-oficial "Beautifly" :nivel-min 10 :hp 60 :ataque 70 :defesa 50 :atq-esp 100 :def-esp 50 :veloc 65 :tipos ["bug" "flying"] :habilidade "swarm" :dex-id 267}
+  "cascoon" {:target "dustox" :nome-oficial "Dustox" :nivel-min 10 :hp 60 :ataque 50 :defesa 70 :atq-esp 50 :def-esp 90 :veloc 65 :tipos ["bug" "poison"] :habilidade "shield-dust" :dex-id 269}
+  "lotad" {:target "lombre" :nome-oficial "Lombre" :nivel-min 14 :hp 60 :ataque 50 :defesa 50 :atq-esp 60 :def-esp 70 :veloc 50 :tipos ["water" "grass"] :habilidade "swift-swim" :dex-id 271}
+  "seedot" {:target "nuzleaf" :nome-oficial "Nuzleaf" :nivel-min 14 :hp 70 :ataque 70 :defesa 40 :atq-esp 60 :def-esp 40 :veloc 60 :tipos ["grass" "dark"] :habilidade "chlorophyll" :dex-id 274}
+  "taillow" {:target "swellow" :nome-oficial "Swellow" :nivel-min 22 :hp 60 :ataque 85 :defesa 60 :atq-esp 75 :def-esp 50 :veloc 125 :tipos ["normal" "flying"] :habilidade "guts" :dex-id 277}
+  "wingull" {:target "pelipper" :nome-oficial "Pelipper" :nivel-min 25 :hp 60 :ataque 50 :defesa 100 :atq-esp 95 :def-esp 70 :veloc 65 :tipos ["water" "flying"] :habilidade "keen-eye" :dex-id 279}
+  "surskit" {:target "masquerain" :nome-oficial "Masquerain" :nivel-min 22 :hp 70 :ataque 60 :defesa 62 :atq-esp 100 :def-esp 82 :veloc 80 :tipos ["bug" "flying"] :habilidade "intimidate" :dex-id 284}
+  "shroomish" {:target "breloom" :nome-oficial "Breloom" :nivel-min 23 :hp 60 :ataque 130 :defesa 80 :atq-esp 60 :def-esp 60 :veloc 70 :tipos ["grass" "fighting"] :habilidade "effect-spore" :dex-id 286}
+  "slakoth" {:target "vigoroth" :nome-oficial "Vigoroth" :nivel-min 18 :hp 80 :ataque 80 :defesa 80 :atq-esp 55 :def-esp 55 :veloc 90 :tipos ["normal"] :habilidade "vital-spirit" :dex-id 288}
+  "vigoroth" {:target "slaking" :nome-oficial "Slaking" :nivel-min 36 :hp 150 :ataque 160 :defesa 100 :atq-esp 95 :def-esp 65 :veloc 100 :tipos ["normal"] :habilidade "truant" :dex-id 289}
+  "whismur" {:target "loudred" :nome-oficial "Loudred" :nivel-min 20 :hp 84 :ataque 71 :defesa 43 :atq-esp 71 :def-esp 43 :veloc 48 :tipos ["normal"] :habilidade "soundproof" :dex-id 294}
+  "loudred" {:target "exploud" :nome-oficial "Exploud" :nivel-min 40 :hp 104 :ataque 91 :defesa 63 :atq-esp 91 :def-esp 73 :veloc 68 :tipos ["normal"] :habilidade "soundproof" :dex-id 295}
+  "makuhita" {:target "hariyama" :nome-oficial "Hariyama" :nivel-min 24 :hp 144 :ataque 120 :defesa 60 :atq-esp 40 :def-esp 60 :veloc 50 :tipos ["fighting"] :habilidade "thick-fat" :dex-id 297}
+  "aron" {:target "lairon" :nome-oficial "Lairon" :nivel-min 32 :hp 60 :ataque 90 :defesa 140 :atq-esp 50 :def-esp 50 :veloc 40 :tipos ["steel" "rock"] :habilidade "sturdy" :dex-id 305}
+  "lairon" {:target "aggron" :nome-oficial "Aggron" :nivel-min 42 :hp 70 :ataque 110 :defesa 180 :atq-esp 60 :def-esp 60 :veloc 50 :tipos ["steel" "rock"] :habilidade "sturdy" :dex-id 306}
+  "meditite" {:target "medicham" :nome-oficial "Medicham" :nivel-min 37 :hp 60 :ataque 60 :defesa 75 :atq-esp 60 :def-esp 75 :veloc 80 :tipos ["fighting" "psychic"] :habilidade "pure-power" :dex-id 308}
+  "electrike" {:target "manectric" :nome-oficial "Manectric" :nivel-min 26 :hp 70 :ataque 75 :defesa 60 :atq-esp 105 :def-esp 60 :veloc 105 :tipos ["electric"] :habilidade "static" :dex-id 310}
+  "gulpin" {:target "swalot" :nome-oficial "Swalot" :nivel-min 26 :hp 100 :ataque 73 :defesa 83 :atq-esp 73 :def-esp 83 :veloc 55 :tipos ["poison"] :habilidade "liquid-ooze" :dex-id 317}
+  "carvanha" {:target "sharpedo" :nome-oficial "Sharpedo" :nivel-min 30 :hp 70 :ataque 120 :defesa 40 :atq-esp 95 :def-esp 40 :veloc 95 :tipos ["water" "dark"] :habilidade "rough-skin" :dex-id 319}
+  "wailmer" {:target "wailord" :nome-oficial "Wailord" :nivel-min 40 :hp 170 :ataque 90 :defesa 45 :atq-esp 90 :def-esp 45 :veloc 60 :tipos ["water"] :habilidade "water-veil" :dex-id 321}
+  "numel" {:target "camerupt" :nome-oficial "Camerupt" :nivel-min 33 :hp 70 :ataque 100 :defesa 70 :atq-esp 105 :def-esp 75 :veloc 40 :tipos ["fire" "ground"] :habilidade "magma-armor" :dex-id 323}
+  "spoink" {:target "grumpig" :nome-oficial "Grumpig" :nivel-min 32 :hp 80 :ataque 45 :defesa 65 :atq-esp 90 :def-esp 110 :veloc 80 :tipos ["psychic"] :habilidade "thick-fat" :dex-id 326}
+  "trapinch" {:target "vibrava" :nome-oficial "Vibrava" :nivel-min 35 :hp 50 :ataque 70 :defesa 50 :atq-esp 50 :def-esp 50 :veloc 70 :tipos ["ground" "dragon"] :habilidade "levitate" :dex-id 329}
+  "vibrava" {:target "flygon" :nome-oficial "Flygon" :nivel-min 45 :hp 80 :ataque 100 :defesa 80 :atq-esp 80 :def-esp 80 :veloc 100 :tipos ["ground" "dragon"] :habilidade "levitate" :dex-id 330}
+  "cacnea" {:target "cacturne" :nome-oficial "Cacturne" :nivel-min 32 :hp 70 :ataque 115 :defesa 60 :atq-esp 115 :def-esp 60 :veloc 55 :tipos ["grass" "dark"] :habilidade "sand-veil" :dex-id 332}
+  "swablu" {:target "altaria" :nome-oficial "Altaria" :nivel-min 35 :hp 75 :ataque 70 :defesa 90 :atq-esp 70 :def-esp 105 :veloc 80 :tipos ["dragon" "flying"] :habilidade "natural-cure" :dex-id 334}
+  "barboach" {:target "whiscash" :nome-oficial "Whiscash" :nivel-min 30 :hp 110 :ataque 78 :defesa 73 :atq-esp 76 :def-esp 71 :veloc 60 :tipos ["water" "ground"] :habilidade "oblivious" :dex-id 340}
+  "corphish" {:target "crawdaunt" :nome-oficial "Crawdaunt" :nivel-min 30 :hp 63 :ataque 120 :defesa 85 :atq-esp 90 :def-esp 55 :veloc 55 :tipos ["water" "dark"] :habilidade "hyper-cutter" :dex-id 342}
+  "baltoy" {:target "claydol" :nome-oficial "Claydol" :nivel-min 36 :hp 60 :ataque 70 :defesa 105 :atq-esp 70 :def-esp 120 :veloc 75 :tipos ["ground" "psychic"] :habilidade "levitate" :dex-id 344}
+  "lileep" {:target "cradily" :nome-oficial "Cradily" :nivel-min 40 :hp 86 :ataque 81 :defesa 97 :atq-esp 81 :def-esp 107 :veloc 43 :tipos ["rock" "grass"] :habilidade "suction-cups" :dex-id 346}
+  "anorith" {:target "armaldo" :nome-oficial "Armaldo" :nivel-min 40 :hp 75 :ataque 125 :defesa 100 :atq-esp 70 :def-esp 80 :veloc 45 :tipos ["rock" "bug"] :habilidade "battle-armor" :dex-id 348}
+  "shuppet" {:target "banette" :nome-oficial "Banette" :nivel-min 37 :hp 64 :ataque 115 :defesa 65 :atq-esp 83 :def-esp 63 :veloc 65 :tipos ["ghost"] :habilidade "insomnia" :dex-id 354}
+  "duskull" {:target "dusclops" :nome-oficial "Dusclops" :nivel-min 37 :hp 40 :ataque 70 :defesa 130 :atq-esp 60 :def-esp 130 :veloc 25 :tipos ["ghost"] :habilidade "pressure" :dex-id 356}
+  "wynaut" {:target "wobbuffet" :nome-oficial "Wobbuffet" :nivel-min 15 :hp 190 :ataque 33 :defesa 58 :atq-esp 33 :def-esp 58 :veloc 33 :tipos ["psychic"] :habilidade "shadow-tag" :dex-id 202}
+  "spheal" {:target "sealeo" :nome-oficial "Sealeo" :nivel-min 32 :hp 90 :ataque 60 :defesa 70 :atq-esp 75 :def-esp 70 :veloc 45 :tipos ["ice" "water"] :habilidade "thick-fat" :dex-id 364}
+  "sealeo" {:target "walrein" :nome-oficial "Walrein" :nivel-min 44 :hp 110 :ataque 80 :defesa 90 :atq-esp 95 :def-esp 90 :veloc 65 :tipos ["ice" "water"] :habilidade "thick-fat" :dex-id 365}
+  "turtwig" {:target "grotle" :nome-oficial "Grotle" :nivel-min 18 :hp 75 :ataque 89 :defesa 85 :atq-esp 55 :def-esp 65 :veloc 36 :tipos ["grass"] :habilidade "overgrow" :dex-id 388}
+  "grotle" {:target "torterra" :nome-oficial "Torterra" :nivel-min 32 :hp 95 :ataque 109 :defesa 105 :atq-esp 75 :def-esp 85 :veloc 56 :tipos ["grass" "ground"] :habilidade "overgrow" :dex-id 389}
+  "chimchar" {:target "monferno" :nome-oficial "Monferno" :nivel-min 14 :hp 64 :ataque 78 :defesa 52 :atq-esp 78 :def-esp 52 :veloc 81 :tipos ["fire" "fighting"] :habilidade "blaze" :dex-id 391}
+  "monferno" {:target "infernape" :nome-oficial "Infernape" :nivel-min 36 :hp 76 :ataque 104 :defesa 71 :atq-esp 104 :def-esp 71 :veloc 108 :tipos ["fire" "fighting"] :habilidade "blaze" :dex-id 392}
+  "piplup" {:target "prinplup" :nome-oficial "Prinplup" :nivel-min 16 :hp 64 :ataque 66 :defesa 68 :atq-esp 81 :def-esp 76 :veloc 50 :tipos ["water"] :habilidade "torrent" :dex-id 394}
+  "prinplup" {:target "empoleon" :nome-oficial "Empoleon" :nivel-min 36 :hp 84 :ataque 86 :defesa 88 :atq-esp 111 :def-esp 101 :veloc 60 :tipos ["water" "steel"] :habilidade "torrent" :dex-id 395}
+  "starly" {:target "staravia" :nome-oficial "Staravia" :nivel-min 14 :hp 55 :ataque 75 :defesa 50 :atq-esp 40 :def-esp 40 :veloc 80 :tipos ["normal" "flying"] :habilidade "intimidate" :dex-id 397}
+  "staravia" {:target "staraptor" :nome-oficial "Staraptor" :nivel-min 34 :hp 85 :ataque 120 :defesa 70 :atq-esp 50 :def-esp 60 :veloc 100 :tipos ["normal" "flying"] :habilidade "intimidate" :dex-id 398}
+  "bidoof" {:target "bibarel" :nome-oficial "Bibarel" :nivel-min 15 :hp 79 :ataque 85 :defesa 60 :atq-esp 55 :def-esp 60 :veloc 71 :tipos ["normal" "water"] :habilidade "simple" :dex-id 400}
+  "kricketot" {:target "kricketune" :nome-oficial "Kricketune" :nivel-min 10 :hp 77 :ataque 85 :defesa 51 :atq-esp 55 :def-esp 51 :veloc 65 :tipos ["bug"] :habilidade "swarm" :dex-id 402}
+  "shinx" {:target "luxio" :nome-oficial "Luxio" :nivel-min 15 :hp 60 :ataque 85 :defesa 49 :atq-esp 60 :def-esp 49 :veloc 60 :tipos ["electric"] :habilidade "rivalry" :dex-id 404}
+  "luxio" {:target "luxray" :nome-oficial "Luxray" :nivel-min 30 :hp 80 :ataque 120 :defesa 79 :atq-esp 95 :def-esp 79 :veloc 70 :tipos ["electric"] :habilidade "rivalry" :dex-id 405}
+  "cranidos" {:target "rampardos" :nome-oficial "Rampardos" :nivel-min 30 :hp 97 :ataque 165 :defesa 60 :atq-esp 65 :def-esp 50 :veloc 58 :tipos ["rock"] :habilidade "mold-breaker" :dex-id 409}
+  "shieldon" {:target "bastiodon" :nome-oficial "Bastiodon" :nivel-min 30 :hp 60 :ataque 52 :defesa 168 :atq-esp 47 :def-esp 138 :veloc 30 :tipos ["rock" "steel"] :habilidade "sturdy" :dex-id 411}
+  "buizel" {:target "floatzel" :nome-oficial "Floatzel" :nivel-min 26 :hp 85 :ataque 105 :defesa 55 :atq-esp 85 :def-esp 50 :veloc 115 :tipos ["water"] :habilidade "swift-swim" :dex-id 419}
+  "cherubi" {:target "cherrim" :nome-oficial "Cherrim" :nivel-min 25 :hp 70 :ataque 60 :defesa 70 :atq-esp 87 :def-esp 78 :veloc 85 :tipos ["grass"] :habilidade "flower-gift" :dex-id 421}
+  "drifloon" {:target "drifblim" :nome-oficial "Drifblim" :nivel-min 28 :hp 150 :ataque 80 :defesa 44 :atq-esp 90 :def-esp 54 :veloc 80 :tipos ["ghost" "flying"] :habilidade "aftermath" :dex-id 426}
+  "glameow" {:target "purugly" :nome-oficial "Purugly" :nivel-min 38 :hp 71 :ataque 82 :defesa 64 :atq-esp 64 :def-esp 59 :veloc 112 :tipos ["normal"] :habilidade "thick-fat" :dex-id 432}
+  "stunky" {:target "skuntank" :nome-oficial "Skuntank" :nivel-min 34 :hp 103 :ataque 93 :defesa 67 :atq-esp 71 :def-esp 61 :veloc 84 :tipos ["poison" "dark"] :habilidade "stench" :dex-id 435}
+  "bronzor" {:target "bronzong" :nome-oficial "Bronzong" :nivel-min 33 :hp 67 :ataque 89 :defesa 116 :atq-esp 79 :def-esp 116 :veloc 33 :tipos ["steel" "psychic"] :habilidade "levitate" :dex-id 437}
+  "hippopotas" {:target "hippowdon" :nome-oficial "Hippowdon" :nivel-min 34 :hp 108 :ataque 112 :defesa 118 :atq-esp 68 :def-esp 72 :veloc 47 :tipos ["ground"] :habilidade "sand-stream" :dex-id 450}
+  "skorupi" {:target "drapion" :nome-oficial "Drapion" :nivel-min 40 :hp 70 :ataque 90 :defesa 110 :atq-esp 60 :def-esp 75 :veloc 95 :tipos ["poison" "dark"] :habilidade "battle-armor" :dex-id 452}
+  "croagunk" {:target "toxicroak" :nome-oficial "Toxicroak" :nivel-min 37 :hp 83 :ataque 106 :defesa 65 :atq-esp 86 :def-esp 65 :veloc 85 :tipos ["poison" "fighting"] :habilidade "anticipation" :dex-id 454}
+  "finneon" {:target "lumineon" :nome-oficial "Lumineon" :nivel-min 31 :hp 69 :ataque 69 :defesa 76 :atq-esp 69 :def-esp 86 :veloc 91 :tipos ["water"] :habilidade "swift-swim" :dex-id 457}
+  "snover" {:target "abomasnow" :nome-oficial "Abomasnow" :nivel-min 40 :hp 90 :ataque 92 :defesa 75 :atq-esp 92 :def-esp 85 :veloc 60 :tipos ["grass" "ice"] :habilidade "snow-warning" :dex-id 460}
+  "snivy" {:target "servine" :nome-oficial "Servine" :nivel-min 17 :hp 60 :ataque 60 :defesa 75 :atq-esp 60 :def-esp 75 :veloc 83 :tipos ["grass"] :habilidade "overgrow" :dex-id 496}
+  "servine" {:target "serperior" :nome-oficial "Serperior" :nivel-min 36 :hp 75 :ataque 75 :defesa 95 :atq-esp 75 :def-esp 95 :veloc 113 :tipos ["grass"] :habilidade "overgrow" :dex-id 497}
+  "tepig" {:target "pignite" :nome-oficial "Pignite" :nivel-min 17 :hp 90 :ataque 93 :defesa 55 :atq-esp 70 :def-esp 55 :veloc 55 :tipos ["fire" "fighting"] :habilidade "blaze" :dex-id 499}
+  "pignite" {:target "emboar" :nome-oficial "Emboar" :nivel-min 36 :hp 110 :ataque 123 :defesa 65 :atq-esp 100 :def-esp 65 :veloc 65 :tipos ["fire" "fighting"] :habilidade "blaze" :dex-id 500}
+  "oshawott" {:target "dewott" :nome-oficial "Dewott" :nivel-min 17 :hp 75 :ataque 75 :defesa 60 :atq-esp 83 :def-esp 60 :veloc 60 :tipos ["water"] :habilidade "torrent" :dex-id 502}
+  "dewott" {:target "samurott" :nome-oficial "Samurott" :nivel-min 36 :hp 95 :ataque 100 :defesa 85 :atq-esp 108 :def-esp 70 :veloc 70 :tipos ["water"] :habilidade "torrent" :dex-id 503}
+  "patrat" {:target "watchog" :nome-oficial "Watchog" :nivel-min 20 :hp 60 :ataque 85 :defesa 69 :atq-esp 60 :def-esp 69 :veloc 77 :tipos ["normal"] :habilidade "illuminate" :dex-id 505}
+  "lillipup" {:target "herdier" :nome-oficial "Herdier" :nivel-min 16 :hp 65 :ataque 80 :defesa 65 :atq-esp 35 :def-esp 65 :veloc 60 :tipos ["normal"] :habilidade "intimidate" :dex-id 507}
+  "herdier" {:target "stoutland" :nome-oficial "Stoutland" :nivel-min 32 :hp 85 :ataque 110 :defesa 90 :atq-esp 45 :def-esp 90 :veloc 80 :tipos ["normal"] :habilidade "intimidate" :dex-id 508}
+  "purrloin" {:target "liepard" :nome-oficial "Liepard" :nivel-min 20 :hp 64 :ataque 88 :defesa 50 :atq-esp 88 :def-esp 50 :veloc 106 :tipos ["dark"] :habilidade "limber" :dex-id 510}
+  "pidove" {:target "tranquill" :nome-oficial "Tranquill" :nivel-min 21 :hp 62 :ataque 77 :defesa 62 :atq-esp 50 :def-esp 42 :veloc 65 :tipos ["normal" "flying"] :habilidade "big-pecks" :dex-id 520}
+  "tranquill" {:target "unfezant" :nome-oficial "Unfezant" :nivel-min 32 :hp 80 :ataque 115 :defesa 80 :atq-esp 65 :def-esp 55 :veloc 93 :tipos ["normal" "flying"] :habilidade "big-pecks" :dex-id 521}
+  "blitzle" {:target "zebstrika" :nome-oficial "Zebstrika" :nivel-min 27 :hp 75 :ataque 100 :defesa 63 :atq-esp 80 :def-esp 63 :veloc 116 :tipos ["electric"] :habilidade "lightning-rod" :dex-id 523}
+  "roggenrola" {:target "boldore" :nome-oficial "Boldore" :nivel-min 25 :hp 70 :ataque 105 :defesa 105 :atq-esp 50 :def-esp 40 :veloc 20 :tipos ["rock"] :habilidade "sturdy" :dex-id 525}
+  "drilbur" {:target "excadrill" :nome-oficial "Excadrill" :nivel-min 31 :hp 110 :ataque 135 :defesa 60 :atq-esp 50 :def-esp 65 :veloc 88 :tipos ["ground" "steel"] :habilidade "sand-rush" :dex-id 530}
+  "timburr" {:target "gurdurr" :nome-oficial "Gurdurr" :nivel-min 25 :hp 85 :ataque 105 :defesa 85 :atq-esp 40 :def-esp 50 :veloc 40 :tipos ["fighting"] :habilidade "guts" :dex-id 533}
+  "tympole" {:target "palpitoad" :nome-oficial "Palpitoad" :nivel-min 25 :hp 75 :ataque 65 :defesa 55 :atq-esp 65 :def-esp 55 :veloc 69 :tipos ["water" "ground"] :habilidade "swift-swim" :dex-id 536}
+  "palpitoad" {:target "seismitoad" :nome-oficial "Seismitoad" :nivel-min 36 :hp 105 :ataque 95 :defesa 75 :atq-esp 85 :def-esp 75 :veloc 74 :tipos ["water" "ground"] :habilidade "swift-swim" :dex-id 537}
+  "sewaddle" {:target "swadloon" :nome-oficial "Swadloon" :nivel-min 20 :hp 55 :ataque 63 :defesa 90 :atq-esp 50 :def-esp 80 :veloc 42 :tipos ["bug" "grass"] :habilidade "leaf-guard" :dex-id 541}
+  "venipede" {:target "whirlipede" :nome-oficial "Whirlipede" :nivel-min 22 :hp 40 :ataque 55 :defesa 99 :atq-esp 40 :def-esp 79 :veloc 47 :tipos ["bug" "poison"] :habilidade "poison-point" :dex-id 544}
+  "whirlipede" {:target "scolipede" :nome-oficial "Scolipede" :nivel-min 30 :hp 60 :ataque 100 :defesa 89 :atq-esp 55 :def-esp 69 :veloc 112 :tipos ["bug" "poison"] :habilidade "poison-point" :dex-id 545}
+  "sandile" {:target "krokorok" :nome-oficial "Krokorok" :nivel-min 29 :hp 60 :ataque 82 :defesa 45 :atq-esp 45 :def-esp 45 :veloc 74 :tipos ["ground" "dark"] :habilidade "intimidate" :dex-id 552}
+  "krokorok" {:target "krookodile" :nome-oficial "Krookodile" :nivel-min 40 :hp 95 :ataque 117 :defesa 80 :atq-esp 65 :def-esp 70 :veloc 92 :tipos ["ground" "dark"] :habilidade "intimidate" :dex-id 553}
+  "darumaka" {:target "darmanitan" :nome-oficial "Darmanitan" :nivel-min 35 :hp 105 :ataque 140 :defesa 55 :atq-esp 30 :def-esp 55 :veloc 95 :tipos ["fire"] :habilidade "sheer-force" :dex-id 555}
+  "dwebble" {:target "crustle" :nome-oficial "Crustle" :nivel-min 34 :hp 70 :ataque 105 :defesa 125 :atq-esp 65 :def-esp 75 :veloc 45 :tipos ["bug" "rock"] :habilidade "sturdy" :dex-id 558}
+  "scraggy" {:target "scrafty" :nome-oficial "Scrafty" :nivel-min 39 :hp 65 :ataque 90 :defesa 115 :atq-esp 45 :def-esp 115 :veloc 58 :tipos ["dark" "fighting"] :habilidade "shed-skin" :dex-id 560}
+  "tirtouga" {:target "carracosta" :nome-oficial "Carracosta" :nivel-min 37 :hp 74 :ataque 108 :defesa 133 :atq-esp 83 :def-esp 65 :veloc 32 :tipos ["water" "rock"] :habilidade "solid-rock" :dex-id 565}
+  "archen" {:target "archeops" :nome-oficial "Archeops" :nivel-min 37 :hp 75 :ataque 140 :defesa 65 :atq-esp 112 :def-esp 65 :veloc 110 :tipos ["rock" "flying"] :habilidade "defeatist" :dex-id 567}
+  "trubbish" {:target "garbodor" :nome-oficial "Garbodor" :nivel-min 36 :hp 80 :ataque 95 :defesa 82 :atq-esp 60 :def-esp 82 :veloc 75 :tipos ["poison"] :habilidade "stench" :dex-id 569}
+  "zorua" {:target "zoroark" :nome-oficial "Zoroark" :nivel-min 30 :hp 60 :ataque 105 :defesa 60 :atq-esp 120 :def-esp 60 :veloc 105 :tipos ["dark"] :habilidade "illusion" :dex-id 571}
+  "gothita" {:target "gothorita" :nome-oficial "Gothorita" :nivel-min 32 :hp 60 :ataque 45 :defesa 70 :atq-esp 75 :def-esp 85 :veloc 55 :tipos ["psychic"] :habilidade "frisk" :dex-id 575}
+  "gothorita" {:target "gothitelle" :nome-oficial "Gothitelle" :nivel-min 41 :hp 70 :ataque 55 :defesa 95 :atq-esp 95 :def-esp 110 :veloc 65 :tipos ["psychic"] :habilidade "frisk" :dex-id 576}
+  "solosis" {:target "duosion" :nome-oficial "Duosion" :nivel-min 32 :hp 65 :ataque 40 :defesa 50 :atq-esp 125 :def-esp 60 :veloc 30 :tipos ["psychic"] :habilidade "overcoat" :dex-id 578}
+  "duosion" {:target "reuniclus" :nome-oficial "Reuniclus" :nivel-min 41 :hp 110 :ataque 65 :defesa 75 :atq-esp 125 :def-esp 85 :veloc 30 :tipos ["psychic"] :habilidade "overcoat" :dex-id 579}
+  "ducklett" {:target "swanna" :nome-oficial "Swanna" :nivel-min 35 :hp 75 :ataque 87 :defesa 63 :atq-esp 87 :def-esp 63 :veloc 98 :tipos ["water" "flying"] :habilidade "keen-eye" :dex-id 581}
+  "vanillite" {:target "vanillish" :nome-oficial "Vanillish" :nivel-min 35 :hp 51 :ataque 65 :defesa 65 :atq-esp 80 :def-esp 75 :veloc 59 :tipos ["ice"] :habilidade "ice-body" :dex-id 583}
+  "vanillish" {:target "vanilluxe" :nome-oficial "Vanilluxe" :nivel-min 47 :hp 71 :ataque 95 :defesa 85 :atq-esp 110 :def-esp 95 :veloc 79 :tipos ["ice"] :habilidade "ice-body" :dex-id 584}
+  "foongus" {:target "amoonguss" :nome-oficial "Amoonguss" :nivel-min 39 :hp 114 :ataque 85 :defesa 70 :atq-esp 85 :def-esp 80 :veloc 30 :tipos ["grass" "poison"] :habilidade "effect-spore" :dex-id 591}
+  "frillish" {:target "jellicent" :nome-oficial "Jellicent" :nivel-min 40 :hp 100 :ataque 60 :defesa 70 :atq-esp 85 :def-esp 105 :veloc 60 :tipos ["water" "ghost"] :habilidade "water-absorb" :dex-id 593}
+  "joltik" {:target "galvantula" :nome-oficial "Galvantula" :nivel-min 36 :hp 70 :ataque 77 :defesa 60 :atq-esp 97 :def-esp 60 :veloc 108 :tipos ["bug" "electric"] :habilidade "compound-eyes" :dex-id 596}
+  "ferroseed" {:target "ferrothorn" :nome-oficial "Ferrothorn" :nivel-min 40 :hp 74 :ataque 94 :defesa 131 :atq-esp 54 :def-esp 116 :veloc 20 :tipos ["grass" "steel"] :habilidade "iron-barbs" :dex-id 598}
+  "klink" {:target "klang" :nome-oficial "Klang" :nivel-min 38 :hp 60 :ataque 80 :defesa 95 :atq-esp 70 :def-esp 85 :veloc 50 :tipos ["steel"] :habilidade "plus" :dex-id 600}
+  "klang" {:target "klinklang" :nome-oficial "Klinklang" :nivel-min 49 :hp 60 :ataque 100 :defesa 115 :atq-esp 70 :def-esp 85 :veloc 90 :tipos ["steel"] :habilidade "plus" :dex-id 601}
+  "tynamo" {:target "eelektrik" :nome-oficial "Eelektrik" :nivel-min 39 :hp 65 :ataque 85 :defesa 70 :atq-esp 75 :def-esp 70 :veloc 40 :tipos ["electric"] :habilidade "levitate" :dex-id 603}
+  "elgyem" {:target "beheeyem" :nome-oficial "Beheeyem" :nivel-min 42 :hp 75 :ataque 75 :defesa 75 :atq-esp 125 :def-esp 95 :veloc 40 :tipos ["psychic"] :habilidade "telepathy" :dex-id 606}
+  "litwick" {:target "lampent" :nome-oficial "Lampent" :nivel-min 41 :hp 60 :ataque 40 :defesa 60 :atq-esp 95 :def-esp 60 :veloc 55 :tipos ["ghost" "fire"] :habilidade "flash-fire" :dex-id 608}
+  "axew" {:target "fraxure" :nome-oficial "Fraxure" :nivel-min 38 :hp 66 :ataque 117 :defesa 70 :atq-esp 40 :def-esp 50 :veloc 67 :tipos ["dragon"] :habilidade "rivalry" :dex-id 611}
+  "fraxure" {:target "haxorus" :nome-oficial "Haxorus" :nivel-min 48 :hp 76 :ataque 147 :defesa 90 :atq-esp 60 :def-esp 70 :veloc 97 :tipos ["dragon"] :habilidade "rivalry" :dex-id 612}
+  "cubchoo" {:target "beartic" :nome-oficial "Beartic" :nivel-min 37 :hp 95 :ataque 130 :defesa 80 :atq-esp 70 :def-esp 80 :veloc 50 :tipos ["ice"] :habilidade "snow-cloak" :dex-id 614}
+  "mienfoo" {:target "mienshao" :nome-oficial "Mienshao" :nivel-min 50 :hp 65 :ataque 125 :defesa 60 :atq-esp 95 :def-esp 60 :veloc 105 :tipos ["fighting"] :habilidade "inner-focus" :dex-id 620}
+  "golett" {:target "golurk" :nome-oficial "Golurk" :nivel-min 43 :hp 89 :ataque 124 :defesa 80 :atq-esp 55 :def-esp 80 :veloc 55 :tipos ["ground" "ghost"] :habilidade "iron-fist" :dex-id 623}
+  "pawniard" {:target "bisharp" :nome-oficial "Bisharp" :nivel-min 52 :hp 65 :ataque 125 :defesa 100 :atq-esp 60 :def-esp 70 :veloc 70 :tipos ["dark" "steel"] :habilidade "defiant" :dex-id 625}
+  "rufflet" {:target "braviary" :nome-oficial "Braviary" :nivel-min 54 :hp 100 :ataque 123 :defesa 75 :atq-esp 57 :def-esp 75 :veloc 80 :tipos ["normal" "flying"] :habilidade "keen-eye" :dex-id 628}
+  "vullaby" {:target "mandibuzz" :nome-oficial "Mandibuzz" :nivel-min 54 :hp 110 :ataque 65 :defesa 105 :atq-esp 55 :def-esp 95 :veloc 80 :tipos ["dark" "flying"] :habilidade "big-pecks" :dex-id 630}
+  "deino" {:target "zweilous" :nome-oficial "Zweilous" :nivel-min 50 :hp 72 :ataque 85 :defesa 70 :atq-esp 65 :def-esp 70 :veloc 58 :tipos ["dark" "dragon"] :habilidade "hustle" :dex-id 634}
+  "zweilous" {:target "hydreigon" :nome-oficial "Hydreigon" :nivel-min 64 :hp 92 :ataque 105 :defesa 90 :atq-esp 125 :def-esp 90 :veloc 98 :tipos ["dark" "dragon"] :habilidade "levitate" :dex-id 635}
+  "larvesta" {:target "volcarona" :nome-oficial "Volcarona" :nivel-min 59 :hp 85 :ataque 60 :defesa 65 :atq-esp 135 :def-esp 105 :veloc 100 :tipos ["bug" "fire"] :habilidade "flame-body" :dex-id 637}
+  "chespin" {:target "quilladin" :nome-oficial "Quilladin" :nivel-min 16 :hp 61 :ataque 78 :defesa 95 :atq-esp 56 :def-esp 58 :veloc 57 :tipos ["grass"] :habilidade "overgrow" :dex-id 651}
+  "quilladin" {:target "chesnaught" :nome-oficial "Chesnaught" :nivel-min 36 :hp 88 :ataque 107 :defesa 122 :atq-esp 74 :def-esp 75 :veloc 64 :tipos ["grass" "fighting"] :habilidade "overgrow" :dex-id 652}
+  "fennekin" {:target "braixen" :nome-oficial "Braixen" :nivel-min 16 :hp 59 :ataque 59 :defesa 58 :atq-esp 90 :def-esp 70 :veloc 73 :tipos ["fire"] :habilidade "blaze" :dex-id 654}
+  "braixen" {:target "delphox" :nome-oficial "Delphox" :nivel-min 36 :hp 75 :ataque 69 :defesa 72 :atq-esp 114 :def-esp 100 :veloc 104 :tipos ["fire" "psychic"] :habilidade "blaze" :dex-id 655}
+  "froakie" {:target "frogadier" :nome-oficial "Frogadier" :nivel-min 16 :hp 54 :ataque 63 :defesa 52 :atq-esp 83 :def-esp 56 :veloc 97 :tipos ["water"] :habilidade "torrent" :dex-id 657}
+  "frogadier" {:target "greninja" :nome-oficial "Greninja" :nivel-min 36 :hp 72 :ataque 95 :defesa 67 :atq-esp 103 :def-esp 71 :veloc 122 :tipos ["water" "dark"] :habilidade "torrent" :dex-id 658}
+  "bunnelby" {:target "diggersby" :nome-oficial "Diggersby" :nivel-min 20 :hp 85 :ataque 56 :defesa 77 :atq-esp 50 :def-esp 77 :veloc 78 :tipos ["normal" "ground"] :habilidade "pickup" :dex-id 660}
+  "fletchling" {:target "fletchinder" :nome-oficial "Fletchinder" :nivel-min 17 :hp 62 :ataque 73 :defesa 55 :atq-esp 56 :def-esp 52 :veloc 84 :tipos ["fire" "flying"] :habilidade "flame-body" :dex-id 662}
+  "fletchinder" {:target "talonflame" :nome-oficial "Talonflame" :nivel-min 35 :hp 78 :ataque 81 :defesa 71 :atq-esp 74 :def-esp 69 :veloc 126 :tipos ["fire" "flying"] :habilidade "flame-body" :dex-id 663}
+  "litleo" {:target "pyroar" :nome-oficial "Pyroar" :nivel-min 35 :hp 86 :ataque 68 :defesa 72 :atq-esp 109 :def-esp 66 :veloc 106 :tipos ["fire" "normal"] :habilidade "rivalry" :dex-id 668}
+  "skiddo" {:target "gogoat" :nome-oficial "Gogoat" :nivel-min 32 :hp 123 :ataque 100 :defesa 62 :atq-esp 97 :def-esp 81 :veloc 68 :tipos ["grass"] :habilidade "sap-sipper" :dex-id 673}
+  "honedge" {:target "doublade" :nome-oficial "Doublade" :nivel-min 35 :hp 59 :ataque 110 :defesa 150 :atq-esp 45 :def-esp 49 :veloc 35 :tipos ["steel" "ghost"] :habilidade "no-guard" :dex-id 680}
+  "binacle" {:target "barbaracle" :nome-oficial "Barbaracle" :nivel-min 39 :hp 72 :ataque 105 :defesa 115 :atq-esp 54 :def-esp 86 :veloc 68 :tipos ["rock" "water"] :habilidade "tough-claws" :dex-id 689}
+  "skrelp" {:target "dragalge" :nome-oficial "Dragalge" :nivel-min 48 :hp 65 :ataque 75 :defesa 90 :atq-esp 97 :def-esp 123 :veloc 44 :tipos ["poison" "dragon"] :habilidade "poison-point" :dex-id 691}
+  "clauncher" {:target "clawitzer" :nome-oficial "Clawitzer" :nivel-min 37 :hp 71 :ataque 73 :defesa 88 :atq-esp 120 :def-esp 89 :veloc 59 :tipos ["water"] :habilidade "mega-launcher" :dex-id 693}
+  "goomy" {:target "sliggoo" :nome-oficial "Sliggoo" :nivel-min 40 :hp 68 :ataque 75 :defesa 53 :atq-esp 83 :def-esp 113 :veloc 60 :tipos ["dragon"] :habilidade "sap-sipper" :dex-id 705}
+  "bergmite" {:target "avalugg" :nome-oficial "Avalugg" :nivel-min 37 :hp 95 :ataque 117 :defesa 184 :atq-esp 44 :def-esp 46 :veloc 28 :tipos ["ice"] :habilidade "own-tempo" :dex-id 713}
+  "noibat" {:target "noivern" :nome-oficial "Noivern" :nivel-min 48 :hp 85 :ataque 70 :defesa 80 :atq-esp 97 :def-esp 80 :veloc 123 :tipos ["flying" "dragon"] :habilidade "frisk" :dex-id 715}
+  "rowlet" {:target "dartrix" :nome-oficial "Dartrix" :nivel-min 17 :hp 78 :ataque 75 :defesa 75 :atq-esp 70 :def-esp 70 :veloc 52 :tipos ["grass" "flying"] :habilidade "overgrow" :dex-id 723}
+  "dartrix" {:target "decidueye" :nome-oficial "Decidueye" :nivel-min 34 :hp 78 :ataque 107 :defesa 75 :atq-esp 100 :def-esp 100 :veloc 70 :tipos ["grass" "ghost"] :habilidade "overgrow" :dex-id 724}
+  "litten" {:target "torracat" :nome-oficial "Torracat" :nivel-min 17 :hp 65 :ataque 85 :defesa 50 :atq-esp 80 :def-esp 50 :veloc 90 :tipos ["fire"] :habilidade "blaze" :dex-id 726}
+  "torracat" {:target "incineroar" :nome-oficial "Incineroar" :nivel-min 34 :hp 95 :ataque 115 :defesa 90 :atq-esp 80 :def-esp 90 :veloc 60 :tipos ["fire" "dark"] :habilidade "blaze" :dex-id 727}
+  "popplio" {:target "brionne" :nome-oficial "Brionne" :nivel-min 17 :hp 60 :ataque 69 :defesa 69 :atq-esp 91 :def-esp 81 :veloc 50 :tipos ["water"] :habilidade "torrent" :dex-id 729}
+  "brionne" {:target "primarina" :nome-oficial "Primarina" :nivel-min 34 :hp 80 :ataque 74 :defesa 74 :atq-esp 126 :def-esp 116 :veloc 60 :tipos ["water" "fairy"] :habilidade "torrent" :dex-id 730}
+  "pikipek" {:target "trumbeak" :nome-oficial "Trumbeak" :nivel-min 14 :hp 55 :ataque 85 :defesa 50 :atq-esp 40 :def-esp 50 :veloc 75 :tipos ["normal" "flying"] :habilidade "keen-eye" :dex-id 732}
+  "trumbeak" {:target "toucannon" :nome-oficial "Toucannon" :nivel-min 28 :hp 80 :ataque 120 :defesa 75 :atq-esp 75 :def-esp 75 :veloc 60 :tipos ["normal" "flying"] :habilidade "keen-eye" :dex-id 733}
+  "grubbin" {:target "charjabug" :nome-oficial "Charjabug" :nivel-min 20 :hp 57 :ataque 82 :defesa 95 :atq-esp 55 :def-esp 75 :veloc 36 :tipos ["bug" "electric"] :habilidade "battery" :dex-id 737}
+  "cutiefly" {:target "ribombee" :nome-oficial "Ribombee" :nivel-min 25 :hp 60 :ataque 55 :defesa 60 :atq-esp 95 :def-esp 70 :veloc 124 :tipos ["bug" "fairy"] :habilidade "honey-gather" :dex-id 743}
+  "mareanie" {:target "toxapex" :nome-oficial "Toxapex" :nivel-min 38 :hp 50 :ataque 63 :defesa 152 :atq-esp 53 :def-esp 142 :veloc 35 :tipos ["poison" "water"] :habilidade "merciless" :dex-id 748}
+  "mudbray" {:target "mudsdale" :nome-oficial "Mudsdale" :nivel-min 30 :hp 100 :ataque 125 :defesa 100 :atq-esp 55 :def-esp 85 :veloc 35 :tipos ["ground"] :habilidade "own-tempo" :dex-id 750}
+  "dewpider" {:target "araquanid" :nome-oficial "Araquanid" :nivel-min 22 :hp 68 :ataque 70 :defesa 92 :atq-esp 50 :def-esp 132 :veloc 42 :tipos ["water" "bug"] :habilidade "water-bubble" :dex-id 752}
+  "morelull" {:target "shiinotic" :nome-oficial "Shiinotic" :nivel-min 24 :hp 60 :ataque 45 :defesa 80 :atq-esp 90 :def-esp 100 :veloc 30 :tipos ["grass" "fairy"] :habilidade "illuminate" :dex-id 756}
+  "stufful" {:target "bewear" :nome-oficial "Bewear" :nivel-min 27 :hp 120 :ataque 125 :defesa 80 :atq-esp 55 :def-esp 60 :veloc 60 :tipos ["normal" "fighting"] :habilidade "fluffy" :dex-id 760}
+  "bounsweet" {:target "steenee" :nome-oficial "Steenee" :nivel-min 18 :hp 52 :ataque 40 :defesa 48 :atq-esp 40 :def-esp 48 :veloc 62 :tipos ["grass"] :habilidade "leaf-guard" :dex-id 762}
+  "wimpod" {:target "golisopod" :nome-oficial "Golisopod" :nivel-min 30 :hp 75 :ataque 125 :defesa 140 :atq-esp 60 :def-esp 90 :veloc 40 :tipos ["bug" "water"] :habilidade "emergency-exit" :dex-id 768}
+  "sandygast" {:target "palossand" :nome-oficial "Palossand" :nivel-min 42 :hp 85 :ataque 75 :defesa 110 :atq-esp 100 :def-esp 75 :veloc 35 :tipos ["ghost" "ground"] :habilidade "water-compaction" :dex-id 770}
+  "jangmo-o" {:target "hakamo-o" :nome-oficial "Hakamo-o" :nivel-min 35 :hp 55 :ataque 75 :defesa 90 :atq-esp 65 :def-esp 70 :veloc 65 :tipos ["dragon" "fighting"] :habilidade "bulletproof" :dex-id 783}
+  "hakamo-o" {:target "kommo-o" :nome-oficial "Kommo-o" :nivel-min 45 :hp 75 :ataque 110 :defesa 125 :atq-esp 100 :def-esp 105 :veloc 85 :tipos ["dragon" "fighting"] :habilidade "bulletproof" :dex-id 784}
+  "cosmog" {:target "cosmoem" :nome-oficial "Cosmoem" :nivel-min 43 :hp 43 :ataque 29 :defesa 131 :atq-esp 29 :def-esp 131 :veloc 37 :tipos ["psychic"] :habilidade "sturdy" :dex-id 790}
+  "grookey" {:target "thwackey" :nome-oficial "Thwackey" :nivel-min 16 :hp 70 :ataque 85 :defesa 70 :atq-esp 55 :def-esp 60 :veloc 80 :tipos ["grass"] :habilidade "overgrow" :dex-id 811}
+  "thwackey" {:target "rillaboom" :nome-oficial "Rillaboom" :nivel-min 35 :hp 100 :ataque 125 :defesa 90 :atq-esp 60 :def-esp 70 :veloc 85 :tipos ["grass"] :habilidade "overgrow" :dex-id 812}
+  "scorbunny" {:target "raboot" :nome-oficial "Raboot" :nivel-min 16 :hp 65 :ataque 86 :defesa 60 :atq-esp 55 :def-esp 60 :veloc 94 :tipos ["fire"] :habilidade "blaze" :dex-id 814}
+  "raboot" {:target "cinderace" :nome-oficial "Cinderace" :nivel-min 35 :hp 80 :ataque 116 :defesa 75 :atq-esp 65 :def-esp 75 :veloc 119 :tipos ["fire"] :habilidade "blaze" :dex-id 815}
+  "sobble" {:target "drizzile" :nome-oficial "Drizzile" :nivel-min 16 :hp 65 :ataque 60 :defesa 55 :atq-esp 95 :def-esp 55 :veloc 90 :tipos ["water"] :habilidade "torrent" :dex-id 817}
+  "drizzile" {:target "inteleon" :nome-oficial "Inteleon" :nivel-min 35 :hp 70 :ataque 85 :defesa 65 :atq-esp 125 :def-esp 65 :veloc 120 :tipos ["water"] :habilidade "torrent" :dex-id 818}
+  "skwovet" {:target "greedent" :nome-oficial "Greedent" :nivel-min 24 :hp 120 :ataque 95 :defesa 95 :atq-esp 55 :def-esp 75 :veloc 20 :tipos ["normal"] :habilidade "cheek-pouch" :dex-id 820}
+  "rookidee" {:target "corvisquire" :nome-oficial "Corvisquire" :nivel-min 18 :hp 68 :ataque 67 :defesa 55 :atq-esp 43 :def-esp 55 :veloc 77 :tipos ["flying"] :habilidade "keen-eye" :dex-id 822}
+  "corvisquire" {:target "corviknight" :nome-oficial "Corviknight" :nivel-min 38 :hp 98 :ataque 87 :defesa 105 :atq-esp 53 :def-esp 85 :veloc 67 :tipos ["flying" "steel"] :habilidade "pressure" :dex-id 823}
+  "blipbug" {:target "dottler" :nome-oficial "Dottler" :nivel-min 10 :hp 50 :ataque 35 :defesa 80 :atq-esp 50 :def-esp 90 :veloc 30 :tipos ["bug" "psychic"] :habilidade "swarm" :dex-id 825}
+  "dottler" {:target "orbeetle" :nome-oficial "Orbeetle" :nivel-min 30 :hp 60 :ataque 45 :defesa 110 :atq-esp 80 :def-esp 120 :veloc 90 :tipos ["bug" "psychic"] :habilidade "swarm" :dex-id 826}
+  "nickit" {:target "thievul" :nome-oficial "Thievul" :nivel-min 18 :hp 70 :ataque 58 :defesa 58 :atq-esp 87 :def-esp 92 :veloc 90 :tipos ["dark"] :habilidade "run-away" :dex-id 828}
+  "gossifleur" {:target "eldegoss" :nome-oficial "Eldegoss" :nivel-min 20 :hp 60 :ataque 50 :defesa 90 :atq-esp 80 :def-esp 120 :veloc 60 :tipos ["grass"] :habilidade "cotton-down" :dex-id 830}
+  "wooloo" {:target "dubwool" :nome-oficial "Dubwool" :nivel-min 24 :hp 72 :ataque 80 :defesa 100 :atq-esp 60 :def-esp 90 :veloc 88 :tipos ["normal"] :habilidade "fluffy" :dex-id 832}
+  "chewtle" {:target "drednaw" :nome-oficial "Drednaw" :nivel-min 22 :hp 90 :ataque 115 :defesa 90 :atq-esp 48 :def-esp 68 :veloc 74 :tipos ["water" "rock"] :habilidade "strong-jaw" :dex-id 834}
+  "yamper" {:target "boltund" :nome-oficial "Boltund" :nivel-min 25 :hp 69 :ataque 90 :defesa 60 :atq-esp 90 :def-esp 60 :veloc 121 :tipos ["electric"] :habilidade "strong-jaw" :dex-id 836}
+  "rolycoly" {:target "carkol" :nome-oficial "Carkol" :nivel-min 18 :hp 80 :ataque 60 :defesa 90 :atq-esp 60 :def-esp 70 :veloc 50 :tipos ["rock" "fire"] :habilidade "steam-engine" :dex-id 838}
+  "carkol" {:target "coalossal" :nome-oficial "Coalossal" :nivel-min 34 :hp 110 :ataque 80 :defesa 120 :atq-esp 80 :def-esp 90 :veloc 30 :tipos ["rock" "fire"] :habilidade "steam-engine" :dex-id 839}
+  "silicobra" {:target "sandaconda" :nome-oficial "Sandaconda" :nivel-min 36 :hp 72 :ataque 107 :defesa 125 :atq-esp 65 :def-esp 70 :veloc 71 :tipos ["ground"] :habilidade "sand-spit" :dex-id 844}
+  "arrokuda" {:target "barraskewda" :nome-oficial "Barraskewda" :nivel-min 26 :hp 61 :ataque 123 :defesa 60 :atq-esp 60 :def-esp 50 :veloc 136 :tipos ["water"] :habilidade "swift-swim" :dex-id 847}
+  "sizzlipede" {:target "centiskorch" :nome-oficial "Centiskorch" :nivel-min 28 :hp 100 :ataque 115 :defesa 65 :atq-esp 90 :def-esp 90 :veloc 65 :tipos ["fire" "bug"] :habilidade "flash-fire" :dex-id 851}
+  "hatenna" {:target "hattrem" :nome-oficial "Hattrem" :nivel-min 32 :hp 57 :ataque 40 :defesa 65 :atq-esp 86 :def-esp 73 :veloc 49 :tipos ["psychic"] :habilidade "healer" :dex-id 857}
+  "hattrem" {:target "hatterene" :nome-oficial "Hatterene" :nivel-min 42 :hp 57 :ataque 90 :defesa 95 :atq-esp 136 :def-esp 103 :veloc 29 :tipos ["psychic" "fairy"] :habilidade "healer" :dex-id 858}
+  "impidimp" {:target "morgrem" :nome-oficial "Morgrem" :nivel-min 32 :hp 65 :ataque 60 :defesa 45 :atq-esp 75 :def-esp 55 :veloc 70 :tipos ["dark" "fairy"] :habilidade "prankster" :dex-id 860}
+  "morgrem" {:target "grimmsnarl" :nome-oficial "Grimmsnarl" :nivel-min 42 :hp 95 :ataque 120 :defesa 65 :atq-esp 95 :def-esp 75 :veloc 60 :tipos ["dark" "fairy"] :habilidade "prankster" :dex-id 861}
+  "cufant" {:target "copperajah" :nome-oficial "Copperajah" :nivel-min 34 :hp 122 :ataque 130 :defesa 69 :atq-esp 80 :def-esp 69 :veloc 30 :tipos ["steel"] :habilidade "sheer-force" :dex-id 879}
+  "dreepy" {:target "drakloak" :nome-oficial "Drakloak" :nivel-min 50 :hp 68 :ataque 80 :defesa 50 :atq-esp 60 :def-esp 50 :veloc 102 :tipos ["dragon" "ghost"] :habilidade "clear-body" :dex-id 886}
+  "drakloak" {:target "dragapult" :nome-oficial "Dragapult" :nivel-min 60 :hp 88 :ataque 120 :defesa 75 :atq-esp 100 :def-esp 75 :veloc 142 :tipos ["dragon" "ghost"] :habilidade "clear-body" :dex-id 887}
+  "sprigatito" {:target "floragato" :nome-oficial "Floragato" :nivel-min 16 :hp 61 :ataque 80 :defesa 63 :atq-esp 60 :def-esp 63 :veloc 83 :tipos ["grass"] :habilidade "overgrow" :dex-id 907}
+  "floragato" {:target "meowscarada" :nome-oficial "Meowscarada" :nivel-min 36 :hp 76 :ataque 110 :defesa 70 :atq-esp 81 :def-esp 70 :veloc 123 :tipos ["grass" "dark"] :habilidade "overgrow" :dex-id 908}
+  "fuecoco" {:target "crocalor" :nome-oficial "Crocalor" :nivel-min 16 :hp 81 :ataque 55 :defesa 78 :atq-esp 90 :def-esp 58 :veloc 49 :tipos ["fire"] :habilidade "blaze" :dex-id 910}
+  "crocalor" {:target "skeledirge" :nome-oficial "Skeledirge" :nivel-min 36 :hp 104 :ataque 75 :defesa 100 :atq-esp 110 :def-esp 75 :veloc 66 :tipos ["fire" "ghost"] :habilidade "blaze" :dex-id 911}
+  "quaxly" {:target "quaxwell" :nome-oficial "Quaxwell" :nivel-min 16 :hp 70 :ataque 85 :defesa 65 :atq-esp 65 :def-esp 60 :veloc 65 :tipos ["water"] :habilidade "torrent" :dex-id 913}
+  "quaxwell" {:target "quaquaval" :nome-oficial "Quaquaval" :nivel-min 36 :hp 85 :ataque 120 :defesa 80 :atq-esp 85 :def-esp 75 :veloc 85 :tipos ["water" "fighting"] :habilidade "torrent" :dex-id 914}
+  "tarountula" {:target "spidops" :nome-oficial "Spidops" :nivel-min 15 :hp 60 :ataque 79 :defesa 92 :atq-esp 52 :def-esp 86 :veloc 35 :tipos ["bug"] :habilidade "insomnia" :dex-id 918}
+  "nymble" {:target "lokix" :nome-oficial "Lokix" :nivel-min 24 :hp 71 :ataque 102 :defesa 78 :atq-esp 52 :def-esp 55 :veloc 92 :tipos ["bug" "dark"] :habilidade "swarm" :dex-id 920}
+  "pawmi" {:target "pawmo" :nome-oficial "Pawmo" :nivel-min 18 :hp 60 :ataque 75 :defesa 40 :atq-esp 50 :def-esp 40 :veloc 85 :tipos ["electric" "fighting"] :habilidade "volt-absorb" :dex-id 922}
+  "fidough" {:target "dachsbun" :nome-oficial "Dachsbun" :nivel-min 26 :hp 57 :ataque 80 :defesa 115 :atq-esp 50 :def-esp 80 :veloc 95 :tipos ["fairy"] :habilidade "well-baked-body" :dex-id 927}
+  "smoliv" {:target "dolliv" :nome-oficial "Dolliv" :nivel-min 25 :hp 52 :ataque 53 :defesa 60 :atq-esp 78 :def-esp 78 :veloc 33 :tipos ["grass" "normal"] :habilidade "early-bird" :dex-id 929}
+  "dolliv" {:target "arboliva" :nome-oficial "Arboliva" :nivel-min 35 :hp 78 :ataque 69 :defesa 90 :atq-esp 125 :def-esp 109 :veloc 39 :tipos ["grass" "normal"] :habilidade "seed-sower" :dex-id 930}
+  "nacli" {:target "naclstack" :nome-oficial "Naclstack" :nivel-min 24 :hp 60 :ataque 60 :defesa 100 :atq-esp 35 :def-esp 65 :veloc 35 :tipos ["rock"] :habilidade "purifying-salt" :dex-id 933}
+  "naclstack" {:target "garganacl" :nome-oficial "Garganacl" :nivel-min 38 :hp 100 :ataque 100 :defesa 130 :atq-esp 45 :def-esp 90 :veloc 35 :tipos ["rock"] :habilidade "purifying-salt" :dex-id 934}
+  "wattrel" {:target "kilowattrel" :nome-oficial "Kilowattrel" :nivel-min 25 :hp 70 :ataque 70 :defesa 60 :atq-esp 105 :def-esp 60 :veloc 125 :tipos ["electric" "flying"] :habilidade "wind-power" :dex-id 941}
+  "maschiff" {:target "mabosstiff" :nome-oficial "Mabosstiff" :nivel-min 30 :hp 80 :ataque 120 :defesa 90 :atq-esp 60 :def-esp 70 :veloc 85 :tipos ["dark"] :habilidade "intimidate" :dex-id 943}
+  "shroodle" {:target "grafaiai" :nome-oficial "Grafaiai" :nivel-min 28 :hp 63 :ataque 95 :defesa 65 :atq-esp 80 :def-esp 72 :veloc 110 :tipos ["poison" "normal"] :habilidade "unburden" :dex-id 945}
+  "toedscool" {:target "toedscruel" :nome-oficial "Toedscruel" :nivel-min 30 :hp 80 :ataque 70 :defesa 65 :atq-esp 80 :def-esp 120 :veloc 100 :tipos ["ground" "grass"] :habilidade "mycelium-might" :dex-id 949}
+  "flittle" {:target "espathra" :nome-oficial "Espathra" :nivel-min 35 :hp 95 :ataque 60 :defesa 60 :atq-esp 101 :def-esp 60 :veloc 105 :tipos ["psychic"] :habilidade "opportunist" :dex-id 956}
+  "tinkatink" {:target "tinkatuff" :nome-oficial "Tinkatuff" :nivel-min 24 :hp 65 :ataque 55 :defesa 55 :atq-esp 45 :def-esp 82 :veloc 78 :tipos ["fairy" "steel"] :habilidade "mold-breaker" :dex-id 958}
+  "tinkatuff" {:target "tinkaton" :nome-oficial "Tinkaton" :nivel-min 38 :hp 85 :ataque 75 :defesa 77 :atq-esp 70 :def-esp 105 :veloc 94 :tipos ["fairy" "steel"] :habilidade "mold-breaker" :dex-id 959}
+  "wiglett" {:target "wugtrio" :nome-oficial "Wugtrio" :nivel-min 26 :hp 35 :ataque 100 :defesa 50 :atq-esp 50 :def-esp 70 :veloc 120 :tipos ["water"] :habilidade "gooey" :dex-id 961}
+  "varoom" {:target "revavroom" :nome-oficial "Revavroom" :nivel-min 40 :hp 80 :ataque 119 :defesa 90 :atq-esp 54 :def-esp 67 :veloc 90 :tipos ["steel" "poison"] :habilidade "overcoat" :dex-id 966}
+  "glimmet" {:target "glimmora" :nome-oficial "Glimmora" :nivel-min 35 :hp 83 :ataque 55 :defesa 90 :atq-esp 130 :def-esp 81 :veloc 86 :tipos ["rock" "poison"] :habilidade "toxic-debris" :dex-id 970}
+  "frigibax" {:target "arctibax" :nome-oficial "Arctibax" :nivel-min 35 :hp 90 :ataque 95 :defesa 66 :atq-esp 45 :def-esp 65 :veloc 62 :tipos ["dragon" "ice"] :habilidade "thermal-exchange" :dex-id 997}
+  "arctibax" {:target "baxcalibur" :nome-oficial "Baxcalibur" :nivel-min 54 :hp 115 :ataque 145 :defesa 92 :atq-esp 75 :def-esp 86 :veloc 87 :tipos ["dragon" "ice"] :habilidade "thermal-exchange" :dex-id 998}
+ }}
