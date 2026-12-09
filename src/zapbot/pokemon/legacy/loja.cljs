@@ -1,14 +1,14 @@
-(ns zapbot.pokemon.loja
+(ns zapbot.pokemon.legacy.loja
   "Comando !loja - moedas ganhas vencendo batalhas de !pokemon, gastas em
   curas pros status (queimadura/veneno/paralisia) ou em poção de vida
   (recupera HP). Estado (moedas + inventário) por chat+jogador, mesma
   convenção de zapbot.rank; persistido via zapbot.armazenamento (chaves
   sempre string, nunca keyword - ver convenção documentada lá)."
   (:require [promesa.core :as p]
-            [zapbot.pokemon.aventuras :as aventuras]
+            [zapbot.pokemon.legacy.aventuras :as aventuras]
             [clojure.string :as str]
             [zapbot.config :as config]
-            [zapbot.pokemon.missoes :as missoes]
+            [zapbot.pokemon.legacy.missoes :as missoes]
             [zapbot.armazenamento :as armazenamento]
             ["whatsapp-web.js" :as wwjs]
             ["sharp" :as sharp]))

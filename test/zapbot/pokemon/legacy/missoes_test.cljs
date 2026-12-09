@@ -1,6 +1,6 @@
-(ns zapbot.pokemon.missoes-test
+(ns zapbot.pokemon.legacy.missoes-test
   (:require [cljs.test :refer-macros [deftest is testing]]
-            [zapbot.pokemon.missoes :as missoes]))
+            [zapbot.pokemon.legacy.missoes :as missoes]))
 
 (deftest missoes-diarias-escalam-com-o-nivel
   (testing "nível 1 mantém as metas e recompensas básicas"

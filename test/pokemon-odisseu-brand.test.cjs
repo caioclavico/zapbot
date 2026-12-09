@@ -9,7 +9,7 @@ const present = require('../scripts/lib/pokemon-jvm-present.cjs');
 test('!pk and !pk menu use a ready-to-send light banner and a readable caption', async () => {
   assert.equal(present.resolveCommand([]), 'menu');
   assert.equal(present.resolveCommand(['menu']), 'menu');
-  const adapter = readFileSync(new URL('../src/zapbot/pokemon_http.cljs', `file://${__filename}`), 'utf8');
+  const adapter = readFileSync(new URL('../src/zapbot/pokemon/whatsapp/adapter.cljs', `file://${__filename}`), 'utf8');
   assert.match(adapter, /"menu"\s+\(p\/let[\s\S]{1,640}renderPokemonMenuBanner[\s\S]{1,240}formatMainMenu[\s\S]{1,100}img\)\)/);
   const banner = await media.renderPokemonMenuBanner();
   assert.equal(await media.renderPokemonMenuBanner(), banner);

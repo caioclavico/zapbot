@@ -1,6 +1,6 @@
-(ns zapbot.pokemon-http
+(ns zapbot.pokemon.whatsapp.adapter
   "Adaptador HTTP do Pokémon: contexto WhatsApp, entrega e efeitos genéricos.
-  Não carrega regras, renderizadores ou estado de jogo no processo do bot."
+  A JVM decide e persiste o jogo; o Node adapta o transporte, a apresentação e a mídia."
   (:require [promesa.core :as p]
             [clojure.string :as str]
             ["whatsapp-web.js" :as wwjs]
@@ -14,7 +14,9 @@
 (def ^:private transport (js/require "../scripts/lib/pokemon-http-client.cjs"))
 (def ^:private jvm-transport (js/require "../scripts/lib/pokemon-jvm-client.cjs"))
 (def ^:private jvm-present (js/require "../scripts/lib/pokemon-jvm-present.cjs"))
+(def ^:private jvm-event-card (js/require "../scripts/lib/pokemon-event-command.cjs"))
 (def ^:private jvm-media (js/require "../scripts/lib/pokemon-jvm-media.cjs"))
+(def ^:private gym-cards (js/require "../scripts/lib/pokemon-kanto-gym-cards.cjs"))
 (def ^:private ^js node-maintenance (js/require "../scripts/lib/a6-maintenance.cjs"))
 (def ^:private item-eligibility (js/require "../scripts/lib/pokemon-item-eligibility.cjs"))
 (def ^:private pokeapi (js/require "../scripts/lib/pokemon-pokeapi.cjs"))
@@ -559,6 +561,13 @@
       (p/catch (fn [err]
                  (js/console.error (str "mídia JVM (" metrica "):") err)
                  nil))))
+
+(defn- envelope-ginasio!
+  ([ctx pedido texto tela] (envelope-ginasio! ctx pedido texto tela nil))
+  ([ctx pedido texto tela gym-id]
+   (p/let [img (render-seguro! ctx "pokemon_jvm_media_kanto"
+                               #(.renderGymCard gym-cards tela gym-id))]
+     (.gymCardEnvelope gym-cards (:requestId pedido) texto tela gym-id img))))
 
 (defn- codigo-jvm [erro]
   (str/upper-case (str (or (some-> erro .-code) ""))))
@@ -1429,7 +1438,12 @@
                       (true? (some-> data .-gymResolve .-venceu)))
           gym? (or (= "gym" (some-> b .-kind))
                    (some-> b .-gymId) (.-gymId encontro))
-          img (or egg-img
+          champion-img (when (.isKantoChampionVictory jvm-present data encontro)
+                         (render-seguro! ctx "pokemon_jvm_media_kanto_champion"
+                           #(.renderKantoChampionCard jvm-media
+                              (or (some-> data .-gymResolve .-campeao .-nome)
+                                  (:playerName pedido)))))
+          img (or champion-img egg-img
                   (when venceu?
                     (render-seguro! ctx "pokemon_jvm_media_conquista"
                       #(.renderBattleConquista jvm-media (if gym? "gym" "wild")
@@ -1447,7 +1461,11 @@
                          :caption texto
                          :efeito (.efeitoDeTurno jvm-media data)
                          :mostrarEntrada false})))]
-    (envelope-turno pedido present img)))
+    (let [envelope (envelope-turno pedido present img)]
+      (when (and champion-img egg-img)
+        (.push (.-messages envelope)
+               (aget (.-messages (envelope-jvm pedido "🥚 Ovo recebido!" egg-img)) 0)))
+      envelope)))
 
 (defn- escolha-ataque
   "Número digitado → índice do mesmo slot. Nunca devolve o golpe 1 por omissão."
@@ -1667,12 +1685,12 @@
                                  1)]
                   (vec (drop consumed args))))]
     (if (and help-req (not recovery?))
-      (entregar-envelope-jvm!
-       message ctx pedido
-       (envelope-jvm pedido
-                     (.formatHelp jvm-present
-                                  (or (.-topic help-req) "")
-                                  (str config/prefix "pk"))))
+      (let [tema (or (.-topic help-req) "")
+            texto (.formatHelp jvm-present tema (str config/prefix "pk"))]
+        (p/let [envelope (if (= "ginasio" (.resolveHelpTopic jvm-present tema))
+                           (envelope-ginasio! ctx pedido texto "help")
+                           (envelope-jvm pedido texto))]
+          (entregar-envelope-jvm! message ctx pedido envelope)))
     (if recovery?
       (p/let [sub (str/lower-case (str (or (second args) "")))
               texto
@@ -2468,7 +2486,7 @@
                                     (when id (str id))))]
                   (cond
                     (contains? #{"ajuda" "help" "?"} (str/lower-case (str (or (first resto) ""))))
-                    (envelope-jvm pedido (.formatHelp jvm-present "ginasio" prefix-pk))
+                    (envelope-ginasio! ctx pedido (.formatHelp jvm-present "ginasio" prefix-pk) "help")
 
                     (or (nil? sub) (str/blank? (str sub))
                         (some? (gym-id-de (first resto))))
@@ -2478,15 +2496,15 @@
                                        #(.getGym jvm #js {:chatId chat-id
                                                           :playerId player-id
                                                           :gymId gym-id}))]
-                          (envelope-jvm pedido
-                                        (.formatGymDetail jvm-present data
-                                                          (str config/prefix "pk"))))
+                          (envelope-ginasio! ctx pedido
+                                             (.formatGymDetail jvm-present data prefix-pk)
+                                             "detail" (some-> data .-gym .-id)))
                         (p/let [data (desempenho/medir! ctx "pokemon_jvm_gyms"
                                        #(.listGyms jvm #js {:chatId chat-id
                                                             :playerId player-id}))]
-                          (envelope-jvm pedido
-                                        (.formatGymsOverview jvm-present data
-                                                             (str config/prefix "pk"))))))
+                          (envelope-ginasio! ctx pedido
+                                             (.formatGymsOverview jvm-present data prefix-pk)
+                                             "overview"))))
 
                     (= "npc" sub)
                     (let [gym-id (gym-id-de (first args-gin))]
@@ -2529,9 +2547,14 @@
                           (iniciar-desafio-ginasio! jvm ctx pedido chat-id player-id
                                                          player-name gym-id "territorio"))))
 
+                    (= "temporadas" sub)
+                    (executar-liga! jvm ctx pedido chat-id player-id player-name "temporada" args-gin)
+
                     (contains? #{"ranking" "historico"} sub)
                     (let [gym-id (when (seq args-gin)
-                                   (str/lower-case (str (first args-gin))))
+                                   (or (gym-id-de (first args-gin))
+                                       (str/lower-case (str (first args-gin)))))
+                          tela (if (= "ranking" sub) "ranking" "history")
                           fetch (fn [gid]
                                   (if (= "ranking" sub)
                                     (.getGymRanking jvm #js {:chatId chat-id :playerId player-id
@@ -2541,10 +2564,11 @@
                       (if gym-id
                         (p/let [data (desempenho/medir! ctx "pokemon_jvm_gym_stats"
                                                         #(fetch gym-id))]
-                          (envelope-jvm pedido
-                                        (if (= "ranking" sub)
-                                          (.formatGymRanking jvm-present data)
-                                          (.formatGymHistory jvm-present data))))
+                          (envelope-ginasio! ctx pedido
+                                             (if (= "ranking" sub)
+                                               (.formatGymRanking jvm-present data)
+                                               (.formatGymHistory jvm-present data))
+                                             tela gym-id))
                         (p/let [overview (desempenho/medir! ctx "pokemon_jvm_gyms"
                                                             #(.listGyms jvm #js {:chatId chat-id
                                                                                   :playerId player-id}))
@@ -2553,12 +2577,13 @@
                                                       (desempenho/medir! ctx "pokemon_jvm_gym_stats"
                                                                           (fn [] (fetch (:id row)))))
                                                     rows))]
-                          (envelope-jvm pedido
-                                        (str/join "\n\n"
-                                                  (map #(if (= "ranking" sub)
-                                                          (.formatGymRanking jvm-present %)
-                                                          (.formatGymHistory jvm-present %))
-                                                       results))))))
+                          (envelope-ginasio! ctx pedido
+                                             (str/join "\n\n"
+                                                       (map #(if (= "ranking" sub)
+                                                               (.formatGymRanking jvm-present %)
+                                                               (.formatGymHistory jvm-present %))
+                                                            results))
+                                             tela))))
 
                     (contains? #{"abrir" "entrar" "iniciar" "cancelar" "atacar" "capturar"} sub)
                     ;; Mesmos fluxos que !pk raide <sub> … (abrir N sem menu prévio).
@@ -2574,9 +2599,7 @@
                         (p/let [data (desempenho/medir! ctx "pokemon_jvm_gym_team"
                                        #(.getGymTeam jvm #js {:chatId chat-id
                                                               :playerId player-id}))]
-                          (envelope-jvm pedido
-                                        (.formatGymTeam jvm-present data
-                                                         (str config/prefix "pk"))))
+                          (envelope-ginasio! ctx pedido (.formatGymTeam jvm-present data prefix-pk) "team"))
 
                         (= "auto" (str/lower-case raw))
                         (p/let [col (.getCollection jvm #js {:chatId chat-id :playerId player-id})
@@ -2599,9 +2622,7 @@
                                                :fenceGeneration (.-fenceGeneration ativo)
                                                :saveOnly true
                                                :indices (clj->js saudaveis)}))]
-                          (envelope-jvm pedido
-                                        (.formatGymTeamSaved jvm-present data
-                                                             (str config/prefix "pk"))))
+                          (envelope-ginasio! ctx pedido (.formatGymTeamSaved jvm-present data prefix-pk) "team"))
 
                         :else
                         (let [nums (indices-time-ginasio
@@ -2617,9 +2638,7 @@
                                                  :fenceGeneration (.-fenceGeneration ativo)
                                                  :saveOnly true
                                                  :indices (clj->js nums)}))]
-                            (envelope-jvm pedido
-                                          (.formatGymTeamSaved jvm-present data
-                                                               (str config/prefix "pk")))))))
+                            (envelope-ginasio! ctx pedido (.formatGymTeamSaved jvm-present data prefix-pk) "team")))))
 
                     (contains? #{"pocao" "fruta" "fruta-dourada"} sub)
                     (let [gym-id (str/lower-case (str (or (first args-gin) "")))
@@ -2645,7 +2664,7 @@
                                              :gymId gym-id
                                              :indice indice
                                              :item sub}))]
-                        (envelope-jvm pedido (.formatGymHeal jvm-present data prefix-pk))))
+                        (envelope-ginasio! ctx pedido (.formatGymHeal jvm-present data prefix-pk) "recovery" (gym-id-de gym-id))))
 
                     (= "atk" sub)
                     (atacar-ginasio! jvm ctx pedido chat-id player-id args-gin prefix-pk)
@@ -2690,10 +2709,11 @@
                                                     :fenceGeneration (.-fenceGeneration ativo)
                                                     :operationId op-id
                                                     :battleId (.-battleId encontro)})))]
-                          (envelope-jvm pedido
-                                        (str "🏳️ Você desistiu da batalha de ginásio. Sem moedas e sem pontos.\n\n"
+                          (envelope-ginasio! ctx pedido
+                                           (str "🏳️ Você desistiu da batalha de ginásio. Sem moedas e sem pontos.\n\n"
                                              (.formatLeaveResult jvm-present data prefix-pk)
-                                             "\n\n📌 `" prefix-pk " gym`")))
+                                             "\n\n📌 `" prefix-pk " gym`")
+                                           "battle" (.-gymId encontro)))
                         (envelope-jvm pedido
                                       (str "❓ Não há batalha de ginásio para sair.\n"
                                            "Para sair de uma raid, use `" prefix-pk " raid sair`."))))
@@ -2703,8 +2723,9 @@
                                   #(.getEncounter jvm #js {:chatId chat-id :playerId player-id}))
                             encontro (some-> enc .-encounter)]
                       (if (and encontro (= "gym" (str (.-kind encontro))) (.-active encontro))
-                        (envelope-jvm pedido
-                                      (.formatBattleState jvm-present encontro prefix-pk))
+                        (envelope-ginasio! ctx pedido
+                                           (.formatBattleState jvm-present encontro prefix-pk)
+                                           "battle" (.-gymId encontro))
                         (envelope-jvm pedido
                                       (str "❓ Não há batalha de ginásio aberta.\n`"
                                            prefix-pk " gym`"))))
@@ -2729,9 +2750,9 @@
                                                            :fenceGeneration (.-fenceGeneration ativo)
                                                            :gymId gym-id}
                                                      idxs (assoc :indices idxs)))))]
-                          (envelope-jvm pedido (.formatGymDefenderTeam jvm-present
-                                                                       data gym-id prefix-pk
-                                                                       (boolean idxs))))))
+                          (envelope-ginasio! ctx pedido
+                                             (.formatGymDefenderTeam jvm-present data gym-id prefix-pk (boolean idxs))
+                                             "defense" gym-id))))
 
                     (= "abandonar" sub)
                     (let [gym-id (gym-id-de (first args-gin))
@@ -2741,14 +2762,15 @@
                                 (str "❓ Use " prefix-pk " gym abandonar <tipo> sim\n"
                                      "Ex.: `" prefix-pk " gym abandonar fogo sim`"))))
                       (if-not confirma?
-                        (envelope-jvm pedido
-                                      (str "🏰 *Abandonar " gym-id "*\n\n"
+                        (envelope-ginasio! ctx pedido
+                                         (str "🏰 *Abandonar " gym-id "*\n\n"
                                            "O território volta para o líder NPC. A insígnia permanece.\n"
                                            "A permanência elegível entra no teto diário de moedas.\n"
                                            "Se houver uma batalha aberta, termine ou desista antes.\n\n"
                                            "📌 *Próximos comandos*\n"
                                            "`" prefix-pk " gym abandonar " gym-id " sim`\n"
-                                           "`" prefix-pk " gym " gym-id "`"))
+                                           "`" prefix-pk " gym " gym-id "`")
+                                         "territory" gym-id)
                         (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                                 op-id (.stableOperationId jvm-transport
                                                           (:requestId pedido)
@@ -2762,13 +2784,14 @@
                                                :operationId op-id
                                                :gymId gym-id
                                                :nome player-name}))]
-                          (envelope-jvm pedido
-                                        (str "🏳️ Território devolvido ao NPC. Sua insígnia continua sua.\n"
+                          (envelope-ginasio! ctx pedido
+                                           (str "🏳️ Território devolvido ao NPC. Sua insígnia continua sua.\n"
                                              "Moedas creditadas: " (or (.-moedas data) 0) "\n"
                                              "Pontos de permanência: " (or (.-pontosPermanencia data) 0) "\n\n"
                                              "📌 *Próximos comandos*\n"
                                              "`" prefix-pk " gym`\n"
-                                             "`" prefix-pk " gym desafiar " gym-id "`")))))
+                                             "`" prefix-pk " gym desafiar " gym-id "`")
+                                           "territory" gym-id))))
 
                     :else
                     (envelope-jvm pedido
@@ -3161,10 +3184,9 @@
                 "eventos"
                 (p/let [plano (desempenho/medir! ctx "pokemon_jvm_hunt_plan"
                                  #(.getHuntPlan jvm
-                                    #js {:chatId chat-id :playerId player-id}))]
-                  (envelope-jvm pedido
-                                (.formatEventInfo jvm-present plano
-                                                  (str config/prefix "pk"))))
+                                    #js {:chatId chat-id :playerId player-id}))
+                        resposta (.buildEventCommand jvm-event-card plano (str config/prefix "pk"))]
+                  (envelope-jvm pedido (.-text resposta) (.-image resposta)))
 
                 "raid"
                 (executar-raid-jvm! jvm ctx pedido chat-id player-id player-name resto)
@@ -4138,8 +4160,7 @@
   [status prefix modo]
   (let [badges (or (.-badges status) 0)
         prox (some-> status .-proximoElite)
-        camp (.-campeao status)
-        ranking (or (some-> status .-temporada .-ranking) #js [])]
+        camp (.-campeao status)]
     (case modo
       "insignias"
       (str "🏅 *Álbum de insígnias*\n"
@@ -4173,16 +4194,7 @@
            prefix " campeao desafiar`\n`"
            prefix " campeao historico`")
       "temporada"
-      (str "📅 *Temporada " (some-> status .-temporada .-week) "*\n"
-           (if (zero? (count ranking))
-             "Ninguém pontuou ainda.\n"
-             (str/join "\n"
-                       (map-indexed
-                        (fn [i row]
-                          (str (inc i) ". " (.-nome row) " — " (.-pontos row) " pts"))
-                        (take 5 ranking))))
-           "\n\nInsígnia de NPC não entra neste ranking.\n"
-           "📌 `" prefix " gym`"))))
+      (.formatGymSeason jvm-present (.-temporada status) prefix))))
 
 (defn- executar-liga!
   [jvm ctx pedido chat-id player-id player-name modo resto]

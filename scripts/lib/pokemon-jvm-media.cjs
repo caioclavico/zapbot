@@ -1013,6 +1013,10 @@ async function renderHuntArena({
   }
 }
 
+function renderKantoChampionCard(name) {
+  return renderConquistaCard('champion', { name });
+}
+
 /**
  * Cartão da Pokébola (sucesso / falha / fuga).
  */
@@ -2008,6 +2012,7 @@ module.exports = {
   renderBadgeAlbum,
   renderCaptureBall,
   renderBattleConquista,
+  renderKantoChampionCard,
   renderSpriteCard,
   renderPokemonPortraitCard,
   renderPokedexCard,

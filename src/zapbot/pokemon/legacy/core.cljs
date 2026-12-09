@@ -1,6 +1,6 @@
-(ns zapbot.pokemon.core
+(ns zapbot.pokemon.legacy.core
   "Motor legado de compatibilidade. O WhatsApp ao vivo entra por
-  zapbot.pokemon-http e as regras atuais ficam na JVM. Este namespace
+  zapbot.pokemon.whatsapp.adapter e as regras atuais ficam na JVM. Este namespace
   continua nos builds de reset, migração e benchmark e nos testes CLJS.
   Comando !pokemon - batalha entre duas pessoas do chat, cada uma com um
   Pokémon sorteado (nome, imagem, golpes reais e stats via PokeAPI - grátis,
@@ -12,13 +12,13 @@
   (:require [promesa.core :as p]
             [clojure.string :as str]
             [cljs.reader :as reader]
-            [zapbot.pokemon.golpes :as golpes]
-            [zapbot.pokemon.aventuras :as aventuras]
-            [zapbot.pokemon.ginasios :as ginasios]
-            [zapbot.pokemon.mundo :as mundo]
+            [zapbot.pokemon.legacy.golpes :as golpes]
+            [zapbot.pokemon.legacy.aventuras :as aventuras]
+            [zapbot.pokemon.legacy.ginasios :as ginasios]
+            [zapbot.pokemon.legacy.mundo :as mundo]
             [zapbot.bugs :as bugs]
-            [zapbot.pokemon.shiny :as shiny]
-            [zapbot.pokemon.raids :as raids]
+            [zapbot.pokemon.legacy.shiny :as shiny]
+            [zapbot.pokemon.legacy.raids :as raids]
             ["whatsapp-web.js" :as wwjs]
             ["sharp" :as sharp]
             ["fs" :as fs]
@@ -26,10 +26,10 @@
             [zapbot.desempenho :as desempenho]
             [zapbot.armazenamento :as armazenamento]
             [zapbot.rank :as rank]
-            [zapbot.pokemon.loja :as loja]
-            [zapbot.pokemon.pokedex :as pokedex]
-            [zapbot.pokemon.ajuda :as pokemon-ajuda]
-            [zapbot.pokemon.treinador :as treinador]))
+            [zapbot.pokemon.legacy.loja :as loja]
+            [zapbot.pokemon.legacy.pokedex :as pokedex]
+            [zapbot.pokemon.legacy.ajuda :as pokemon-ajuda]
+            [zapbot.pokemon.legacy.treinador :as treinador]))
 
 (def ^:private MessageMedia (.-MessageMedia wwjs))
 
@@ -560,7 +560,7 @@
   "Se o pokémon ATIVO do jogador já estiver no nível de evoluir (por
   nível - ver proxima-evolucao), busca a espécie evoluída e recalcula seus
   stats no MESMO nível atual (mesma fórmula de crescimento do
-  zapbot.pokemon.treinador). Retorna uma promise com {:nome-antigo :nome-novo
+  zapbot.pokemon.legacy.treinador). Retorna uma promise com {:nome-antigo :nome-novo
   :imagem :tipos :habilidade :hp :ataque :defesa :atq-esp :def-esp :veloc}
   ou nil (não evoluiu - já é a forma final, ou não atingiu o nível ainda)."
   ([cid pid] (tentar-evoluir! cid pid (treinador/indice-ativo cid pid)))
@@ -771,7 +771,7 @@
 
 ;; Caçada (!pokemon cacar): sorteia um selvagem com poder-total (acima)
 ;; próximo de um alvo calculado a partir do nível do jogador (derivado das
-;; vitórias em !pokemon, ver zapbot.pokemon.treinador). Diferente do balanceamento
+;; vitórias em !pokemon, ver zapbot.pokemon.legacy.treinador). Diferente do balanceamento
 ;; de PvP (que só evita confrontos injustos), aqui um "estouro pra cima" é
 ;; um problema de verdade (treinador iniciante levando um lendário) - por
 ;; isso NUNCA aceita algo acima do teto (alvo + tolerância), nem como
@@ -1077,7 +1077,7 @@
       :else
       [jogo nil])))
 
-;; escreve o hp/status atual de cada lado de volta na equipe (zapbot.pokemon.treinador)
+;; escreve o hp/status atual de cada lado de volta na equipe (zapbot.pokemon.legacy.treinador)
 ;; do respectivo dono - chamar sempre que `jogo` mudar, senão dano/cura/status
 ;; não sobrevivem entre batalhas (o objetivo inteiro de ter equipe persistida)
 (defn- sincronizar-equipe! [cid jogo]

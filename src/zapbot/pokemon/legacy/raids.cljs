@@ -1,11 +1,11 @@
-(ns zapbot.pokemon.raids
+(ns zapbot.pokemon.legacy.raids
   "Raids cooperativas com equipes e HP próprios, persistidos por chat."
   (:require [clojure.string :as str]
             [zapbot.armazenamento :as armazenamento]
             [zapbot.config :as config]
-            [zapbot.pokemon.treinador :as treinador]
-            [zapbot.pokemon.loja :as loja]
-            [zapbot.pokemon.missoes :as missoes]))
+            [zapbot.pokemon.legacy.treinador :as treinador]
+            [zapbot.pokemon.legacy.loja :as loja]
+            [zapbot.pokemon.legacy.missoes :as missoes]))
 
 (defonce ^:private raids (atom (or (armazenamento/obter "raids") {})))
 (armazenamento/registrar! "raids" raids)

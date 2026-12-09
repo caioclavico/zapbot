@@ -19,7 +19,7 @@ const GOLPE_PADRAO = {
   classe: 'fisico'
 };
 
-/** Pedras de evolução — espelha zapbot.pokemon.aventuras/pedras (master). */
+/** Pedras de evolução — espelha zapbot.pokemon.legacy.aventuras/pedras (master). */
 const PEDRAS = {
   'pedra-agua': {
     nome: 'Pedra da Água', emoji: '💧',

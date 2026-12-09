@@ -482,7 +482,7 @@
       (do
         (when (not= "POST" method) (throw (err/error :method_not_allowed {})))
         (let [mid (require-str! (g body "messageId" :messageId) "messageId")
-              ack (long (or (g body "ack" :ack) -1))
+              ack (g body "ack" :ack)
               who (require-str! (g body "claimant" :claimant) "claimant")
               fence (long (or (g body "fence" :fence) -1))]
           {:status 200 :data (release-result->wire (release-store/confirm-message! (:conn platform-store) mid ack who fence))}))

@@ -1,4 +1,4 @@
-(ns zapbot.pokemon.mundo
+(ns zapbot.pokemon.legacy.mundo
   "Rotação diária de clima e áreas das caçadas. Tudo é derivado da data para
   permanecer igual após reinícios e em todas as instâncias do bot."
   (:require [clojure.string :as str]

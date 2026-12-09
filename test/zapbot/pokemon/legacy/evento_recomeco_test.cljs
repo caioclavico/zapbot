@@ -1,11 +1,11 @@
-(ns zapbot.pokemon.evento-recomeco-test
+(ns zapbot.pokemon.legacy.evento-recomeco-test
   (:require [cljs.test :refer-macros [deftest is]]
             [clojure.string :as str]
             [zapbot.armazenamento :as armazenamento]
-            [zapbot.pokemon.aventuras :as aventuras]
-            [zapbot.pokemon.loja :as loja]
-            [zapbot.pokemon.core :as core]
-            [zapbot.pokemon.treinador :as treinador]))
+            [zapbot.pokemon.legacy.aventuras :as aventuras]
+            [zapbot.pokemon.legacy.loja :as loja]
+            [zapbot.pokemon.legacy.core :as core]
+            [zapbot.pokemon.legacy.treinador :as treinador]))
 
 (deftest novo-recomeco-dura-sete-dias-sem-renovar-no-reinicio
   (let [{:keys [inicio fim]} aventuras/novo-recomeco]

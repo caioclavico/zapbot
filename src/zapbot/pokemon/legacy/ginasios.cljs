@@ -1,10 +1,10 @@
-(ns zapbot.pokemon.ginasios
+(ns zapbot.pokemon.legacy.ginasios
   "Ocupações persistentes por chat. O time defensor é uma cópia da escalação."
   (:require [zapbot.armazenamento :as armazenamento]
             [clojure.string :as str]
             [zapbot.config :as config]
-            [zapbot.pokemon.treinador :as treinador]
-            [zapbot.pokemon.loja :as loja]))
+            [zapbot.pokemon.legacy.treinador :as treinador]
+            [zapbot.pokemon.legacy.loja :as loja]))
 
 (defonce ^:private ocupacoes (atom (or (armazenamento/obter "ginasios") {})))
 (armazenamento/registrar! "ginasios" ocupacoes)

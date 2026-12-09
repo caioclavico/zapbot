@@ -1,4 +1,4 @@
-(ns zapbot.pokemon.core-test
+(ns zapbot.pokemon.legacy.core-test
   (:require [cljs.test :refer-macros [async deftest is testing]]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -7,12 +7,12 @@
             [zapbot.desempenho :as desempenho]
             [zapbot.config :as config]
             [zapbot.armazenamento :as armazenamento]
-            [zapbot.pokemon.core :as core]
-            [zapbot.pokemon.ginasios :as ginasios]
-            [zapbot.pokemon.loja :as loja]
-            [zapbot.pokemon.mundo :as mundo]
-            [zapbot.pokemon.raids :as raids]
-            [zapbot.pokemon.treinador :as treinador]
+            [zapbot.pokemon.legacy.core :as core]
+            [zapbot.pokemon.legacy.ginasios :as ginasios]
+            [zapbot.pokemon.legacy.loja :as loja]
+            [zapbot.pokemon.legacy.mundo :as mundo]
+            [zapbot.pokemon.legacy.raids :as raids]
+            [zapbot.pokemon.legacy.treinador :as treinador]
             ["sharp" :as sharp]))
 
 (def pikachu

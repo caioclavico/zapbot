@@ -1,4 +1,4 @@
-(ns zapbot.pokemon.aventuras)
+(ns zapbot.pokemon.legacy.aventuras)
 
 (def pedras
   {"pedra-agua" {:nome "Pedra da Água" :emoji "💧"

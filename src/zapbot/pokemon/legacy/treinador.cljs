@@ -1,4 +1,4 @@
-(ns zapbot.pokemon.treinador
+(ns zapbot.pokemon.legacy.treinador
   "Estado de 'treinador' de cada jogador pro !pokemon: time de pokémons
   capturados (persistido), qual está ativo pra batalhar, o cooldown de
   caçada, e o nível do treinador (contador próprio - ver nivel-jogador -
@@ -8,10 +8,10 @@
   Convenção de persistência (ver zapbot.armazenamento): chaves sempre
   string, nunca keyword - por isso os pokémons da equipe são guardados num
   formato próprio (ver pokemon->registro/registro->pokemon), diferente do
-  mapa interno (chaves keyword) que o zapbot.pokemon.core usa durante a batalha."
+  mapa interno (chaves keyword) que o zapbot.pokemon.legacy.core usa durante a batalha."
   (:require [clojure.string :as str]
-            [zapbot.pokemon.golpes :as golpes]
-            [zapbot.pokemon.loja :as loja]
+            [zapbot.pokemon.legacy.golpes :as golpes]
+            [zapbot.pokemon.legacy.loja :as loja]
             [zapbot.armazenamento :as armazenamento]))
 
 (def ^:private nivel-maximo 100)
@@ -149,7 +149,7 @@
         golpes))))
 
 (defn pokemon->registro
-  "Converte um pokémon (mapa interno do zapbot.pokemon.core, chaves keyword) +
+  "Converte um pokémon (mapa interno do zapbot.pokemon.legacy.core, chaves keyword) +
   hp-atual/status pro formato persistido (chaves string) guardado na equipe."
   [pokemon hp-atual status]
   {"id-pokemon" (or (:id-pokemon pokemon) (str (random-uuid)))
@@ -171,7 +171,7 @@
 
 (defn registro->pokemon
   "Converte um registro da equipe (chaves string) de volta pro formato
-  interno do zapbot.pokemon.core (chaves keyword). Retorna [pokemon hp-atual status]."
+  interno do zapbot.pokemon.legacy.core (chaves keyword). Retorna [pokemon hp-atual status]."
   [registro]
   [{:nome (get registro "nome") :imagem (get registro "imagem") :tipos (vec (get registro "tipos"))
     :altura (get registro "altura") :peso (get registro "peso")
@@ -483,7 +483,7 @@
 (defn golpes-removidos
   "Nomes dos golpes que o dono mandou remover desse pokémon. Guardados por
   NOME (e não por posição) porque a lista de golpes é regerada inteira a
-  cada subida de nível - ver zapbot.pokemon.core/atualizar-golpes-por-nivel!."
+  cada subida de nível - ver zapbot.pokemon.legacy.core/atualizar-golpes-por-nivel!."
   [registro]
   (set (map golpes/identificador (get registro "golpes-removidos" []))))
 
@@ -630,7 +630,7 @@
                       registro)))
 
 (defn adicionar-pokemon!
-  "Acrescenta um pokémon (mapa interno do zapbot.pokemon.core + hp-atual/status)
+  "Acrescenta um pokémon (mapa interno do zapbot.pokemon.legacy.core + hp-atual/status)
   na coleção do jogador. Retorna destino e índice."
   [cid pid pokemon hp-atual status]
   (receber-registro! cid pid (pokemon->registro pokemon hp-atual status)))
@@ -909,7 +909,7 @@
 ;; sequência, e derrota dá 1; o ritmo anterior do PvP é preservado)
 ;; e todos os
 ;; stats crescem um fator fixo por nível, até um teto de 100 (mesmo limite
-;; dos jogos originais). Público porque zapbot.pokemon.core precisa do MESMO
+;; dos jogos originais). Público porque zapbot.pokemon.legacy.core precisa do MESMO
 ;; fator pra calcular stats pós-evolução.
 (def xp-por-vitoria 3)
 (def xp-por-derrota 1)

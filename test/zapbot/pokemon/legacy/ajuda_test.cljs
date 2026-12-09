@@ -1,7 +1,7 @@
-(ns zapbot.pokemon.ajuda-test
+(ns zapbot.pokemon.legacy.ajuda-test
   (:require [cljs.test :refer-macros [deftest is]]
             [clojure.string :as str]
-            [zapbot.pokemon.ajuda :as ajuda]))
+            [zapbot.pokemon.legacy.ajuda :as ajuda]))
 
 (deftest ajuda-de-ataque-aceita-comando-e-atalho
   (let [texto (ajuda/resposta "atacar ajuda")]

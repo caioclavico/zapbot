@@ -1,4 +1,4 @@
-(ns zapbot.pokemon.shiny)
+(ns zapbot.pokemon.legacy.shiny)
 
 (def chance 512)
 

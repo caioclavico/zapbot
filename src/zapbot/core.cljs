@@ -20,7 +20,7 @@
             [zapbot.lembretes :as lembretes]
             [zapbot.admins :as admins]
             [zapbot.bugs :as bugs]
-            [zapbot.pokemon-http :as pokemon]
+            [zapbot.pokemon.whatsapp.adapter :as pokemon]
             [zapbot.bloqueio :as bloqueio]
             [zapbot.enquetes :as enquetes]
             [zapbot.quiz :as quiz]

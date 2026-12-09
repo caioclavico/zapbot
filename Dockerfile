@@ -53,7 +53,7 @@ WORKDIR /app
 RUN test "$(node --version)" = "v22.23.4"
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/target/main.js ./target/main.js
-COPY package*.json ./
+COPY package*.json CHANGELOG.md ./
 COPY assets ./assets
 COPY apps/odisseu-dashboard ./apps/odisseu-dashboard
 COPY scripts/lib ./scripts/lib

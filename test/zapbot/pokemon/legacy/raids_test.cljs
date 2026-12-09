@@ -1,12 +1,12 @@
-(ns zapbot.pokemon.raids-test
+(ns zapbot.pokemon.legacy.raids-test
   (:require [cljs.test :refer-macros [deftest is async]]
             [clojure.string :as str]
             [zapbot.armazenamento :as armazenamento]
-            [zapbot.pokemon.raids :as raids]
-            [zapbot.pokemon.core :as core]
-            [zapbot.pokemon.ginasios :as ginasios]
-            [zapbot.pokemon.loja :as loja]
-            [zapbot.pokemon.treinador :as treinador]
+            [zapbot.pokemon.legacy.raids :as raids]
+            [zapbot.pokemon.legacy.core :as core]
+            [zapbot.pokemon.legacy.ginasios :as ginasios]
+            [zapbot.pokemon.legacy.loja :as loja]
+            [zapbot.pokemon.legacy.treinador :as treinador]
             ["sharp" :as sharp]))
 
 (def pokemon {"id-pokemon" "pk" "nome" "Lapras" "nivel" 1 "hp" 100 "hp-atual" 100

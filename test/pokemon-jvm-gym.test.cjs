@@ -214,7 +214,7 @@ test('menu de ginásio mostra o reserva e não oferece comando de golpe bloquead
 test('gym sair e gym desistir usam o duelo; raid sair continua separado', () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const http = fs.readFileSync(path.join(__dirname, '../src/zapbot/pokemon_http.cljs'), 'utf8');
+  const http = fs.readFileSync(path.join(__dirname, '../src/zapbot/pokemon/whatsapp/adapter.cljs'), 'utf8');
   for (const cmd of ['gym', 'gin', 'ginasio']) {
     assert.equal(present.resolveCommand([cmd, 'sair']), 'ginasio');
   }

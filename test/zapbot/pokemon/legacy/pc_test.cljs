@@ -1,13 +1,13 @@
-(ns zapbot.pokemon.pc-test
+(ns zapbot.pokemon.legacy.pc-test
   (:require [cljs.test :refer-macros [deftest is async]]
             [clojure.string :as str]
             [promesa.core :as p]
             [zapbot.armazenamento :as armazenamento]
-            [zapbot.pokemon.treinador :as treinador]
-            [zapbot.pokemon.ginasios :as ginasios]
-            [zapbot.pokemon.loja :as loja]
-            [zapbot.pokemon.core :as core]
-            [zapbot.pokemon.ajuda :as ajuda]
+            [zapbot.pokemon.legacy.treinador :as treinador]
+            [zapbot.pokemon.legacy.ginasios :as ginasios]
+            [zapbot.pokemon.legacy.loja :as loja]
+            [zapbot.pokemon.legacy.core :as core]
+            [zapbot.pokemon.legacy.ajuda :as ajuda]
             ["sharp" :as sharp]))
 
 (defn registro [id]

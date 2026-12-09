@@ -1,7 +1,7 @@
-(ns zapbot.pokemon.loja-test
+(ns zapbot.pokemon.legacy.loja-test
   (:require [cljs.test :refer-macros [async deftest is testing]]
             [clojure.string :as str]
-            [zapbot.pokemon.loja :as loja]))
+            [zapbot.pokemon.legacy.loja :as loja]))
 
 (def itens-oficiais
   {"revestimento-metalico" "metal-coat"

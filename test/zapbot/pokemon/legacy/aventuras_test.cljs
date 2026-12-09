@@ -1,6 +1,6 @@
-(ns zapbot.pokemon.aventuras-test
+(ns zapbot.pokemon.legacy.aventuras-test
   (:require [cljs.test :refer-macros [deftest is testing]]
-            [zapbot.pokemon.aventuras :as aventuras]))
+            [zapbot.pokemon.legacy.aventuras :as aventuras]))
 
 (deftest desbloqueio-de-ginasios-respeita-a-ordem
   (is (aventuras/desbloqueado? [] "pedra"))

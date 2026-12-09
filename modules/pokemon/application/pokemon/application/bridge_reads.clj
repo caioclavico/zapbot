@@ -707,6 +707,7 @@
      :desafio-habilitado (gym/challenges-enabled?)
      :desafio-bloqueio (when-not (gym/challenges-enabled?)
                          "desafios temporariamente suspensos (manutenção)")
+     :temporada (select-keys (gym/semana-campo-grande agora) [:week :fim-ms])
      :gyms rows}))
 
 (defn gym-detail

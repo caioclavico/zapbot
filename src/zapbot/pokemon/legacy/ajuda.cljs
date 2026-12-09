@@ -1,8 +1,8 @@
-(ns zapbot.pokemon.ajuda
+(ns zapbot.pokemon.legacy.ajuda
   "Guias de jogo consultáveis sem alterar o estado da partida."
   (:require [clojure.string :as str]
             [zapbot.config :as config]
-            [zapbot.pokemon.treinador :as treinador]))
+            [zapbot.pokemon.legacy.treinador :as treinador]))
 
 (defn- comando [texto]
   (str config/prefix "pokemon" (when (seq texto) (str " " texto))))

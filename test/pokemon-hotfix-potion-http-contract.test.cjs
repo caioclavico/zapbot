@@ -19,7 +19,7 @@ const {
 const present = require('../scripts/lib/pokemon-jvm-present.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
-const CLJS = path.join(ROOT, 'src/zapbot/pokemon_http.cljs');
+const CLJS = path.join(ROOT, 'src/zapbot/pokemon/whatsapp/adapter.cljs');
 const CLIENT = path.join(ROOT, 'scripts/lib/pokemon-jvm-client.cjs');
 
 function cljsJvmMethods(src) {

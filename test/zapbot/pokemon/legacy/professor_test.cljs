@@ -1,13 +1,13 @@
-(ns zapbot.pokemon.professor-test
+(ns zapbot.pokemon.legacy.professor-test
   (:require [cljs.test :refer-macros [deftest is async testing]]
             [clojure.string :as str]
             [promesa.core :as p]
             [zapbot.armazenamento :as armazenamento]
-            [zapbot.pokemon.core :as core]
-            [zapbot.pokemon.treinador :as treinador]
-            [zapbot.pokemon.loja :as loja]
-            [zapbot.pokemon.raids :as raids]
-            [zapbot.pokemon.ajuda :as ajuda]))
+            [zapbot.pokemon.legacy.core :as core]
+            [zapbot.pokemon.legacy.treinador :as treinador]
+            [zapbot.pokemon.legacy.loja :as loja]
+            [zapbot.pokemon.legacy.raids :as raids]
+            [zapbot.pokemon.legacy.ajuda :as ajuda]))
 
 (defn registro [id]
   {"id-pokemon" id "nome" "Pidgey" "nivel" 5 "xp-desde-nivel" 6

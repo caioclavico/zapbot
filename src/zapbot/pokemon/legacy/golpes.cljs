@@ -1,4 +1,4 @@
-(ns zapbot.pokemon.golpes
+(ns zapbot.pokemon.legacy.golpes
   "Identidade dos golpes e nomes em português. Catálogo PokeAPI (2026-09-09).
   A cópia canônica de runtime é modules/pokemon/domain/move-names-ptbr.json
   (a JVM lê o resource; scripts/lib/move-names-ptbr.json é a mesma cópia no Node).

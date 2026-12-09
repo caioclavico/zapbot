@@ -1,7 +1,7 @@
 (ns zapbot.pokemon-http-test
   (:require [cljs.test :refer-macros [async deftest is]]
             [promesa.core :as p]
-            [zapbot.pokemon-http :as http]
+            [zapbot.pokemon.whatsapp.adapter :as http]
             [zapbot.armazenamento :as armazenamento]
             [zapbot.config :as config]
             [zapbot.rank :as rank]
@@ -713,16 +713,25 @@
     (let [original @http/cliente-jvm
           original-config http/jvm-configurado?
           calls (atom [])
+          fim (.parse js/Date "2026-12-14T04:00:00Z")
           respostas (atom [])
           executar (fn [id comando]
                      (http/executar
                       #js {:id #js {:_serialized id} :from "grupo@g.us"
                            :author "ash@lid" :mentionedIds #js []
-                           :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))}
+                           :reply (fn [payload _ opts]
+                                    (swap! respostas conj
+                                           {:arquivo (when-not (string? payload) (.-filename payload))
+                                            :texto (if (string? payload) payload (.-caption opts))})
+                                    (p/resolved nil))}
                       "pk" comando))]
       (set! http/jvm-configurado? (constantly true))
       (reset! http/cliente-jvm
               #js {:getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
+                   :listGyms (fn [_] (p/resolved #js {:gyms #js [#js {:id "pedra" :nome "Pedra" :desbloqueado true}]
+                                                     :temporada #js {:fimMs fim}}))
+                   :getLeagueStatus (fn [_] (p/resolved #js {:temporada #js {:fimMs fim :ranking #js []}}))
+                   :getGym (fn [_] (p/resolved #js {:gym #js {:id "pedra" :nome "Pedra" :nivel 15 :desbloqueado true}}))
                    :setGymTeam (fn [req]
                                  (swap! calls conj (select-keys (js->clj req :keywordize-keys true)
                                                                 [:indices :gymId :saveOnly]))
@@ -732,12 +741,76 @@
              (p/let [_ (executar "time-manual" "gym time 1 2 3")
                      _ (executar "defesa-existente" "gym defender pedra")
                      _ (executar "defesa-direta" "gym defender pedra 4,5,6")
-                     _ (executar "defesa-invalida" "gym defender pedra 1x 2 3")]
+                     _ (executar "defesa-invalida" "gym defender pedra 1x 2 3")
+                     _ (executar "liga" "gym")
+                     _ (executar "detalhe" "gym pedra")
+                     _ (executar "ajuda-gym" "ajuda gym")
+                     ajuda (last @respostas)
+                     _ (executar "temporada" "temporada")
+                     temporada (last @respostas)
+                     _ (executar "temporada-gym" "gym temporada")]
                (is (= [{:indices [0 1 2] :saveOnly true}
                        {:gymId "pedra"}
                        {:gymId "pedra" :indices [3 4 5]}] @calls))
-               (is (re-find #"Defesa de \*pedra\* atualizada" (nth @respostas 1)))
-               (is (re-find #"Use !pk gym defender pedra" (nth @respostas 3))))))
+               (is (= "kanto-team.png" (:arquivo (nth @respostas 0))))
+               (is (= "kanto-defense-pedra.png" (:arquivo (nth @respostas 1))))
+               (is (re-find #"Defesa de \*pedra\* atualizada" (:texto (nth @respostas 1))))
+               (is (nil? (:arquivo (nth @respostas 3))))
+               (is (re-find #"Use !pk gym defender pedra" (:texto (nth @respostas 3))))
+               (is (= "kanto-overview.png" (:arquivo (nth @respostas 4))))
+               (is (re-find #"LIGA POKÉMON DE KANTO" (:texto (nth @respostas 4))))
+               (is (= "kanto-detail-pedra.png" (:arquivo (nth @respostas 5))))
+               (is (= "kanto-help.png" (:arquivo (nth @respostas 6))))
+               (is (re-find #"Insígnia e território" (:texto ajuda)))
+               (is (re-find #"14/12 às 00h00" (:texto (nth @respostas 4))))
+               (is (re-find #"!pk temporada" (:texto (nth @respostas 4))))
+               (is (re-find #"14/12 às 00h00" (:texto temporada)))
+               (is (= temporada (last @respostas))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest vitoria-final-entrega-o-trofeu-no-whatsapp
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          respostas (atom [])
+          resultado (atom "win")
+          batalha #js {:battleId "final-kanto" :kind "gym" :gymId "campeao"
+                       :gymNome "Campeão Pokémon" :modo "campeao" :turnIndex 3 :active true
+                       :pokemonX #js {:golpes #js [#js {:nome "Investida" :pp 10}]}}
+          executar (fn [id]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [payload _ opts]
+                                    (swap! respostas conj
+                                           {:arquivo (when-not (string? payload) (.-filename payload))
+                                            :texto (if (string? payload) payload (.-caption opts))})
+                                    (p/resolved nil))}
+                      "pk" "campeao atk 1"))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getEncounter (fn [_] (p/resolved #js {:encounter batalha}))
+                   :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
+                   :confirmBattleTurn
+                   (fn [_]
+                     (let [venceu (= "win" @resultado)]
+                       (p/resolved #js {:battle (js/Object.assign #js {} batalha #js {:active false :outcome @resultado})
+                                        :outcome @resultado
+                                        :gymResolve #js {:venceu venceu
+                                                         :campeao #js {:nome "Ash" :transferiu venceu}}})))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "final-win")
+                     _ (reset! resultado "lose")
+                     _ (executar "final-lose")]
+               (is (= "campeao-de-kanto.png" (:arquivo (first @respostas))))
+               (is (re-find #"NOVO CAMPEÃO DE KANTO" (:texto (first @respostas))))
+               (is (not= "campeao-de-kanto.png" (:arquivo (last @respostas))))
+               (is (re-find #"DERROTA NO DESAFIO DO CAMPEÃO" (:texto (last @respostas)))))))
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally (fn []
                        (set! http/jvm-configurado? original-config)

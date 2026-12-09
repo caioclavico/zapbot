@@ -216,7 +216,7 @@ test('coleção orienta escolher', () => {
 
 test('evolve envia o contrato da bridge b04682f e só consome depois do plano', () => {
   const fs = require('node:fs');
-  const http = fs.readFileSync(require('node:path').join(__dirname, '../src/zapbot/pokemon_http.cljs'), 'utf8');
+  const http = fs.readFileSync(require('node:path').join(__dirname, '../src/zapbot/pokemon/whatsapp/adapter.cljs'), 'utf8');
   const bridge = fs.readFileSync(require('node:path').join(
     __dirname,
     '../modules/pokemon/infrastructure/pokemon/infrastructure/http/bridge.clj'

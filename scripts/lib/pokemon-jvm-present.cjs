@@ -1528,6 +1528,7 @@ function formatMainMenu(onboarding, prefix = '!pk') {
   return [
     '🧭 *Pokémon Odisseu* — Central do Treinador',
     ...MENU_CMDS.map((l) => `• ${l}`),
+    `• \`${prefix} temporada\` — ranking semanal de territórios`,
     '',
     ...pokemonFooter([
       `\`${prefix} treinador\` — ver seu perfil`,
@@ -1981,6 +1982,15 @@ function gymBattleMode(b) {
   return mode === 'elite' || mode === 'campeao' ? mode : 'gym';
 }
 
+function isKantoChampionVictory(data, encounter) {
+  const mode = gymBattleMode({ modo: data?.battle?.modo || encounter?.modo });
+  const outcome = data?.battle?.outcome || data?.outcome;
+  const result = data?.gymResolve;
+  return mode === 'campeao' && (!outcome || outcome === 'win')
+    && (result?.venceu ?? (outcome === 'win')) === true
+    && result?.campeao?.transferiu !== false;
+}
+
 function gymBattleTitle(b) {
   const mode = gymBattleMode(b);
   if (mode === 'elite') return '❄️ *ELITE DOS QUATRO*';
@@ -2258,7 +2268,9 @@ function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
   if (gymResolve.venceu) {
     const rew = gymResolve.reward || {};
     return [
-      `🏆 *VITÓRIA ${resultName}!*`,
+      isKantoChampionVictory({ battle, gymResolve })
+        ? '🏆 *VOCÊ É O NOVO CAMPEÃO DE KANTO!*'
+        : `🏆 *VITÓRIA ${resultName}!*`,
       `🏛️ *${nome}*`,
       gymResolve.premio === 'primeira'
         ? 'Nova insígnia conquistada e próximo ginásio liberado!'
@@ -2808,6 +2820,40 @@ function resolveGymSubcommand(token) {
   return GYM_SUB[raw] || raw || null;
 }
 
+const SEASON_END_DATE = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Campo_Grande',
+  weekday: 'long',
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23'
+});
+
+function formatGymSeasonDeadline(season) {
+  const end = season?.fimMs;
+  if (!Number.isFinite(end) || end <= 0 || end > 8.64e15) {
+    return '⏳ A temporada de territórios vira toda segunda às 00h (horário de MS).';
+  }
+  const parts = Object.fromEntries(SEASON_END_DATE.formatToParts(end).map(({ type, value }) => [type, value]));
+  return `⏳ Temporada de territórios termina: *${parts.weekday}, ${parts.day}/${parts.month} às ${parts.hour}h${parts.minute}* (horário de MS).`;
+}
+
+function formatGymSeason(season, prefix = '!pk') {
+  const ranking = Array.isArray(season?.ranking) ? season.ranking : [];
+  return [
+    '📅 *Temporada de territórios*',
+    formatGymSeasonDeadline(season),
+    '',
+    ...(ranking.length ? ranking.slice(0, 5).map((row, idx) => `${idx + 1}. ${row.nome || 'Treinador'} · ${row.pontos ?? 0} pts`)
+      : ['Ninguém pontuou ainda.']),
+    '',
+    'Ao encerrar, os territórios voltam aos NPCs. Insígnias e o título de Campeão de Kanto continuam.',
+    'Desafios de insígnia não pontuam neste ranking.',
+    ...pokemonFooter([`\`${prefix} gym\` — voltar à Liga de Kanto`, `\`${prefix} ajuda temporada\` — ver como pontuar`])
+  ].join('\n');
+}
+
 function formatGymsOverview(data, prefix = '!pk') {
   const gyms = data.gyms || [];
   const badges = gyms.filter(g => g.insignia).length;
@@ -2817,6 +2863,7 @@ function formatGymsOverview(data, prefix = '!pk') {
   const tudo = badges >= 8;
   const lines = [
     '🏟️ *LIGA POKÉMON DE KANTO*',
+    formatGymSeasonDeadline(data.temporada),
     `🎖️ Insígnias: *${badges}/8*  ·  🏰 Territórios: *${terr > 2 ? `${terr} ocupados (limite 2)` : `${terr}/2`}*`,
     '',
     ...gyms.map(g => {
@@ -2834,7 +2881,8 @@ function formatGymsOverview(data, prefix = '!pk') {
       permitido && proximo ? `\`${prefix} gym npc ${proximo.id}\` — dispute a insígnia` : null,
       permitido && tudo ? `\`${prefix} elite\` — veja o desafio da Elite` : null,
       proximo ? `\`${prefix} gym ${proximo.id}\` — veja os detalhes` : null,
-      `\`${prefix} gym ranking\` — veja o ranking de territórios`,
+      `\`${prefix} temporada\` — veja a classificação da semana e o prazo`,
+      `\`${prefix} gym ranking\` — veja as estatísticas dos ginásios`,
       `\`${prefix} ajuda gym\` — entenda insígnia e território`
     ])
   ];
@@ -5365,7 +5413,8 @@ const HELP_TOPICS = {
       '• 30 minutos de proteção depois da conquista',
       '• \`' + p + ' gym abandonar fogo\` explica; \`' + p + ' gym abandonar fogo sim\` confirma',
       '',
-      `Também: \`${p} gym ranking\` · \`${p} ajuda gym\``
+      `\`${p} temporada\` — prazo e classificação semanal dos territórios`,
+      `\`${p} gym ranking\` — estatísticas dos ginásios`
     ].join('\n')
   },
   pokemometro: {
@@ -6502,6 +6551,8 @@ module.exports = {
   resolveGymId,
   GYM_CATALOG,
   formatGymsOverview,
+  formatGymSeason,
+  isKantoChampionVictory,
   formatGymDetail,
   formatGymTeam,
   formatGymTeamSaved,

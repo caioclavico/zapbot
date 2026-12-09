@@ -1,6 +1,6 @@
-(ns zapbot.pokemon.golpes-test
+(ns zapbot.pokemon.legacy.golpes-test
   (:require [cljs.test :refer-macros [deftest is testing]]
-            [zapbot.pokemon.golpes :as golpes]))
+            [zapbot.pokemon.legacy.golpes :as golpes]))
 
 (deftest identificador-aceita-slug-e-nome-traduzido
   (is (= "water-gun" (golpes/identificador "water-gun")))

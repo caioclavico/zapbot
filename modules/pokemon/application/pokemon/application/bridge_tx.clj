@@ -618,6 +618,8 @@
                                                 :nivel-final (long (:nivel-final r 1))})
                                              pokes)
                                        :reward (:reward gym-res)}
+                                (:campeao gym-res)
+                                (assoc :campeao (select-keys (:campeao gym-res) [:nome :transferiu?]))
                                 (seq perm)
                                 (assoc :permanencia
                                        {:moedas (long (:moedas-permanencia perm 0))

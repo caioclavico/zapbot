@@ -54,10 +54,13 @@ async function loadArtwork(filename, { read = readFile } = {}) {
 function loadThematicFinale(kind, id, options) {
   return loadArtwork(finaleFile(kind, id), options);
 }
+function loadThematicOpeningByCatalogId(id, options) {
+  return loadArtwork(START_ASSET.get(id), options);
+}
 function loadThematicEventArtwork(kind, id, options) {
   return loadArtwork(thematicEventFile(kind, id), options);
 }
 
 module.exports = {
-  isThematicFinale, loadThematicFinale, isThematicEventArtwork, loadThematicEventArtwork,
+  isThematicFinale, loadThematicFinale, isThematicEventArtwork, loadThematicEventArtwork, loadThematicOpeningByCatalogId,
 };
