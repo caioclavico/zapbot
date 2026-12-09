@@ -3,9 +3,10 @@
   Espelha aventuras.cljs + ginasios.cljs + finalizar-ginasio do core."
   (:require [clojure.string :as str]
             [pokemon.domain.errors :as err]
+            [pokemon.domain.mundo :as mundo]
             [pokemon.domain.rng :as rng]
             [pokemon.domain.xp :as xp])
-  (:import [java.time Instant ZoneId]
+  (:import [java.time Instant LocalDate ZoneId]
            [java.time.format DateTimeFormatter]))
 
 (def motivacao-maxima 100)
@@ -19,7 +20,7 @@
 (def permanencia-max-remunerada-ms (* 8 60 60 segundo-ms)) ;; 8 h
 (def permanencia-teto-ocupacao 100)                 ;; moedas / ocupação
 (def permanencia-teto-diario 100)                   ;; moedas / dia / treinador
-(def permanencia-tz-padrao "America/Campo_Grande")
+(def permanencia-tz-padrao mundo/default-timezone)
 
 ;; Legado (docs/compat): antiga política flat 6h→50 e slot 10min.
 (def permanencia-moedas-ms (* 6 60 60 1000))
@@ -52,7 +53,7 @@
       permanencia-tz-padrao))
 
 (defn day-key
-  "Chave do teto diário no fuso da política (default America/Campo_Grande)."
+  "Chave do teto diário no fuso da política (default America/Sao_Paulo)."
   ([agora-ms] (day-key agora-ms (permanence-timezone)))
   ([agora-ms tz]
    (-> (Instant/ofEpochMilli (long agora-ms))
@@ -867,25 +868,45 @@
      :anterior campeao
      :transferiu? false}))
 
-(defn semana-campo-grande
-  "Semana territorial: segunda 00:00 até a próxima segunda, America/Campo_Grande."
+(def ^:private calendario-territorial (ZoneId/of mundo/default-timezone))
+(def ^:private calendario-territorial-anterior (ZoneId/of "America/Campo_Grande"))
+
+(defn- inicio-do-dia-ms [^LocalDate dia ^ZoneId zona]
+  (-> dia (.atStartOfDay zona) .toInstant .toEpochMilli))
+
+(defn semana-territorial
+  "Segunda 00h até a próxima segunda 00h, no horário de São Paulo."
   [agora-ms]
-  (let [zona (ZoneId/of permanencia-tz-padrao)
-        data (-> (Instant/ofEpochMilli (long agora-ms))
-                 (.atZone zona)
-                 .toLocalDate)
-        dias (dec (.getValue (.getDayOfWeek data)))
-        segunda (.minusDays data (long dias))
-        inicio (-> segunda (.atStartOfDay zona) .toInstant .toEpochMilli)
-        fim (-> (.plusDays segunda 7) (.atStartOfDay zona) .toInstant .toEpochMilli)]
+  (let [data (-> (Instant/ofEpochMilli (long agora-ms))
+                 (.atZone calendario-territorial)
+                 (.toLocalDate))
+        segunda (.minusDays data (dec (.getValue (.getDayOfWeek data))))]
     {:week (str segunda)
-     :inicio-ms (long inicio)
-     :fim-ms (long fim)
-     :timezone permanencia-tz-padrao}))
+     :inicio-ms (inicio-do-dia-ms segunda calendario-territorial)
+     :fim-ms (inicio-do-dia-ms (.plusDays segunda 7) calendario-territorial)
+     :timezone mundo/default-timezone}))
+
+(defn ajustar-calendario-temporada
+  "Converte os limites de temporadas abertas persistidas no calendário antigo.
+  Sem mudar chave semanal, pontos, prêmios ou o histórico já encerrado."
+  [{:keys [week inicio-ms fim-ms closed?] :as estado}]
+  (if (and (not closed?) (string? week) (number? inicio-ms) (number? fim-ms))
+    (try
+      (let [segunda (LocalDate/parse week)
+            proxima (.plusDays segunda 7)]
+        (if (and (= 1 (.getValue (.getDayOfWeek segunda)))
+                 (= inicio-ms (inicio-do-dia-ms segunda calendario-territorial-anterior))
+                 (= fim-ms (inicio-do-dia-ms proxima calendario-territorial-anterior)))
+          (assoc estado
+                 :inicio-ms (inicio-do-dia-ms segunda calendario-territorial)
+                 :fim-ms (inicio-do-dia-ms proxima calendario-territorial))
+          estado))
+      (catch java.time.format.DateTimeParseException _ estado))
+    estado))
 
 (defn nova-temporada
   [chat-id agora-ms]
-  (let [s (semana-campo-grande agora-ms)]
+  (let [s (semana-territorial agora-ms)]
     {:chat-id (str chat-id)
      :week (:week s)
      :inicio-ms (:inicio-ms s)

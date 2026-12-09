@@ -5782,7 +5782,8 @@
                                    db0))
           fechar (fn [eid]
                    (let [e (d/pull (d/db conn) '[*] eid)
-                         estado (try (edn/read-string (:gym-season/state-edn e))
+                         estado (try (gym/ajustar-calendario-temporada
+                                      (edn/read-string (:gym-season/state-edn e)))
                                      (catch Exception _ nil))
                          fim (long (or (:fim-ms estado) Long/MAX_VALUE))
                          chat (:gym-season/chat-id e)
@@ -5929,7 +5930,7 @@
 
   (get-gym-season [_ chat-id agora-ms]
     (let [agora (long (or agora-ms (System/currentTimeMillis)))
-          semana (gym/semana-campo-grande agora)
+          semana (gym/semana-territorial agora)
           e (d/pull (d/db conn) '[*] [:gym-season/key (str chat-id "|" (:week semana))])]
       (or (gym-store/season->map e)
           {:chat-id chat-id

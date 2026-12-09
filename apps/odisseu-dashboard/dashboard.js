@@ -12,7 +12,7 @@
   const updated = el('updated');
   const coverage = el('coverage');
   const numberFormat = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 });
-  const dateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  const dateFormat = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
   const duration = (value) => isNumber(value) ? `${numberFormat.format(value)} ms` : null;
   const percent = (value) => isNumber(value) ? `${numberFormat.format(value)}%` : null;
   const rps = (value) => isNumber(value) ? `${numberFormat.format(value)}/s` : null;

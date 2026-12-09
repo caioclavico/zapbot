@@ -53,11 +53,11 @@ test('cada painel adicional tem arte própria, histórico longo fica íntegro e 
     [{ type: 'text', text: texto }]);
 });
 
-test('menu e temporada exibem o prazo da bridge no fuso de MS, sem inventar data', () => {
+test('menu e temporada exibem o prazo da bridge no fuso de São Paulo, sem inventar data', () => {
   const { formatGymSeason, formatMainMenu } = require('../scripts/lib/pokemon-jvm-present.cjs');
-  const temporada = { fimMs: Date.parse('2026-12-14T04:00:00Z'), ranking: [{ nome: 'Lia', pontos: 25 }] };
+  const temporada = { fimMs: Date.parse('2026-12-14T03:00:00Z'), ranking: [{ nome: 'Lia', pontos: 25 }] };
   for (const screen of [formatGymsOverview({ temporada }), formatGymSeason(temporada)]) {
-    assert.match(screen, /segunda-feira, 14\/12 às 00h00.*horário de MS/);
+    assert.match(screen, /segunda-feira, 14\/12 às 00h00.*horário de São Paulo/);
   }
   assert.match(formatGymSeason(temporada), /1\. Lia · 25 pts/);
   assert.match(formatGymSeason(temporada), /Insígnias e o título de Campeão de Kanto continuam/);

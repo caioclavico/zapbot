@@ -511,7 +511,7 @@
 
 (defn- season-loaded
   [db chat-id agora]
-  (let [semana (gym/semana-campo-grande agora)
+  (let [semana (gym/semana-territorial agora)
         k (str chat-id "|" (:week semana))
         e (d/pull db '[*] [:gym-season/key k])
         presente? (some? (:gym-season/key e))]
@@ -519,7 +519,8 @@
      :semana semana
      :entity (when presente? e)
      :estado (if presente?
-               (or (try (edn/read-string (:gym-season/state-edn e))
+               (or (try (gym/ajustar-calendario-temporada
+                          (edn/read-string (:gym-season/state-edn e)))
                         (catch Exception _ nil))
                    (gym/nova-temporada chat-id agora))
                (gym/nova-temporada chat-id agora))}))
@@ -867,7 +868,10 @@
      :week (:gym-season/week e)
      :closed? (boolean (:gym-season/closed? e))
      :revision (long (:gym-season/revision e 0))
-     :estado (try (edn/read-string (:gym-season/state-edn e))
+     :estado (try (let [estado (edn/read-string (:gym-season/state-edn e))]
+                    (if (:gym-season/closed? e)
+                      estado
+                      (gym/ajustar-calendario-temporada estado)))
                   (catch Exception _ {}))}))
 
 (defn champion->map
