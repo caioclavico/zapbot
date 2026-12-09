@@ -713,7 +713,7 @@
     (let [original @http/cliente-jvm
           original-config http/jvm-configurado?
           calls (atom [])
-          fim (.parse js/Date "2026-12-14T04:00:00Z")
+          fim (.parse js/Date "2026-12-14T03:00:00Z")
           respostas (atom [])
           executar (fn [id comando]
                      (http/executar

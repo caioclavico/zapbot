@@ -48,7 +48,7 @@
         player "ash"]
     (boot! s chat player)
     (let [agora (.toEpochMilli (java.time.Instant/parse "2026-12-09T04:00:00Z"))
-          fim (.toEpochMilli (java.time.Instant/parse "2026-12-14T04:00:00Z"))
+          fim (.toEpochMilli (java.time.Instant/parse "2026-12-14T03:00:00Z"))
           ov (reads/gyms-overview s chat player {:agora-ms agora})
           temporada (:temporada (reads/league-status s chat player {:agora-ms agora}))]
       (is (= {:week "2026-12-07" :fim-ms fim} (:temporada ov)))

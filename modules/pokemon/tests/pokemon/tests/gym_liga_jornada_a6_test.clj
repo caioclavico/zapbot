@@ -175,7 +175,7 @@
             (+ agora (* 180 60 1000)))
     (is (= (str chat "|brock") (:player-key (league/champion s chat))))
     (is (= 3 (count (ports/list-collection s chat "ash" "a"))))
-    (let [fim (:fim-ms (gym/semana-campo-grande agora))
+    (let [fim (:fim-ms (gym/semana-territorial agora))
           t1 (league/tick! s fim)
           t2 (league/tick! s (+ fim 1000))
           s2 (reopen!)]

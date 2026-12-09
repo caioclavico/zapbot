@@ -587,15 +587,18 @@
           colecao)))
 
 (defn- gym-battle-hp-txs
-  [colecao battle]
-  (let [synced (sync-colecao-from-gym-battle colecao battle)]
-    (mapcat (fn [before after]
-              (when (or (not= (:hp-atual before) (:hp-atual after))
-                        (not= (:status before) (:status after)))
-                (pokemon-hp-status-tx after (:hp-atual after) (:status after)
-                                        (:status before))))
-            colecao
-            synced)))
+  ([colecao battle] (gym-battle-hp-txs colecao battle #{}))
+  ([colecao battle hp-gravado-pelo-xp]
+   (let [synced (sync-colecao-from-gym-battle colecao battle)]
+     (mapcat (fn [before after]
+               (when (or (not= (:hp-atual before) (:hp-atual after))
+                         (not= (:status before) (:status after)))
+                 (pokemon-hp-status-tx after (:hp-atual after) (:status after)
+                                       (:status before)
+                                       {:omit-hp-atual?
+                                        (contains? hp-gravado-pelo-xp (:id-pokemon after))})))
+             colecao
+             synced))))
 
 (defn- enrich-hp-base
   "Completa `:hp-base` pelo catálogo só quando ausente.
@@ -3528,13 +3531,6 @@
                          [[:db/add [:save/key sk] :save/sequencia-capturas 0]
                           [:db/add [:save/key sk] :save/maior-sequencia-capturas
                            (max maior seq-atual)]]))
-                     ;; Writer canônico de :pokemon/hp-atual nesta TX de turno.
-                     hp-sync (if gym?
-                               (gym-battle-hp-txs colecao next-state)
-                               (pokemon-hp-status-tx
-                                poke battle-hp-x
-                                (get-in next-state [:status :x])
-                                (:status poke)))
                      clear-active (when (and (not (:active? next-state))
                                              (not (:aguardando-captura? next-state)))
                                     (into [[:db/retract [:player/key pk] :player/active-battle-id battle-id]]
@@ -3587,6 +3583,26 @@
                          :pokemon-entity-map pokemon-entity-map
                          :apply-pokemon-xp-tx apply-pokemon-xp-tx
                          :inventory-adjust-tx inventory-adjust-tx}))
+                     ;; No encerramento do ginásio, o XP já parte do HP pós-golpe
+                     ;; (colecao') e aplica a regra canônica de subida/evolução.
+                     ;; Para esses IDs, não repetir HP na sincronização, só status.
+                     hp-gravado-pelo-xp
+                     (into #{}
+                           (keep (fn [datom]
+                                   (when (vector? datom)
+                                     (let [[op lookup attr] datom]
+                                       (when (and (= :db/add op)
+                                                  (= :pokemon/hp-atual attr)
+                                                  (vector? lookup)
+                                                  (= :pokemon/id-pokemon (first lookup)))
+                                         (second lookup))))))
+                           (:tx resolve-part))
+                     hp-sync (if gym?
+                               (gym-battle-hp-txs colecao next-state hp-gravado-pelo-xp)
+                               (pokemon-hp-status-tx
+                                poke battle-hp-x
+                                (get-in next-state [:status :x])
+                                (:status poke)))
                      still-open? (or (:active? next-state) (:aguardando-captura? next-state))
                      idle-touch (when still-open?
                                   (battle-idle-store/touch-attrs agora))
@@ -5782,7 +5798,8 @@
                                    db0))
           fechar (fn [eid]
                    (let [e (d/pull (d/db conn) '[*] eid)
-                         estado (try (edn/read-string (:gym-season/state-edn e))
+                         estado (try (gym/ajustar-calendario-temporada
+                                      (edn/read-string (:gym-season/state-edn e)))
                                      (catch Exception _ nil))
                          fim (long (or (:fim-ms estado) Long/MAX_VALUE))
                          chat (:gym-season/chat-id e)
@@ -5929,7 +5946,7 @@
 
   (get-gym-season [_ chat-id agora-ms]
     (let [agora (long (or agora-ms (System/currentTimeMillis)))
-          semana (gym/semana-campo-grande agora)
+          semana (gym/semana-territorial agora)
           e (d/pull (d/db conn) '[*] [:gym-season/key (str chat-id "|" (:week semana))])]
       (or (gym-store/season->map e)
           {:chat-id chat-id

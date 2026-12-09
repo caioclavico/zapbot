@@ -707,7 +707,7 @@
      :desafio-habilitado (gym/challenges-enabled?)
      :desafio-bloqueio (when-not (gym/challenges-enabled?)
                          "desafios temporariamente suspensos (manutenção)")
-     :temporada (select-keys (gym/semana-campo-grande agora) [:week :fim-ms])
+     :temporada (select-keys (gym/semana-territorial agora) [:week :fim-ms])
      :gyms rows}))
 
 (defn gym-detail
@@ -756,7 +756,7 @@
      :champion-species (if camp [] (vec (take 3 (:pool gym/campeao-npc))))
      :temporada {:week (:week season)
                  :fim-ms (or (:fim-ms (:estado season))
-                             (:fim-ms (gym/semana-campo-grande agora)))
+                             (:fim-ms (gym/semana-territorial agora)))
                  :ranking (mapv #(select-keys % [:nome :pontos :conquistas :defesas :player-key])
                                 ranking)}
      :titulos (vec (or (:gym-titles save) []))}))

@@ -1,5 +1,10 @@
 # Versões do Odisseu
 
+## Próxima versão
+
+- A temporada de territórios termina toda segunda, às 00h no horário de São Paulo. `!pk gym`, `!pk temporada` e a ajuda usam o mesmo horário.
+- As datas e horas da telemetria são exibidas no horário de São Paulo.
+
 ## 0.22.0 — candidata, ainda não publicada
 
 - `!pk info`: mostra a versão instalada, o que dá para jogar e os comandos mais úteis.

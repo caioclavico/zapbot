@@ -2821,7 +2821,7 @@ function resolveGymSubcommand(token) {
 }
 
 const SEASON_END_DATE = new Intl.DateTimeFormat('pt-BR', {
-  timeZone: 'America/Campo_Grande',
+  timeZone: 'America/Sao_Paulo',
   weekday: 'long',
   day: '2-digit',
   month: '2-digit',
@@ -2833,10 +2833,10 @@ const SEASON_END_DATE = new Intl.DateTimeFormat('pt-BR', {
 function formatGymSeasonDeadline(season) {
   const end = season?.fimMs;
   if (!Number.isFinite(end) || end <= 0 || end > 8.64e15) {
-    return '⏳ A temporada de territórios vira toda segunda às 00h (horário de MS).';
+    return '⏳ A temporada de territórios vira toda segunda às 00h (horário de São Paulo).';
   }
   const parts = Object.fromEntries(SEASON_END_DATE.formatToParts(end).map(({ type, value }) => [type, value]));
-  return `⏳ Temporada de territórios termina: *${parts.weekday}, ${parts.day}/${parts.month} às ${parts.hour}h${parts.minute}* (horário de MS).`;
+  return `⏳ Temporada de territórios termina: *${parts.weekday}, ${parts.day}/${parts.month} às ${parts.hour}h${parts.minute}* (horário de São Paulo).`;
 }
 
 function formatGymSeason(season, prefix = '!pk') {
@@ -5349,7 +5349,7 @@ const HELP_TOPICS = {
     aliases: ['temporadas', 'ranking'],
     titulo: '📅 *Ajuda — Temporadas*',
     corpo: (p) => [
-      'Cada grupo tem uma temporada que fecha na segunda, 00:00, horário de Campo Grande.',
+      'Cada grupo tem uma temporada que fecha na segunda, 00:00, horário de São Paulo.',
       '',
       'Conquista 25, defesa 10, derrota com participação 3, permanência 2 pontos por hora (até 8 horas).',
       'Desafio de insígnia não pontua. O mesmo par não farmar dentro de 12 horas.',
