@@ -161,9 +161,15 @@ def main(zip_path, jvm_image):
     capture,checkpoint,backup=fixture_data(engine,True)
     origin=capture()
     official=link_preflight(command_read,["docker"],checkpoint,lock_verified=True,hold_value="true")
-    # This gate is fixture-scoped; the artifact IDs/digests of the v0.23.0
-    # pair were independently inspected during the read-only VM rehearsal.
-    gate=executor.preflight(before=origin,report=official,backup=backup,official_images=True,
+    print("LAB_ORIGIN_PREFLIGHT",official["state"],official["blocked"],flush=True)
+    if official["state"] != "baseline-verified":
+        from a6_link_preflight import _registered, _terminal, _mounts
+        print("LAB_FIXTURE_DIAGNOSTICS", _terminal(checkpoint),
+             {role: (_registered(checkpoint,role) is not None, bool(_mounts(origin[role]["mounts"]))) for role in ("node","jvm")},
+             docker("ps","-a","--filter","volume="+LIVE_VOLUME,"--format","{{.Names}} {{.State}}",get=True),flush=True)
+    # Only HOLD, journal and backup evidence are fixture-scoped. The published
+    # candidate pair is measured by the same image verifier as on the host.
+    gate=executor.preflight(before=origin,report=official,backup=backup,official_images=executor._images(),
                             evidence=evidence,held=lambda:True)
     now=int(time.time())
     auth=reg.authorization_fields(before=origin,artifact=evidence,transaction="a"*48,issued_at=now,expires_at=now+300)

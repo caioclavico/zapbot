@@ -31,6 +31,10 @@ jobs:
           gh api repos/caioclavico/zapbot/actions/artifacts/16318619560/zip > "$RUNNER_TEMP/jvm-origin.zip"
           echo "28177d7d26e8e46bd0d582a4f1cce6004c468ef2c26481c01a54fd303eb0223a  $RUNNER_TEMP/node-only.zip" | sha256sum -c
           echo "4452d8618e720327db4e91146ed88c669ea1ce9c607893bf50912ee7613a1b6e  $RUNNER_TEMP/jvm-origin.zip" | sha256sum -c
+          gh api repos/caioclavico/zapbot/actions/artifacts/16373406288/zip > "$RUNNER_TEMP/candidate-node.zip"
+          gh api repos/caioclavico/zapbot/actions/artifacts/16373244066/zip > "$RUNNER_TEMP/candidate-jvm.zip"
+          echo "0b55ba8243cb87cac31b164e3a0e43518e45a3b2112b6d8ffedbda7d29932fbe  $RUNNER_TEMP/candidate-node.zip" | sha256sum -c
+          echo "264ed00e6c0aa642f125512718f44ecb4e25b2035cbab9c25164cd4c15f94ca2  $RUNNER_TEMP/candidate-jvm.zip" | sha256sum -c
           unzip -p "$RUNNER_TEMP/jvm-origin.zip" jvm.tar.gz > "$RUNNER_TEMP/jvm-origin.tar.gz"
           echo "0c0a38d9283aca69a906eafda9818a44dd0ac13506c048f654a669f19a121c1a  $RUNNER_TEMP/jvm-origin.tar.gz" | sha256sum -c
       - name: Preparar Docker descartável com IDs de índice OCI
@@ -50,6 +54,8 @@ jobs:
           test -z "$(docker ps -aq)"
           docker info --format '{{json .DriverStatus}}' | grep io.containerd.snapshotter
           docker image load -i "$RUNNER_TEMP/jvm-origin.tar.gz"
+          unzip -p "$RUNNER_TEMP/candidate-node.zip" node.tar.gz | docker image load
+          unzip -p "$RUNNER_TEMP/candidate-jvm.zip" jvm.tar.gz | docker image load
           test "$(docker image inspect --format '{{.Id}}' odisseu-jvm:a6-13dc135ad76f-amd64)" = sha256:80c8c4155210badd4abe0d8cc81e547c0e2649d1812de8173eff7a74f3ef7c9b
       - name: Executar driver real, sem rede ou sessão do bot
         run: |
