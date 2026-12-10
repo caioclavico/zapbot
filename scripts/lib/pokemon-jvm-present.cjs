@@ -2956,12 +2956,12 @@ function formatGymTeamSaved(data, prefix = '!pk') {
 
 function formatGymDefenderTeam(data, gymId, prefix = '!pk', provided = false) {
   const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
-  const equipe = provided ? 'Time salvo' : 'Time salvo reutilizado';
+  const equipe = provided ? 'Seu trio pessoal foi salvo' : 'Seu trio salvo foi reutilizado';
   return [
     `✅ ${equipe} (coleção: ${idxs}).`,
     data.defenseUpdated
       ? `🛡️ Defesa de *${gymId}* atualizada.`
-      : `🏰 Equipe preparada para *${gymId}*.`,
+      : `ℹ️ A defesa de *${gymId}* não mudou. Só o líder do território pode alterá-la.`,
     ...pokemonFooter([data.defenseUpdated ? `\`${prefix} gym ${gymId}\` — veja os defensores` : `\`${prefix} gym desafiar ${gymId}\` — dispute o território`, `\`${prefix} gym time\` — confira o trio salvo`])
   ].join('\n');
 }

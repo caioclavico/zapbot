@@ -601,3 +601,21 @@ test('resultado de ginásio orienta após vitória, empate e derrota', () => {
   const loss = present.formatBattleTurn({ battle: { ...b, outcome: 'lose', modo: 'campeao' }, gymResolve: { venceu: false } }, '/pk');
   assert.match(loss, /DERROTA NO DESAFIO DO CAMPEÃO[\s\S]*Próximos comandos[\s\S]*\/pk joy[\s\S]*\/pk campeao/);
 });
+
+test('gym defender distingue o trio pessoal da defesa do território', () => {
+  const trio = { indices: [0, 2, 4], defenseUpdated: false };
+  const salvo = present.formatGymDefenderTeam(trio, 'agua', '!pk', true);
+  assert.match(salvo, /Seu trio pessoal foi salvo \(coleção: 1, 3, 5\)/);
+  assert.match(salvo, /A defesa de \*agua\* não mudou\. Só o líder do território pode alterá-la\./);
+  assert.match(salvo, /!pk gym desafiar agua/);
+  assert.doesNotMatch(salvo, /Defesa de .* atualizada/);
+
+  const reutilizado = present.formatGymDefenderTeam(trio, 'agua', '!pk');
+  assert.match(reutilizado, /Seu trio salvo foi reutilizado/);
+  assert.match(reutilizado, /defesa de .* não mudou/);
+
+  const lider = present.formatGymDefenderTeam({ ...trio, defenseUpdated: true }, 'agua');
+  assert.match(lider, /Defesa de \*agua\* atualizada/);
+  assert.match(lider, /!pk gym agua/);
+  assert.doesNotMatch(lider, /não mudou|gym desafiar/);
+});
