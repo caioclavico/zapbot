@@ -48,20 +48,23 @@ API Docker inerte. A reserva durável acontece antes de `docker load`;
 falha depois da reserva não devolve a autorização. A observação de
 instalação tem outro domínio, não concede ações e não é um recibo.
 
-### Bloqueio do artefato atual antes da importação
+### Perfil inscrito exclusivamente para o executor de instalação
 
-No overlay imutável `7c19c90`, o módulo do socket aceita somente
-`8be1b91`. Uma consulta para `ec0c73e` é recusada pelo próprio Node.
-O executor registra essa incompatibilidade a partir do código da
-revisão exata e para antes de consumir a autorização ou importar
-qualquer imagem. O cenário positivo de laboratório fornece uma
-compatibilidade simulada, não uma confirmação sobre o ZIP atual.
+O perfil `a6_preparation_artifact_ec0c73e.py` aponta somente para o
+ZIP do [build oficial isolado](https://github.com/caioclavico/zapbot/actions/runs/48667121556),
+artefato 16465915692, sobre o Node em produção `13dc135`. O executor
+confere tamanho e SHA-256 do ZIP, SHA-256 do TAR interno, ID OCI,
+digest da configuração OCI, revisão do overlay e os dois hashes de
+código. O hash do artefato assinado na autorização cobre todas essas
+identidades, não só o hash do ZIP.
 
-Para uma etapa posterior: homologar um overlay oficial que aceite
-`ec0c73e`, com novos pins de código e artefato, sem tocar na JVM;
-inscrever somente os diretórios/montagens autorizados; e então
-renovar a saúde, validar a origem e gerar bytes novos para revisão
-humana no Mac. Não assinar o manifesto, um desafio, um recibo,
-o payload antigo, ou um payload que nomeie o ZIP incompatível.
-A verificação da assinatura de prontidão continua exclusivamente na
-fase de vínculo, depois de a interface oficial estar funcional.
+O driver de preparação usa a revisão nova; a entrada v1 mantém os
+pins e o driver originais. O ZIP antigo `7c19c90` é recusado pela
+entrada nova antes de consumir autorização ou chegar ao Docker.
+Nenhum desses pins muda a revisão candidata nem a JVM preservada.
+
+A inscrição no **código** não provisiona a VM. O próximo passo exige
+rever a origem, renovar a saúde, confirmar o provisionamento autorizado
+do host e só depois gerar os bytes para revisão humana no Mac. O botão
+continua exigindo os dois recibos reais; a autorização de instalação
+não substitui nenhum deles.

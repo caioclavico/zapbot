@@ -36,18 +36,22 @@ def _mount_map(mounts):
 
 
 def replacement_config(current, image, before):
+    return _replacement_config(current, image, before, overlay_revision=OVERLAY)
+
+
+def _replacement_config(current, image, before, *, overlay_revision):
     """Clone the exact existing runtime and permit only the two scope additions."""
     cfg, host = deepcopy(current["Config"]), deepcopy(current["HostConfig"])
     need(host.get("AutoRemove") is False and cfg.get("User") == "1000:1000"
          and image["Config"]["User"] == cfg["User"], "node-transition-docker-runtime-incompatible")
     old_labels, new_labels = cfg.get("Labels") or {}, image["Config"].get("Labels") or {}
-    need(new_labels.get(LABEL) == OVERLAY
+    need(new_labels.get(LABEL) == overlay_revision
          and new_labels.get("io.odisseu.artifact.scope") == "node-preparation-only"
          and new_labels.get("io.odisseu.node.base-revision") == BASE
          and all(old_labels.get(k) == new_labels.get(k) for k in
                  ("io.zapbot.service","io.zapbot.persistence-version","io.zapbot.restore-protocol",
                   "io.zapbot.canonical-trainer-protocol")), "node-transition-docker-image-incompatible")
-    cfg.update(Image=image["Id"], Labels={**old_labels,LABEL:OVERLAY,
+    cfg.update(Image=image["Id"], Labels={**old_labels,LABEL:overlay_revision,
         "io.odisseu.artifact.scope":"node-preparation-only","io.odisseu.node.base-revision":BASE})
     env = {**SCOPE_ENV, "ODISSEU_LINK_SCOPE_SOURCE_WINDOW":before["sourceWindow"],
            "ODISSEU_LINK_SCOPE_SOURCE_PLAN_HASH":before["sourcePlanHash"]}
@@ -83,6 +87,8 @@ def replacement_config(current, image, before):
 
 class NodeDockerDriver:
     """Executor-only driver. The old live Node is retained stopped under a transaction name."""
+    overlay_revision = OVERLAY
+
     def __init__(self, engine, *, transaction, assert_authorized):
         need(bool(re.fullmatch(r"[0-9a-f]{48}",transaction)), "node-transition-invalid-transaction")
         self.engine=engine
@@ -145,7 +151,7 @@ class NodeDockerDriver:
              and current["State"]["Running"] is True, "node-transition-live-node-drift")
         image=self.engine.image(image_id)
         need(image["Id"]==image_id,"node-transition-imported-id-mismatch")
-        cfg, expected=replacement_config(current,image,self.before)
+        cfg, expected=_replacement_config(current,image,self.before,overlay_revision=self.overlay_revision)
         self.guard()
         new=self.engine.create(self.staged,cfg)
         need(CONTAINER_ID.fullmatch(new) and new!=old_id, "node-transition-created-id-invalid")

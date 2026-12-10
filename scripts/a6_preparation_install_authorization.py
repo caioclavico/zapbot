@@ -13,13 +13,25 @@ import time
 import a6_node_authorization_ec0c73e as v2
 import a6_node_authorization_trust_ec0c73e as trust
 import a6_node_operational_registry as registry
-from a6_node_only_executor import BUILD, OVERLAY, _preflight
+from a6_node_only_executor import _preflight
+import a6_preparation_artifact_ec0c73e as profile
+from a6_preparation_artifact_ec0c73e import IMAGE_ID as BUILD, OVERLAY
 from a6_node_transition_registrar import BASE, checksum, need, validate_snapshot
 
 PURPOSE = "odisseu-preparation-node-install-only-v1"
 ACTION = "install-preparation-node-only"
 MAX_AGE = 120
 PRESERVED_JVM_DIGEST = "sha256:80c8c4155210badd4abe0d8cc81e547c0e2649d1812de8173eff7a74f3ef7c9b"
+
+
+def authorization_fields(before, evidence, *, transaction, issued_at, expires_at):
+    """Shared source fields; sign a hash of the full new artifact evidence."""
+    profile.validate_evidence(evidence)
+    legacy_fields=("scope","baseRevision","overlayRevision","imageId","archiveSha256","changes")
+    fields=registry.authorization_fields(before=before,
+        artifact={k:evidence[k] for k in legacy_fields},transaction=transaction,
+        issued_at=issued_at,expires_at=expires_at)
+    return {**fields,"buildHash":checksum(evidence)}
 
 
 def _verify(*, authorization, signature, snapshot, held, holders, report, backup,
@@ -33,12 +45,13 @@ def _verify(*, authorization, signature, snapshot, held, holders, report, backup
     images = {s: {"dockerId": d, "digest": d} for s, d in v2._digests().items()}
     gate = _preflight(before=before, report=report, backup=backup,
                       official_images=exact_candidate_images == images, evidence=evidence,
-                      held=held, candidate_sha=v2.SHA, candidate_digests=v2._digests())
+                      held=held, candidate_sha=v2.SHA, candidate_digests=v2._digests(),
+                      verify_artifact=profile.validate_evidence)
     need(before["jvm"]["revision"] == BASE and before["jvm"]["image"] == PRESERVED_JVM_DIGEST,
          "preparation-install-jvm-mismatch")
-    baseline = registry.authorization_fields(before=before, artifact=evidence,
-        transaction=authorization.get("transaction"), issued_at=authorization.get("issuedAt"),
-        expires_at=authorization.get("expiresAt"))
+
+    baseline = authorization_fields(before, evidence, transaction=authorization.get("transaction"),
+        issued_at=authorization.get("issuedAt"), expires_at=authorization.get("expiresAt"))
     now = clock()
     need(type(now) is int and 1_600_000_000 <= now < 4_102_444_800
          and baseline["issuedAt"] <= now < baseline["expiresAt"]

@@ -32,12 +32,17 @@ def small(z,name,limit):
 
 
 def verify(path, *, expected_changes):
-    """ZIP pin is the digest returned by authenticated GitHub Actions."""
+    """Legacy pinned archive; all defaults remain on this pre-existing path."""
+    return _verify(path, expected_changes=expected_changes, zip_sha=ZIP_SHA256, overlay=OVERLAY)
+
+
+def _verify(path, *, expected_changes, zip_sha, overlay, pin=None):
+    """Verify exact externally pinned ZIP and compare the OCI chain offline."""
     path=Path(path)
     need(path.is_file() and not path.is_symlink() and
          0<path.stat().st_size<=850*1024*1024,"node-artifact-size-invalid")
     with path.open("rb") as f:
-        need(stream_hash(f)==ZIP_SHA256,"node-artifact-github-digest-mismatch")
+        need(stream_hash(f)==zip_sha,"node-artifact-github-digest-mismatch")
         f.seek(0)
         with ZipFile(f) as z:
             need(sorted(z.namelist())==sorted([*FILES,"SHA256SUMS"]),"node-artifact-shape-invalid")
@@ -49,7 +54,7 @@ def verify(path, *, expected_changes):
                  all(isinstance(v,str) and re.fullmatch(r"[0-9a-f]{64}",v) for v in expected_changes.values()),
                  "node-expected-source-invalid")
             need(source=={"purpose":"odisseu-node-scope-transition-build-only","baseRevision":BASE,
-                "overlayRevision":OVERLAY,"changes":expected_changes,
+                "overlayRevision":overlay,"changes":expected_changes,
                 "buildOnly":True,"productionChanged":False} and source.get("buildOnly") is True
                 and source.get("productionChanged") is False,"node-artifact-source-mismatch")
             node=node_raw.decode("ascii").strip()
@@ -104,12 +109,17 @@ def verify(path, *, expected_changes):
             labels=config["config"]["Labels"]
             need(config["architecture"]=="amd64" and config["os"]=="linux" and
                  config["config"]["User"]=="1000:1000" and
-                 labels.get("org.opencontainers.image.revision")==OVERLAY and
+                 labels.get("org.opencontainers.image.revision")==overlay and
                  labels.get("io.odisseu.node.base-revision")==BASE and
                  labels.get("io.odisseu.artifact.scope")=="node-preparation-only",
                  "node-image-labels-mismatch")
-    return {"scope":"node-preparation-only","baseRevision":BASE,"overlayRevision":OVERLAY,
-            "imageId":node,"archiveSha256":ZIP_SHA256,"changes":expected_changes}
+            if pin is not None:
+                need(node==pin["imageId"] and archive_hash==pin["archiveTarSha256"]
+                     and platform["config"]["digest"]==pin["configDigest"],
+                     "node-image-preparation-pin-mismatch")
+    evidence = {"scope":"node-preparation-only","baseRevision":BASE,"overlayRevision":overlay,
+                "imageId":node,"archiveSha256":zip_sha,"changes":expected_changes}
+    return evidence if pin is None else {**evidence, **pin}
 
 
 if __name__=="__main__":

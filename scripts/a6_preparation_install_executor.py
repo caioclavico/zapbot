@@ -11,25 +11,19 @@ import a6_node_authorization_trust_ec0c73e as trust
 import a6_node_operational_registry as registry
 import a6_preparation_install_authorization as install
 from a6_node_only_docker import NodeDockerDriver
-from a6_node_only_executor import (
-    ATTEMPTS, BUILD, CHANGES, OVERLAY, _backup, _same_datomic_holders, _source_preflight,
-)
-from a6_node_transition_artifact import verify as verify_archive
+from a6_node_only_executor import ATTEMPTS, _backup, _same_datomic_holders, _source_preflight
+import a6_preparation_artifact_ec0c73e as profile
+from a6_preparation_artifact_ec0c73e import IMAGE_ID as BUILD
 from a6_node_transition_registrar import checksum, need
 
 RECORDS = Path("/etc/odisseu-a6/node-only-install-registrations")
-# Reviewed source pin for the exact immutable overlay (not a caller claim).
-# scripts/lib/a6-link-announcement-scope.cjs at OVERLAY only accepts this SHA.
-_SCOPE_PROTOCOL = {OVERLAY: "8be1b9198ac22fa5c7f578a322c5ac00e2b93cb4"}
-
-
-def _scope_matches_candidate(evidence):
-    return _SCOPE_PROTOCOL.get(evidence["overlayRevision"]) == v2.SHA
+class _PreparationEc0c73eDriver(NodeDockerDriver):
+    overlay_revision = profile.OVERLAY
 
 
 def _execute(*, archive, ledger, persist, authorization, signature, health_raw, health_bundle,
              snapshot, lock, holders, report_source, backup_source, read_artifact,
-             attest_health, verify_operator, clock, make_engine, scope_matches_candidate):
+             attest_health, verify_operator, clock, make_engine):
     """One controller shared by the real entrypoint and an isolated Docker-engine test."""
     authorization = deepcopy(authorization)
     with lock() as held:
@@ -45,7 +39,6 @@ def _execute(*, archive, ledger, persist, authorization, signature, health_raw, 
             artifact=evidence, health_raw=health_raw, health_bundle=health_bundle,
             attest_health=attest_health, verify_operator=verify_operator, clock=clock)
         need(verified_before == before, "preparation-install-origin-drift")
-        need(scope_matches_candidate(evidence) is True, "preparation-install-socket-candidate-mismatch")
 
         reserved = False
 
@@ -61,7 +54,7 @@ def _execute(*, archive, ledger, persist, authorization, signature, health_raw, 
             unchanged_locked()
 
         unchanged_locked()
-        driver = NodeDockerDriver(make_engine(), transaction=auth["transaction"],
+        driver = _PreparationEc0c73eDriver(make_engine(), transaction=auth["transaction"],
                                   assert_authorized=guard)
         need(driver.check_origin(before) is True, "preparation-install-driver-preflight-refused")
         unchanged_locked()
@@ -106,7 +99,6 @@ def execute_install_on_host(*, archive, authorization, signature, health_raw, he
                     persist=lambda record: registry._put_new(records, record),
                     snapshot=registry.read_live_snapshot, lock=registry.official_node_lock,
                     holders=_same_datomic_holders, report_source=_source_preflight,
-                    backup_source=_backup, read_artifact=lambda p: verify_archive(p, expected_changes=CHANGES),
+                    backup_source=_backup, read_artifact=profile.verify,
                     attest_health=trust._sigstore, verify_operator=trust._operator_signature,
-                    clock=lambda: int(time.time()), make_engine=_trusted_engine,
-                    scope_matches_candidate=_scope_matches_candidate)
+                    clock=lambda: int(time.time()), make_engine=_trusted_engine)

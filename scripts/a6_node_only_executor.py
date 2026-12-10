@@ -89,11 +89,11 @@ def preflight(*, before, report, backup, official_images, evidence, held):
 
 
 def _preflight(*, before, report, backup, official_images, evidence, held,
-               candidate_sha, candidate_digests):
+               candidate_sha, candidate_digests, verify_artifact=_artifact):
     """Shared origin checks; revision-specific callers pin candidate identity."""
     from a6_post_v3_backup import digest
     validate_snapshot(before)
-    _artifact(evidence)
+    verify_artifact(evidence)
     need(held() is True, "node-transition-lock-unverified")
     need(type(report) is dict and report.get("state") == "baseline-verified"
          and report.get("scope") == "preparation-only" and report.get("deployStarted") is False

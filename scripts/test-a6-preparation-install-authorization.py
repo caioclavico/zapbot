@@ -12,7 +12,8 @@ from unittest.mock import Mock
 import a6_node_authorization_ec0c73e as v2
 import a6_node_operational_registry as registry
 import a6_preparation_install_authorization as install
-from a6_node_only_executor import BUILD, OVERLAY, TARGET
+from a6_node_only_executor import TARGET
+from a6_preparation_artifact_ec0c73e import IMAGE_ID as BUILD, OVERLAY, pinned_evidence
 
 
 class InstallOnlyAuthorization(unittest.TestCase):
@@ -22,7 +23,7 @@ class InstallOnlyAuthorization(unittest.TestCase):
         self.fixture.setUp()
         self.origin = self.fixture.origin
         self.origin["jvm"]["image"] = install.PRESERVED_JVM_DIGEST
-        self.evidence = self.fixture.evidence
+        self.evidence = pinned_evidence()
         self.now = 1_796_941_500
         self.report = self.fixture.official(self.origin, lambda: True)
         self.backup = self.fixture.backup(self.origin["sourceWindow"])
@@ -38,7 +39,7 @@ class InstallOnlyAuthorization(unittest.TestCase):
         self.raw = registry._bytes(self.health) + b"\n"
         self.ref = {"workflow": v2.WORKFLOW, "sourceRef": v2.REF, "workflowCommit": "a"*40,
                     "subjectSha256": hashlib.sha256(self.raw).hexdigest()}
-        self.baseline = registry.authorization_fields(before=self.origin, artifact=self.evidence,
+        self.baseline = install.authorization_fields(self.origin, self.evidence,
             transaction="c"*48, issued_at=self.now-5, expires_at=self.now+30)
         self.auth = {**self.baseline, "purpose": install.PURPOSE, "action": install.ACTION,
                      "candidateVersion": v2.VERSION, "candidateSha": v2.SHA,

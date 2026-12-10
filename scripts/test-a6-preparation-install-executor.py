@@ -13,7 +13,8 @@ from zipfile import ZipFile
 import a6_node_only_docker as docker
 import a6_node_operational_registry as registry
 import a6_preparation_install_executor as runner
-from a6_node_transition_artifact import ARCHIVE, OVERLAY
+from a6_node_transition_artifact import ARCHIVE
+from a6_preparation_artifact_ec0c73e import OVERLAY
 from a6_node_transition_registrar import BASE
 
 
@@ -81,8 +82,8 @@ class PreparationExecutor(unittest.TestCase):
         self.fixture.origin["node"]["mounts"][0]["Source"] = "/app/data"
         self.fixture.origin["node"]["mounts"][0]["Name"] = "/app/data"
         # Recompute the purely synthetic pre-state binding after making the fixture Docker-shaped.
-        self.fixture.baseline = registry.authorization_fields(before=self.fixture.origin,
-            artifact=self.fixture.evidence, transaction=self.fixture.auth["transaction"],
+        self.fixture.baseline = runner.install.authorization_fields(self.fixture.origin,
+            self.fixture.evidence, transaction=self.fixture.auth["transaction"],
             issued_at=self.fixture.auth["issuedAt"], expires_at=self.fixture.auth["expiresAt"])
         self.fixture.auth["priorNodeHash"] = self.fixture.baseline["priorNodeHash"]
         self.archive = self.fixture.ledger/"mock-image.zip"
@@ -113,7 +114,7 @@ class PreparationExecutor(unittest.TestCase):
                   snapshot=engine.snapshot,lock=lock,holders=lambda:True,report_source=lambda *_:f.report,
                   backup_source=lambda _:f.backup,read_artifact=lambda _:f.evidence,
                   attest_health=f.attest,verify_operator=f.verify_operator,clock=lambda:f.now,
-                  make_engine=lambda:engine,scope_matches_candidate=lambda _:True)
+                  make_engine=lambda:engine)
         return runner._execute(**{**args,**overrides})
 
     def test_positive_uses_real_driver_with_inert_backend_and_never_grants_link(self):
@@ -124,9 +125,16 @@ class PreparationExecutor(unittest.TestCase):
         for k in registry.PROTECTED:
             self.assertEqual(self.engine.snapshot()[k],self.fixture.origin[k])
 
-    def test_real_archive_protocol_is_pinned_to_old_candidate_and_blocks_before_load(self):
-        with self.assertRaisesRegex(ValueError,"socket-candidate-mismatch"):
-            self.execute(scope_matches_candidate=runner._scope_matches_candidate)
+    def test_legacy_profile_and_each_new_hash_mismatch_block_before_load(self):
+        old = self.fixture.fixture.evidence
+        cases=[old]
+        for k in ("archiveSha256","archiveTarSha256","imageId","configDigest","overlayRevision","candidateSha"):
+            cases.append({**self.fixture.evidence,k:"0"*64})
+        for k in self.fixture.evidence["changes"]:
+            cases.append({**self.fixture.evidence,"changes":{**self.fixture.evidence["changes"],k:"0"*64}})
+        for evidence in cases:
+            with self.subTest(keys=evidence.keys()), self.assertRaisesRegex(ValueError,"artifact-pin-mismatch"):
+                self.execute(read_artifact=lambda _:evidence)
         self.assertFalse(list(self.fixture.ledger.glob("*.json")))
         self.load.assert_not_called()
         self.persist.assert_not_called()
@@ -188,7 +196,7 @@ class PreparationExecutor(unittest.TestCase):
         self.assertIs(kw["attest_health"],runner.trust._sigstore)
         self.assertIs(kw["verify_operator"],runner.trust._operator_signature)
         self.assertIs(kw["lock"],registry.official_node_lock)
-        self.assertIs(kw["scope_matches_candidate"],runner._scope_matches_candidate)
+        self.assertIs(kw["read_artifact"],runner.profile.verify)
         self.assertNotIn("authenticate_readiness",kw)
 
 
