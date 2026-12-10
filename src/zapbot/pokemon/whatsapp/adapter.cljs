@@ -1443,7 +1443,12 @@
                            #(.renderKantoChampionCard jvm-media
                               (or (some-> data .-gymResolve .-campeao .-nome)
                                   (:playerName pedido)))))
-          img (or champion-img egg-img
+          elite-stage (.eliteVictoryStage jvm-present data encontro)
+          elite-img (when elite-stage
+                      (render-seguro! ctx "pokemon_jvm_media_elite_victory"
+                        #(.renderEliteVictoryCard gym-cards (.-count elite-stage))))
+          milestone-img (or champion-img elite-img)
+          img (or milestone-img egg-img
                   (when venceu?
                     (render-seguro! ctx "pokemon_jvm_media_conquista"
                       #(.renderBattleConquista jvm-media (if gym? "gym" "wild")
@@ -1462,7 +1467,7 @@
                          :efeito (.efeitoDeTurno jvm-media data)
                          :mostrarEntrada false})))]
     (let [envelope (envelope-turno pedido present img)]
-      (when (and champion-img egg-img)
+      (when (and milestone-img egg-img)
         (.push (.-messages envelope)
                (aget (.-messages (envelope-jvm pedido "🥚 Ovo recebido!" egg-img)) 0)))
       envelope)))

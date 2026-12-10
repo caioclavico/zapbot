@@ -123,3 +123,30 @@ test('vitória final da Elite anuncia que o desafio do Campeão foi liberado', (
   assert.match(formatBattleTurn({ battle, gymResolve: { venceu: true, eliteCompleta: true } }), /!pk campeao desafiar/);
   assert.doesNotMatch(formatBattleTurn({ battle, gymResolve: { venceu: true } }), /!pk campeao desafiar/);
 });
+
+test('vitórias da Elite usam o progresso confirmado e a arte de cada etapa', async () => {
+  const {eliteVictoryStage, formatBattleTurn} = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const {renderEliteVictoryCard} = require('../scripts/lib/pokemon-kanto-gym-cards.cjs');
+  const ids = ['lorelei', 'bruno', 'agatha', 'lance'];
+  const names = ['Lorelei', 'Bruno', 'Agatha', 'Lance'];
+  const files = await Promise.all(ids.map(async (id, i) => {
+    const battle = {kind: 'gym', modo: 'elite', gymId: id, gymNome: names[i], active: false, outcome: 'win'};
+    const gymResolve = {venceu: true, eliteProgresso: ids.slice(0, i + 1), eliteCompleta: i === 3};
+    const data = {battle, gymResolve};
+    const stage = eliteVictoryStage(data);
+    assert.equal(stage.count, i + 1);
+    assert.equal(stage.next, names[i + 1] || null);
+    const texto = formatBattleTurn(data);
+    assert.match(texto, new RegExp((i + 1) + '/4 vitórias'));
+    assert.match(texto, new RegExp(i === 3 ? '!pk campeao desafiar' : '!pk elite desafiar'));
+    assert.equal(eliteVictoryStage({...data, battle: {...battle, outcome: 'draw'}}), null);
+    assert.equal(eliteVictoryStage({...data, battle: {...battle, gymId: 'pedra'}}), null);
+    const card = await renderEliteVictoryCard(stage.count);
+    const png = await sharp(Buffer.from(card.base64, 'base64')).metadata();
+    assert.deepEqual([png.width, png.height, png.format], [960, 480, 'png']);
+    return card.base64;
+  }));
+  assert.equal(new Set(files).size, 4);
+  assert.equal(await renderEliteVictoryCard(0), null);
+  assert.equal(await renderEliteVictoryCard('4'), null);
+});

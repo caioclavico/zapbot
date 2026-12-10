@@ -1991,6 +1991,22 @@ function isKantoChampionVictory(data, encounter) {
     && result?.campeao?.transferiu !== false;
 }
 
+const ELITE_STAGE_ORDER = Object.freeze(['lorelei', 'bruno', 'agatha', 'lance']);
+const ELITE_STAGE_NAMES = Object.freeze(['Lorelei', 'Bruno', 'Agatha', 'Lance']);
+
+function eliteVictoryStage(data, encounter) {
+  const battle = data?.battle || {};
+  const result = data?.gymResolve;
+  const outcome = battle.outcome || data?.outcome;
+  if ((battle.modo || encounter?.modo) !== 'elite' || result?.venceu !== true || (outcome && outcome !== 'win')) return null;
+  const cleared = result.eliteProgresso;
+  const n = Array.isArray(cleared) ? cleared.length : 0;
+  if (n < 1 || n > 4 || cleared.some((id, i) => id !== ELITE_STAGE_ORDER[i])) return null;
+  if ((battle.gymId || encounter?.gymId) !== ELITE_STAGE_ORDER[n - 1]) return null;
+  if (n === 4 && result.eliteCompleta !== true) return null;
+  return { count: n, defeated: ELITE_STAGE_NAMES[n - 1], next: ELITE_STAGE_NAMES[n] || null };
+}
+
 function gymBattleTitle(b) {
   const mode = gymBattleMode(b);
   if (mode === 'elite') return '❄️ *ELITE DOS QUATRO*';
@@ -2263,8 +2279,10 @@ function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
   const regularNext = gymResolve.premio === 'primeira'
     ? `\`${prefix} insignias\` — veja sua nova insígnia`
     : (gymResolve.occupied && battle?.gymId ? `\`${prefix} gym ${battle.gymId}\` — veja o seu território` : null);
+  const eliteStage = eliteVictoryStage({ battle, gymResolve });
   const eliteConcluida = mode === 'elite' && gymResolve.venceu && gymResolve.eliteCompleta === true;
   const next = eliteConcluida ? `\`${prefix} campeao desafiar\` — dispute a coroa de Kanto`
+    : eliteStage?.next ? `\`${prefix} elite desafiar\` — enfrente ${eliteStage.next}`
     : mode === 'elite' ? `\`${prefix} elite progresso\` — confira em que ponto da Elite você está`
     : (mode === 'campeao' ? `\`${prefix} campeao\` — confira o campeão do grupo` : `\`${prefix} gym\` — veja os desafios disponíveis`);
   if (gymResolve.venceu) {
@@ -2273,7 +2291,9 @@ function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
       isKantoChampionVictory({ battle, gymResolve })
         ? '🏆 *VOCÊ É O NOVO CAMPEÃO DE KANTO!*'
         : `🏆 *VITÓRIA ${resultName}!*`,
-      `🏛️ *${nome}*`,
+      eliteStage ? `❄️ *${eliteStage.defeated} derrotad${eliteStage.count === 2 || eliteStage.count === 4 ? 'o' : 'a'}!*` : `🏛️ *${nome}*`,
+      eliteStage ? `Elite dos Quatro: *${eliteStage.count}/4 vitórias*` : null,
+      eliteStage?.next ? `⚔️ Próximo adversário: *${eliteStage.next}*\nNão há cura automática. Se precisar, passe na Joy antes de continuar.` : null,
       eliteConcluida ? '👑 Elite dos Quatro concluída! O desafio do Campeão foi liberado.' : null,
       gymResolve.premio === 'primeira'
         ? 'Nova insígnia conquistada e próximo ginásio liberado!'
@@ -6571,6 +6591,7 @@ module.exports = {
   formatGymsOverview,
   formatGymSeason,
   isKantoChampionVictory,
+  eliteVictoryStage,
   formatGymDetail,
   formatGymTeam,
   formatGymTeamSaved,

@@ -77,17 +77,22 @@
           (not (:active? cur)) n
           (>= n 24) (throw (ex-info "batalha nao terminou" {:tag tag :n n :battle cur}))
           :else
-          (do (battle-app/confirm-turn!
-               s chat player
-               {:operation-id (str tag "-" n)
-                :battle-id (:battle-id cur)
-                :expected-turn-index (:turn-index cur)
-                :action :attack
-                :move-index 0
-                :rng rng
-                :dia "2026-12-01"
-                :agora (+ agora n 1)})
-              (recur (inc n))))))))
+          (let [elite? (= modo "elite")
+                req {:chat-id chat :player-id player :save-id "a"
+                     :fence-generation (long (:fence-generation (ports/get-player s chat player) 0))
+                     :operation-id (str tag "-" n)
+                     :battle-id (:battle-id cur)
+                     :expected-turn-index (:turn-index cur)
+                     :action :attack :move-index 0 :rng rng :dia "2026-12-01" :agora (+ agora n 1)}
+                result (if elite? (tx/confirm-battle-turn! s req)
+                           (battle-app/confirm-turn! s chat player req))
+                resolution (:gym-resolve result)]
+            (when (and elite? (:venceu resolution))
+              (let [expected (mapv :id (take (inc (.indexOf (mapv :id gym/elite-quatro) gym-id)) gym/elite-quatro))]
+                (is (= expected (:elite-progresso resolution)))
+                (is (= gym-id (get-in result [:battle :gym-id])))
+                (is (= (= gym-id "lance") (:elite-completa? resolution)))))
+            (recur (inc n))))))))
 
 (deftest jornada-real-ate-a-virada
   (let [s (fresh!)

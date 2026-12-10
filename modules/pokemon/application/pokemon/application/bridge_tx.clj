@@ -618,6 +618,9 @@
                                                 :nivel-final (long (:nivel-final r 1))})
                                              pokes)
                                        :reward (:reward gym-res)}
+                                (and (:venceu? gym-res) (= :elite (gym/modo-desafio (:modo battle)))
+                                     (seq (:elite-progresso gym-res)))
+                                (assoc :elite-progresso (vec (:elite-progresso gym-res)))
                                 (contains? gym-res :elite-completa?)
                                 (assoc :elite-completa? (boolean (:elite-completa? gym-res)))
                                 (:campeao gym-res)
