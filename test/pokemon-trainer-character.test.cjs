@@ -10,7 +10,7 @@ const { formatTrainerCharacters, resolveTrainerCharacter } = require('../scripts
 test('personagem é uma escolha explícita, com comandos copiáveis e padrão Ash', () => {
   assert.match(formatTrainer({},'Caio'), /Personagem: \*Ash\*/);
   assert.match(formatTrainer({trainerCharacter:'misty'},'Caio'), /Personagem: \*Misty\*/);
-  assert.match(formatTrainerCharacters('brock'), /Brock ✅ · `!pk treinador personagem brock`/);
+  assert.match(formatTrainerCharacters('brock'), /✅ Brock · `!pk treinador personagem brock`/);
   assert.match(formatTrainerCharacters('misty','/pk',true), /`\/pk treinador personagem misty`/);
   assert.equal(resolveTrainerCharacter(' Misty '),'misty');
   for(const x of ['__proto__','../ash','ash.png','red',null]) assert.equal(resolveTrainerCharacter(x),null);

@@ -11,14 +11,14 @@ function trainerCharacterName(value) {
 function formatTrainerCharacters(value, prefix = '!pk', invalid = false) {
   const active = resolveTrainerCharacter(value) || 'ash';
   return [
-    '🎨 *Personagem do treinador*',
-    ...(invalid ? ['Escolha Ash, Brock ou Misty.'] : []),
+    '🎨 *Escolha seu personagem*',
+    invalid ? 'Opção não reconhecida. Use um dos comandos abaixo:' : 'Quer mudar o visual do seu cartão? Use um dos comandos abaixo:',
     '',
     ...Object.entries(CHARACTERS).map(([id,name]) => (
-      `${name}${active === id ? ' ✅' : ''} · \`${prefix} treinador personagem ${id}\``
+      `${active === id ? '✅' : '⬜'} ${name} · \`${prefix} treinador personagem ${id}\``
     )),
     '',
-    'Muda só a imagem do cartão. A escolha vale para seus saves neste grupo.'
+    '✅ Personagem atual. A troca muda só o visual e vale para todos os seus saves neste grupo.'
   ].join('\n');
 }
 module.exports = { resolveTrainerCharacter, trainerCharacterName, formatTrainerCharacters };

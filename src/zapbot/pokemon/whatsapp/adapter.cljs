@@ -20,6 +20,7 @@
 (def ^:private ^js node-maintenance (js/require "../scripts/lib/a6-maintenance.cjs"))
 (def ^:private item-eligibility (js/require "../scripts/lib/pokemon-item-eligibility.cjs"))
 (def ^:private trainer-characters (js/require "../scripts/lib/pokemon-trainer-characters.cjs"))
+(def ^:private trainer-character-card (js/require "../scripts/lib/pokemon-trainer-character-card.cjs"))
 (def ^:private pokeapi (js/require "../scripts/lib/pokemon-pokeapi.cjs"))
 (def ^:private pokedex-species (js/require "../scripts/lib/pokemon-pokedex-species.cjs"))
 (def ^:private pokedex-pilot (js/require "../scripts/lib/pokedex-species-pilot.cjs"))
@@ -2012,10 +2013,13 @@
                       selected (when (and chooser? (= 2 (count resto)))
                                  (.resolveTrainerCharacter trainer-characters (second resto)))]
                   (if (and (seq resto) (not selected))
-                    (p/let [data (.getTrainer jvm #js {:chatId chat-id :playerId player-id})]
-                      (envelope-jvm pedido (.formatTrainerCharacters trainer-characters
-                                             (.-trainerCharacter data) prefix
-                                             (boolean (or (not chooser?) (> (count resto) 1))))))
+                    (p/let [data (.getTrainer jvm #js {:chatId chat-id :playerId player-id})
+                            character (.-trainerCharacter data)
+                            text (.formatTrainerCharacters trainer-characters character prefix
+                                   (boolean (or (not chooser?) (> (count resto) 1))))
+                            img (render-seguro! ctx "pokemon_jvm_media_trainer_characters"
+                                  #(.renderTrainerCharacterCard trainer-character-card character))]
+                      (envelope-jvm pedido text img))
                     (p/let [updated (when selected
                                       (p/let [save (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})]
                                         (.selectTrainerCharacter jvm
