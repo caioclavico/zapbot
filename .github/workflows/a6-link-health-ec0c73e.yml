@@ -1,0 +1,48 @@
+name: Saúde isolada da candidata ec0c73e
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  health:
+    if: github.event.pull_request.number == 217 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/odisseu-link-preflight-safe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verificar procedência GitHub e baixar os ZIPs exatos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 -B scripts/a6_link_health_ec0c73e.py download
+      - name: Provar HTTP 200 em Node e JVM sem WhatsApp nem rede externa
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 -B scripts/a6_link_health_ec0c73e.py run
+      - name: Atestar a prova isolada com Sigstore
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: signed
+        with:
+          subject-path: evidence/receipt.json
+          push-to-registry: false
+      - name: Preservar somente a prova de saúde, sem autorização de operação
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-v0230-ec0c73e-isolated-health
+          path: |
+            evidence/receipt.json
+            ${{ steps.signed.outputs.bundle-path }}
+          if-no-files-found: error
+          retention-days: 1
