@@ -1,0 +1,48 @@
+name: Saúde isolada da candidata Odisseu v0.23.0
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  health:
+    if: github.event.pull_request.number == 217 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/odisseu-link-preflight-safe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Ensaio HTTP das duas imagens exatas, sem rede de produção
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/a6_link_health_download.py
+          python3 -B scripts/a6_link_health_lab.py
+      - name: Assinar somente o recibo do ensaio isolado
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: signed
+        with:
+          subject-path: evidence/receipt.json
+          push-to-registry: false
+      - name: Preservar recibo e assinatura verificáveis
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: a6-v0230-isolated-health-receipt
+          path: |
+            evidence/receipt.json
+            ${{ steps.signed.outputs.bundle-path }}
+          if-no-files-found: error
+          retention-days: 1
