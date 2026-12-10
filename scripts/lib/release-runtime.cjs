@@ -4,11 +4,12 @@ const { idempotencyKey, ready, render, validPreviewApproval } = require('./relea
 
 class ReleaseAnnouncerRuntime {
   constructor({ enabled = false, pilotChatId = '', isChatAuthorized = () => false,
-    publicationControl = null, logger = () => {} } = {}) {
+    recipientPermits = () => true, publicationControl = null, logger = () => {} } = {}) {
     this.enabled = enabled === true;
     this.pilotChatId = String(pilotChatId || '');
     this.isChatAuthorized = isChatAuthorized;
     this.publicationControl = publicationControl;
+    this.recipientPermits = recipientPermits;
     this.logger = logger;
   }
 
@@ -42,6 +43,7 @@ class ReleaseAnnouncerRuntime {
         if (status === 'uncertain' || (status === 'claimed' && (sendStartedAt || messageId))) {
           return { status: 'uncertain-manual-review' };
         }
+        if (this.recipientPermits(chatId) !== true) return { status: 'group-opted-out' };
         await platform.createReleaseAnnouncement({ version: release.version, contentHash: release.contentHash,
           chatId, idempotencyKey: key }, operationId || `release:${key}`);
         const claim = await platform.claimReleaseAnnouncement(key, workerId, 30000, Date.now());
@@ -51,8 +53,15 @@ class ReleaseAnnouncerRuntime {
         }
         try {
           await assertOpen();
+          const beforeSend = async () => {
+            await assertOpen();
+            if (this.recipientPermits(chatId) !== true) {
+              throw Object.assign(new Error('announcement_recipient_opted_out'), {code:'announcement_recipient_opted_out'});
+            }
+          };
           const result = await transport.sendAndConfirm(chatId, render(release), key,
-            { claimant: workerId, fence: claim.fence, beforeSend: assertOpen });
+            { claimant: workerId, fence: claim.fence, beforeSend,
+              recipientPermits: this.recipientPermits });
           if (result?.controlUnavailable === true) return { status: 'control-unavailable' };
           if (result?.suspended === true) return { status: 'suspended' };
           if (!result || result.confirmed !== true) {
@@ -61,6 +70,9 @@ class ReleaseAnnouncerRuntime {
           const done = await platform.completeReleaseAnnouncement(key, workerId, claim.fence);
           return { status: done.completed ? 'completed' : 'uncertain', transport: result };
         } catch (error) {
+          // Do not retry a send-started journal entry, even if the group later
+          // opts back in. Opt-out never overrides delivery reconciliation.
+          if (error.code === 'announcement_recipient_opted_out') return { status: 'group-opted-out' };
           if (error.code === 'publication_suspended' || error.code === 'control_unavailable' ||
               error.code === 'control_missing' || error.code === 'control_unreadable' ||
               error.code === 'control_invalid' || error.code === 'control_permissions_invalid') {

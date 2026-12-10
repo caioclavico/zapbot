@@ -56,6 +56,7 @@ function validIntent(intent) {
 
 function createReleaseBootstrap({
   enabled = false, runningVersion = require('../../package.json').version, intentPath = '', controlPath = '', pilotChatId = '', isChatAuthorized = () => false, allowGroupBatch = false, activeGroupIds = async () => null,
+  recipientAllowsAnnouncements = () => true,
   expectedWindow = process.env.RELEASE_ANNOUNCEMENT_WINDOW_ID,
   expectedImageSha = process.env.RELEASE_ANNOUNCEMENT_IMAGE_SHA,
   client, platform, checkJvmHealth = async () => false, isWhatsAppReady = () => false,
@@ -65,7 +66,12 @@ function createReleaseBootstrap({
   const resolvedControlPath = controlPath || process.env.RELEASE_ANNOUNCEMENT_CONTROL_PATH ||
     path.join(path.dirname(intentPath || '/app/data/release-announcement-intent.json'), 'release-announcer-control.json');
   const publicationControl = makeControl(resolvedControlPath);
-  const runtime = new ReleaseAnnouncerRuntime({ enabled, pilotChatId, isChatAuthorized, publicationControl, logger });
+  const recipientPermits = id => {
+    try { return recipientAllowsAnnouncements(id) === true; }
+    catch (_) { return false; }
+  };
+  const runtime = new ReleaseAnnouncerRuntime({ enabled, pilotChatId, isChatAuthorized,
+    recipientPermits, publicationControl, logger });
   const transport = enabled && client && platform
     ? createReleaseTransport({ client, platform, logger })
     : null;
@@ -120,7 +126,7 @@ function createReleaseBootstrap({
         if (!active.has(entry.chatId)) continue;
         const permitted = id => id === entry.chatId && active.has(id);
         const target = new ReleaseAnnouncerRuntime({enabled, pilotChatId:entry.chatId,
-          isChatAuthorized:permitted, publicationControl, logger});
+          isChatAuthorized:permitted, recipientPermits, publicationControl, logger});
         const result = await publish(entry, target, entry.chatId, permitted);
         if (result.status === 'completed') completed++;
         if (['completed','failed','uncertain'].includes(result.status) && ++attempted >= 3) break;
@@ -144,6 +150,7 @@ function createReleaseBootstrap({
         return { status: 'group-not-authorized' };
       }
       if (!validPreviewApproval(intent)) return { status: 'approval-required' };
+      if (!recipientPermits(chatId)) return { status: 'group-opted-out' };
       if (!client || !platform || !transport) return { status: 'delivery-unavailable' };
 
       let jvmHealthy = false;
