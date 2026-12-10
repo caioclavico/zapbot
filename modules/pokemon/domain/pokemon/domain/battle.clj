@@ -245,6 +245,12 @@
       (edn/read-string (gunzip-b64 (subs s (count compact-edn-prefix))))
       (edn/read-string s))))
 
+(defn encode-gzip-edn
+  "Compacta preservando o valor EDN integral, sob o limite do Datomic Local."
+  [attr value]
+  (assert-edn-within-limit!
+   attr (str compact-edn-prefix (gzip-b64 (pr-str value)))))
+
 (defn encode-value-edn
   "EDN plain se couber; senão gzip+Base64 com prefixo, ainda sob o limite Local.
    Usado por batalha, ginásio e leitos Joy (:enfermaria-bed/pokemon-edn)."
