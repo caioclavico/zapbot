@@ -2877,6 +2877,34 @@ function formatGymSeason(season, prefix = '!pk') {
   ].join('\n');
 }
 
+function formatLeagueInvite(data = {}, prefix = '!pk') {
+  const gyms = Array.isArray(data?.gyms) ? data.gyms : null;
+  const badges = gyms ? gyms.filter(g => g.insignia).length : null;
+  const nextGym = gyms?.find(g => !g.insignia && g.desbloqueado);
+  const champ = data?.liga?.campeao?.nome;
+  const eliteComplete = badges === 8 && data?.liga?.eliteCompleta === true;
+  const next = data?.semTreinador ? `\`${prefix} iniciar\` — crie seu treinador`
+    : data?.desafioHabilitado === false ? `\`${prefix} gym\` — consulte a Liga; os desafios estão pausados`
+    : eliteComplete ? `\`${prefix} campeao\` — veja o título e a disputa pela coroa`
+    : badges === 8 ? `\`${prefix} elite desafiar\` — siga para a Elite dos Quatro`
+    : nextGym?.id ? `\`${prefix} gym npc ${nextGym.id}\` — dispute a insígnia de ${nextGym.nome}`
+    : `\`${prefix} gym\` — encontre seu primeiro desafio`;
+  return [
+    '🏆 *A COROA DE KANTO TE ESPERA!*',
+    'Sua jornada começa no primeiro ginásio. Até onde seu time consegue chegar?',
+    '',
+    '🏅 *Conquiste as 8 insígnias.* Vença os líderes NPC. Não precisa disputar territórios.',
+    '⚔️ *Supere a Elite dos Quatro.* Lorelei → Bruno → Agatha → Lance.',
+    '👑 *Dispute o título do grupo.* Vença o campeão atual para assumir a coroa.',
+    '',
+    badges == null ? null : `🎖️ Suas insígnias: *${badges}/8*`,
+    champ ? `👑 Campeão do grupo: *${champ}*` : null,
+    '',
+    '📌 *Seu próximo passo*',
+    next
+  ].filter(line => line != null).filter((line, i, lines) => line !== '' || lines[i - 1] !== '').join('\n');
+}
+
 function formatGymsOverview(data, prefix = '!pk') {
   const gyms = data.gyms || [];
   const badges = gyms.filter(g => g.insignia).length;
@@ -2919,6 +2947,7 @@ function formatGymsOverview(data, prefix = '!pk') {
       permitido && eliteCompleta ? `\`${prefix} campeao desafiar\` — dispute a coroa` : null,
       permitido && tudo && !eliteCompleta ? `\`${prefix} elite desafiar\` — enfrente o próximo da Elite` : null,
       proximo ? `\`${prefix} gym ${proximo.id}\` — veja os detalhes` : null,
+      `\`${prefix} liga\` — veja o caminho até a coroa`,
       `\`${prefix} temporada\` — veja a classificação da semana e o prazo`,
       `\`${prefix} gym ranking\` — veja as estatísticas dos ginásios`,
       `\`${prefix} ajuda gym\` — entenda insígnia e território`
@@ -5593,14 +5622,8 @@ const HELP_TOPICS = {
   },
   liga: {
     aliases: ['ligas', 'lig'],
-    titulo: '🏆 *Categorias de liga*',
-    corpo: (p) => [
-      'As categorias e escalações salvas ainda não são usadas nas batalhas. A Liga de Kanto é separada.',
-      '',
-      '📌 *Próximos comandos*',
-      `\`${p} ajuda pvp\` — ver como batalhar agora`,
-      `\`${p} gym\` — jogar a Liga de Kanto`
-    ].join('\n')
+    titulo: '🏆 *Ajuda — Liga de Kanto*',
+    corpo: (p) => formatLeagueInvite({}, p)
   },
   evoluir: {
     aliases: ['evolucao', 'evolução', 'evo'],
@@ -6589,6 +6612,7 @@ module.exports = {
   resolveGymId,
   GYM_CATALOG,
   formatGymsOverview,
+  formatLeagueInvite,
   formatGymSeason,
   isKantoChampionVictory,
   eliteVictoryStage,

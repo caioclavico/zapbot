@@ -1694,6 +1694,7 @@
             texto (.formatHelp jvm-present tema (str config/prefix "pk"))]
         (p/let [envelope (case (.resolveHelpTopic jvm-present tema)
                            "ginasio" (envelope-ginasio! ctx pedido texto "help")
+                           "liga" (envelope-ginasio! ctx pedido texto "league")
                            "elite" (envelope-ginasio! ctx pedido texto "elite")
                            "campeao" (envelope-ginasio! ctx pedido texto "campeao")
                            (envelope-jvm pedido texto))]
@@ -2161,26 +2162,15 @@
                     :else (throw (erro-contrato (str "❓ Use " config/prefix "pk times salvar|usar|excluir.")))))
 
                 "liga"
-                (let [league-map {"iniciante" [1 10] "bronze" [11 25] "prata" [26 40]
-                                  "ouro" [41 60] "diamante" [61 100]}
-                      selected (str/lower-case (str (or (first resto) "")))]
-                  (if (str/blank? selected)
-                    (envelope-jvm pedido
-                                  (str "🏆 *Ligas*\n"
-                                       (str/join "\n" (map (fn [[n [lo hi]]] (str "• " n ": níveis " lo "–" hi)) league-map))
-                                       "\n\nEstas categorias e escalações podem ser salvas, mas ainda não são usadas nas batalhas."
-                                       "\n\n📌 *Próximos comandos*\n`" config/prefix "pk ajuda pvp` — batalhar com o Pokémon ativo."
-                                       "\n`" config/prefix "pk gym` — jogar a Liga de Kanto."))
-                    (if-not (contains? league-map selected)
-                      (envelope-jvm pedido "❓ Liga inválida. Consulte !pk liga.")
-                      (p/let [a (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                              d (.selectLeague jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId a)
-                                                        :fenceGeneration (.-fenceGeneration a)
-                                                        :operationId (.stableOperationId jvm-transport (:requestId pedido) (str "league:" selected))
-                                                        :leagueId selected})]
-                        (envelope-jvm pedido (str "✅ Categoria " selected " salva no seu save."
-                                                  "\nEla ainda não altera suas batalhas."
-                                                  "\n\n📌 *Próximo comando*\n`" config/prefix "pk ajuda pvp` — ver como batalhar hoje."))))))
+                (p/let [data (-> (desempenho/medir! ctx "pokemon_jvm_league_invite"
+                                   #(.listGyms jvm #js {:chatId chat-id :playerId player-id}))
+                                 (p/catch (fn [err]
+                                            (if (= "PLAYER_NOT_FOUND" (codigo-jvm err))
+                                              #js {:semTreinador true}
+                                              (throw err)))))]
+                  (envelope-ginasio! ctx pedido
+                                     (.formatLeagueInvite jvm-present data (str config/prefix "pk"))
+                                     "league"))
 
                 "pokedex"
                 (let [prefix (str config/prefix "pk")

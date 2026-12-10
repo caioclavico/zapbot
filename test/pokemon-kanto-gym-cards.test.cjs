@@ -150,3 +150,25 @@ test('vitórias da Elite usam o progresso confirmado e a arte de cada etapa', as
   assert.equal(await renderEliteVictoryCard(0), null);
   assert.equal(await renderEliteVictoryCard('4'), null);
 });
+
+test('convite de Kanto guia o jogador por insígnias, Elite e campeão', async () => {
+  const {formatLeagueInvite, resolveScopedCommand} = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const first = {id:'pedra', nome:'Pedra', desbloqueado:true};
+  const badges = Array.from({length:8}, () => ({insignia:true}));
+  const newPlayer = formatLeagueInvite({gyms:[first], liga:{campeao:{nome:'Lia'}}});
+  assert.match(newPlayer, /Lia/);
+  assert.match(newPlayer, /\n\n/);
+  assert.doesNotMatch(newPlayer, /\\n/);
+  assert.match(newPlayer, /!pk gym npc pedra/);
+  assert.match(formatLeagueInvite({gyms:badges}), /!pk elite desafiar/);
+  assert.match(formatLeagueInvite({gyms:badges, liga:{eliteCompleta:true}}), /!pk campeao/);
+  assert.match(formatLeagueInvite({semTreinador:true}), /!pk iniciar/);
+  assert.doesNotMatch(formatLeagueInvite({gyms:badges, desafioHabilitado:false}), /elite desafiar/);
+  assert.equal(resolveScopedCommand(['liga', 'bronze']).cmd, 'liga');
+  const card = await renderGymCard('league');
+  assert.equal(card.filename, 'kanto-league.png');
+  assert.notEqual(card.base64, (await renderGymCard('overview')).base64);
+  const env = gymCardEnvelope('teste', newPlayer, 'league', null, card);
+  assert.equal(env.messages[0].type, 'image');
+  assert.equal(env.messages.at(-1).text, newPlayer);
+});

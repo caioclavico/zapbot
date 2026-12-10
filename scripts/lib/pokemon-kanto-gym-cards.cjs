@@ -6,6 +6,7 @@ const { envelope } = require('./pokemon-jvm-present.cjs');
 
 const VIEWS = Object.freeze({
   overview: 'Liga Pokémon de Kanto',
+  league: 'A coroa de Kanto te espera',
   detail: 'Ginásio',
   help: 'Guia dos ginásios',
   ranking: 'Ranking de territórios',
@@ -64,7 +65,53 @@ function leagueCardSvg(view) {
   </svg>`;
 }
 
+function leagueInvitationSvg() {
+  const medals = KANTO_BADGES.map(({art}, n) => `<g transform="translate(${90 + n * 101} 326)">
+    <circle cx="33" cy="33" r="30" fill="#263455" stroke="#929cb0" stroke-width="1.4"/>
+    <g transform="translate(10 10) scale(.46)">${art}</g></g>`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" font-family="DejaVu Sans,sans-serif">
+  <defs>
+    <linearGradient id="dusk" x2="0" y2="1"><stop stop-color="#0e1c3e"/><stop offset=".62" stop-color="#5f3f6e"/><stop offset="1" stop-color="#c0786b"/></linearGradient>
+    <linearGradient id="brass" x2="0" y2="1"><stop stop-color="#fff1b9"/><stop offset="1" stop-color="#edb45a"/></linearGradient>
+    <linearGradient id="entry" x2="0" y2="1"><stop stop-color="#fff5c7"/><stop offset="1" stop-color="#e4a968"/></linearGradient>
+    <pattern id="raster" width="6" height="6" patternUnits="userSpaceOnUse"><circle r=".9" cx="2" cy="2" fill="#fff5cf" opacity=".13"/></pattern>
+    <clipPath id="frame"><rect x="24" y="24" width="912" height="432" rx="25"/></clipPath>
+  </defs>
+  <rect width="960" height="480" fill="#0b162c"/>
+  <g clip-path="url(#frame)">
+    <rect x="24" y="24" width="912" height="432" fill="url(#dusk)"/>
+    <circle cx="750" cy="163" r="98" fill="#edaa80" opacity=".72"/>
+    <path d="M23 258 181 209l111 33 132-72 170 78 95-44 98 30 149-41v181H23Z" fill="#322e58"/>
+    <path d="M23 279 167 248l138 29 116-45 107 39 137-34 89 25 182-31v140H23Z" fill="#263055"/>
+    <path d="M558 293v-61l46-24 32 13v-38l122-62 96 48v43l33-18 46 28v71Z" fill="#243457" stroke="#ffd38d" stroke-width="2"/>
+    <path d="M639 183l122-61 96 47-27 14-70-33-97 45Z" fill="#60719b"/>
+    <path d="M685 295v-99l71-37 74 34v102Z" fill="#17274a" stroke="#a390a0" stroke-width="3"/>
+    <path d="M718 295v-61q0-37 38-43 38 6 38 43v61Z" fill="url(#entry)" stroke="#ffe4a3" stroke-width="3"/>
+    <path d="M729 244h53m-49-28h45M755 198v97" stroke="#c98b63" opacity=".43"/>
+    <path d="M717 294h78l99 43H645Z" fill="#ffbf89" opacity=".36"/>
+    <path d="M705 305h101m-122 10h143m-169 11h197" stroke="#ffde9d" opacity=".65"/>
+    <path d="M547 74v201m349-201v207" stroke="#efba89" stroke-width="2" opacity=".55"/>
+    <path d="M541 75h42l-13 39-29-12Zm356 0h-42l13 39 29-12Z" fill="#d76e70" stroke="#f3ac91" stroke-width="2"/>
+    <rect x="24" y="24" width="912" height="432" fill="url(#raster)"/>
+    <path d="M24 313h912v143H24Z" fill="#111f3a"/>
+    <path d="M56 310h848M56 401h848" stroke="#f4c17c" opacity=".68"/>
+    ${medals}
+  </g>
+  <rect x="24" y="24" width="912" height="432" rx="25" fill="none" stroke="#dba965" stroke-width="2"/>
+  <rect x="56" y="52" width="254" height="40" rx="20" fill="#ef7364"/>
+  <text x="183" y="78" text-anchor="middle" fill="#fff7e3" font-size="16" font-weight="700" letter-spacing="1">POKÉMON ODISSEU</text>
+  <text x="54" y="166" fill="#fff7e3" font-size="52" font-weight="700" letter-spacing="1">LIGA DE KANTO</text>
+  <text x="57" y="228" fill="url(#brass)" font-size="31" font-weight="700">A COROA TE ESPERA</text>
+  <text x="59" y="269" fill="#fff1db" font-size="21">Toda lenda começa num ginásio.</text>
+  <g fill="#fff1db" font-size="16" font-weight="700" letter-spacing="1.6" text-anchor="middle">
+    <text x="187" y="432">8 INSÍGNIAS</text><text x="480" y="432">ELITE DOS QUATRO</text><text x="774" y="432">CAMPEÃO DO GRUPO</text>
+  </g>
+  <path d="M310 426h52m-8-7 8 7-8 7m245-7h52m-8-7 8 7-8 7" fill="none" stroke="#efbc76" stroke-width="2" stroke-linecap="round"/>
+  </svg>`;
+}
+
 function gymCardSvg(view, gymId) {
+  if (view === 'league') return leagueInvitationSvg();
   const title = captionFor(view, gymId);
   if (!title || (view === 'detail' && !badges.has(gymId))) return null;
   if (view === 'elite' || view === 'campeao') return leagueCardSvg(view);
