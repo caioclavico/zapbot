@@ -2325,6 +2325,13 @@
                                           hatch-id (assoc :hatch-id hatch-id)
                                           (some? agora) (assoc :agora-ms agora)))))))
 
+                (= path "/v1/shop/item")
+                (do (require-method! ex #{"GET"})
+                    (let [item-name (g qs "item")]
+                      (when (or (str/blank? item-name) (> (count item-name) 100))
+                        (throw (err/error :invalid_query {:required ["item"]})))
+                      (ok! ex (reads/shop-item item-name))))
+
                 (= path "/v1/shop")
                 (do (require-method! ex #{"GET"})
                     (let [chat-id (g qs "chatId")

@@ -1138,7 +1138,6 @@
                              :nome (:nome it)
                              :emoji (:emoji it)
                              :preco (:preco it)
-                             :descricao (:descricao it)
                              :expansao (boolean (:expansao? it))})
                           (shop-app/catalog))}
       storage (merge {:capacidade-pokemon (:capacidade storage)
@@ -1148,6 +1147,9 @@
                       :colecao-cheia (:cheio? storage)
                       :expansoes-pokemon-50 (:expansoes-pokemon-50 storage)
                       :economia-confiavel (shop/economia-confiavel? save)}))))
+
+(defn shop-item [item-name]
+  {:item (shop/item-detalhes item-name)})
 
 (defn inventory-bag
   "Inventário do save ativo + capacidade da mochila."

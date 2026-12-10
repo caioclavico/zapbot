@@ -529,14 +529,14 @@ test('central de ajuda inclui ações públicas que faltavam e não lista a liga
   assert.match(guia, /!pk ajuda mt/);
   assert.doesNotMatch(guia, /`!pk mt`/);
   const exemplos = {
-    item: ['item pedra da lua txt', 'item equipado [n]'],
+    item: ['item pedra da lua txt', 'item equipado 3'],
     times: ['times salvar defesa 1,2,3', 'times usar defesa ginasio', 'gym time'],
     professor: ['professor doces', 'professor confirmar <código>'],
     joy: ['joy', 'joy 1,2'],
     golpes: ['aprender', 'reaprender', 'removergolpe <1-4>'],
     retrospectiva: ['retrospectiva', 'retrospectiva 2025'],
     pokemometro: ['pokemometro'],
-    mochila: ['mochila', 'item equipado [n]', 'ovos', 'professor doces', 'reviver [n]'],
+    mochila: ['mochila', 'item equipado 3', 'ovos', 'professor doces', 'reviver [n]'],
     pokemon: ['time txt', 'time csv', 'shiny'],
     treinador: ['ativar <nome|número>', 'renomear save <número> <novo-nome>', 'amizade [n]']
   };

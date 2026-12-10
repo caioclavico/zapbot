@@ -47,6 +47,13 @@ function titleCase(slug) {
   return slug.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 }
 
+function infoCommands(prefix, itemId = 'restos') {
+  return [
+    `\`${prefix} item equipado\` — ver o item do Pokémon ativo`,
+    `\`${prefix} item detalhes ${itemId}\` — ver o efeito de um item`,
+  ];
+}
+
 function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw = 1, txt = false) {
   const itemId = resolveEvolutionItem(raw);
   if (!itemId) {
@@ -63,7 +70,9 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
       ...Object.values(TROCA).map(item => `${item.emoji} ${item.nome}`),
       '',
       '📌 *Próximo comando*',
-      `\`${prefix} item ${EXAMPLE}\``
+      `\`${prefix} item ${EXAMPLE}\` — ver evoluções compatíveis`,
+      ...infoCommands(prefix),
+      `\`${prefix} ajuda item\` — ver a ajuda`
     ].join('\n') };
   }
 
@@ -94,7 +103,7 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
       `• ${titleCase(origem)} → ${titleCase(destino)}`), ''] : [];
     return { text: [title, '', ...infoTroca, 'Nenhum Pokémon da coleção do seu save ativo é compatível com este item.', '',
       '📌 *Próximos comandos*', `\`${prefix} time\` — ver sua coleção`,
-      `\`${prefix} item\` — consultar outro item`].join('\n') };
+      `\`${prefix} item\` — consultar outro item`, ...infoCommands(prefix, itemId)].join('\n') };
   }
 
   const pages = Math.ceil(matches.length / PAGE_SIZE);
@@ -117,6 +126,7 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
     ...(page > 1 ? [`\`${prefix} item ${itemId} ${page - 1}${suffix}\` — página anterior`] : []),
     ...(page < pages ? [`\`${prefix} item ${itemId} ${page + 1}${suffix}\` — próxima página`] : []),
     `\`${prefix} mochila\` — conferir se tem o item`,
+    ...infoCommands(prefix, itemId),
   ];
   const text = [
     title,
@@ -159,7 +169,7 @@ function formatHeldItem(data, rawIndex, prefix = '!pk') {
   const heading = '🎒 *Item equipado*';
   const usage = [heading, '', 'Use o número do Pokémon ou consulte o ativo.', '',
     '📌 *Próximos comandos*', `\`${prefix} item equipado\` — Pokémon ativo`,
-    `\`${prefix} item equipado 2\` — Pokémon nº 2`, menu].join('\n');
+    `\`${prefix} item equipado 2\` — Pokémon nº 2`, infoCommands(prefix)[1], menu].join('\n');
   if (raw && !/^[1-9]\d*$/.test(raw)) return usage;
   const collection = data?.collection;
   if (!Array.isArray(collection)) return [heading, '', 'Não consegui consultar sua coleção.', '', menu].join('\n');
@@ -174,9 +184,15 @@ function formatHeldItem(data, rawIndex, prefix = '!pk') {
   const nome = label(poke.nome || poke.species || 'Pokémon') || 'Pokémon';
   const id = typeof poke.item === 'string' ? normalizarItem(poke.item) : '';
   const item = id ? (nomesEquipados.get(id) || label(titleCase(id))) : '';
-  return item
-    ? `🎒 *${nome}*${!raw ? ' (ativo)' : ''} está segurando *${item}*.`
-    : `🎒 *${nome}*${!raw ? ' (ativo)' : ''} está sem item equipado.`;
+  return [
+    item
+      ? `🎒 *${nome}*${!raw ? ' (ativo)' : ''} está segurando *${item}*.`
+      : `🎒 *${nome}*${!raw ? ' (ativo)' : ''} está sem item equipado.`,
+    '',
+    '📌 *Próximos comandos*',
+    infoCommands(prefix, id && /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(id) ? id : 'restos')[1],
+    `\`${prefix} item\` — ver o menu de itens`,
+  ].join('\n');
 }
 
 module.exports = { TROCA, resolveEvolutionItem, buildItemEligibility, formatItemEligibility, formatHeldItem };
