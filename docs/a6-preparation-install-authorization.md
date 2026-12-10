@@ -37,9 +37,31 @@ teste; nenhuma chave ou assinatura real é criada.
 
 `verify_with_enrolled_trust` liga o contrato à raiz Sigstore aprovada
 e à verificação Ed25519 do operador inscrito, em modo destacado. Não
-consome nem executa. **Não existe uma entrada de produção para esse
-contrato neste commit.** Conectar o driver real e inscrever um ledger
-protegido exigirá uma etapa separada. Só depois disso se devem obter
-nova saúde, verificar novamente a origem e gerar bytes operacionais para
-revisão humana no Mac. Não usar o manifesto do #216, um desafio de teste,
-um recibo ou o payload antigo como autorização de instalação.
+consome nem executa. Há agora uma função de host separada, `execute_install_on_host`, em
+`scripts/a6_preparation_install_executor.py`. Ela usa o driver Docker
+estreito, a trava oficial, o registrador de backup e diretórios
+protegidos do host (não cria diretórios). Não foi instalada ou invocada
+na VM. Nenhum CLI, timer, fila, rota web ou deploy legado a chama.
+
+O ensaio de integração usa o controlador e o driver reais contra uma
+API Docker inerte. A reserva durável acontece antes de `docker load`;
+falha depois da reserva não devolve a autorização. A observação de
+instalação tem outro domínio, não concede ações e não é um recibo.
+
+### Bloqueio do artefato atual antes da importação
+
+No overlay imutável `7c19c90`, o módulo do socket aceita somente
+`8be1b91`. Uma consulta para `ec0c73e` é recusada pelo próprio Node.
+O executor registra essa incompatibilidade a partir do código da
+revisão exata e para antes de consumir a autorização ou importar
+qualquer imagem. O cenário positivo de laboratório fornece uma
+compatibilidade simulada, não uma confirmação sobre o ZIP atual.
+
+Para uma etapa posterior: homologar um overlay oficial que aceite
+`ec0c73e`, com novos pins de código e artefato, sem tocar na JVM;
+inscrever somente os diretórios/montagens autorizados; e então
+renovar a saúde, validar a origem e gerar bytes novos para revisão
+humana no Mac. Não assinar o manifesto, um desafio, um recibo,
+o payload antigo, ou um payload que nomeie o ZIP incompatível.
+A verificação da assinatura de prontidão continua exclusivamente na
+fase de vínculo, depois de a interface oficial estar funcional.
