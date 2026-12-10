@@ -517,9 +517,14 @@
 (deftest perfil-professor-titulo-amizade-rota-evento-whatsapp
   (async done
     (let [respostas (atom []) original @http/cliente-jvm original-config http/jvm-configurado?
+          imagens (atom [])
           message (fn [id] #js {:id #js {:_serialized id} :from "grupo@g.us" :author "ash@lid"
                                  :mentionedIds #js []
-                                 :reply (fn [texto & _] (swap! respostas conj texto) (p/resolved nil))})
+                                 :reply (fn [payload _ opts]
+                                          (when-not (string? payload)
+                                            (swap! imagens conj (.-mimetype payload)))
+                                          (swap! respostas conj (if (string? payload) payload (.-caption opts)))
+                                          (p/resolved nil))})
           client #js {:getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
                       :getProfessorCards (fn [_] (p/resolved #js {:cards #js {:pidgey 1}}))
                       :getTitles (fn [_] (p/resolved #js {:selected "batalhador"
@@ -534,6 +539,7 @@
                      _ (http/executar (message "perfil-titulo") "pokemon" "titulo")
                      _ (http/executar (message "perfil-amizade") "pokemon" "amizade 1")]
                (is (= 3 (count @respostas)))
+               (is (= ["image/png"] @imagens))
                (is (some #(re-find #"Doces Pokémon|Cartões" %) @respostas))
                (is (some #(re-find #"Batalhador" %) @respostas))
                (is (some #(re-find #"220/255" %) @respostas)))))
