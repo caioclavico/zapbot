@@ -23,10 +23,25 @@ test('cada personagem usa seu próprio retrato e nome inválido não abre caminh
     assert.equal(r?.mimeType,'image/png');
     const bytes = Buffer.from(r.base64,'base64');
     const info = await sharp(bytes).metadata();
-    assert.equal(info.width,760);
-    assert.equal(info.height,400);
+    assert.equal(info.width,900);
+    assert.equal(info.height,560);
     outputs.push(r.base64);
   }
   assert.equal(new Set(outputs.slice(0,3)).size,3);
   assert.equal(outputs[3],outputs[0]);
+});
+
+test('perfil tolera texto longo e usa o PE real, sem inventar progresso quando ausente', async () => {
+  const base = {playerName: 'Caio <&> ' + 'W'.repeat(45), character: 'misty', title: 'Explorador & Colecionador'};
+  const render = (profile) => renderTrainerCard(null, {...base,profile});
+  const [partial, done, missing] = await Promise.all([
+    render({nivel:18,xpAtual:34,xpNecessario:60}),
+    render({nivel:18,xpAtual:70,xpNecessario:60}),
+    render({nivel:18})
+  ]);
+  const colors = await Promise.all([partial,done,missing].map(image =>
+    sharp(Buffer.from(image.base64,'base64'))
+      .extract({left:650,top:507,width:1,height:1}).removeAlpha().raw().toBuffer()));
+  assert.deepEqual(colors[0],colors[2]);
+  assert.notDeepEqual(colors[0],colors[1]);
 });

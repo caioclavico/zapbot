@@ -2039,7 +2039,9 @@
                             img (render-seguro! ctx "pokemon_jvm_media_trainer"
                                   #(.renderTrainerCard jvm-media (.-ativo data)
                                        #js {:filename "treinador-pokemon.png" :playerName player-name
-                                            :character (.-trainerCharacter data)}))]
+                                            :character (.-trainerCharacter data)
+                                            :profile (.-profile data)
+                                            :title (or (.-titulo data) (.-titleLabel data))}))]
                       (envelope-jvm pedido texto img))))
 
                 "time"
