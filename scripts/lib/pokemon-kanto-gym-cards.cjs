@@ -35,12 +35,11 @@ function leagueCardSvg(view) {
   const title = elite ? 'ELITE DOS QUATRO' : 'CAMPEÃO DE KANTO';
   const subtitle = elite ? 'Quatro batalhas. Um caminho até a coroa.' : 'O título mais alto da Liga de Kanto.';
   const eliteSteps = ['Lorelei', 'Bruno', 'Agatha', 'Lance'].map((nome, i) => `
-    <g transform="translate(${164 + i * 210} 0)">
-      <path d="M-65 378v-72l65-30 65 30v72Z" fill="#162645" stroke="#5178a4" stroke-width="3"/>
-      <path d="m0 302 19 19-19 19-19-19Z" fill="${['#a5e8ff','#ffb695','#d9b7ff','#ffdf87'][i]}"/>
-      <text x="0" y="330" font-size="20" font-weight="700" text-anchor="middle" fill="#15213a">${i + 1}</text>
-      <text x="0" y="368" font-size="25" font-weight="700" text-anchor="middle" fill="#fff7e3">${nome}</text>
-    </g>`).join('');
+    <text x="${160 + 212 * i}" y="349" font-size="35" font-weight="700" text-anchor="middle"
+      fill="${['#a5e8ff', '#ffb695', '#d9b7ff', '#ffdf87'][i]}">${nome}</text>`).join('')
+    + [266, 478, 690].map(x => `
+      <path d="M${x - 18} 338h36m-9-9 9 9-9 9" fill="none" stroke="#91abc7"
+        stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`).join('');
   const trophy = `
     <g transform="translate(771 215)" stroke="#633742" stroke-width="6" stroke-linejoin="round">
       <path d="M-108-66h50v18h-31q4 53 47 54v19q-64 0-66-91ZM108-66H58v18h31Q85 5 42 6v19q64 0 66-91Z" fill="#ffaa4e"/>
