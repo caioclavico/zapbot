@@ -144,8 +144,9 @@ def _survey(*, read, official, backup, images, evidence, held):
 def _transition(*, before, gate, evidence, authorization, signature, verify, clock,
                 held, read, holders, driver, reserve, persist):
     _authorized(before,evidence,authorization,signature,verify,clock)
-    need(driver.check_origin(deepcopy(before)) is True and held() is True and read() == before,
-         "node-transition-driver-preflight-refused")
+    need(driver.check_origin(deepcopy(before)) is True,"node-transition-driver-preflight-refused")
+    need(held() is True,"node-transition-execution-lock-drift")
+    need(read() == before,"node-transition-execution-origin-drift")
     reserve(authorization, gate)
     _authorized(before,evidence,authorization,signature,verify,clock)
     need(driver.import_node(BUILD) == BUILD, "node-transition-imported-id-mismatch")

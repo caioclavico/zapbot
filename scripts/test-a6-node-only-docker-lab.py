@@ -62,7 +62,7 @@ def make_fixture(s, image, node_config):
     scope = "node" if s.lower().endswith("node") else "jvm"
     volume = "node-lab-state" if scope=="node" else LIVE_VOLUME
     args = ["create","--name",NAMES[s],"--network","none","--read-only","--cap-drop","ALL",
-            "--security-opt","no-new-privileges","--init","--user","1000:1000",
+            "--security-opt","no-new-privileges","--user","1000:1000",
             "--entrypoint","/bin/sh","--workdir","/app","--restart","no",
             "--health-cmd","true","--health-interval","1s","--health-timeout","1s",
             "--health-start-period","1s","--health-start-interval","1s","--health-retries","3",
@@ -74,7 +74,7 @@ def make_fixture(s, image, node_config):
             if key not in (LABEL,"io.odisseu.artifact.scope","io.odisseu.node.base-revision"):
                 args += ["--label",f"{key}={value}"]
     args += ["--label",f"{LABEL}={BASE if live else 'a'*40}"]
-    docker(*args,image,"-c","exec sleep 900")
+    docker(*args,image,"-c","trap 'exit 0' TERM INT; while :; do sleep 1 & wait $!; done")
 
 
 def healthy(engine, name):
@@ -93,7 +93,8 @@ def fixture_data(engine, exact_jvm):
         observation={"sourceWindow":WINDOW,"sourcePlanHash":checksum(manifest),
                      "checkpointHash":checksum(checkpoint),"hold":True}
         volume, = json.loads(docker("volume","inspect",LIVE_VOLUME,get=True))
-        observation["datomic"]={"name":volume["Name"],"observationHash":checksum(volume)}
+        identity={k:volume.get(k) for k in ("Name","Driver","Mountpoint","Scope","CreatedAt","Options","Labels")}
+        observation["datomic"]={"name":volume["Name"],"observationHash":checksum(identity)}
         for role,name in NAMES.items():
             raw=engine.inspect(name)
             observation[role]={"id":raw["Id"],"image":raw["Image"],
@@ -195,7 +196,10 @@ def run_locked_lab(engine, zip_path, evidence, held):
     d=NodeDockerDriver(engine,transaction=auth["transaction"],
                        assert_authorized=lambda: require(capture()==origin,"lab origin changed"))
     class Adapter:
-        def check_origin(self, snapshot):return d.check_origin(snapshot)
+        def check_origin(self, snapshot):
+            result=d.check_origin(snapshot)
+            print("LAB_DRIVER_ORIGIN",result, "LOCK",held(),flush=True)
+            return result
         def import_node(self, image):return d.import_node(zip_path,image)
         def replace_node(self,*args):return d.replace_node(*args)
     def holders():
@@ -206,8 +210,12 @@ def run_locked_lab(engine, zip_path, evidence, held):
         return ok
 
     require(docker("image","ls","--quiet",TAG,get=True).strip()=="","candidate already loaded")
+    def observe():
+        record=capture()
+        print("LAB_OBS",checksum(record), {k:record[k]["state"] for k in NAMES},flush=True)
+        return record
     record=executor._transition(before=origin,gate=gate,evidence=evidence,authorization=auth,signature=signature,
-      verify=verify,clock=lambda:int(time.time()),held=held,read=capture,
+      verify=verify,clock=lambda:int(time.time()),held=held,read=observe,
       holders=holders,driver=Adapter(),reserve=lambda *_:None,persist=lambda doc:doc)
     observed=capture()
     require(record["fullDeployAuthorized"] is False and observed["node"]["image"]==executor.BUILD
