@@ -178,7 +178,7 @@ def link_preflight(wrapped, prefix, checkpoint, *, lock_verified, hold_value):
             "scope": "preparation-only", "deployStarted": False}
 
 
-def read_only_host_preflight():
+def read_only_host_preflight(*, expected_plan=None):
     """Entrada de ensaio local. Não cria trava, diário nem plano."""
     import fcntl
     import os
@@ -229,12 +229,19 @@ def read_only_host_preflight():
         except BlockingIOError:
             return _blocked("window_in_progress")
         raw = read_checkpoint(dfd)
-        hold = github_hold()
+        checkpoint = json.loads(raw)
+        if expected_plan is not None:
+            binding = _doc(_doc(checkpoint).get("binding"))
+            if (_doc(checkpoint).get("windowId") != expected_plan["window"]
+                    or binding.get("imageSha") != expected_plan["sha"]
+                    or any(binding.get(k+"Digest") != "sha256:"+expected_plan[k] for k in SERVICES)):
+                return _blocked("digest_mismatch")
         try:
+            hold = github_hold()
             previous = hold.read()
         except Exception:
             return _blocked("hold_unverified")
-        out = link_preflight(observe, ["/usr/bin/docker"], json.loads(raw), lock_verified=True, hold_value=previous)
+        out = link_preflight(observe, ["/usr/bin/docker"], checkpoint, lock_verified=True, hold_value=previous)
         after = os.stat("a6-window.lock", dir_fd=dfd, follow_symlinks=False)
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) or read_checkpoint(dfd) != raw:
             return _blocked("checkpoint_unverified")

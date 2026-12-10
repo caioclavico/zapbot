@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh current Odisseu preparation status
+
+[Timer]
+OnBootSec=25s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
