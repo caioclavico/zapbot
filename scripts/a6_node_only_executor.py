@@ -82,7 +82,15 @@ def _artifact(evidence):
 
 
 def preflight(*, before, report, backup, official_images, evidence, held):
-    """The only gate before import. It binds all observations to the sealed origin."""
+    """The only gate before import on the existing operational path."""
+    return _preflight(before=before, report=report, backup=backup,
+                      official_images=official_images, evidence=evidence, held=held,
+                      candidate_sha=TARGET, candidate_digests=IMAGES)
+
+
+def _preflight(*, before, report, backup, official_images, evidence, held,
+               candidate_sha, candidate_digests):
+    """Shared origin checks; revision-specific callers pin candidate identity."""
     from a6_post_v3_backup import digest
     validate_snapshot(before)
     _artifact(evidence)
@@ -104,12 +112,13 @@ def preflight(*, before, report, backup, official_images, evidence, held):
     plan = backup["plan"]
     need(backup.get("planSha256") == digest(plan) and plan.get("windowId") == before["sourceWindow"]
          and plan.get("imageSha") == before["node"]["revision"] == before["jvm"]["revision"]
-         and all(plan.get(s+"Digest") == before[s]["image"] for s in IMAGES)
+         and all(plan.get(s+"Digest") == before[s]["image"] for s in ("node", "jvm"))
          and all(plan.get(k+"Digest") == before[k]["image"] for k in ("rollbackNode","rollbackJvm")),
          "node-transition-backup-drift")
     return {"sourceWindow":before["sourceWindow"],"sourcePlanHash":before["sourcePlanHash"],
             "checkpointHash":before["checkpointHash"],"originHash":checksum(before),
-            "candidateSha":TARGET,"candidateDigests":dict(IMAGES),"buildHash":checksum(evidence)}
+            "candidateSha":candidate_sha,"candidateDigests":dict(candidate_digests),
+            "buildHash":checksum(evidence)}
 
 
 def _authorized(before, evidence, authorization, signature, verify, clock):
