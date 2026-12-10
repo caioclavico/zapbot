@@ -27,7 +27,7 @@ def require(ok, msg):
         raise ValueError(msg)
 
 
-def overlay(review, live):
+def overlay(review, live, *, ec0c73e=False):
     require(review!=live and git(live,"rev-parse","HEAD")==BASE, "wrong-live-node-base")
     require(not git(live,"status","--porcelain","--untracked-files=all"),"live-checkout-not-clean")
     candidate = (review/CORE).read_text()
@@ -41,7 +41,8 @@ def overlay(review, live):
     hook = candidate[hook_start:candidate.index(HOOK_END,hook_start)]
     require(".startFromEnv link-announcement-scope" in hook and LIVE_MEMBER in hook and
             ":getGroups" in hook and "staging-bootstrap-group?" in hook,"scope-hook-invalid")
-    module=(review/MODULE).read_bytes()
+    selected_module = ("scripts/lib/a6-link-announcement-scope-ec0c73e.cjs" if ec0c73e else MODULE)
+    module=(review/selected_module).read_bytes()
     require(module and not (live/MODULE).exists(),"scope-module-already-exists")
     patched=current.replace(ANCHOR,ANCHOR+"\n"+DEP).replace(HOOK_END,hook+HOOK_END)
     require(patched.replace(ANCHOR+"\n"+DEP,ANCHOR).replace(hook,"")==current,
@@ -62,4 +63,4 @@ if __name__ == "__main__":
     p.add_argument("--review",required=True,type=Path)
     p.add_argument("--live",required=True,type=Path)
     args=p.parse_args()
-    print(json.dumps(overlay(args.review.resolve(),args.live.resolve()),sort_keys=True))
+    print(json.dumps(overlay(args.review.resolve(),args.live.resolve(),ec0c73e=args.ec0c73e),sort_keys=True))

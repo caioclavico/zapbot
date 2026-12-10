@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   health:
-    if: github.event.pull_request.number == 217 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/odisseu-link-preflight-safe'
+    if: github.event.pull_request.number == 217 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/odisseu-link-preflight-safe' && github.event.pull_request.head.sha == '99f8ed4f42c1c0734d1cf9569c261346dc1a5c0d'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

@@ -1,0 +1,72 @@
+name: Node de preparação ec0c73e (build e socket isolados)
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - '.github/workflows/a6-node-scope-ec0c73e.yml'
+      - 'scripts/lib/a6-link-announcement-scope-ec0c73e.cjs'
+permissions:
+  contents: read
+jobs:
+  node-only:
+    if: github.event.pull_request.number == 217 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/odisseu-link-preflight-safe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: review
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: live-node
+          ref: 13dc135ad76feba54673ad77c4dd57b08cc653c6
+          persist-credentials: false
+      - name: Preparar somente o módulo e o ponto de entrada da consulta
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 -B review/scripts/a6_node_scope_build_overlay.py --review review --live live-node --ec0c73e > evidence/node-source.json
+      - name: Construir e testar o Node sem sessão ou rede de produção
+        shell: bash
+        env:
+          OVERLAY_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_HOST-}${DOCKER_CONTEXT-}"
+          test -z "$(docker ps -aq)"
+          test "$(git -C review rev-parse HEAD)" = "$OVERLAY_SHA"
+          python3 -B review/scripts/test-a6-link-announcement-scope-ec0c73e.py
+          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$OVERLAY_SHA" \
+            --label "io.odisseu.node.base-revision=$(git -C live-node rev-parse HEAD)" \
+            --label "io.odisseu.artifact.scope=node-preparation-only" \
+            -t odisseu-node-scope-preparation:isolated -f live-node/Dockerfile live-node
+          test "$(docker image inspect --format '{{.Architecture}}' odisseu-node-scope-preparation:isolated)" = amd64
+          test "$(docker image inspect --format '{{.Config.User}}' odisseu-node-scope-preparation:isolated)" = 1000:1000
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint node odisseu-node-scope-preparation:isolated -e '
+              const fs=require("node:fs"), m=require("./scripts/lib/a6-link-announcement-scope.cjs");
+              const member=require("./scripts/lib/release-group-membership.cjs");
+              if(typeof member.activeAnnouncementGroupsInPage!=="function" ||
+                 m.startFromEnv({env:{},getGroups(){throw Error("unexpected-read");}})!==null ||
+                 !fs.readFileSync("/app/target/main.js","utf8").includes("a6-link-announcement-scope.cjs"))
+                process.exit(1);
+            '
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
+            -e SCOPE_MODULE=/app/scripts/lib/a6-link-announcement-scope.cjs \
+            -v "$PWD/review/test/a6-link-announcement-scope-ec0c73e.test.cjs:/app/scope-test.cjs:ro" \
+            --entrypoint node odisseu-node-scope-preparation:isolated /app/scope-test.cjs
+          docker image inspect --format '{{.Id}}' odisseu-node-scope-preparation:isolated > evidence/node-image-id.txt
+          docker image save odisseu-node-scope-preparation:isolated | gzip -1 > evidence/node-preparation-only.tar.gz
+          (cd evidence && sha256sum node-source.json node-image-id.txt node-preparation-only.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: node-scope-preparation-only-ec0c73e
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

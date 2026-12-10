@@ -18,6 +18,18 @@ DEPS = ("imagePreparer", "backupRegistrar", "announcementScope")
 
 
 def candidate_readiness(*, host, read_plan, read_images, clock):
+    return _candidate_readiness(host=host,read_plan=read_plan,read_images=read_images,
+                                clock=clock,sha=SHA,pins=PINS)
+
+
+def candidate_readiness_ec0c73e(*, host, read_plan, read_images, clock):
+    """Build the ec0c73e readiness body; transport signing is a separate action."""
+    import a6_node_authorization_ec0c73e as candidate
+    return _candidate_readiness(host=host,read_plan=read_plan,read_images=read_images,
+                                clock=clock,sha=candidate.SHA,pins=candidate._digests())
+
+
+def _candidate_readiness(*, host, read_plan, read_images, clock, sha, pins):
     """Only obtain signed transport input; never claim or prepare a window.
 
     read_plan is the executor's trusted active plan reader (plan, sealed hash).
@@ -30,21 +42,21 @@ def candidate_readiness(*, host, read_plan, read_images, clock):
             or not re.fullmatch(r"[a-z0-9-]{4,80}", plan["window"])
             or not isinstance(plan_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", plan_hash)
             or plan.get("planHash", plan_hash) != plan_hash or not isinstance(plan.get("sha"), str)
-            or not re.fullmatch(r"[a-f0-9]{40}", plan["sha"]) or plan["sha"] == SHA
+            or not re.fullmatch(r"[a-f0-9]{40}", plan["sha"]) or plan["sha"] == sha
             or any(not isinstance(plan.get(s), str) or not re.fullmatch(r"[a-f0-9]{64}", plan[s])
-                   for s in PINS)):
+                   for s in pins)):
         raise ValueError("executor-source-not-verified")
     # Copy the plan so a mutable adapter cannot mask a drift in place.
     source = dict(plan)
-    if any("sha256:" + source[s] in PINS.values() for s in PINS):
+    if any("sha256:" + source[s] in pins.values() for s in pins):
         raise ValueError("executor-source-is-not-candidate")
     proof = host.probe_link_only()
     if (type(proof) is not dict or set(proof) != {"baseline", *DEPS}
             or proof["baseline"] != plan_hash or any(proof[k] is not True for k in DEPS)):
         raise ValueError("executor-dependencies-not-verified")
     proof = dict(proof)
-    images = read_images(SHA)
-    expected = {s: {"dockerId": pin, "digest": pin} for s, pin in PINS.items()}
+    images = read_images(sha)
+    expected = {s: {"dockerId": pin, "digest": pin} for s, pin in pins.items()}
     if type(images) is not dict or images != expected:
         raise ValueError("executor-candidate-images-not-verified")
     if read_plan() != (source, plan_hash) or host.probe_link_only() != proof:
@@ -55,7 +67,7 @@ def candidate_readiness(*, host, read_plan, read_images, clock):
     if type(now) is not int or not 1_600_000_000 <= now < 4_102_444_800:
         raise ValueError("executor-clock-not-verified")
     return {"purpose": PURPOSE, "sourceWindow": source["window"], "sourcePlanHash": plan_hash,
-            "sha": SHA, "version": VERSION, "images": expected, "checkedAt": now,
+            "sha": sha, "version": VERSION, "images": expected, "checkedAt": now,
             "expiresAt": now + MAX_AGE, **{k: True for k in DEPS}, "deployStarted": False}
 
 
