@@ -21,6 +21,7 @@ async function renderTrainerCharacterCard(character) {
     return `<rect x="${x}" y="138" width="268" height="358" rx="20" fill="#151f32" stroke="${current ? '#95f8ba' : '#34445f'}" stroke-width="${current ? 3 : 1.5}"/>
     <circle cx="${x+134}" cy="295" r="110" fill="${accent}" opacity=".13"/>
     <circle cx="${x+134}" cy="295" r="101" fill="none" stroke="${accent}" stroke-opacity=".37" stroke-dasharray="4 8"/>
+    <ellipse cx="${x+134}" cy="410" rx="88" ry="15" fill="#090e19" opacity=".7"/>
     <path d="M${x+20} 172v-14h14 M${x+234} 158h14v14" stroke="${accent}" fill="none" stroke-opacity=".8" stroke-width="2"/>`;
   };
   const background = svg(`<defs>
@@ -34,15 +35,11 @@ async function renderTrainerCharacterCard(character) {
     ${portraits.map(([id,,accent],i) => panel(id,i,accent)).join('')}
     <text x="450" y="534" text-anchor="middle" font-family="DejaVu Sans" font-size="20" fill="#c6d4ed">Use um dos comandos na mensagem para trocar.</text>`);
   const layers = await Promise.all(portraits.map(async ([id], index) => {
-    // Enquadramento de busto igual para as três artes. Algumas não têm os pés.
-    const input = await sharp(path.join(assets, `${id}.png`))
-      .trim({background:'#00000000', threshold:8}).png().toBuffer();
-    const scaled = await sharp(input).resize(214, 400, {
-      fit:'contain', position:'top', background:'#00000000'
-    }).png().toBuffer();
-    const image = await sharp(scaled).extract({left:0, top:0, width:214, height:256})
+    const image = await sharp(path.join(assets, `${id}.png`))
+      .trim({background:'#00000000', threshold: 8})
+      .resize(206, 249, {fit:'contain', background:'#00000000', position:'bottom'})
       .png().toBuffer();
-    return {input:image, left:57+index*286, top:173};
+    return {input:image, left:61+index*286, top:163};
   }));
   const overlay = svg(portraits.map(([id, name],index) => {
     const x = 30 + index*286;
