@@ -74,6 +74,8 @@ test('card and txt share the same numbered matches and preserve text mode on pag
   assert.equal(card.grid[0].proximaEvolucao, 'Clefable');
   assert.equal(card.grid[0].nivelProximaEvolucao, null);
   assert.match(card.caption, /!pk item pedra-lua txt/);
+  assert.match(card.caption, /`!pk item equipado`/);
+  assert.match(card.caption, /`!pk item detalhes pedra-lua`/);
   assert.doesNotMatch(card.caption, /Clefairy/);
   assert.match(text.text, /!pk item pedra-lua 1 txt/);
   assert.match(text.text, /#10 \*Clefairy\* → Clefable/);
@@ -86,8 +88,10 @@ test('item equipado lê o ativo ou a posição da coleção e trata número ause
     { nome: 'Pikachu', collectionIndex: 10 },
     { nome: 'Clefairy', collectionIndex: 30, item: 'exp-share' }
   ] };
-  assert.equal(formatHeldItem(data), '🎒 *Clefairy* (ativo) está segurando *Exp. Share*.');
-  assert.equal(formatHeldItem(data, '1'), '🎒 *Pikachu* está sem item equipado.');
+  assert.match(formatHeldItem(data), /Clefairy.*segurando \*Exp\. Share\*/);
+  assert.match(formatHeldItem(data), /`!pk item detalhes exp-share`/);
+  assert.match(formatHeldItem(data, '1'), /Pikachu.*sem item equipado/);
+  assert.match(formatHeldItem(data, '1'), /`!pk item detalhes restos`/);
   assert.match(formatHeldItem(data, '3'), /Não achei esse número/);
   assert.match(formatHeldItem(data, '1a'), /item equipado 2/);
   assert.match(formatHeldItem({ collection: [] }), /não tem Pokémon/);

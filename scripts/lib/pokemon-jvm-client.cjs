@@ -411,6 +411,7 @@ function createClient(config = {}) {
     grantEgg: (body) => mutateOnce('/v1/adventure/eggs/grant', body),
     incubateEgg: (body) => mutateOnce('/v1/adventure/eggs/incubate', body),
     hatchEgg: (body) => mutateOnce('/v1/adventure/eggs/hatch', body),
+    getShopItem: (item) => request('GET', `/v1/shop/item${q({ item })}`),
     getShop: ({ chatId, playerId }) =>
       request('GET', `/v1/shop${q({ chatId, playerId })}`),
     getInventory: ({ chatId, playerId }) =>

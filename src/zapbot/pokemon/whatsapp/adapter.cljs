@@ -3249,11 +3249,10 @@
                                                        #js {:filename "loja-pokemon.png"}))]
                       (envelope-jvm pedido texto img))
 
-                    (or (= "detalhes" sub) (= "detalhe" sub) (= "info" sub))
-                    (p/let [data (desempenho/medir! ctx "pokemon_jvm_shop"
-                                     #(.getShop jvm #js {:chatId chat-id :playerId player-id}))
-                            it (.findShopItem jvm-present data item-raw)]
-                      (envelope-jvm pedido (.formatShopDetails jvm-present it "!loja")))
+                    (contains? #{"detalhes" "detalhe" "info"} sub)
+                    (p/let [d (when (seq item-raw) (.getShopItem jvm item-raw))]
+                      (envelope-jvm pedido (.formatShopDetails jvm-present (some-> d .-item) "!loja"
+                                                                       (str config/prefix "pk"))))
 
                     (= "comprar" sub)
                     (do
@@ -3575,13 +3574,24 @@
 
                 "item"
                 (let [prefix (str config/prefix "pk")
+                      sub (str/lower-case (str (first resto)))
                       txt? (contains? #{"txt" "texto"} (last resto))
                       args-item (if txt? (butlast resto) resto)
                       pagina? (and (> (count args-item) 1)
                                    (re-matches #"[1-9][0-9]*" (str (last args-item))))
                       item (str/join " " (if pagina? (butlast args-item) args-item))
                       pagina (if pagina? (last args-item) 1)]
-                  (if (= "equipado" (first resto))
+                  (cond
+                    (contains? #{"ajuda" "help" "?"} sub)
+                    (envelope-jvm pedido (.formatHelp jvm-present "item" prefix))
+
+                    (contains? #{"detalhes" "detalhe" "info"} sub)
+                    (let [nome (str/join " " (rest resto))]
+                      (p/let [d (when (seq nome) (.getShopItem jvm nome))]
+                        (envelope-jvm pedido (.formatShopDetails jvm-present (some-> d .-item)
+                                                                              (str prefix " item") prefix))))
+
+                    (= "equipado" sub)
                     (let [idx (second resto)]
                       (if (and (<= (count resto) 2)
                                (or (nil? idx) (re-matches #"[1-9][0-9]*" idx)))
@@ -3589,6 +3599,7 @@
                                        #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))]
                           (envelope-jvm pedido (.formatHeldItem item-eligibility col idx prefix)))
                         (envelope-jvm pedido (.formatHeldItem item-eligibility nil "invalid" prefix))))
+                    :else
                     (if (.resolveEvolutionItem item-eligibility item)
                       (p/let [col (desempenho/medir! ctx "pokemon_jvm_collection"
                                      #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))

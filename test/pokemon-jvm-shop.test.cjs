@@ -30,7 +30,7 @@ test('formatShop e buy', () => {
     itens: [{ itemId: 'pocao', nome: 'Poção de Vida', emoji: '🧪', preco: 20 }]
   });
   assert.match(text, /Loja Pokémon/);
-  assert.match(text, /pocao/);
+  assert.match(text, /Poção de Vida\* · 20 moedas/);
   assert.match(present.formatShopBuy({
     nome: 'Poção de Vida', emoji: '🧪', coins: 80
   }), /Comprou/);
@@ -50,5 +50,34 @@ test('formatInventory e item use', () => {
 });
 
 test('kit/diario permanecem bloqueados na mensagem de inventário', () => {
-  assert.match(present.formatInventory({ itens: [] }), /Kit\/diário|bloqueados/i);
+  assert.doesNotMatch(present.formatInventory({ itens: [] }), /!mochila (?:kit|diário|diario)/i);
+});
+
+test('a loja não repete efeitos; detalhes conservam efeito e atalhos', () => {
+  const faixa = {itemId:'faixa-foco',nome:'Faixa de Foco',preco:55,equipavel:true,
+    descricao:'Com HP cheio, sobrevive com 1 HP uma vez por batalha.'};
+  const restos = {itemId:'restos',nome:'Restos',preco:45,equipavel:true,
+    descricao:'Recupera 1/16 do HP máximo no fim do turno.'};
+  const shop = present.formatShop({itens:[faixa,restos]});
+  assert.match(shop,/Faixa de Foco\* · 55 moedas/);
+  assert.match(shop,/Restos\* · 45 moedas/);
+  assert.doesNotMatch(shop,/sobrevive|1\/16|HP máximo/);
+  assert.match(shop,/!loja detalhes faixa-foco/);
+  assert.match(present.formatShopDetails(faixa),/uma vez por batalha/);
+  assert.match(present.formatShopDetails(restos,'!pk item'),/1\/16 do HP/);
+  assert.match(present.formatShopDetails(restos),/`!pk item equipado`/);
+  assert.match(present.formatShopDetails(null,'!pk item'),/!pk item detalhes faixa-foco/);
+  const evo = present.formatShopDetails({itemId:'magmarizador',nome:'Magmarizador',
+    origem:'missoes',equipavel:true,descricao:'Magmar → Magmortar na troca.'});
+  assert.match(evo,/Fora da loja · recompensa de missões/);
+  assert.match(evo,/!pk item magmarizador/);
+  assert.doesNotMatch(evo,/!loja comprar magmarizador/);
+  const help = present.formatHelp('item');
+  assert.match(help,/`!pk item equipado`/);
+  assert.match(help,/`!pk item equipado 3`/);
+  assert.match(help,/`!pk item detalhes faixa-foco`/);
+  assert.match(help,/`!pk item detalhes restos`/);
+  const resposta = present.formatItemUse({kind:'equip',idx:2,itemId:'restos',pokemon:{nome:'Pikachu'}});
+  assert.match(resposta,/`!pk item equipado 3`/);
+  assert.match(resposta,/`!pk item detalhes restos`/);
 });

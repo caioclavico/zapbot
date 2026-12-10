@@ -72,6 +72,8 @@ jobs:
         run: node --test test/pokemon-jvm-move-accuracy.test.cjs test/pokemon-jvm-battle-ui.test.cjs test/pokemon-jvm-present.test.cjs test/pokemon-item-eligibility.test.cjs test/pokemon-jvm-raid.test.cjs test/pokemon-local-art.test.cjs test/pokemon-sprite-cache.test.cjs test/pokemon-jvm-media-security.test.cjs test/pokemon-silhouettes.test.cjs test/pokemon-a6-sprite-placeholder.test.cjs
       - name: Cartão e seleção de personagem do treinador
         run: node --test test/pokemon-trainer-character.test.cjs
+      - name: Loja compacta e detalhes de itens
+        run: node --test test/pokemon-jvm-shop.test.cjs test/pokemon-a6-ux-help-coins.test.cjs
       - name: Progressive XP v3 — presenter/compatibilidade
         run: node --test test/pokemon-a6-progressive-xp-v3.test.cjs
       - name: PNG de chocagem e entrega automática
@@ -216,6 +218,9 @@ jobs:
       - name: M2 saves
         run: clojure -M:test-m2-trainer
 
+      - name: Catálogo e detalhes dos itens na bridge
+        run: >-
+          clojure -M -e "(require 'clojure.test 'pokemon.tests.shop-item-details-test) (let [r (clojure.test/run-tests 'pokemon.tests.shop-item-details-test)] (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"
       - name: Personagem do treinador na bridge e no Datomic
         run: >-
           clojure -M -e "(require 'clojure.test 'pokemon.tests.trainer-character-test) (let [r (clojure.test/run-tests 'pokemon.tests.trainer-character-test)] (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"

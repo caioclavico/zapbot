@@ -4359,29 +4359,18 @@ function resolveHatchEggIndex(data, oneBased) {
 }
 
 function formatShop(data, prefix = '!loja') {
-  const itens = (data && data.itens) || [];
-  const lines = [
+  const d = data || {};
+  return [
     '🏪 *Loja Pokémon*',
-    `💰 Saldo: ${data.coins != null ? data.coins : 0} moedas`,
-    `🎒 Mochila: ${data.ocupacaoMochila || 0}/${data.capacidadeMochila || '?'} (${data.livres != null ? data.livres : '?'} livres)`,
-    ''
-  ];
-  for (const it of itens) {
-    const id = it.itemId || it['item-id'] || '?';
-    const desc = String(it.descricao || '').trim();
-    const efeito = desc.length > 90 ? `${desc.slice(0, 87)}…` : desc;
-    lines.push(`${it.emoji || '•'} *${it.nome}* — ${it.preco} moedas`);
-    lines.push(`   \`${id}\`${efeito ? ` · ${efeito}` : ''}`);
-    lines.push(`   Comprar: \`${prefix} comprar ${id}\``);
-  }
-  lines.push(
+    `💰 Saldo: ${d.coins ?? 0} moedas`,
     '',
-    `Detalhes: \`${prefix} detalhes <item>\``,
-    'Inventário: `!mochila`',
-    'Pokébolas e pedras *não* estão à venda aqui (missões/ginásios).',
-    'Incubadoras extra/especial: 200/400 moedas (`incubadora-extra`, `incubadora-especial`).'
-  );
-  return lines.join('\n');
+    ...((d.itens || []).map(it => `${it.emoji || '•'} *${it.nome}* · ${it.preco} moedas`)),
+    ...pokemonFooter([
+      `\`${prefix} detalhes faixa-foco\` — ver o efeito de um item`,
+      `\`${prefix} comprar restos\` — exemplo de compra`,
+      '\`!mochila\` — ver seus itens'
+    ])
+  ].join('\n');
 }
 
 function formatShopBuy(data) {
@@ -4393,13 +4382,28 @@ function formatShopBuy(data) {
   return `${emoji} Comprou *${nome}*! Saldo: ${data.coins} moedas.`;
 }
 
-function formatShopDetails(item, prefix = '!loja') {
-  if (!item) return `❓ Item não encontrado. Use ${prefix}.`;
+function formatShopDetails(item, prefix = '!loja', pk = '!pk') {
+  const example = `${prefix} detalhes faixa-foco`;
+  if (!item) return [
+    '❓ Não encontrei esse item. Use o nome que aparece na loja ou na mochila.',
+    ...pokemonFooter([`\`${example}\` — exemplo`, '\`!loja\` — ver itens à venda'])
+  ].join('\n');
+  const id = item.itemId || item['item-id'] || '';
+  const origem = ({ missoes: 'recompensa de missões', diario: 'recompensa diária', ginasio: 'recompensa de ginásio' })[item.origem];
   return [
-    `${item.emoji || '•'} *${item.nome}* (\`${item.itemId}\`)`,
-    item.preco != null ? `💰 Preço: ${item.preco} moedas` : '🎁 Não está à venda',
-    item.descricao || ''
-  ].filter(Boolean).join('\n');
+    `${item.emoji || '•'} *${item.nome}*`,
+    item.preco != null ? `💰 Preço: ${item.preco} moedas` : `🎁 Fora da loja${origem ? ` · ${origem}` : ''}`,
+    '',
+    `*Efeito:* ${item.descricao || 'Ainda sem descrição no catálogo.'}`,
+    ...pokemonFooter([
+      item.preco != null ? `\`!loja comprar ${id}\` — comprar` : null,
+      item.equipavel ? `\`${pk} equipar <n> ${id}\` — equipar no Pokémon escolhido` : null,
+      item.equipavel ? `\`${pk} item equipado\` — conferir o Pokémon ativo` : null,
+      (id === 'catalisador-evolutivo' || id.startsWith('pedra-') || (item.equipavel && item.origem === 'missoes'))
+        ? `\`${pk} item ${id}\` — ver Pokémon compatíveis` : null,
+      `\`${pk} item\` — voltar ao menu de itens`
+    ])
+  ].join('\n');
 }
 
 function formatBagKit(data, prefix = '!mochila') {
@@ -4483,6 +4487,7 @@ function formatInventory(data, prefix = '!mochila') {
   lines.push(...pokemonFooter([
     pendentes.length ? `\`${prefix} resgatar\` — recolher o que couber` : null,
     `\`!loja\` — ver itens e preços`,
+    `\`!pk item\` — consultar efeitos e equipamento`,
     `\`!loja comprar mochila\` — ampliar a mochila`
   ]));
   return lines.join('\n');
@@ -5156,7 +5161,12 @@ function formatItemUse(data, prefix = '!pk') {
     return `💎 *${nome}* foi revivido com HP completo. 1 Reviver consumido. ${prefix} time`;
   }
   if (data && data.kind === 'equip') {
-    return `🎒 *${nome}* agora segura \`${data.itemId}\`.`;
+    const id = data.itemId;
+    const slot = Number.isInteger(data.idx) ? ` ${data.idx + 1}` : '';
+    return [
+      `🎒 *${nome}* agora segura \`${id}\`.`,
+      ...pokemonFooter([`\`${prefix} item equipado${slot}\` — conferir`, `\`${prefix} item detalhes ${id}\` — ver o efeito`])
+    ].join('\n');
   }
   return `✅ Item usado em *${nome}*.`;
 }
@@ -5468,7 +5478,7 @@ const HELP_TOPICS = {
       '',
       'Bolas: Pokébola, Grande Bola, Ultra Bola.',
       'Frambo aumenta a chance da próxima captura.',
-      `\`${p} item equipado [n]\` — consulte o item do Pokémon; sem número, usa o ativo`,
+      `\`${p} item equipado 3\` — consulte o Pokémon nº 3; sem o número, vê o ativo`,
       `\`${p} ovos\` — veja a lista e as raridades dos ovos`,
       `\`${p} professor doces\` — veja os doces por família`,
       '',
@@ -5545,17 +5555,17 @@ const HELP_TOPICS = {
   },
   item: {
     aliases: [],
-    titulo: '🪨 *Ajuda — Itens de evolução e equipamento*',
+    titulo: '🎒 *Ajuda — Itens e equipamento*',
     corpo: (p) => [
-      'Descubra quais Pokémon do seu save ativo podem usar uma pedra ou o Catalisador Evolutivo, sem abrir cada ficha.',
+      `\`${p} item equipado\` — vê o que o Pokémon ativo está segurando.`,
+      `\`${p} item equipado 3\` — consulta o Pokémon nº 3 da coleção.`,
       '',
-      `\`${p} item pedra da lua\` — lista os Pokémon compatíveis, com o número da coleção e a evolução.`,
-      `\`${p} item pedra da lua txt\` — mostra a mesma lista em texto, sem imagem.`,
-      `\`${p} item equipado [n]\` — consulta o que o Pokémon está segurando; sem número, consulta o ativo.`,
-      'A consulta não gasta o item. Para evoluir, use o comando indicado no resultado.',
+      `\`${p} item detalhes faixa-foco\` · \`${p} item detalhes restos\` — efeito e como usar.`,
+      `\`${p} item pedra da lua\` — lista as evoluções compatíveis na coleção.`,
+      `\`${p} item pedra da lua txt\` — consulta sem imagem.`,
+      `\`${p} equipar <n> <item>\` — equipa um item da mochila.`,
       '',
-      '📌 *Próximo comando*',
-      `\`${p} item pedra da lua\``
+      ...pokemonFooter(['\`!loja\` — preços', '\`!loja detalhes restos\` — detalhes antes de comprar'])
     ].join('\n')
   },
   liga: {
