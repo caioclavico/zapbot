@@ -138,13 +138,10 @@
     "Salva ou substitui escalação nomeada, sem reservar Pokémon.")
 
   (use-named-team! [this writer-ctx request]
-    "Aplica escalação nomeada ao ginásio ou liga, revalidando IDs.")
+    "Aplica a escalação nomeada aos ginásios de Kanto, revalidando IDs.")
 
   (delete-named-team! [this writer-ctx request]
     "Exclui escalação nomeada do save.")
-
-  (select-league! [this writer-ctx request]
-    "Seleciona a liga canônica para o save ativo.")
 
   (start-gym-challenge! [this writer-ctx request]
     "Inicia combate 3×3; resultado só via turnos + resolve interno.")

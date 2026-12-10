@@ -2136,18 +2136,17 @@
                                                        :name nome :indices (clj->js idxs)})]
                           (envelope-jvm pedido (str "✅ Escalação *" nome "* salva.")))))
                     (= sub "usar")
-                    (let [dest (if (#{"liga" "ginasio" "ginásio"} (str/lower-case (str (last restp))))
-                                 (str/lower-case (str (last restp))) "liga")
-                          nome (team-name (if (= dest "liga") restp (butlast restp)))]
+                    (let [gym-suffix? (#{"ginasio" "ginásio"} (str/lower-case (str (last restp))))
+                          nome (team-name (if gym-suffix? (butlast restp) restp))]
+                      (when (str/blank? nome)
+                        (throw (erro-contrato (str "❓ Use " config/prefix "pk times usar <nome> ginasio."))))
                       (p/let [a (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                              d (.useTeam jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId a)
-                                                   :fenceGeneration (.-fenceGeneration a) :operationId (op-id (str "team-use:" nome ":" dest))
-                                                   :name nome :destination (if (= dest "ginásio") "ginasio" dest)})]
-                        (envelope-jvm pedido (if (= dest "liga")
-                                                 (str "✅ Escalação *" nome "* guardada para a categoria de liga."
-                                                      "\nO PvP atual não usa esse time: começa com o Pokémon ativo."
-                                                      "\n\n📌 *Próximo comando*\n`" config/prefix "pk ajuda pvp`")
-                                                 (str "✅ Escalação *" nome "* preparada para " dest ".")))))
+                              _ (.useTeam jvm #js {:chatId chat-id :playerId player-id
+                                                   :saveId (.-activeSaveId a)
+                                                   :fenceGeneration (.-fenceGeneration a)
+                                                   :operationId (op-id (str "team-use:" nome ":ginasio"))
+                                                   :name nome :destination "ginasio"})]
+                        (envelope-jvm pedido (str "✅ Escalação *" nome "* preparada para Kanto."))))
                     (contains? #{"excluir" "apagar" "remover"} sub)
                     (let [nome (team-name restp)]
                       (p/let [a (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})

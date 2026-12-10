@@ -5289,6 +5289,7 @@ const HELP_TOPICS = {
         itens: [
           ['cacar', 'Caçadas e captura'],
           ['batalha', 'Combate selvagem'],
+          ['liga', 'A jornada de Kanto'],
           ['ginasio', 'Ginásios e territórios'],
           ['insignias', 'Álbum das oito insígnias'],
           ['temporada', 'Ranking semanal'],
@@ -5769,7 +5770,7 @@ const HELP_TOPICS = {
       `\`${p} trocar <número>\` — escolha no \`${p} time\` durante a luta`,
       `\`${p} sair\` — abandona (regras do desafio)`,
       '',
-      'O desafio começa com seu Pokémon ativo e mostra a faixa de níveis aceita. Não usa a escalação salva de liga.',
+      'O desafio começa com seu Pokémon ativo e mostra a faixa de níveis aceita.',
       'Cada treinador pode trocar três vezes, com 60s entre trocas. Trocar passa a vez e exige até 3 níveis de diferença do adversário em campo.',
       '1 desafio/batalha PvP por chat.'
     ].join('\n')

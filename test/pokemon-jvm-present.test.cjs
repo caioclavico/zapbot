@@ -500,14 +500,14 @@ test('retrospectiva exibe só troféus conhecidos e distingue empate e ano em cu
   assert.doesNotMatch(formatPokemonRetrospective({...data, trophies: []}), /🏆/);
 });
 
-test('ajuda lista a busca por item sem promover a liga não integrada', () => {
+test('ajuda lista a busca por item e o convite de Kanto', () => {
   assert.deepEqual(present.resolveHelpRequest(['ajuda', 'item']), { topic: 'item' });
   assert.equal(present.resolveCommand(['item', 'pedra', 'da', 'lua']), 'item');
   const indice = present.formatHelp(null, '!pk');
   assert.match(indice, /!pk ajuda item/);
-  assert.doesNotMatch(indice, /!pk ajuda liga\b/);
+  assert.match(indice, /!pk ajuda liga\b/);
   assert.match(present.formatHelp('item', '!pk'), /!pk item pedra da lua/);
-  assert.match(present.formatHelp('liga', '!pk'), /ainda não são usadas nas batalhas/);
+  assert.match(present.formatHelp('liga', '!pk'), /A COROA DE KANTO TE ESPERA/);
   assert.doesNotMatch(present.formatTeams({ teams: [{ name: 'Meu time' }] }), /\[liga\|ginasio\]/);
 });
 
@@ -524,7 +524,7 @@ test('mochila mostra só o total de ovos, sem raridade e sem misturar os slots',
   assert.match(empty, /Doces Pokémon: \*0\*/);
 });
 
-test('central de ajuda inclui ações públicas que faltavam e não lista a liga inativa', () => {
+test('central de ajuda inclui a Liga de Kanto e não lista comando interno', () => {
   const guia = present.formatHelp(null, '!pk');
   assert.match(guia, /!pk ajuda mt/);
   assert.doesNotMatch(guia, /`!pk mt`/);
@@ -558,7 +558,8 @@ test('central de ajuda inclui ações públicas que faltavam e não lista a liga
   })) assert.equal(present.resolveHelpTopic(alias), tema);
   assert.equal(present.resolveCommand(['reviver', '2']), 'reviver');
   assert.equal(present.resolveCommand(['rev', '2']), 'reviver');
-  assert.doesNotMatch(guia, /!pk ajuda (liga|recibo)\b/);
+  assert.match(guia, /!pk ajuda liga\b/);
+  assert.doesNotMatch(guia, /!pk ajuda recibo\b/);
 });
 
 test('Kanto separa insígnia e território e só oferece desafio disponível', () => {

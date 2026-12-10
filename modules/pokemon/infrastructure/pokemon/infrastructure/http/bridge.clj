@@ -237,8 +237,7 @@
      :recovery_save_not_found
      :invalid_trade :invalid_trade_transition :trade_expired) 400
     :recovery_import_unauthorized 401
-    (:invalid_team :invalid_destination :team_not_found :team_pokemon_missing :invalid_league
-     :league_not_selected :team_league_ineligible :team_pokemon_unhealthy) 400
+    (:invalid_team :invalid_destination :team_not_found :team_pokemon_missing :invalid_league) 400
     (:stale_writer_fence :writer_fence_conflict :tx_datoms_conflict :activate_conflict
      :receipt_payload_mismatch :reward_conflict :reward_save_mismatch
      :operation_forbidden :battle_pending :battle_already_active
@@ -883,23 +882,22 @@
                         (throw (err/error :invalid_query {})))
                       (ok! ex (reads/team-csv store chat player save))))
 
-                (contains? #{"/v1/teams/save" "/v1/teams/use" "/v1/teams/delete" "/v1/teams/league"} path)
+                (contains? #{"/v1/teams/save" "/v1/teams/use" "/v1/teams/delete"} path)
                 (do (require-method! ex #{"POST"})
                     (let [body (read-body ex) chat (g body "chatId") player (g body "playerId")
                           save (g body "saveId") fence (long-or-nil (g body "fenceGeneration"))
                           op (g body "operationId") name (g body "name") actor (header ex "X-Actor-Player-Id")
                           req {:chat-id chat :player-id player :save-id save :fence-generation fence
                                :operation-id op :name name :indices (or (g body "indices") [])
-                               :destination (g body "destination") :league-id (g body "leagueId")}]
+                               :destination (g body "destination")}]
                       (when (or (str/blank? chat) (str/blank? player) (str/blank? save)
                                 (nil? fence) (str/blank? op) (not= actor player)
-                                (and (not= path "/v1/teams/league") (str/blank? name)))
+                                (str/blank? name))
                         (throw (err/error :invalid_query {})))
                       (ok! ex
                            (case path
                              "/v1/teams/save" (tx/save-named-team! store req)
                              "/v1/teams/use" (tx/use-named-team! store req)
-                             "/v1/teams/league" (tx/select-league! store req)
                              (tx/delete-named-team! store req)))))
 
                 (= path "/v1/collection")
