@@ -5543,10 +5543,11 @@ const HELP_TOPICS = {
     aliases: [],
     titulo: '🪨 *Ajuda — Itens de evolução e equipamento*',
     corpo: (p) => [
-      'Descubra quais Pokémon do seu save ativo podem usar uma pedra ou o Catalisador Evolutivo, sem abrir cada ficha.',
+      'Veja quais Pokémon da sua coleção podem evoluir com pedras, Catalisador Evolutivo ou itens de troca.',
       '',
       `\`${p} item pedra da lua\` — lista os Pokémon compatíveis, com o número da coleção e a evolução.`,
       `\`${p} item pedra da lua txt\` — mostra a mesma lista em texto, sem imagem.`,
+      `\`${p} item magmarizador\` — veja quem evolui com o item equipado ao ser trocado.`,
       `\`${p} item equipado [n]\` — consulta o que o Pokémon está segurando; sem número, consulta o ativo.`,
       'A consulta não gasta o item. Para evoluir, use o comando indicado no resultado.',
       '',

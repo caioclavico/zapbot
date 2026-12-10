@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PEDRAS } = require('../scripts/lib/pokemon-pokeapi.cjs');
-const { resolveEvolutionItem, formatItemEligibility } = require('../scripts/lib/pokemon-item-eligibility.cjs');
+const { TROCA, buildItemEligibility, resolveEvolutionItem, formatItemEligibility } = require('../scripts/lib/pokemon-item-eligibility.cjs');
 
 test('resolves all canonical stones, their in-game names, and common aliases', () => {
   for (const [id, pedra] of Object.entries(PEDRAS)) {
@@ -13,7 +13,7 @@ test('resolves all canonical stones, their in-game names, and common aliases', (
   assert.equal(resolveEvolutionItem('  Pedra    de Lua  '), 'pedra-lua');
   assert.equal(resolveEvolutionItem('moon-stone'), 'pedra-lua');
   assert.equal(resolveEvolutionItem('pedra do sol'), 'pedra-solar');
-  assert.equal(resolveEvolutionItem('Pedra do Rei'), null);
+  assert.equal(resolveEvolutionItem('Pedra do Rei'), 'pedra-rei');
   assert.equal(resolveEvolutionItem('constructor'), null);
 });
 
@@ -91,4 +91,42 @@ test('item equipado lê o ativo ou a posição da coleção e trata número ause
   assert.match(formatHeldItem(data, '3'), /Não achei esse número/);
   assert.match(formatHeldItem(data, '1a'), /item equipado 2/);
   assert.match(formatHeldItem({ collection: [] }), /não tem Pokémon/);
+});
+
+test('every trade evolution in the JVM rules is discoverable and its item is equippable', () => {
+  const { readFileSync } = require('node:fs');
+  const jvm = readFileSync(require.resolve('../modules/pokemon/domain/pokemon/domain/trade_evolution.clj'), 'utf8');
+  const shop = readFileSync(require.resolve('../modules/pokemon/domain/pokemon/domain/shop.clj'), 'utf8');
+  const aliases = jvm.split('(def ^:private item->pokeapi')[1].split('(def ^:private rules')[0];
+  const rules = jvm.split('(def ^:private rules')[1].split('(def ^:private base-stats')[0];
+  const pairs = Object.fromEntries([...aliases.matchAll(/"([a-z-]+)" "([a-z-]+)"/g)].map(m => m.slice(1)));
+  assert.deepEqual(Object.keys(TROCA).sort(), Object.keys(pairs).sort());
+  for (const [id, en] of Object.entries(pairs)) {
+    const expected = Object.fromEntries([...rules.matchAll(/"([a-z0-9-]+)" \[\{:target "([a-z0-9-]+)" :item "([a-z-]+)"\}\]/g)]
+      .filter(m => m[3] === en).map(m => m.slice(1, 3)));
+    assert.ok(Object.keys(expected).length > 0, id);
+    assert.deepEqual(TROCA[id].evolucoes, expected);
+    assert.equal(resolveEvolutionItem(en), id);
+    assert.equal(resolveEvolutionItem(TROCA[id].nome), id);
+    assert.match(shop, new RegExp('"' + id + '" .+?:equipavel\\? true'));
+    assert.ok(formatItemEligibility(null, '').includes(TROCA[id].nome));
+  }
+});
+
+test('trade item shows correct collection slot and next action in card and text', () => {
+  const c = { collection: [{ species: 'pikachu' }, { species: 'magmar' }, { species: 'swirlix', item: 'chicote-doce' }, { species: 'feebas' }, { species: 'constructor' }] };
+  const magmar = buildItemEligibility(c, 'Magmarizador');
+  assert.equal(magmar.grid[0].collectionIndex, 1);
+  assert.equal(magmar.grid[0].proximaEvolucao, 'Magmortar');
+  assert.match(magmar.caption, /!pk equipar 2 magmarizador/);
+  assert.match(magmar.text, /!pk equipar 2 magmarizador/);
+  assert.match(magmar.caption, /Quem recebe/);
+  assert.doesNotMatch(magmar.caption, /!pk evoluir/);
+  const swirlix = buildItemEligibility(c, 'Chicote Doce');
+  assert.match(swirlix.text, /#3 \*Swirlix\* → Slurpuff/);
+  assert.match(swirlix.caption, /já está segurando/);
+  assert.doesNotMatch(swirlix.caption, /!pk equipar/);
+  assert.equal(buildItemEligibility(c, 'escama prisma').grid[0].proximaEvolucao, 'Milotic');
+  assert.match(formatItemEligibility({ collection: [] }, 'whipped dream'), /Swirlix → Slurpuff/);
+  assert.doesNotMatch(formatItemEligibility({ collection: [] }, 'Chicote Doce'), /!pk equipar/);
 });
