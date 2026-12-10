@@ -501,7 +501,7 @@ function nomeGolpeUi(golpe, idx) {
     }
   }
   const tipo = golpe && (golpe.tipo || golpe.type);
-  if (tipo) return `Golpe ${TIPOS_PT[tipo] || tipo}`;
+  if (tipo) return `Golpe ${TIPOS_PT[tipo] || tipo} #${idx + 1} (nome não identificado)`;
   if (golpe && golpe.golpeIrrecuperavel) return `Golpe ${idx + 1} (irrecuperável)`;
   return `Golpe ${idx + 1}`;
 }
