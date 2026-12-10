@@ -1,0 +1,22 @@
+name: Teste isolado do escopo de anúncio A6
+on:
+  pull_request:
+    paths:
+      - 'scripts/lib/a6-link-announcement-scope.cjs'
+      - 'scripts/a6_link_*.py'
+      - 'test/a6-link-announcement-scope.test.cjs'
+      - '.github/workflows/a6-link-announcement-scope.yml'
+permissions:
+  contents: read
+jobs:
+  local-socket:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: node --test test/a6-link-announcement-scope.test.cjs
+      - run: |
+          python3 -B scripts/test-a6-link-canonical-host.py
+          python3 -B scripts/test-a6-link-executor-readiness.py

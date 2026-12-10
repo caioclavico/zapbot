@@ -58,6 +58,16 @@ class CanonicalHostAdapter:
         # scope snapshots without adding any group ID to the signed receipt.
         self._previous_scope = None
 
+    @classmethod
+    def with_local_announcement_scope(cls, *, read_plan, official_preflight, read_images,
+                                      read_backup, socket_path, key_path, coordinator_uid=1000):
+        """Use only the authenticated Unix socket enrolled for the live coordinator."""
+        from a6_link_announcement_scope import local_active_group_reader
+        return cls(read_plan=read_plan, official_preflight=official_preflight, read_images=read_images,
+                   read_backup=read_backup, read_active_groups=local_active_group_reader(
+                       read_plan=read_plan, socket_path=socket_path, key_path=key_path,
+                       coordinator_uid=coordinator_uid))
+
     def probe_link_only(self):
         plan, pin = self.read_plan()
         need(type(plan) is dict and isinstance(pin, str) and PLAN_HASH.fullmatch(pin)

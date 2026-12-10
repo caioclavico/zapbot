@@ -32,6 +32,8 @@
 (def ^:private startup (js/require "../scripts/lib/whatsapp-startup.cjs"))
 (def ^:private group-discovery (js/require "../scripts/lib/bootstrap-group-discovery.cjs"))
 (def ^:private release-bootstrap (js/require "../scripts/lib/release-bootstrap.cjs"))
+(def ^:private release-membership (js/require "../scripts/lib/release-group-membership.cjs"))
+(def ^:private link-announcement-scope (js/require "../scripts/lib/a6-link-announcement-scope.cjs"))
 (def ^:private ^js node-maintenance (js/require "../scripts/lib/a6-maintenance.cjs"))
 (def ^:private shutdown-control (js/require "../scripts/lib/a6-shutdown.cjs"))
 
@@ -757,6 +759,22 @@
             (catch :default err
               (js/console.warn "[release-announcer] coordinator unavailable"
                                (or (.-code err) "configuration_error"))
+              nil))
+          announcement-scope-reader
+          (try
+            (when (and (not config/staging-bootstrap-group?)
+                       (not config/staging-allow-qr?)
+                       (platform/enabled?))
+              (.startFromEnv link-announcement-scope
+                #js {:env (.-env js/process)
+                     :isReady (fn [] (.acceptingReady recovery))
+                     :getGroups
+                     (fn []
+                       (if-let [page (.-pupPage client)]
+                         (.evaluate page (.-activeAnnouncementGroupsInPage release-membership))
+                         (p/resolved nil)))}))
+            (catch :default _
+              (js/console.warn "[announcement-scope] reader unavailable")
               nil))
           server (saude/servir!
                   diagnostico client
