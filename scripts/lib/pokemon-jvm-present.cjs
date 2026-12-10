@@ -8,6 +8,7 @@
 const PAGE_SIZE = 12;
 const { availableEggs, summarizeEggInventory } = require('./egg-inventory-summary.cjs');
 const nomesGolpe = require('./move-names.cjs');
+const { trainerCharacterName, trainerCharacterCommand, trainerCharacterHelpCommands } = require('./pokemon-trainer-characters.cjs');
 const efeitosGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effects.json'), 'utf8'));
 const auditoriaGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effect-audit.json'), 'utf8'));
 const mecanicasGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-mechanics.json'), 'utf8'));
@@ -908,6 +909,9 @@ function formatTrainer(data, playerName, prefix = '!pk') {
     }
     lines.push(`_Título: ${prefix} titulo_`);
   }
+
+  lines.push('', `🎨 Personagem: *${trainerCharacterName(d.trainerCharacter)}*`,
+    `\`${trainerCharacterCommand(prefix)}\` — trocar personagem do cartão`);
 
   return lines.join('\n');
 }
@@ -5198,7 +5202,7 @@ const HELP_TOPICS = {
         emoji: '👤',
         nome: 'TREINADOR E PERFIL',
         itens: [
-          ['treinador', 'Perfil, saves e títulos'],
+          ['treinador', 'Cartão, personagens, saves e títulos'],
           ['retrospectiva', 'Sua jornada Pokémon no ano'],
           ['pokemometro', 'Números do jogo no WhatsApp'],
           ['recompensas', 'Moedas, PE e conquistas']
@@ -5543,11 +5547,10 @@ const HELP_TOPICS = {
     aliases: [],
     titulo: '🪨 *Ajuda — Itens de evolução e equipamento*',
     corpo: (p) => [
-      'Veja quais Pokémon da sua coleção podem evoluir com pedras, Catalisador Evolutivo ou itens de troca.',
+      'Descubra quais Pokémon do seu save ativo podem usar uma pedra ou o Catalisador Evolutivo, sem abrir cada ficha.',
       '',
       `\`${p} item pedra da lua\` — lista os Pokémon compatíveis, com o número da coleção e a evolução.`,
       `\`${p} item pedra da lua txt\` — mostra a mesma lista em texto, sem imagem.`,
-      `\`${p} item magmarizador\` — veja quem evolui com o item equipado ao ser trocado.`,
       `\`${p} item equipado [n]\` — consulta o que o Pokémon está segurando; sem número, consulta o ativo.`,
       'A consulta não gasta o item. Para evoluir, use o comando indicado no resultado.',
       '',
@@ -5759,12 +5762,14 @@ const HELP_TOPICS = {
     ].join('\n')
   },
   treinador: {
-    aliases: ['perfil', 'tre', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
+    aliases: ['perfil', 'tre', 'personagem', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
     titulo: '👤 *Ajuda — Treinador*',
     corpo: (p) => [
       'Perfil, progresso e saves.',
       '',
-      `\`${p} treinador\` / \`${p} perfil\` — resumo`,
+      `\`${p} treinador\` / \`${p} perfil\` — cartão com nível, progresso e Pokémon ativo`,
+      `\`${trainerCharacterCommand(p)}\` — abre o card de escolha de personagem`,
+      `Troque direto: ${trainerCharacterHelpCommands(p)}`,
       `\`${p} titulo\` · \`${p} titulo <n>\` — títulos`,
       `\`${p} saves\` · \`${p} save <nome>\` — saves`,
       `\`${p} novo save [nome]\` — cria save`,

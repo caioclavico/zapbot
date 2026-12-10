@@ -314,6 +314,7 @@ function createClient(config = {}) {
     getTitles: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/profile/titles${q({ chatId, playerId, saveId })}`, undefined,
         { 'X-Actor-Player-Id': playerId }),
+    selectTrainerCharacter: (body) => mutateOnce('/v1/profile/character', body, { 'X-Actor-Player-Id': body.playerId }),
     selectTitle: (body) => mutateOnce('/v1/profile/title', body, { 'X-Actor-Player-Id': body.playerId }),
     getProfessorCards: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/professor/cards${q({ chatId, playerId, saveId })}`, undefined,

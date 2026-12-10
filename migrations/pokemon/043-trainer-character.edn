@@ -1,0 +1,4 @@
+[{:db/ident :player/trainer-character
+  :db/valueType :db.type/string
+  :db/cardinality :db.cardinality/one
+  :db/doc "Personagem cosmético do cartão, compartilhado pelos saves do treinador no grupo."}]
