@@ -64,7 +64,7 @@ def run():
     output.write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n")
 
 
-def verified(receipt, bundle, source_commit, *, now=None):
+def verified(receipt, bundle, source_commit, *, now=None, gh_executable="gh"):
     """Demand a real GitHub-hosted Sigstore signature and strict origin/freshness."""
     import re
     if not re.fullmatch(r"[a-f0-9]{40}", source_commit):
@@ -74,7 +74,7 @@ def verified(receipt, bundle, source_commit, *, now=None):
         raise ValueError("invalid-attestation-files")
     raw = receipt.read_bytes()
     lab.require(0 < len(raw) <= 4096 and 0 < bundle.stat().st_size <= 262144, "invalid-proof-size")
-    proc = subprocess.run(["gh", "attestation", "verify", str(receipt), "--bundle", str(bundle),
+    proc = subprocess.run([str(gh_executable), "attestation", "verify", str(receipt), "--bundle", str(bundle),
                     "--repo", "caioclavico/zapbot", "--signer-workflow", WORKFLOW,
                     "--source-ref", "refs/pull/217/merge", "--source-digest", source_commit,
                     "--deny-self-hosted-runners", "--format", "json"],
