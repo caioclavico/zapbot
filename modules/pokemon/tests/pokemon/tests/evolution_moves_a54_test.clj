@@ -11,6 +11,8 @@
             [pokemon.application.shop :as shop]
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.errors :as errors]
+            [pokemon.domain.moves :as domain-moves]
+            [pokemon.domain.mt-learnset :as mt]
             [pokemon.domain.evolution :as domain-evolution]
             [pokemon.domain.species-base :as species-base]
             [pokemon.domain.species-hp :as species-hp]
@@ -265,3 +267,25 @@
             (is (= (save b) (get-in evolved [:pokemon/save :db/id])))
             (is (nil? (:pokemon/item evolved)))
             (is (true? (:duplicate (trades/complete! conn req))))))))))
+
+(deftest golpes-legados-nao-duplicam-identidade-no-aprendizado
+  (let [agua {:slug "water-gun" :nome-exibicao "Jato de Água" :tipo "water" :poder 40 :classe :especial}
+        legado (assoc agua :slug "jato-de-agua" :poder 55)
+        alias-antigo {"nome" "Revólver d'água" "tipo" "water" "poder" 62 "classe" "especial"}
+        pulse (assoc agua :slug "water-pulse" :poder 60)
+        mon {:species "wartortle" :nivel 30 :tipos ["water"] :golpes [legado]}
+        code (fn [f] (try (f) nil (catch Exception e (errors/error-code e))))]
+    (is (= [[{:slot 1 :chave "water-gun" :identidade "water-gun" :poder 40}
+             {:slot 2 :chave "jato-de-agua" :identidade "water-gun" :poder 55}
+             {:slot 3 :chave "revolver-dagua" :identidade "water-gun" :poder 62}]]
+           (domain-moves/auditar-identidades [agua legado alias-antigo pulse])))
+    ;; Even with identical displayed labels, two known IDs are different moves.
+    (is (= [legado pulse] (domain-moves/unicos [legado agua alias-antigo pulse])))
+    (is (= :move_already_known (code #(domain-moves/preparar-aprendizado mon agua nil))))
+    (is (= :move_already_known (code #(domain-moves/oferecer-golpe mon alias-antigo))))
+    (is (= pulse (domain-moves/candidato-nivel (assoc mon :golpes-candidatos [agua pulse]))))
+    (is (nil? (domain-moves/candidato-nivel (assoc mon :golpes [] :golpes-removidos ["jato-de-agua"]))))
+    (is (not-any? #(= "water-gun" (domain-moves/chave %)) (mt/candidates mon nil)))
+    (is (empty? (domain-moves/opcoes-reaprender
+                 (assoc mon :historico-golpes {"water-gun" agua} :golpes-removidos ["jato-de-agua"]))))
+    (is (= 55 (:poder legado)) "Diagnostics and refusal do not rebalance persisted stats.")))

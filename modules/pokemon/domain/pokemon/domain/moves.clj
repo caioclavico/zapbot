@@ -44,9 +44,42 @@
 (defn chave
   [golpe]
   (identificador (or (campo-golpe golpe :slug "slug")
-                     (campo-golpe golpe :nome-exibicao "nome-exibicao")
+                     (campo-golpe golpe :nome-exibicao :nomeExibicao)
                      (campo-golpe golpe :nome "nome")
                      (campo-golpe golpe :name "name"))))
+
+;; These are confirmed legacy IDs, not a fuzzy match on any displayed name.
+;; Two official IDs can share a localized label and must stay distinct.
+(def ^:private aliases-confirmados
+  {"investida" "tackle" "brasas" "ember"
+   "jato-de-agua" "water-gun" "jato-dagua" "water-gun" "revolver-dagua" "water-gun"
+   "choque-do-trovao" "thunder-shock" "trovoada-de-choques" "thunder-shock"
+   "chicote-de-cipo" "vine-whip" "chicote-de-vinha" "vine-whip"
+   "neve-em-po" "powder-snow" "soco-rapido" "mach-punch"
+   "ferrao-venenoso" "poison-sting" "tapa-de-lama" "mud-slap"
+   "bicada" "peck" "confusao" "confusion" "picada" "bug-bite"
+   "arremesso-de-pedra" "rock-throw" "lambida" "lick" "tornado" "twister"
+   "mordida" "bite" "garra-de-metal" "metal-claw" "vento-de-fada" "fairy-wind"})
+
+(defn identidade-id [id]
+  (let [k (identificador id)]
+    (get aliases-confirmados k k)))
+
+(defn identidade [golpe]
+  (identidade-id (chave golpe)))
+
+(defn auditar-identidades
+  "Somente leitura: lista slots de identidade repetida e conserva cada poder original."
+  [golpes]
+  (->> golpes
+       (map-indexed (fn [i g] {:slot (inc i) :chave (chave g) :identidade (identidade g)
+                               :poder (campo-golpe g :poder)}))
+       (remove #(str/blank? (:identidade %)))
+       (group-by :identidade)
+       vals
+       (filter #(> (count %) 1))
+       (sort-by (comp :slot first))
+       vec))
 
 (defn ataque-do-tipo?
   [golpe tipos]
@@ -62,7 +95,7 @@
   "Persiste shape canônico string-keys. Aceita legado `:nome`/`\"nome\"`.
   Preserva `:autodesmaio` (Explosion) e campos de status."
   [g]
-  (let [nome-ex (or (campo-golpe g :nome-exibicao "nome-exibicao")
+  (let [nome-ex (or (campo-golpe g :nome-exibicao :nomeExibicao)
                     (campo-golpe g :nome "nome")
                     (campo-golpe g :name "name")
                     (chave g))
@@ -88,7 +121,7 @@
   [g]
   (cond-> {:slug (or (get g "slug") (campo-golpe g :slug))
            :nome-exibicao (or (get g "nome-exibicao")
-                              (campo-golpe g :nome-exibicao :nome "nome"))
+                              (campo-golpe g :nome-exibicao :nomeExibicao :nome "nome"))
            :tipo (or (get g "tipo") (campo-golpe g :tipo))
            :poder (or (get g "poder") (campo-golpe g :poder) 0)
            :classe (keyword (or (get g "classe") (campo-golpe g :classe) "fisico"))}
@@ -103,8 +136,8 @@
   [golpes]
   (second
    (reduce (fn [[vistos acc] g]
-             (let [id (chave g)]
-               (if (contains? vistos id)
+             (let [id (identidade g)]
+               (if (and (seq id) (contains? vistos id))
                  [vistos acc]
                  [(conj vistos id) (conj acc g)])))
            [#{} []]
@@ -117,7 +150,7 @@
     (if (some #(ataque-do-tipo? % tipos) golpes)
       golpes
       (if-let [[nome poder classe] (get ataques-iniciais (first tipos))]
-        (conj (vec (take 3 golpes))
+        (conj (vec (take 3 (remove #(= (identidade-id nome) (identidade %)) golpes)))
               {:slug (identificador nome)
                :nome-exibicao nome
                :tipo (first tipos)
@@ -137,9 +170,9 @@
   "Ids que não devem ser reofertados por nível (conhecidos + fila + removidos)."
   [registro]
   (set (concat
-        (map chave (mapv registro->golpe (or (:golpes registro) [])))
-        (map chave (ofertas registro))
-        (map identificador (or (:golpes-removidos registro) [])))))
+        (map identidade (or (:golpes registro) []))
+        (map identidade (ofertas registro))
+        (map identidade-id (or (:golpes-removidos registro) [])))))
 (defn preparar-aprendizado
   "Valida troca sem I/O. slot nil = vaga livre; inteiro = substitui.
   Nunca elimina o último ataque do próprio tipo. Lança em falha."
@@ -154,7 +187,7 @@
                :else nil)]
     (when-not novo
       (throw (err/error :invalid_move_slot {:slot slot :count (count atuais)})))
-    (when (some #(= id (chave %)) atuais)
+    (when (some #(= (identidade-id id) (identidade %)) atuais)
       (throw (err/error :move_already_known {:slug id})))
     (when-not (some #(ataque-do-tipo? % tipos) novo)
       (throw (err/error :must_keep_stab_move {:tipos tipos})))
@@ -174,7 +207,7 @@
   (let [fila (ofertas registro)
         id (chave golpe)]
     (when (and oferta?
-               (or (empty? fila) (not= id (chave (first fila)))))
+               (or (empty? fila) (not= (identidade-id id) (identidade (first fila)))))
       (throw (err/error :no_move_offer {:expected id
                                         :have (some-> (first fila) chave)})))
     (let [novo (preparar-aprendizado registro golpe slot)]
@@ -188,9 +221,9 @@
   [registro golpe]
   (let [id (chave golpe)
         atuais (mapv registro->golpe (or (:golpes registro) []))]
-    (when (contains? (ids-ja-oferecidos registro) id)
+    (when (contains? (ids-ja-oferecidos registro) (identidade-id id))
       (throw (err/error :move_already_known {:slug id})))
-    (when (some #(= id (chave %)) atuais)
+    (when (some #(= (identidade-id id) (identidade %)) atuais)
       (throw (err/error :move_already_known {:slug id})))
     (if (< (count atuais) maximo-golpes)
       (let [aprendido (preparar-aprendizado registro golpe nil)]
@@ -238,13 +271,13 @@
 (defn opcoes-reaprender
   "Slugs reaprendíveis: histórico + removidos − conhecidos − pendentes."
   [registro]
-  (let [conhecidos (set (map chave (mapv registro->golpe (or (:golpes registro) []))))
-        pendentes (set (map chave (ofertas registro)))
+  (let [conhecidos (set (map identidade (or (:golpes registro) [])))
+        pendentes (set (map identidade (ofertas registro)))
         hist-keys (map identificador (keys (or (:historico-golpes registro) {})))
         rem (map identificador (or (:golpes-removidos registro) []))]
     (->> (concat hist-keys rem)
          distinct
-         (remove #(or (contains? conhecidos %) (contains? pendentes %)))
+         (remove #(or (contains? conhecidos (identidade-id %)) (contains? pendentes (identidade-id %))))
          sort
          vec)))
 
@@ -271,9 +304,7 @@
   "Primeiro golpe elegível ainda não conhecido/oferecido.
   Preferência: `:golpes-candidatos` no registro; senão ataque básico do tipo."
   [registro]
-  (let [conhecidos (set (map chave (or (:golpes registro) (get registro "golpes") [])))
-        oferecidos (set (map chave (ofertas registro)))
-        ja (into conhecidos oferecidos)
+  (let [ja (ids-ja-oferecidos (update registro :golpes #(or % (get registro "golpes"))))
         tipos (or (:tipos registro) (get registro "tipos") ["normal"])
         candidatos (or (seq (:golpes-candidatos registro))
                        (seq (get registro "golpes-candidatos"))
@@ -283,7 +314,7 @@
                            :tipo (first tipos)
                            :poder poder
                            :classe classe}]))]
-    (first (remove #(contains? ja (chave %)) candidatos))))
+    (first (remove #(contains? ja (identidade %)) candidatos))))
 
 (defn aplicar-ofertas-por-nivel
   "Para cada marco 5/10/... cruzado na subida, oferece uma oferta (idempotente
