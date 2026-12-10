@@ -17,7 +17,7 @@ from zipfile import ZipFile
 
 from a6_node_operational_registry import SCOPE_MOUNTS
 from a6_node_transition_artifact import ARCHIVE, OVERLAY, TAG
-from a6_node_transition_registrar import need
+from a6_node_transition_registrar import BASE, need
 
 LIVE = "odisseu-a6-node"
 CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
@@ -43,10 +43,12 @@ def replacement_config(current, image, before):
     old_labels, new_labels = cfg.get("Labels") or {}, image["Config"].get("Labels") or {}
     need(new_labels.get(LABEL) == OVERLAY
          and new_labels.get("io.odisseu.artifact.scope") == "node-preparation-only"
+         and new_labels.get("io.odisseu.node.base-revision") == BASE
          and all(old_labels.get(k) == new_labels.get(k) for k in
                  ("io.zapbot.service","io.zapbot.persistence-version","io.zapbot.restore-protocol",
                   "io.zapbot.canonical-trainer-protocol")), "node-transition-docker-image-incompatible")
-    cfg.update(Image=image["Id"], Labels={**old_labels,LABEL:OVERLAY})
+    cfg.update(Image=image["Id"], Labels={**old_labels,LABEL:OVERLAY,
+        "io.odisseu.artifact.scope":"node-preparation-only","io.odisseu.node.base-revision":BASE})
     env = {**SCOPE_ENV, "ODISSEU_LINK_SCOPE_SOURCE_WINDOW":before["sourceWindow"],
            "ODISSEU_LINK_SCOPE_SOURCE_PLAN_HASH":before["sourcePlanHash"]}
     existing = cfg.get("Env") or []
@@ -148,13 +150,20 @@ class NodeDockerDriver:
         new=self.engine.create(self.staged,cfg)
         need(CONTAINER_ID.fullmatch(new) and new!=old_id, "node-transition-created-id-invalid")
         staged=self.engine.inspect(new)
-        need(staged["Image"]==image_id and staged["State"]["Status"]=="created"
-             and _mount_map(staged["Mounts"])==expected
-             and all((staged["HostConfig"].get(k) or None)==(v or None)
-                     for k,v in cfg["HostConfig"].items())
-             and all(staged["Config"].get(k)==cfg.get(k) for k in
-                     ("User","Env","Labels","Entrypoint","Cmd","Healthcheck","WorkingDir")),
-             "node-transition-created-configuration-drift")
+        need(staged["Image"]==image_id and staged["State"]["Status"]=="created",
+             "node-transition-created-image-or-state-drift")
+        actual_mounts = _mount_map(staged["Mounts"])
+        if actual_mounts != expected:
+            changed = sorted({field for dest in set(expected)|set(actual_mounts)
+                 for field in set(expected.get(dest,{}))|set(actual_mounts.get(dest,{}))
+                 if expected.get(dest,{}).get(field) != actual_mounts.get(dest,{}).get(field)})
+            raise ValueError("node-transition-created-mount-drift:"+",".join(changed))
+        host_drift = [k for k,v in cfg["HostConfig"].items()
+                      if (staged["HostConfig"].get(k) or None)!=(v or None)]
+        need(not host_drift,"node-transition-created-host-drift:"+",".join(host_drift))
+        config_drift = [k for k in ("User","Env","Labels","Entrypoint","Cmd","Healthcheck","WorkingDir")
+                        if staged["Config"].get(k)!=cfg.get(k)]
+        need(not config_drift,"node-transition-created-config-drift:"+",".join(config_drift))
         self.guard()
         need(self.engine.inspect(LIVE)["Id"]==old_id,"node-transition-live-node-drift")
         self.engine.stop(old_id,60)

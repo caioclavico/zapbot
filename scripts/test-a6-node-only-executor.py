@@ -86,7 +86,8 @@ class NodeOnlyExecutor(unittest.TestCase):
         old={"Id":self.origin["node"]["id"],"Config":{"User":"1000:1000","Env":["VAR=x"]},
              "HostConfig":{"AutoRemove":False,"NetworkMode":"host","Binds":["/source:/data:rw"]},"Mounts":[mount]}
         image={"Id":runner.BUILD,"Config":{"User":"1000:1000","Labels":{
-             "org.opencontainers.image.revision":runner.OVERLAY,"io.odisseu.artifact.scope":"node-preparation-only"}}}
+             "org.opencontainers.image.revision":runner.OVERLAY,"io.odisseu.artifact.scope":"node-preparation-only",
+             "io.odisseu.node.base-revision":self.origin["node"]["revision"]}}}}
         cfg,mounts=replacement_config(old,image,self.origin)
         self.assertEqual(cfg["Image"],runner.BUILD)
         self.assertEqual(cfg["Env"][0],"VAR=x")
