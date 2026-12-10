@@ -98,3 +98,28 @@ test('Elite e Campeão enviam artes distintas e mantêm a legenda copiável', as
   }
   assert.equal(net.mock.callCount(), 0);
 });
+
+test('jornada de Kanto mostra o campeão e só oferece o desafio já liberado', () => {
+  const gyms = Array.from({ length: 8 }, (_, i) => ({ id: 'g' + i, nome: 'G' + i, insignia: true }));
+  const liga = { campeao: { nome: 'Lia' }, proximoElite: { nome: 'Agatha' } };
+  const parcial = formatGymsOverview({ gyms: gyms.slice(0, 7).concat({ id: 'g7', nome: 'G7', desbloqueado: true }), liga });
+  assert.match(parcial, /8 insígnias → Elite dos Quatro → Campeão de Kanto/);
+  assert.match(parcial, /Campeão do grupo: \*Lia\*/);
+  assert.match(parcial, /!pk gym npc g7/);
+  assert.doesNotMatch(parcial, /!pk (elite|campeao) desafiar/);
+  const meio = formatGymsOverview({ gyms, liga });
+  assert.match(meio, /Agatha/);
+  assert.match(meio, /!pk elite desafiar/);
+  assert.doesNotMatch(meio, /!pk campeao desafiar/);
+  const fim = formatGymsOverview({ gyms, liga: { eliteCompleta: true } });
+  assert.match(fim, /!pk campeao desafiar/);
+  assert.doesNotMatch(fim, /!pk elite desafiar/);
+  assert.doesNotMatch(formatGymsOverview({ gyms, liga: { eliteCompleta: true }, desafioHabilitado: false }), /!pk campeao desafiar/);
+});
+
+test('vitória final da Elite anuncia que o desafio do Campeão foi liberado', () => {
+  const { formatBattleTurn } = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const battle = { kind: 'gym', modo: 'elite', active: false, outcome: 'win', gymNome: 'Lance' };
+  assert.match(formatBattleTurn({ battle, gymResolve: { venceu: true, eliteCompleta: true } }), /!pk campeao desafiar/);
+  assert.doesNotMatch(formatBattleTurn({ battle, gymResolve: { venceu: true } }), /!pk campeao desafiar/);
+});

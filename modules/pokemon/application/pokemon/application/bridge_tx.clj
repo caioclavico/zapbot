@@ -618,6 +618,8 @@
                                                 :nivel-final (long (:nivel-final r 1))})
                                              pokes)
                                        :reward (:reward gym-res)}
+                                (contains? gym-res :elite-completa?)
+                                (assoc :elite-completa? (boolean (:elite-completa? gym-res)))
                                 (:campeao gym-res)
                                 (assoc :campeao (select-keys (:campeao gym-res) [:nome :transferiu?]))
                                 (seq perm)

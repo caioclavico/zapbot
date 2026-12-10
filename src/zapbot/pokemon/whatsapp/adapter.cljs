@@ -4176,25 +4176,31 @@
                   prefix " gym npc " (or (some-> prox .-id) "pedra") "`")))
       "elite"
       (str "❄️ *Elite dos Quatro*\n"
-           (or (.-regras status) "") "\n\n"
-           (if (.-eliteCompleta status)
-             (str "Você venceu os quatro.\n\n📌 *Próximos comandos*\n`"
-                  prefix " campeao`\n`" prefix " ajuda campeao`")
-             (str "Próximo: " (or (some-> prox .-nome) "Lorelei")
-                  " (" (or (some-> prox .-especialidade) "") ")\n"
-                  "Insígnias: " badges "/8\n\n"
-                  "📌 *Próximos comandos*\n`"
-                  prefix " elite desafiar`\n`"
-                  prefix " elite progresso`")))
+           "Lorelei → Bruno → Agatha → Lance\n"
+           "Insígnias: " badges "/8 · Vitórias na Elite: "
+           (count (or (some-> status .-eliteProgresso array-seq) [])) "/4\n\n"
+           "Para entrar, tenha 8 insígnias e 3 Pokémon saudáveis. As lutas são 3×3, sem cura automática. Perdeu ou desistiu? Volta pra Lorelei.\n\n"
+           (cond
+             (< badges 8)
+             (str "🔒 Faltam " (- 8 badges) " insígnias pra liberar a Elite.\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix " gym`"))
+             (.-eliteCompleta status)
+             (str "👑 Você venceu os quatro! Agora pode disputar o título do grupo.\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix " campeao desafiar`"))
+             :else
+             (str "⚔️ Próxima batalha: *" (or (some-> prox .-nome) "Lorelei") "*\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix " elite desafiar`"))))
       "campeao"
-      (str "👑 *Campeão Pokémon*\n"
+      (str "👑 *Campeão de Kanto*\n"
            (if camp
-             (str "Atual: " (.-nome camp)
-                  "\nDefesas: " (or (.-defesas camp) 0) "\n")
-             "O título ainda está com o campeão NPC.\n")
-           "\n📌 *Próximos comandos*\n`"
-           prefix " campeao desafiar`\n`"
-           prefix " campeao historico`")
+             (str "Atual: *" (.-nome camp) "*\nDefesas: " (or (.-defesas camp) 0) "\n")
+             "O título está com o campeão NPC.\n")
+           "O título é do grupo e não expira com a temporada de territórios.\n\n"
+           (if (and (>= badges 8) (.-eliteCompleta status))
+             (str "Vença o campeão atual para assumir o título.\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix " campeao desafiar`"))
+             (str "🔒 Junte as 8 insígnias e supere a Elite pra poder disputar a coroa.\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix (if (< badges 8) " gym" " elite") "`"))))
       "temporada"
       (.formatGymSeason jvm-present (.-temporada status) prefix))))
 

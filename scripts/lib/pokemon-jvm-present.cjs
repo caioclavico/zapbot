@@ -2263,7 +2263,9 @@ function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
   const regularNext = gymResolve.premio === 'primeira'
     ? `\`${prefix} insignias\` — veja sua nova insígnia`
     : (gymResolve.occupied && battle?.gymId ? `\`${prefix} gym ${battle.gymId}\` — veja o seu território` : null);
-  const next = mode === 'elite' ? `\`${prefix} elite progresso\` — confira em que ponto da Elite você está`
+  const eliteConcluida = mode === 'elite' && gymResolve.venceu && gymResolve.eliteCompleta === true;
+  const next = eliteConcluida ? `\`${prefix} campeao desafiar\` — dispute a coroa de Kanto`
+    : mode === 'elite' ? `\`${prefix} elite progresso\` — confira em que ponto da Elite você está`
     : (mode === 'campeao' ? `\`${prefix} campeao\` — confira o campeão do grupo` : `\`${prefix} gym\` — veja os desafios disponíveis`);
   if (gymResolve.venceu) {
     const rew = gymResolve.reward || {};
@@ -2272,6 +2274,7 @@ function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
         ? '🏆 *VOCÊ É O NOVO CAMPEÃO DE KANTO!*'
         : `🏆 *VITÓRIA ${resultName}!*`,
       `🏛️ *${nome}*`,
+      eliteConcluida ? '👑 Elite dos Quatro concluída! O desafio do Campeão foi liberado.' : null,
       gymResolve.premio === 'primeira'
         ? 'Nova insígnia conquistada e próximo ginásio liberado!'
         : (gymResolve.premio === 'revanche'
@@ -2861,6 +2864,17 @@ function formatGymsOverview(data, prefix = '!pk') {
   const permitido = data.desafioHabilitado !== false;
   const proximo = gyms.find(g => !g.insignia && g.desbloqueado);
   const tudo = badges >= 8;
+  const liga = data.liga;
+  const eliteCompleta = tudo && liga?.eliteCompleta === true;
+  const campeao = liga?.campeao?.nome;
+  const membro = liga?.proximoElite?.nome;
+  const caminho = [
+    '🏆 *Caminho até a coroa*',
+    '8 insígnias → Elite dos Quatro → Campeão de Kanto',
+    liga ? (campeao ? `👑 Campeão do grupo: *${campeao}*` : '👑 O título está com o campeão NPC.') : null,
+    `\`${prefix} elite\` — veja a ordem das batalhas`,
+    `\`${prefix} campeao\` — veja como disputar o título`
+  ].filter(Boolean);
   const lines = [
     '🏟️ *LIGA POKÉMON DE KANTO*',
     formatGymSeasonDeadline(data.temporada),
@@ -2872,14 +2886,18 @@ function formatGymsOverview(data, prefix = '!pk') {
       return `${flag} ${g.nome}${lider && (g.insignia || g.desbloqueado) ? ` · 🏰 ${lider}` : ''}`;
     }),
     '',
+    ...caminho,
+    '',
     '🎯 *Seu próximo objetivo*',
     !permitido ? '🚧 Desafios pausados pra manutenção. Você ainda pode consultar a liga.'
       : proximo ? `Disputar a insígnia de *${proximo.nome}* contra o NPC.`
-      : tudo ? 'As oito insígnias são suas. A Elite dos Quatro é o próximo passo!'
+      : eliteCompleta ? 'Você venceu a Elite. Agora pode disputar a coroa de Kanto!'
+      : tudo ? (membro ? `Enfrentar *${membro}* na Elite dos Quatro.` : 'As oito insígnias são suas. A Elite dos Quatro é o próximo passo!')
       : 'Confira o álbum para saber quais insígnias faltam.',
     ...pokemonFooter([
       permitido && proximo ? `\`${prefix} gym npc ${proximo.id}\` — dispute a insígnia` : null,
-      permitido && tudo ? `\`${prefix} elite\` — veja o desafio da Elite` : null,
+      permitido && eliteCompleta ? `\`${prefix} campeao desafiar\` — dispute a coroa` : null,
+      permitido && tudo && !eliteCompleta ? `\`${prefix} elite desafiar\` — enfrente o próximo da Elite` : null,
       proximo ? `\`${prefix} gym ${proximo.id}\` — veja os detalhes` : null,
       `\`${prefix} temporada\` — veja a classificação da semana e o prazo`,
       `\`${prefix} gym ranking\` — veja as estatísticas dos ginásios`,

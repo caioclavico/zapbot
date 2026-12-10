@@ -697,11 +697,16 @@
         rows (mapv (fn [g]
                      (let [ocup (gym-app/get-occupation store chat-id (:id g))]
                        (gym-catalog-row g insignias ocup agora)))
-                   gym/ginasios)]
+                   gym/ginasios)
+        progress (vec (or (:elite-progress save) []))
+        champion (league/champion store chat-id)]
     {:chat-id chat-id
      :player-id player-id
      :active-save-id slot
      :fence-generation (:fence-generation player 0)
+     :liga {:elite-completa? (gym/elite-completa? progress)
+            :proximo-elite (select-keys (gym/proximo-elite progress) [:nome])
+            :campeao (when champion (select-keys champion [:nome]))}
      :gym-defense-count (:gym-defense-count player 0)
      :insignias insignias
      :desafio-habilitado (gym/challenges-enabled?)
