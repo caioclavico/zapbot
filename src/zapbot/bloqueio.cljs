@@ -9,7 +9,6 @@
             [clojure.set :as set]
             [zapbot.config :as config]
             [zapbot.armazenamento :as armazenamento]
-            [zapbot.admins :as admins]
             [zapbot.platform-jvm :as platform]))
 
 ;; nunca podem ser bloqueados, pra nunca travar o chat sem saída
@@ -59,91 +58,38 @@
 (defn chat-id [message]
   (if (.-fromMe message) (.-to message) (.-from message)))
 
-(defn- autorizado-por-config? [serialized-id]
-  (contains? config/admin-numbers serialized-id))
+(def ^:private grupo-admin (js/require "../scripts/lib/odisseu-group-admin.cjs"))
 
-(defn- esperar [ms]
-  (p/create (fn [resolve _] (js/setTimeout resolve ms))))
-
-;; message.getChat() (e chat.participants) usa um serializador interno do
-;; WhatsApp Web conhecido por falhar esporadicamente com um erro genérico
-;; "r: r" (já documentado em zapbot.historico) - confirmado em produção
-;; (docker logs) que é exatamente isso que está impedindo admins reais de
-;; serem reconhecidos. Tenta de novo algumas vezes antes de desistir.
-(defn- pegar-chat
-  ([message] (pegar-chat message 3))
-  ([message tentativas-restantes]
-   (-> (.getChat message)
-       (p/catch (fn [err]
-                  (if (pos? tentativas-restantes)
-                    (-> (esperar 400)
-                        (p/then #(pegar-chat message (dec tentativas-restantes))))
-                    (p/rejected err)))))))
-
-(defn- so-usuario [serialized-id]
-  (first (str/split (or serialized-id "") #"@")))
-
-(defn- participante [chat serialized-id]
-  (or (first (filter #(= (.. % -id -_serialized) serialized-id) (.-participants chat)))
-      ;; fallback: às vezes só um dos dois lados normaliza pro formato
-      ;; "user@lid" vs "user@c.us" (rollout do LID) - compara só a parte
-      ;; antes do "@" (o número/id em si) como último recurso
-      (first (filter #(= (.-user (.-id %)) (so-usuario serialized-id)) (.-participants chat)))))
-
-;; WhatsApp às vezes reporta IDs diferentes pra mesma pessoa dependendo do
-;; caminho de resolução (rollout do formato @lid vs @c.us - já vimos isso
-;; quebrar a comparação com ADMIN_NUMBERS, ver nota de 2026-08-12); aqui o
-;; mesmo pode acontecer entre o id da mensagem e o id salvo na lista de
-;; participantes do grupo, então tenta todos os ids conhecidos da pessoa
-;; antes de desistir.
-(defn- admin-do-grupo? [chat ids]
-  (if-let [p (some #(participante chat %) ids)]
-    (boolean (or (.-isAdmin p) (.-isSuperAdmin p)))
-    (do (js/console.warn "bloqueio: nenhum participante do grupo bateu com os ids" (pr-str ids)
-                          "- participantes no chat:" (count (.-participants chat))
-                          "- chat.isGroup:" (.-isGroup chat))
-        false)))
-
-(defn- ids-da-pessoa [message]
-  (let [autor-id (or (.-author message) (.-from message))]
-    (-> (p/let [contato (.getContact message)]
-          (let [contato-id (.. contato -id -_serialized)]
-            (distinct [autor-id contato-id])))
-        (p/catch (fn [_] [autor-id])))))
+(defn- status-autorizacao [message]
+  (p/let [verificacao (.inspectGroupAdmin grupo-admin message
+                         #js {:configured (into-array config/admin-numbers)})]
+    (.-actor verificacao)))
 
 (defn autorizado?
-  "Confirma se o autor está autorizado como administrador do bot ou do grupo."
+  "Confirma administrador do bot ou do grupo; falha de verificação não autoriza."
   [message]
-  (let [autor-id (or (.-author message) (.-from message))
-        cid      (chat-id message)]
-    (cond
-      (autorizado-por-config? autor-id)
-      (p/resolved true)
-
-      ;; sem .-author = mensagem direta (fora de grupo) - não tem "admin do
-      ;; grupo" aqui; não depende de chat.isGroup, que já vimos vir
-      ;; incorreto quando o modelo interno do WhatsApp Web não tem os
-      ;; metadados do grupo carregados ainda
-      (nil? (.-author message))
-      (p/resolved false)
-
-      :else
-      (-> (p/let [chat (pegar-chat message)
-                  ids  (ids-da-pessoa message)
-                  ok?  (admin-do-grupo? chat ids)]
-            (when ok? (run! #(admins/lembrar-admin! cid %) ids))
-            ok?)
-          (p/catch (fn [err]
-                     (js/console.error "bloqueio: erro ao verificar admin do grupo (usando cadastro conhecido como último recurso):" err)
-                     (p/let [ids (ids-da-pessoa message)
-                             conhecido? (admins/admin-conhecido? cid ids)]
-                       conhecido?)))))))
+  (p/let [status (status-autorizacao message)]
+    (= "admin" status)))
 
 (defn bot-bloqueado? [cid]
   (boolean (get-in @estado [cid :bot?])))
 
 (defn comando-bloqueado? [cid comando]
   (contains? (get-in @estado [cid :comandos] #{}) comando))
+
+(defn anuncios-bloqueados?
+  "Preferência de avisos institucionais, independente do bloqueio de jogos."
+  [cid]
+  (or (bot-bloqueado? cid)
+      (comando-bloqueado? cid "anuncio")
+      (comando-bloqueado? cid "anúncio")))
+
+(defn- normalizar-alvo [args]
+  (let [alvo (-> args str/trim str/lower-case)]
+    (cond
+      (str/blank? alvo) "tudo"
+      (contains? #{"anuncio" "anuncios" "anúncio" "anúncios"} alvo) "anuncio"
+      :else alvo)))
 
 (defn pokemon-gameplay-bloqueado?
   "Bot inteiro ou comando pokemon/jogos bloqueados nesse chat."
@@ -182,11 +128,13 @@
 
 (defn- formatar-lista [cid]
   (let [{:keys [bot? comandos]} (get @estado cid)]
-    (str "📋 *Status nesse chat:*\n"
+    (let [comandos (disj (or comandos #{}) "anuncio" "anúncio")]
+      (str "📋 *Status nesse chat:*\n"
          "Bot: " (if bot? "🔇 bloqueado" "🔊 ativo") "\n"
+         "Anúncios do Odisseu: " (if (anuncios-bloqueados? cid) "🔇 bloqueados" "🔊 ativos") "\n"
          "Comandos bloqueados: " (if (seq comandos)
                                     (str/join ", " (map #(str config/prefix %) comandos))
-                                    "nenhum"))))
+                                    "nenhum")))))
 
 (defn- bloquear-cassandra! [cid alvo]
   (cond
@@ -218,7 +166,7 @@
         "🔊 Todos os jogos foram liberados nesse chat.")
 
     :else
-    (do (swap! estado update-in [cid :comandos] (fnil disj #{}) alvo)
+    (do (swap! estado update-in [cid :comandos] (fnil disj #{}) alvo (if (= alvo "anuncio") "anúncio" alvo))
         (persistir!)
         (str "🔊 " config/prefix alvo " liberado nesse chat."))))
 
@@ -252,7 +200,7 @@
                    (platform/unblock-commands! cid (vec jogos-comandos) op)
 
                    :else
-                   (platform/unblock-commands! cid [alvo] op))]
+                   (platform/unblock-commands! cid (if (= alvo "anuncio") ["anuncio" "anúncio"] [alvo]) op))]
       (apply-blocks-wire! (.-blocks data))
       (cond
         (= alvo "tudo") "🔊 Bot reativado nesse chat."
@@ -280,12 +228,28 @@
   \"tudo\" = bot inteiro, \"jogos\" = todos os jogos de uma vez, \"listar\" =
   mostra o status, ou o nome de um comando)."
   [message cmd args]
-  (p/let [ok? (autorizado? message)
+  (p/let [status (status-autorizacao message)
           cid (chat-id message)
-          arg (let [a (-> args str/trim str/lower-case)] (if (str/blank? a) "tudo" a))
+          arg (normalizar-alvo args)
           texto (cond
-                  (not ok?)
+                  (= "unavailable" status)
+                  "⚠️ Não consegui confirmar se você é admin neste grupo. Nenhum bloqueio foi alterado. Tente de novo em instantes."
+
+                  (not= "admin" status)
                   "🚫 Você precisa ser administrador do grupo para usar esse comando."
+
+                  (and (= arg "anuncio") (not (.groupId grupo-admin cid)))
+                  "⚠️ A preferência de anúncios só pode ser alterada no próprio grupo."
+
+                  (= arg "anuncio")
+                  (p/let [_ (if (= cmd "bloquear") (bloquear! cid arg) (desbloquear! cid arg))]
+                    (cond
+                      (= cmd "bloquear")
+                      "🔇 Anúncios do Odisseu bloqueados neste grupo. Os comandos, lembretes solicitados e avisos do jogo continuam funcionando."
+                      (bot-bloqueado? cid)
+                      "🔊 Preferência de anúncios reativada. O grupo voltará a receber avisos quando o bot for reativado."
+                      :else
+                      "🔊 Este grupo voltou a receber anúncios do Odisseu."))
 
                   (= arg "listar")
                   (formatar-lista cid)

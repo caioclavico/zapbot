@@ -239,3 +239,15 @@ test('renderHuntArena desenha barras de HP sem mutar estado', async () => {
   assert.equal(squirtle.hpAtual, 100);
   assert.equal(magikarp.hpAtual, 80);
 });
+
+test('golpes sem nome têm rótulo distinto e preservam o índice de ataque', () => {
+  const text = present.menuGolpes({ golpes: [
+    { tipo:'water', poder:40 }, { tipo:'water', poder:60 },
+    { slug:'water-pulse', nome:'Golpe de Água', tipo:'water', poder:60 }
+  ] }, [], null, '!pk atacar');
+  assert.match(text, /Golpe Água #1 \(nome não identificado\)/);
+  assert.match(text, /Golpe Água #2 \(nome não identificado\)/);
+  assert.match(text, /Pulso d'Água/i);
+  assert.match(text, /`!pk atacar 1`/);
+  assert.match(text, /`!pk atacar 3`/);
+});

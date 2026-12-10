@@ -34,20 +34,12 @@
       (is (= 1 (count teams)))
       (is (= [0 1 2] (:indices (first teams))))
       (is (true? (:available? (first teams)))))
-    (is (= "iniciante"
-           (:league-id (ports/select-league! s ctx {:operation-id "league-select-1"
-                                                     :league-id "iniciante"}))))
-    (is (= "liga" (:destination (ports/use-named-team! s ctx {:operation-id "team-use-1"
-                                                                  :name "Liga 1" :destination "liga"}))))
-    (is (= "bronze"
-           (:league-id (ports/select-league! s ctx {:operation-id "league-select-2"
-                                                     :league-id "bronze"}))))
+    (is (= "ginasio" (:destination (ports/use-named-team! s ctx {:operation-id "team-use-1"
+                                                                   :name "Liga 1" :destination "ginasio"}))))
+    (is (= [0 1 2] (:time-ginasio (ports/get-save s "chat" "ash" "a"))))
     (is (thrown? clojure.lang.ExceptionInfo
-                 (ports/use-named-team! s ctx {:operation-id "team-use-ineligible"
-                                                :name "Liga 1" :destination "liga"})))
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (ports/select-league! s ctx {:operation-id "league-select-invalid"
-                                               :league-id "master"})))
+                 (ports/use-named-team! s ctx {:operation-id "team-use-old-destination"
+                                               :name "Liga 1" :destination "liga"})))
     (is (:deleted (ports/delete-named-team! s ctx {:operation-id "team-del-1" :name "Liga 1"})))
     (is (empty? (ports/list-named-teams s "chat" "ash" "a")))
     (let [csv (reads/team-csv s "chat" "ash" "a")

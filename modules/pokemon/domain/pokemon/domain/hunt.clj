@@ -9,6 +9,7 @@
             [pokemon.domain.errors :as err]
             [pokemon.domain.events :as events]
             [pokemon.domain.mundo :as mundo]
+            [pokemon.domain.outbreak :as outbreak]
             [pokemon.domain.species-hp :as species-hp])
   (:import [java.time Instant]))
 
@@ -23,16 +24,8 @@
 (def chance-tipos-clima 35)
 (def shiny-chance 256)
 
-(def surtos
-  [{:nome "Festival das Águas" :especies ["poliwag" "shellder" "staryu" "eevee"]}
-   {:nome "Faíscas no Campo" :especies ["pikachu" "magnemite" "voltorb" "eevee"]}
-   {:nome "Trilha em Chamas" :especies ["vulpix" "growlithe" "ponyta" "eevee"]}
-   {:nome "Floresta em Festa" :especies ["oddish" "bellsprout" "exeggcute" "eevee"]}])
-
-(def duracao-evento-ms (* 6 60 60 1000))
-;; Balanceamento Combat UX+Eventos RC: 50 → 25 (aprovado localmente).
-;; 75% restantes seguem seleção normal (clima/bioma / thematic bias).
-(def chance-surto 25)
+(def duracao-evento-ms outbreak/duration-ms)
+(def chance-surto outbreak/chance)
 
 (def media-stat-referencia 75)
 (def fator-compressao-stat 0.5)
@@ -60,14 +53,9 @@
      :chance-forte (Math/round (* 40 progresso))}))
 
 (defn evento-atual
-  "Surtos rotativos a cada 6h (legado aventuras/evento-atual)."
-  [agora-ms]
-  (let [agora (long agora-ms)
-        periodo (quot agora duracao-evento-ms)
-        base (nth surtos (mod periodo (count surtos)))]
-    (assoc base
-           :fim (* (inc periodo) duracao-evento-ms)
-           :chance chance-surto)))
+  "Destaques da janela atual; o ranking é um snapshot agregado e opcional."
+  ([agora-ms] (evento-atual agora-ms {}))
+  ([agora-ms counts] (outbreak/current agora-ms counts)))
 
 (def classificar-raridade
   "Delegado canônico — ver `pokemon.domain.capture/classificar-raridade`."
@@ -267,7 +255,7 @@
   "Plano de caça (RNG injetável para testes).
   :active-events — ocorrências/views temáticas ativas (12.8.1); nil = só clima/bioma."
   [{:keys [area-pedida instant timezone-id trainer-level pokemon-level
-           roll-tipos roll-surto agora-ms active-events]}]
+           roll-tipos roll-surto agora-ms active-events outbreak-counts]}]
   (let [instant (or instant (Instant/ofEpochMilli (long (or agora-ms (System/currentTimeMillis)))))
         tz (or timezone-id mundo/default-timezone)
         {:keys [dia clima periodo area-padrao areas-disponiveis especies-por-bioma]}
@@ -300,10 +288,10 @@
         roll-s (long (or roll-surto (rand-int 100)))
         thematic (when (events/thematic-events-enabled?) active-events)
         tipos (resolver-tipos-encontro area clima roll-t thematic)
-        evento (evento-atual (.toEpochMilli instant))
-        surto (surto? roll-s)
+        evento (evento-atual (.toEpochMilli instant) outbreak-counts)
+        surto (and (boolean (seq (:especies evento))) (surto? roll-s))
         {:keys [poder-alvo chance-forte]} (perfil-forca-caca trainer-level pokemon-level)
-        evento-dto (select-keys evento [:nome :especies :fim :chance])
+        evento-dto (select-keys evento [:id :nome :emoji :especies :fim :chance])
         bands (events/combined-type-roll-bands thematic)]
     {:dia dia
      :timezone tz

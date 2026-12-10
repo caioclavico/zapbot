@@ -8,8 +8,11 @@
             [pokemon.application.moves :as moves]
             [pokemon.application.ports :as ports]
             [pokemon.application.reward :as reward]
+            [pokemon.application.shop :as shop]
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.errors :as errors]
+            [pokemon.domain.moves :as domain-moves]
+            [pokemon.domain.mt-learnset :as mt]
             [pokemon.domain.evolution :as domain-evolution]
             [pokemon.domain.species-base :as species-base]
             [pokemon.domain.species-hp :as species-hp]
@@ -217,3 +220,72 @@
           (is (= #{"escavalier" "accelgor"} (set (:evolutions both))))
           (is (= "escavalier" (:pokemon/species ka)))
           (is (= "accelgor" (:pokemon/species sh))))))))
+
+(deftest itens-de-missao-equipam-e-evoluem-na-troca
+  (doseq [[origem item destino tipos]
+          [["magmar" "magmarizador" "magmortar" ["fire"]]
+           ["swirlix" "chicote-doce" "slurpuff" ["fairy"]]
+           ["feebas" "escama-prisma" "milotic" ["water"]]]]
+    (testing item
+      (let [s (fresh-store! (str "a54-item-" origem))
+            conn (:conn s)
+            chat (str "a54-chat-" origem)
+            a "ash" b "misty"]
+        (doseq [p [a b]]
+          (trainer/create-trainer! s {:chat-id chat :player-id p}))
+        (let [save (fn [p] (:db/id (d/pull (d/db conn) '[*] [:save/key (str chat "|" p "|a")])))
+              poke (fn [id] (d/pull (d/db conn) '[*] [:pokemon/id-pokemon id]))
+              fixture (fn [id owner species types]
+                        {:pokemon/id-pokemon id :pokemon/key id :pokemon/save (save owner)
+                         :pokemon/species species :pokemon/nickname species
+                         :pokemon/shiny false :pokemon/level 20 :pokemon/hp 50 :pokemon/hp-atual 50
+                         :pokemon/ataque 40 :pokemon/defesa 40 :pokemon/atq-esp 40
+                         :pokemon/def-esp 40 :pokemon/veloc 40 :pokemon/tipos types
+                         :pokemon/golpes-edn "[]" :pokemon/collection-index 0})
+              fa (fence s chat a) fb (fence s chat b)]
+          (d/transact conn {:tx-data [(fixture "sender-mon" a origem tipos)
+                                      (fixture "receiver-mon" b "eevee" ["normal"])]})
+          (reward/admin-seed-reward! s {:operation-id "seed"
+                                        :chat-id chat :player-id a :save-id "a"
+                                        :item {:item-id item :qty 1}})
+          (is (nil? (trade-evolution/prepare {:species origem} {:species "eevee"})))
+          (is (= "equip" (:kind (shop/use-item! s chat a {:operation-id "equip-item"
+                                                         :item-id item :collection-index 0}))))
+          (is (= item (:pokemon/item (poke "sender-mon"))))
+          (trades/create! conn {:operation-id "trade-open" :chat-id chat :player-a a :player-b b
+                                :save-a "a" :save-b "a" :fence-a fa :fence-b fb
+                                :pokemon-a "sender-mon" :pokemon-b "receiver-mon" :now 1000})
+          (trades/accept! conn {:operation-id "trade-accept" :trade-id "trade-open"
+                               :chat-id chat :player-id b :save-id "a" :fence-generation fb :now 1001})
+          (let [req {:operation-id "trade-complete" :trade-id "trade-open" :chat-id chat
+                     :player-id a :save-id "a" :fence-generation fa
+                     :pokemon-a "sender-mon" :pokemon-b "receiver-mon" :now 1002}
+                result (trades/complete! conn req)
+                evolved (poke "sender-mon")]
+            (is (= [destino] (:evolutions result)))
+            (is (= destino (:pokemon/species evolved)))
+            (is (= (save b) (get-in evolved [:pokemon/save :db/id])))
+            (is (nil? (:pokemon/item evolved)))
+            (is (true? (:duplicate (trades/complete! conn req))))))))))
+
+(deftest golpes-legados-nao-duplicam-identidade-no-aprendizado
+  (let [agua {:slug "water-gun" :nome-exibicao "Jato de Água" :tipo "water" :poder 40 :classe :especial}
+        legado (assoc agua :slug "jato-de-agua" :poder 55)
+        alias-antigo {"nome" "Revólver d'água" "tipo" "water" "poder" 62 "classe" "especial"}
+        pulse (assoc agua :slug "water-pulse" :poder 60)
+        mon {:species "wartortle" :nivel 30 :tipos ["water"] :golpes [legado]}
+        code (fn [f] (try (f) nil (catch Exception e (errors/error-code e))))]
+    (is (= [[{:slot 1 :chave "water-gun" :identidade "water-gun" :poder 40}
+             {:slot 2 :chave "jato-de-agua" :identidade "water-gun" :poder 55}
+             {:slot 3 :chave "revolver-dagua" :identidade "water-gun" :poder 62}]]
+           (domain-moves/auditar-identidades [agua legado alias-antigo pulse])))
+    ;; Even with identical displayed labels, two known IDs are different moves.
+    (is (= [legado pulse] (domain-moves/unicos [legado agua alias-antigo pulse])))
+    (is (= :move_already_known (code #(domain-moves/preparar-aprendizado mon agua nil))))
+    (is (= :move_already_known (code #(domain-moves/oferecer-golpe mon alias-antigo))))
+    (is (= pulse (domain-moves/candidato-nivel (assoc mon :golpes-candidatos [agua pulse]))))
+    (is (nil? (domain-moves/candidato-nivel (assoc mon :golpes [] :golpes-removidos ["jato-de-agua"]))))
+    (is (not-any? #(= "water-gun" (domain-moves/chave %)) (mt/candidates mon nil)))
+    (is (empty? (domain-moves/opcoes-reaprender
+                 (assoc mon :historico-golpes {"water-gun" agua} :golpes-removidos ["jato-de-agua"]))))
+    (is (= 55 (:poder legado)) "Diagnostics and refusal do not rebalance persisted stats.")))

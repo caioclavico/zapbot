@@ -105,7 +105,7 @@ function createReleaseTransport({ client, platform, logger = () => {} }) {
         for (const ack of acks) await state.handleAck(id, ack);
       }
     },
-    async sendAndConfirm(chatId, body, key, { timeoutMs = 5000, claimant, fence, beforeSend = async () => {} } = {}) {
+    async sendAndConfirm(chatId, body, key, { timeoutMs = 5000, claimant, fence, beforeSend = async () => {}, recipientPermits = () => true } = {}) {
       const current = (await platform.getReleaseAnnouncement(key)).announcement;
       if (current?.status === 'completed') return { confirmed: true, duplicate: true, messageId: current.messageId };
 
@@ -129,9 +129,14 @@ function createReleaseTransport({ client, platform, logger = () => {} }) {
           // The cross-process publication lease remains held by the runtime;
           // a maintenance suspension waits for it before allowing backup.
           await beforeSend();
+          // No await between the latest per-group decision and the send.
+          if (recipientPermits(chatId) !== true) {
+            throw Object.assign(new Error('announcement_recipient_opted_out'), {code:'announcement_recipient_opted_out'});
+          }
           message = await client.sendMessage(chatId, body);
         }
         catch (error) {
+          if (error.code === 'announcement_recipient_opted_out') throw error;
           if (error.code === 'publication_suspended' || String(error.code || '').startsWith('control_')) {
             return { confirmed: false, suspended: error.code === 'publication_suspended', controlUnavailable: String(error.code || '').startsWith('control_') };
           }

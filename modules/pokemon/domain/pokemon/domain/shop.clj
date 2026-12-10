@@ -9,7 +9,7 @@
 (def ^:private catalogo-venda
   "Itens com :preco — únicos compráveis na loja."
   {exp-share-id {:nome "Exp. Share" :emoji "📘" :preco 100 :equipavel? true
-                  :descricao "Equipe com !pk equipar <n> exp-share. Quando o portador vence uma caçada, cada outro Pokémon apto da equipe ganha 1 XP."}
+                  :descricao "Quando o Pokémon que está segurando vence uma caçada, cada outro Pokémon apto da equipe ganha 1 XP."}
    "cartao-presente" {:nome "Cartão de presente" :emoji "🎁" :preco 20
                       :descricao "Presente para outro treinador — !presente @amigo."}
    "mochila" {:nome "Expansão de Mochila" :emoji "🎒" :preco 200 :expansao? true
@@ -17,7 +17,7 @@
               :descricao "Aumenta a capacidade da mochila de itens em +50."}
    "espaco-pokemon" {:nome "Expansão de Armazenamento" :emoji "📦" :preco 200 :expansao? true
                      :expansao-tipo :pokemon
-                     :descricao "Aumenta a capacidade de Pokémon em +50 (expansoes-pokemon-50)."}
+                     :descricao "Aumenta a capacidade de Pokémon em 50 vagas."}
    "mt" {:nome "MT de Ataque" :emoji "💿" :preco 200
          :descricao "Sorteia um ataque compatível (learnset por nível). Use !pk mt usar <n> <slot> e confirme. Consome 1 MT."}
    "atadura" {:nome "Atadura" :emoji "🔥" :preco 15 :status "queimado"
@@ -37,15 +37,15 @@
    "pocao-maxima" {:nome "Poção Máxima" :emoji "💖" :preco 60 :cura-hp 1.0
                    :descricao "Restaura todo o HP — !pk pocao-maxima."}
    "fruta" {:nome "Fruta Frambo" :emoji "🍓" :preco 10 :motivacao 20
-            :descricao "Motivação de ginásio (+20) — !pk gin potenciar."}
+            :descricao "Aumenta a chance de captura quando usada na caçada. Também dá +20 de motivação a um defensor no ginásio."}
    "restos" {:nome "Restos" :emoji "🍱" :preco 45 :equipavel? true
-             :descricao "Recupera 1/16 do HP máximo por turno. Equipe com !pk equipar <n> restos."}
+             :descricao "Recupera 1/16 do HP máximo (pelo menos 1 HP) no fim do turno, se o Pokémon estiver vivo e ferido."}
    "banda" {:nome "Banda Musculosa" :emoji "💪" :preco 40 :equipavel? true
-            :descricao "Aumenta em 15% o dano físico. Equipe com !pk equipar <n> banda."}
+            :descricao "Aumenta em 15% o dano dos golpes físicos do Pokémon que está segurando."}
    "oculos" {:nome "Óculos Sábios" :emoji "👓" :preco 40 :equipavel? true
-             :descricao "Aumenta em 15% o dano especial. Equipe com !pk equipar <n> oculos."}
+             :descricao "Aumenta em 15% o dano dos golpes especiais do Pokémon que está segurando."}
    "faixa-foco" {:nome "Faixa de Foco" :emoji "🥋" :preco 55 :equipavel? true
-                 :descricao "Com HP cheio, sobrevive a um golpe fatal com 1 HP uma vez por batalha. Use !pk equipar <n> faixa-foco."}
+                 :descricao "Se estiver com HP cheio e receber um golpe direto que o derrubaria, sobrevive com 1 HP. Ativa uma vez por batalha."}
    "incubadora-extra" {:nome "Incubadora Extra" :emoji "🪺" :preco 200
                        :incubadora? true :incubadora-kind :extra
                        :descricao "Incubadora temporária (3 usos). Não ocupa a mochila."}
@@ -55,32 +55,33 @@
 
 (def ^:private catalogo-info
   "Itens sem preço (informação / obtenção fora da loja)."
-  {"pokebola" {:nome "Pokébola" :emoji "🔴" :nao-venda :missoes}
-   "grande-bola" {:nome "Grande Bola" :emoji "🔵" :nao-venda :missoes}
-   "ultra-bola" {:nome "Ultra Bola" :emoji "🟡" :nao-venda :missoes}
+  {"pokebola" {:nome "Pokébola" :emoji "🔴" :nao-venda :missoes :descricao "Bola comum para tentar capturar Pokémon selvagens."}
+   "grande-bola" {:nome "Grande Bola" :emoji "🔵" :nao-venda :missoes :descricao "Bola de captura com chance maior que a da Pokébola comum."}
+   "ultra-bola" {:nome "Ultra Bola" :emoji "🟡" :nao-venda :missoes :descricao "Bola de captura com chance maior que a da Grande Bola."}
    "fruta-dourada" {:nome "Fruta Frambo Dourada" :emoji "🌟" :nao-venda :diario
-                    :motivacao 100}
-   "reviver" {:nome "Reviver" :emoji "💎" :nao-venda :missoes}
-   "catalisador-evolutivo" {:nome "Catalisador Evolutivo" :emoji "🧬" :nao-venda :missoes}
-   "revestimento-metalico" {:nome "Revestimento Metálico" :emoji "🧬" :nao-venda :missoes}
-   "escama-dragao" {:nome "Escama de Dragão" :emoji "🧬" :nao-venda :missoes}
-   "upgrade" {:nome "Upgrade" :emoji "🧬" :nao-venda :missoes}
-   "protetor" {:nome "Protetor" :emoji "🧬" :nao-venda :missoes}
-   "pedra-rei" {:nome "Pedra do Rei" :emoji "🧬" :nao-venda :missoes}
-   "eletrizador" {:nome "Eletrizador" :emoji "🧬" :nao-venda :missoes}
-   "magmarizador" {:nome "Magmarizador" :emoji "🧬" :nao-venda :missoes}
-   "tecido-ceifador" {:nome "Tecido do Ceifador" :emoji "🧬" :nao-venda :missoes}
-   "escama-prisma" {:nome "Escama Prisma" :emoji "🧬" :nao-venda :missoes}
-   "chicote-doce" {:nome "Chicote Doce" :emoji "🧬" :nao-venda :missoes}
-   "sache-perfumado" {:nome "Sachê Perfumado" :emoji "🧬" :nao-venda :missoes}
-   "pedra-agua" {:nome "Pedra da Água" :emoji "💧" :nao-venda :ginasio}
-   "pedra-trovao" {:nome "Pedra do Trovão" :emoji "⚡" :nao-venda :ginasio}
-   "pedra-fogo" {:nome "Pedra do Fogo" :emoji "🔥" :nao-venda :ginasio}
-   "pedra-folha" {:nome "Pedra da Folha" :emoji "🍃" :nao-venda :ginasio}
-   "pedra-lua" {:nome "Pedra da Lua" :emoji "🌙" :nao-venda :ginasio}
-   "cristal-venenoso" {:nome "Cristal Venenoso" :emoji "☠️" :nao-venda :ginasio}
-   "cristal-psiquico" {:nome "Cristal Psíquico" :emoji "🔮" :nao-venda :ginasio}
-   "cristal-terrestre" {:nome "Cristal Terrestre" :emoji "🏜️" :nao-venda :ginasio}})
+                    :motivacao 100 :descricao "Dá +100 de motivação a um defensor no ginásio."}
+   "reviver" {:nome "Reviver" :emoji "💎" :nao-venda :missoes :descricao "Revive um Pokémon desmaiado e restaura todo o HP. Consome 1 unidade."}
+   "catalisador-evolutivo" {:nome "Catalisador Evolutivo" :emoji "🧬" :nao-venda :missoes :descricao "Evolui Sinistea para Polteageist na opção especial."}
+   "revestimento-metalico" {:nome "Revestimento Metálico" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Onix para Steelix ou Scyther para Scizor quando trocado segurando o item."}
+   "escama-dragao" {:nome "Escama de Dragão" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Seadra para Kingdra quando trocado segurando o item."}
+   "upgrade" {:nome "Upgrade" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Porygon para Porygon2 quando trocado segurando o item."}
+   "protetor" {:nome "Protetor" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Rhydon para Rhyperior quando trocado segurando o item."}
+   "pedra-rei" {:nome "Pedra do Rei" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Poliwhirl para Politoed ou Slowpoke para Slowking quando trocado segurando o item."}
+   "eletrizador" {:nome "Eletrizador" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Electabuzz para Electivire quando trocado segurando o item."}
+   "magmarizador" {:nome "Magmarizador" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Magmar para Magmortar quando trocado segurando o item."}
+   "tecido-ceifador" {:nome "Tecido do Ceifador" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Dusclops para Dusknoir quando trocado segurando o item."}
+   "escama-prisma" {:nome "Escama Prisma" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Feebas para Milotic quando trocado segurando o item."}
+   "chicote-doce" {:nome "Chicote Doce" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Swirlix para Slurpuff quando trocado segurando o item."}
+   "sache-perfumado" {:nome "Sachê Perfumado" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Spritzee para Aromatisse quando trocado segurando o item."}
+   "pedra-agua" {:nome "Pedra da Água" :emoji "💧" :nao-venda :ginasio :descricao "Evolui Pokémon compatíveis, como Eevee para Vaporeon."}
+   "pedra-trovao" {:nome "Pedra do Trovão" :emoji "⚡" :nao-venda :ginasio :descricao "Evolui Pokémon compatíveis, como Pikachu para Raichu."}
+   "pedra-fogo" {:nome "Pedra do Fogo" :emoji "🔥" :nao-venda :ginasio :descricao "Evolui Pokémon compatíveis, como Growlithe para Arcanine."}
+   "pedra-folha" {:nome "Pedra da Folha" :emoji "🍃" :nao-venda :ginasio :descricao "Evolui Pokémon compatíveis, como Gloom para Vileplume."}
+   "pedra-lua" {:nome "Pedra da Lua" :emoji "🌙" :nao-venda :ginasio :descricao "Evolui Pokémon compatíveis, como Clefairy para Clefable."}
+   "pedra-solar" {:nome "Pedra Solar" :emoji "☀️" :nao-venda :fora-da-loja :descricao "Evolui Pokémon compatíveis, como Gloom para Bellossom."}
+   "cristal-venenoso" {:nome "Cristal Venenoso" :emoji "☠️" :nao-venda :ginasio :descricao "Recompensa do ginásio Venenoso. Não é uma pedra de evolução."}
+   "cristal-psiquico" {:nome "Cristal Psíquico" :emoji "🔮" :nao-venda :ginasio :descricao "Recompensa do ginásio Psíquico. Não é uma pedra de evolução."}
+   "cristal-terrestre" {:nome "Cristal Terrestre" :emoji "🏜️" :nao-venda :ginasio :descricao "Recompensa do ginásio Terrestre. Não é uma pedra de evolução."}})
 
 (def status-cura
   {"atadura" "queimado"
@@ -106,22 +107,38 @@
    "incubadora" "incubadora-extra" "incubadora-temp" "incubadora-extra"
    "incubadora-bonus" "incubadora-especial"})
 
-(defn normalizar-item
-  [nome]
-  (let [chave (-> (or nome "") str/trim str/lower-case
-                  (str/replace #"á|à|ã|â" "a")
-                  (str/replace #"é|ê" "e")
-                  (str/replace #"í" "i")
-                  (str/replace #"ó|ô|õ" "o")
-                  (str/replace #"ú" "u")
-                  (str/replace #"ç" "c")
-                  (str/replace #"\s+" "-"))]
-    (get aliases-item chave chave)))
+(defn- chave-item [nome]
+  (-> (or nome "") str/trim str/lower-case
+      (java.text.Normalizer/normalize java.text.Normalizer$Form/NFD)
+      (str/replace #"\p{M}" "")
+      (str/replace #"\s+" "-")))
+
+(def ^:private nomes-itens
+  (into {} (map (fn [[id meta]] [(chave-item (:nome meta)) id]))
+        (merge catalogo-venda catalogo-info)))
+
+(defn normalizar-item [nome]
+  (let [chave (chave-item nome)]
+    (cond
+      (or (contains? catalogo-venda chave) (contains? catalogo-info chave)) chave
+      (= "porcao-maxima" chave) "pocao-maxima"
+      (= "pedra-do-sol" chave) "pedra-solar"
+      (= "pedra-sol" chave) "pedra-solar"
+      :else (or (get aliases-item chave) (get nomes-itens chave) chave))))
 
 (defn item
   [item-id]
   (or (get catalogo-venda item-id)
       (get catalogo-info item-id)))
+
+(defn item-detalhes
+  "Somente os dados públicos de um item, inclusive recompensa que não está à venda."
+  [raw]
+  (let [id (normalizar-item raw)]
+    (when-let [meta (item id)]
+      {:item-id id :nome (:nome meta) :emoji (:emoji meta) :preco (:preco meta)
+       :descricao (:descricao meta) :equipavel (boolean (:equipavel? meta))
+       :origem (some-> (:nao-venda meta) name)})))
 
 (defn item-equipavel?
   "Retorna true somente para itens que a master permite segurar."

@@ -15,7 +15,7 @@ function xml(s) {
 function outbreakSvg(event) {
   const name = label(event?.nome, 38);
   if (!name) return null;
-  const names = Array.isArray(event?.especies) ? event.especies.map(x => label(x, 23)).filter(Boolean).slice(0, 6) : [];
+  const names = Array.isArray(event?.especies) ? event.especies.map(x => label(x, 23)).filter(Boolean).map(x => x.charAt(0).toUpperCase() + x.slice(1)).slice(0, 6) : [];
   const {pokebola} = require('./pokemon-conquista-card.cjs');
   const rows = names.map((n,i)=>`<text x="${76+214*(i%3)}" y="${289+37*Math.floor(i/3)}" fill="#fff7e3" font-size="17">${xml(n)}</text>`).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="400" font-family="DejaVu Sans,sans-serif">
@@ -39,7 +39,8 @@ async function renderOutbreak(event) {
 
 async function buildEventCommand(plan, prefix = '!pk',
   {now = Date.now, loadOpening = loadThematicOpeningByCatalogId, renderSurge = renderOutbreak} = {}) {
-  const surge = plan && (plan.eventoAtual || plan['evento-atual'] || plan.evento);
+  const planned = plan && (plan.eventoAtual || plan['evento-atual'] || plan.evento);
+  const surge = Array.isArray(planned?.especies) && planned.especies.some(s => typeof s === 'string' && s.trim()) ? planned : null;
   const raw = plan && (plan.eventosTematicos || plan['eventos-tematicos']);
   const time = now();
   const active = Array.isArray(raw) ? raw.filter(e => {
@@ -49,10 +50,10 @@ async function buildEventCommand(plan, prefix = '!pk',
     return (start == null || (typeof start === 'number' && start <= time)) &&
       (end == null || (typeof end === 'number' && end > time));
   }).slice(0, 7) : [];
-  const text = [
-    ...(active.length ? ['*Eventos temáticos ativos*', ...active.map(e => `• ${label(e.nome)}`), ''] : []),
-    ...(surge ? ['*Surto de caça (6h)*', formatEventInfo(plan, prefix)] : []),
-  ].join('\n') || 'Não há evento Pokémon ativo neste chat agora.';
+  const text = formatEventInfo({
+    eventoAtual: surge,
+    eventosTematicos: active.map(e => ({nome: label(e.nome), emoji: label(e.emoji, 5)}))
+  }, prefix, time);
   for (const e of active) {
     const image = await Promise.resolve().then(() => loadOpening(e.id)).catch(() => null);
     if (image) return {text,image};

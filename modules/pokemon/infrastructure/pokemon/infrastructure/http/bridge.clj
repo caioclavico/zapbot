@@ -229,7 +229,7 @@
      :must_keep_stab_move :no_move_offer :move_not_in_history
      :cannot_forget_last_move :pokemon_not_found
      :pvp_level_incompatible :pvp_no_challenge :not_pvp_battle
-     :invalid_title :professor_invalid_token :professor_expired :professor_no_cards
+     :invalid_title :invalid_trainer_character :professor_invalid_token :professor_expired :professor_no_cards
      :professor_busy :pokemon_favorite :pokemon_in_treatment :pokemon_max_level
      :recovery_catalog_unavailable :recovery_request_not_found
      :recovery_request_owner_mismatch :recovery_request_not_confirmed
@@ -237,8 +237,7 @@
      :recovery_save_not_found
      :invalid_trade :invalid_trade_transition :trade_expired) 400
     :recovery_import_unauthorized 401
-    (:invalid_team :invalid_destination :team_not_found :team_pokemon_missing :invalid_league
-     :league_not_selected :team_league_ineligible :team_pokemon_unhealthy) 400
+    (:invalid_team :invalid_destination :team_not_found :team_pokemon_missing :invalid_league) 400
     (:stale_writer_fence :writer_fence_conflict :tx_datoms_conflict :activate_conflict
      :receipt_payload_mismatch :reward_conflict :reward_save_mismatch
      :operation_forbidden :battle_pending :battle_already_active
@@ -769,7 +768,7 @@
                       (when (or (str/blank? chat) (str/blank? player) (str/blank? save) (not= actor player)) (throw (err/error :invalid_query {})))
                       (ok! ex (ports/list-titles store chat player save))))
 
-                (contains? #{"/v1/profile/title" "/v1/professor/send" "/v1/professor/cancel"
+                (contains? #{"/v1/profile/title" "/v1/profile/character" "/v1/professor/send" "/v1/professor/cancel"
                              "/v1/professor/confirm" "/v1/professor/use"} path)
                 (do (require-method! ex #{"POST"})
                     (let [body (read-body ex) chat (g body "chatId") player (g body "playerId") save (g body "saveId")
@@ -779,6 +778,7 @@
                                         [i]))
                           req {:chat-id chat :player-id player :save-id save :fence-generation fence :operation-id op
                                :title-index (long-or-nil (g body "titleIndex"))
+                               :trainer-character (g body "trainerCharacter")
                                :collection-index (first indexes)
                                :collection-indexes indexes
                                :token (g body "token") :now (long (or (long-or-nil (g body "now")) (System/currentTimeMillis)))}]
@@ -786,6 +786,7 @@
                                 (nil? fence) (not= actor player)) (throw (err/error :invalid_query {})))
                       (ok! ex (with-operation! op #(case path
                         "/v1/profile/title" (ports/select-title! store req)
+                        "/v1/profile/character" (ports/select-trainer-character! store req)
                         "/v1/professor/send" (ports/professor-send! store req)
                         "/v1/professor/cancel" (ports/professor-cancel! store req)
                         "/v1/professor/confirm" (ports/professor-confirm! store req)
@@ -883,23 +884,22 @@
                         (throw (err/error :invalid_query {})))
                       (ok! ex (reads/team-csv store chat player save))))
 
-                (contains? #{"/v1/teams/save" "/v1/teams/use" "/v1/teams/delete" "/v1/teams/league"} path)
+                (contains? #{"/v1/teams/save" "/v1/teams/use" "/v1/teams/delete"} path)
                 (do (require-method! ex #{"POST"})
                     (let [body (read-body ex) chat (g body "chatId") player (g body "playerId")
                           save (g body "saveId") fence (long-or-nil (g body "fenceGeneration"))
                           op (g body "operationId") name (g body "name") actor (header ex "X-Actor-Player-Id")
                           req {:chat-id chat :player-id player :save-id save :fence-generation fence
                                :operation-id op :name name :indices (or (g body "indices") [])
-                               :destination (g body "destination") :league-id (g body "leagueId")}]
+                               :destination (g body "destination")}]
                       (when (or (str/blank? chat) (str/blank? player) (str/blank? save)
                                 (nil? fence) (str/blank? op) (not= actor player)
-                                (and (not= path "/v1/teams/league") (str/blank? name)))
+                                (str/blank? name))
                         (throw (err/error :invalid_query {})))
                       (ok! ex
                            (case path
                              "/v1/teams/save" (tx/save-named-team! store req)
                              "/v1/teams/use" (tx/use-named-team! store req)
-                             "/v1/teams/league" (tx/select-league! store req)
                              (tx/delete-named-team! store req)))))
 
                 (= path "/v1/collection")
@@ -2322,6 +2322,13 @@
                                                  :egg-id egg-id}
                                           hatch-id (assoc :hatch-id hatch-id)
                                           (some? agora) (assoc :agora-ms agora)))))))
+
+                (= path "/v1/shop/item")
+                (do (require-method! ex #{"GET"})
+                    (let [item-name (g qs "item")]
+                      (when (or (str/blank? item-name) (> (count item-name) 100))
+                        (throw (err/error :invalid_query {:required ["item"]})))
+                      (ok! ex (reads/shop-item item-name))))
 
                 (= path "/v1/shop")
                 (do (require-method! ex #{"GET"})

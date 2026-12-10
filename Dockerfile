@@ -2,7 +2,7 @@
 # Shadow-cljs exige Java 21 (o JDK da etapa final não é usado em runtime Node).
 FROM eclipse-temurin:21-jdk-jammy AS build
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && apt-get install -y --no-install-recommends curl ca-certificates git \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs=22.23.4-1nodesource1 \
     && test "$(node --version)" = "v22.23.4" \
@@ -12,6 +12,10 @@ WORKDIR /app
 COPY package*.json ./
 COPY scripts/patch-whatsapp-media.js ./scripts/patch-whatsapp-media.js
 RUN npm ci
+COPY assets/pokemon-silhouettes/index.json ./assets/pokemon-silhouettes/index.json
+COPY scripts/build-pokemon-local-art.cjs scripts/fetch-pokemon-local-art.sh ./scripts/
+COPY scripts/lib/pokemon-local-art.cjs scripts/lib/pokemon-silhouettes.cjs ./scripts/lib/
+RUN sh scripts/fetch-pokemon-local-art.sh /app/assets/pokemon-silhouettes/index.json /app/pokemon-local-art
 COPY shadow-cljs.edn ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
@@ -51,6 +55,8 @@ ENV NODE_ENV=production \
     CHROMIUM_DISABLE_GPU=true
 WORKDIR /app
 RUN test "$(node --version)" = "v22.23.4"
+COPY --from=build /app/pokemon-local-art /app/pokemon-local-art
+ENV ODISSEU_LOCAL_POKEMON_ART_DIR=/app/pokemon-local-art
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/target/main.js ./target/main.js
 COPY package*.json CHANGELOG.md ./

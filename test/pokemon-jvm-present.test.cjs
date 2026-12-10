@@ -188,7 +188,7 @@ test('formatTrainer recovery-v1 cheio sem moedas falsas', () => {
   assert.match(text, /Mochila de itens: 3\/100/);
   assert.match(text, /Joy: 2 em tratamento/);
   assert.match(text, /Caça: cooldown/);
-  assert.match(text, /Em ginásios: 3/);
+  assert.doesNotMatch(text, /Em ginásios: 3/);
   assert.match(text, /!pk saves/);
 });
 
@@ -500,14 +500,14 @@ test('retrospectiva exibe só troféus conhecidos e distingue empate e ano em cu
   assert.doesNotMatch(formatPokemonRetrospective({...data, trophies: []}), /🏆/);
 });
 
-test('ajuda lista a busca por item sem promover a liga não integrada', () => {
+test('ajuda lista a busca por item e o convite de Kanto', () => {
   assert.deepEqual(present.resolveHelpRequest(['ajuda', 'item']), { topic: 'item' });
   assert.equal(present.resolveCommand(['item', 'pedra', 'da', 'lua']), 'item');
   const indice = present.formatHelp(null, '!pk');
   assert.match(indice, /!pk ajuda item/);
-  assert.doesNotMatch(indice, /!pk ajuda liga\b/);
+  assert.match(indice, /!pk ajuda liga\b/);
   assert.match(present.formatHelp('item', '!pk'), /!pk item pedra da lua/);
-  assert.match(present.formatHelp('liga', '!pk'), /ainda não são usadas nas batalhas/);
+  assert.match(present.formatHelp('liga', '!pk'), /A COROA DE KANTO TE ESPERA/);
   assert.doesNotMatch(present.formatTeams({ teams: [{ name: 'Meu time' }] }), /\[liga\|ginasio\]/);
 });
 
@@ -524,19 +524,19 @@ test('mochila mostra só o total de ovos, sem raridade e sem misturar os slots',
   assert.match(empty, /Doces Pokémon: \*0\*/);
 });
 
-test('central de ajuda inclui ações públicas que faltavam e não lista a liga inativa', () => {
+test('central de ajuda inclui a Liga de Kanto e não lista comando interno', () => {
   const guia = present.formatHelp(null, '!pk');
   assert.match(guia, /!pk ajuda mt/);
   assert.doesNotMatch(guia, /`!pk mt`/);
   const exemplos = {
-    item: ['item pedra da lua txt', 'item equipado [n]'],
+    item: ['item pedra da lua txt', 'item equipado 3'],
     times: ['times salvar defesa 1,2,3', 'times usar defesa ginasio', 'gym time'],
     professor: ['professor doces', 'professor confirmar <código>'],
     joy: ['joy', 'joy 1,2'],
     golpes: ['aprender', 'reaprender', 'removergolpe <1-4>'],
     retrospectiva: ['retrospectiva', 'retrospectiva 2025'],
     pokemometro: ['pokemometro'],
-    mochila: ['mochila', 'item equipado [n]', 'ovos', 'professor doces', 'reviver [n]'],
+    mochila: ['mochila', 'item equipado 3', 'ovos', 'professor doces', 'reviver [n]'],
     pokemon: ['time txt', 'time csv', 'shiny'],
     treinador: ['ativar <nome|número>', 'renomear save <número> <novo-nome>', 'amizade [n]']
   };
@@ -558,7 +558,8 @@ test('central de ajuda inclui ações públicas que faltavam e não lista a liga
   })) assert.equal(present.resolveHelpTopic(alias), tema);
   assert.equal(present.resolveCommand(['reviver', '2']), 'reviver');
   assert.equal(present.resolveCommand(['rev', '2']), 'reviver');
-  assert.doesNotMatch(guia, /!pk ajuda (liga|recibo)\b/);
+  assert.match(guia, /!pk ajuda liga\b/);
+  assert.doesNotMatch(guia, /!pk ajuda recibo\b/);
 });
 
 test('Kanto separa insígnia e território e só oferece desafio disponível', () => {
@@ -600,4 +601,22 @@ test('resultado de ginásio orienta após vitória, empate e derrota', () => {
   assert.match(draw, /EMPATE[\s\S]*Próximos comandos[\s\S]*!pk gym/);
   const loss = present.formatBattleTurn({ battle: { ...b, outcome: 'lose', modo: 'campeao' }, gymResolve: { venceu: false } }, '/pk');
   assert.match(loss, /DERROTA NO DESAFIO DO CAMPEÃO[\s\S]*Próximos comandos[\s\S]*\/pk joy[\s\S]*\/pk campeao/);
+});
+
+test('gym defender distingue o trio pessoal da defesa do território', () => {
+  const trio = { indices: [0, 2, 4], defenseUpdated: false };
+  const salvo = present.formatGymDefenderTeam(trio, 'agua', '!pk', true);
+  assert.match(salvo, /Seu trio pessoal foi salvo \(coleção: 1, 3, 5\)/);
+  assert.match(salvo, /A defesa de \*agua\* não mudou\. Só o líder do território pode alterá-la\./);
+  assert.match(salvo, /!pk gym desafiar agua/);
+  assert.doesNotMatch(salvo, /Defesa de .* atualizada/);
+
+  const reutilizado = present.formatGymDefenderTeam(trio, 'agua', '!pk');
+  assert.match(reutilizado, /Seu trio salvo foi reutilizado/);
+  assert.match(reutilizado, /defesa de .* não mudou/);
+
+  const lider = present.formatGymDefenderTeam({ ...trio, defenseUpdated: true }, 'agua');
+  assert.match(lider, /Defesa de \*agua\* atualizada/);
+  assert.match(lider, /!pk gym agua/);
+  assert.doesNotMatch(lider, /não mudou|gym desafiar/);
 });

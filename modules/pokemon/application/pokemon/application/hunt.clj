@@ -6,7 +6,12 @@
             [pokemon.domain.events :as events]
             [pokemon.domain.hunt :as hunt]
             [pokemon.domain.ops :as ops]
+            [pokemon.domain.outbreak :as outbreak]
             [pokemon.domain.xp :as xp]))
+
+(defprotocol OutbreakCaptures
+  (outbreak-capture-counts [store window-start-ms]
+    "Contagem agregada de capturas selvagens confirmadas até o início da janela."))
 
 (defn- trainer-level
   [store chat-id player-id]
@@ -23,7 +28,9 @@
         slot (:active-save-id player)
         save (when slot (ports/get-save store chat-id player-id slot))
         nivel (trainer-level store chat-id player-id)
-        agora (long (or agora-ms (System/currentTimeMillis)))
+        clock (System/currentTimeMillis)
+        agora (long (or agora-ms clock))
+        outbreak-window (outbreak/window-start agora)
         ultima (long (:ultima-cacada-at save 0))
         restante (hunt/cooldown-restante-ms ultima agora)
         battle (ports/active-battle store chat-id player-id)
@@ -42,7 +49,10 @@
                 :pokemon-level (:nivel ativo)
                 :roll-tipos roll-tipos
                 :roll-surto roll-surto
-                :active-events thematic})
+                :active-events thematic
+                :outbreak-counts (when (and (satisfies? OutbreakCaptures store)
+                                            (= outbreak-window (outbreak/window-start clock)))
+                                   (outbreak-capture-counts store outbreak-window))})
         storage (when save (capacity/resumo-armazenamento-pokemon (count colecao) save))
         cabe? (and storage (not (:cheio? storage)))]
     (merge plano

@@ -1,6 +1,6 @@
 {
   "name": "zapbot",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "private": true,
   "description": "Bot para WhatsApp escrito em ClojureScript (piadas, notícias, cotações, previsão do tempo, horóscopo, moderação de grupo).",
   "engines": {
@@ -9,9 +9,10 @@
   "scripts": {
     "dev": "shadow-cljs watch app",
     "build": "npm run verify:media-patch && shadow-cljs release app",
-    "test": "npm run verify:media-patch && npm run test:ai && npm run test:resources && npm run test:release-announcer && npm run test:dashboard && npm run test:game-info && npm run test:event-command && npm run test:gym-cards && shadow-cljs compile test && node target/test.js",
+    "test": "npm run verify:media-patch && npm run test:ai && npm run test:resources && npm run test:release-announcer && npm run test:dashboard && npm run test:game-info && npm run test:pokemon-catalog && npm run test:event-command && npm run test:gym-cards && shadow-cljs compile test && node target/test.js",
     "test:gym-cards": "node --test test/pokemon-kanto-gym-cards.test.cjs test/pokemon-kanto-badges.test.cjs test/pokemon-kanto-champion-card.test.cjs",
     "test:event-command": "node --test test/pokemon-event-command.test.cjs test/pokemon-thematic-finale.test.cjs",
+    "test:pokemon-catalog": "node --test test/pokemon-catalog-local.test.cjs test/pokemon-read-cache.test.cjs test/pokemon-move-library.test.cjs test/pokemon-dex-library.test.cjs",
     "test:game-info": "node --test test/odisseu-game-info.test.cjs",
     "test:dashboard": "node --test test/odisseu-dashboard.test.cjs test/odisseu-telemetry.test.cjs test/odisseu-history-queue.test.cjs test/odisseu-retrospective-live.test.cjs test/odisseu-retrospective-claims.test.cjs apps/odisseu-dashboard/dashboard.test.cjs",
     "test:resources": "node --test test/odisseu-resource-monitor.test.cjs test/whatsapp-startup.test.cjs test/healthcheck.test.cjs test/health-bind-host.test.cjs test/whatsapp-resource-patch.test.cjs test/bootstrap-group-discovery.test.cjs test/bootstrap-discover-http.test.cjs test/a6-maintenance.test.cjs test/a6-shutdown.test.cjs test/a6-ai-drain-sandbox-invariants.test.cjs test/move-names-ptbr.test.cjs test/a6-live-boundary.test.cjs",

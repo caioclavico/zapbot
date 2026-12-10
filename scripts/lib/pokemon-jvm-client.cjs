@@ -306,14 +306,13 @@ function createClient(config = {}) {
       { 'X-Actor-Player-Id': body.playerId }),
     deleteTeam: (body) => mutateOnce('/v1/teams/delete', body,
       { 'X-Actor-Player-Id': body.playerId }),
-    selectLeague: (body) => mutateOnce('/v1/teams/league', body,
-      { 'X-Actor-Player-Id': body.playerId }),
     getFriendship: ({ chatId, playerId, saveId, collectionIndex }) =>
       request('GET', `/v1/profile/friendship${q({ chatId, playerId, saveId, collectionIndex })}`, undefined,
         { 'X-Actor-Player-Id': playerId }),
     getTitles: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/profile/titles${q({ chatId, playerId, saveId })}`, undefined,
         { 'X-Actor-Player-Id': playerId }),
+    selectTrainerCharacter: (body) => mutateOnce('/v1/profile/character', body, { 'X-Actor-Player-Id': body.playerId }),
     selectTitle: (body) => mutateOnce('/v1/profile/title', body, { 'X-Actor-Player-Id': body.playerId }),
     getProfessorCards: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/professor/cards${q({ chatId, playerId, saveId })}`, undefined,
@@ -410,6 +409,7 @@ function createClient(config = {}) {
     grantEgg: (body) => mutateOnce('/v1/adventure/eggs/grant', body),
     incubateEgg: (body) => mutateOnce('/v1/adventure/eggs/incubate', body),
     hatchEgg: (body) => mutateOnce('/v1/adventure/eggs/hatch', body),
+    getShopItem: (item) => request('GET', `/v1/shop/item${q({ item })}`),
     getShop: ({ chatId, playerId }) =>
       request('GET', `/v1/shop${q({ chatId, playerId })}`),
     getInventory: ({ chatId, playerId }) =>

@@ -9,12 +9,18 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
+const { resolveTrainerCharacter } = require('./pokemon-trainer-characters.cjs');
 const { isThematicEventArtwork, loadThematicEventArtwork } = require('./pokemon-thematic-finale.cjs');
-const { renderConquistaCard, pokebola, trainerPokemonName } = require('./pokemon-conquista-card.cjs');
+const { renderConquistaCard, pokebola } = require('./pokemon-conquista-card.cjs');
 const { renderKantoBadgeCells } = require('./pokemon-kanto-badges.cjs');
 const {tmpdir} = require('node:os');
 const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
 const {createSilhouetteStore} = require('./pokemon-silhouettes.cjs');
+const {createLocalArtStore} = require('./pokemon-local-art.cjs');
+const localArtPath = process.env.ODISSEU_LOCAL_POKEMON_ART_DIR;
+const localArt = localArtPath ? createLocalArtStore(localArtPath) : null;
+const readLocalArt = (p, front = false) => localArt?.read(p, {front, shiny:isShiny(p)});
+
 const battleSilhouettes = createSilhouetteStore(process.env.ODISSEU_SILHOUETTE_DIR ||
   path.join(__dirname, '..', '..', 'assets', 'pokemon-silhouettes'));
 
@@ -460,7 +466,7 @@ function tamanhoVisual(pokemon, maximo) {
 }
 
 function isShiny(pokemon) {
-  return Boolean(pokemon && (pokemon.shiny === true || pokemon.shiny === 1));
+  return Boolean(pokemon && (pokemon.shiny === true || pokemon.shiny === 1 || pokemon['shiny?'] === true));
 }
 
 function spriteUrl(pokemon) {
@@ -475,7 +481,7 @@ function spriteUrl(pokemon) {
  * Rehidrata via PokeAPI pela espécie/nome quando a imagem falta (somente leitura).
  */
 async function ensurePokemonSprite(pokemon) {
-  if (!pokemon || spriteUrl(pokemon)) return pokemon;
+  if (!pokemon || localArt || spriteUrl(pokemon)) return pokemon;
   const raw = pokemon.species || pokemon.nome || pokemon.name || pokemon.speciesId;
   const species = String(raw || '')
     .trim()
@@ -542,6 +548,7 @@ async function compactBattleSprite(buffer) {
 }
 
 async function loadBattleSprite(pokemon, key, localOnly) {
+  if (localArt) return readLocalArt(pokemon, true);
   const cached = await battleSprites.read(key);
   if (cached) return cached;
   const url = battleSpriteUrl(pokemon);
@@ -589,7 +596,7 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleM
   const tamanho = tamanhoVisual(pokemon, maximo);
   const url = spriteUrl(pokemon);
   const buf = battleMode === null
-    ? await baixarBuffer(url)
+    ? await (localArt ? readLocalArt(pokemon) : baixarBuffer(url))
     : await loadBattleSprite(pokemon, battleSpriteKey(pokemon), battleMode === 'local');
   if (!buf) return battleSilhouetteFallback(pokemon, tamanho, diagPhase,
     { cache: url ? 'miss' : 'no_url' });
@@ -606,7 +613,7 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleM
       .png()
       .toBuffer();
     logSpriteDiag(diagPhase, {
-      source: 'url',
+      source: localArt ? 'local_art' : 'url',
       width: meta.width || null,
       height: meta.height || null,
       hasAlpha: Boolean(meta.hasAlpha),
@@ -619,7 +626,7 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleM
       tamanho,
       hasAlpha: Boolean(meta.hasAlpha),
       channels: meta.channels,
-      source: 'url',
+      source: localArt ? 'local_art' : 'url',
       placeholder: false
     };
   } catch (err) {
@@ -1024,7 +1031,7 @@ async function renderBattleConquista(kind, pokemon) {
   try {
     // Resultado final só tenta o sprite no cache. Sem rede nos golpes.
     const url = pokemon && battleSpriteUrl(pokemon);
-    const sprite = pokemon && (await battleSprites.read(battleSpriteKey(pokemon)) || (url && cacheGet(url)));
+    const sprite = pokemon && (localArt ? (await readLocalArt(pokemon, true) || await battleSilhouettes.read(pokemon)) : (await battleSprites.read(battleSpriteKey(pokemon)) || (url && cacheGet(url))));
     return await renderConquistaCard(kind, {
       name: pokemon && (pokemon.nome || pokemon.species || pokemon.name),
       shiny: Boolean(pokemon && (pokemon.shiny || pokemon['shiny?'])),
@@ -1110,7 +1117,8 @@ function svgPokedexShell(width, height, screen) {
  * sem escala por altura — Diglett/Wailord ficam legíveis na mesma moldura).
  */
 async function spriteFixoPokedex(pokemon, tamanho) {
-  const buf = await baixarBuffer(spriteUrl(pokemon));
+  const buf = await (localArt ? readLocalArt(pokemon) : baixarBuffer(spriteUrl(pokemon)));
+  if (!buf && localArt) return battleSilhouetteFallback(pokemon, tamanho, 'pokedex_sprite', {cache:'miss'});
   if (!buf) {
     const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
     return { buffer: out, tamanho, placeholder: true };
@@ -1320,70 +1328,102 @@ async function renderRaidOpenedReveal(media = {}, { filename } = {}) {
   }
 }
 
-/**
- * Perfil do treinador: paleta Odisseu com Ash e Pokémon ativo.
- */
+/** Perfil principal do treinador, independente dos cards de menu e de insígnias. */
 async function renderTrainerCard(pokemon, {
   filename = 'treinador-pokemon.png',
-  playerName = 'Treinador'
+  playerName = 'Treinador',
+  character = 'ash',
+  profile = {},
+  title = null
 } = {}) {
   try {
-    const ashPath = path.join(ASSETS_DIR, STATIC_ASSETS.ash);
-    const svg = Buffer.from(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="400">
-        <defs>
-          <linearGradient id="f" x1="0" y1="0" x2="1" y2="1">
-            <stop stop-color="#244566"/><stop offset=".48" stop-color="#142949"/>
-            <stop offset="1" stop-color="#0a1223"/>
-          </linearGradient>
-        </defs>
-        <rect width="760" height="400" rx="28" fill="url(#f)"/>
-        <rect x="14" y="14" width="732" height="372" rx="22" fill="none" stroke="#ffd454" opacity=".6"/>
-        <path d="M32 296H728" stroke="#ffd454" stroke-width="2" opacity=".32"/>
-        ${pokebola(710, 47, 0.26)}
-        ${pokemon ? trainerPokemonName(pokemon.nome || pokemon.species || pokemon.name) : ''}
-        <text x="32" y="48" fill="#fff7e3" font-size="18" font-weight="700" font-family="sans-serif">Cartão de treinador</text>
-      </svg>`
-    );
+    const selected = resolveTrainerCharacter(character) || 'ash';
+    const accents = {ash:'#84c6ff', brock:'#ffc274', misty:'#74e8cf'};
+    const accent = accents[selected];
+    const candidate = path.join(ASSETS_DIR, selected + '.png');
+    const portraitPath = fs.existsSync(candidate) ? candidate : path.join(ASSETS_DIR, STATIC_ASSETS.ash);
+    const textLimit = (value, max) => {
+      const chars = Array.from(String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim());
+      return chars.length > max ? [...chars.slice(0, max - 1), '…'] : chars;
+    };
+    const label = (value, max, width, maxSize) => {
+      const chars = textLimit(value, max);
+      const units = chars.reduce((sum, c) => sum + (/[MW@\p{Extended_Pictographic}]/u.test(c) ? 1 : .70), 0);
+      return {text:escapeXml(chars.join('')), size:Math.min(maxSize, Math.floor(width / Math.max(1, units)))};
+    };
+    const name = label(playerName || 'Treinador', 31, 627, 57);
+    const rank = label(title || 'Jornada Pokémon', 40, 770, 21);
+    const partner = label(pokemon ? pokemon.nome || pokemon.species || pokemon.name || 'Pokémon' : 'Nenhum ativo', 26, 348, 36);
+    const number = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const level = Math.max(1, number(profile?.nivel ?? profile?.trainerLevel) ?? 1);
+    const current = number(profile?.xpAtual);
+    const target = number(profile?.xpNecessario);
+    const progress = current !== null && target > 0;
+    const fill = progress ? Math.min(1, current / target) * 613 : 0;
+    const levelLabel = label('NÍVEL ' + level, 23, 147, 23);
+    const pokemonLevel = number(pokemon?.nivel);
+    const cardSvg = (markup) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="560" viewBox="0 0 900 560" font-family="DejaVu Sans, sans-serif">${markup}</svg>`);
+    const base = cardSvg(`<defs>
+      <linearGradient id="sky" x2="1" y2="1"><stop stop-color="#192d4e"/><stop offset="1" stop-color="#070e1d"/></linearGradient>
+      <pattern id="px" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#98b1e3" opacity=".28"/></pattern>
+      <linearGradient id="accent"><stop stop-color="${accent}"/><stop offset="1" stop-color="#e0f5ff"/></linearGradient>
+    </defs>
+    <rect width="900" height="560" rx="24" fill="url(#sky)"/>
+    <rect width="900" height="560" rx="24" fill="url(#px)"/>
+    <rect x="13" y="13" width="874" height="534" rx="18" fill="none" stroke="#5c759f" stroke-opacity=".56"/>
+    <rect x="29" y="161" width="842" height="275" rx="18" fill="#111b30" stroke="#465f87"/>
+    <path d="M502 161L426 436" stroke="${accent}" stroke-opacity=".24" stroke-width="2"/>
+    <circle cx="242" cy="305" r="105" fill="${accent}" opacity=".12"/>
+    <circle cx="242" cy="305" r="118" fill="none" stroke="${accent}" stroke-opacity=".32" stroke-dasharray="6 10"/>
+    <circle cx="669" cy="284" r="96" fill="#c0cffc" opacity=".085"/>
+    <circle cx="669" cy="284" r="107" fill="none" stroke="#a6b9dc" stroke-opacity=".30" stroke-dasharray="6 10"/>
+    <ellipse cx="242" cy="420" rx="114" ry="10" fill="#070d1b" opacity=".74"/>
+    <ellipse cx="669" cy="365" rx="100" ry="10" fill="#070d1b" opacity=".74"/>
+    <rect x="29" y="450" width="842" height="80" rx="17" fill="#101a2d" stroke="#3d5378"/>`);
+    const header = cardSvg(`
+    <rect x="30" y="29" width="29" height="27" rx="7" fill="#253e64"/>
+    <circle cx="44.5" cy="42.5" r="8" fill="none" stroke="${accent}" stroke-width="2"/><path d="M37 42.5h15" stroke="${accent}" stroke-width="2"/><circle cx="44.5" cy="42.5" r="2.5" fill="${accent}"/>
+    <text x="71" y="49" font-size="16" letter-spacing="2.6" font-weight="bold" fill="${accent}">ODISSEU / PERFIL DO TREINADOR</text>
+    <text x="29" y="111" font-size="${name.size}" font-weight="bold" fill="#f5f8ff">${name.text}</text>
+    <text x="32" y="142" font-size="${rank.size}" fill="#becdea">${rank.text}</text>
+    <rect x="691" y="64" width="179" height="51" rx="12" fill="#203653" stroke="${accent}" stroke-width="1.5"/>
+    <text x="780.5" y="97" text-anchor="middle" font-size="${levelLabel.size}" font-weight="bold" fill="${accent}">${levelLabel.text}</text>
+    <text x="669" y="196" text-anchor="middle" font-size="15" font-weight="bold" letter-spacing="2" fill="#c4d3ed">POKÉMON ATIVO</text>
+    <rect x="471" y="377" width="390" height="53" rx="10" fill="#10192b"/>
+    <text x="669" y="400" text-anchor="middle" font-size="${Math.min(30, partner.size)}" font-weight="bold" fill="#f5f8ff">${partner.text}</text>
+    <text x="669" y="421" text-anchor="middle" font-size="14" fill="#b8cae8">${pokemon ? [pokemonLevel ? 'Nível ' + pokemonLevel : '', isShiny(pokemon) ? 'Shiny' : ''].filter(Boolean).join(' · ') : 'O Pokémon da sua equipe aparece aqui.'}</text>
+    <text x="48" y="482" font-size="18" font-weight="bold" fill="#ebf2ff">PROGRESSO</text>
+    <rect x="235" y="503" width="613" height="9" rx="4.5" fill="#263653"/>
+    ${progress ? `<rect x="235" y="503" width="${fill}" height="9" rx="4.5" fill="${accent}"/>` : ''}
+    <text x="848" y="482" font-size="17" text-anchor="end" font-weight="bold" fill="${accent}">${progress ? `${current} / ${target} PE para o próximo nível` : 'Progresso em PE na mensagem do treinador'}</text>`);
     const overlays = [];
-    if (fs.existsSync(ashPath)) {
-      const ash = await sharp(ashPath)
-        .resize(270, 350, {
-          fit: 'contain',
-          background: { r: 0, g: 0, b: 0, alpha: 0 }
-        })
-        .png()
-        .toBuffer();
-      overlays.push({ input: ash, left: 78, top: 50 });
+    if (fs.existsSync(portraitPath)) {
+      const portrait = await sharp(portraitPath)
+        .trim({background:'#00000000', threshold:8})
+        .resize(280, 260, {fit:'contain', position:'bottom', background:'#00000000'})
+        .png().toBuffer();
+      overlays.push({input:portrait, left:102, top:167});
     }
     if (pokemon) {
       try {
-        // O retrato preenche o espaço do card, independente da altura da espécie.
-        const source = await baixarBuffer(spriteUrl(pokemon));
+        const source = localArt
+          ? (await readLocalArt(pokemon) || await battleSilhouettes.read(pokemon))
+          : (await baixarBuffer(spriteUrl(pokemon)) || await battleSilhouettes.read(pokemon));
         if (source) {
           const sprite = sharp(source, SHARP_REMOTE_OPTS);
-          const { width, height } = await sprite.metadata();
+          const {width, height} = await sprite.metadata();
           const kernel = Math.max(width || 0, height || 0) <= 128 ? 'nearest' : 'lanczos3';
-          const { data, info } = await sprite.ensureAlpha()
-            .trim({ background: '#00000000' })
-            .resize(255, 198, { fit: 'inside', kernel })
-            .png()
-            .toBuffer({ resolveWithObject: true });
-          overlays.push({ input: data, left: 550 - Math.floor(info.width / 2), top: 288 - info.height });
-        } else {
-          const { buffer, tamanho } = await spriteProporcional(null, 236);
-          overlays.push({ input: buffer, left: 550 - Math.floor(tamanho / 2), top: 288 - tamanho });
+          const {data, info} = await sprite.ensureAlpha().trim({background:'#00000000'})
+            .resize(263, 159, {fit:'inside', kernel})
+            .png().toBuffer({resolveWithObject:true});
+          overlays.push({input:data, left:669 - Math.floor(info.width / 2), top:369 - info.height});
         }
-      } catch (_) { /* sprite opcional */ }
+      } catch (_) { /* nomes e dados continuam visíveis sem o retrato */ }
     }
-    const buffer = await sharp(svg).composite(overlays).png().toBuffer();
-    return {
-      base64: buffer.toString('base64'),
-      mimeType: 'image/png',
-      filename
-    };
+    overlays.push({input:header, left:0, top:0});
+    const buffer = await sharp(base).composite(overlays).png().toBuffer();
+    return {base64:buffer.toString('base64'), mimeType:'image/png', filename};
   } catch (err) {
-    // eslint-disable-next-line no-console
     console.error('[pokemon-jvm-media] trainer:', err.message || err);
     return null;
   }
@@ -1871,7 +1911,7 @@ async function renderHatchRevealCard(data, { filename = 'ovo-chocou.png' } = {})
     const pokemon = { ...reg, shiny, imagem: reg.imagem || reg.imageUrl };
     let visual = await ensurePokemonSprite(pokemon);
     let sprite = await spriteFixoPokedex(visual, 300);
-    if (sprite.placeholder && spriteUrl(pokemon)) {
+    if (!localArt && sprite.placeholder && spriteUrl(pokemon)) {
       // Um DTO pode trazer uma URL expirada. Tente as artes da espécie.
       visual = await ensurePokemonSprite({
         ...pokemon, imagem: null, imagemShiny: null, 'imagem-shiny': null
@@ -1880,8 +1920,9 @@ async function renderHatchRevealCard(data, { filename = 'ovo-chocou.png' } = {})
         sprite = await spriteFixoPokedex(visual, 300);
       }
     }
-    const spriteStats = sprite.placeholder ? null : await sharp(sprite.buffer).ensureAlpha().stats();
-    if (sprite.placeholder || spriteStats.channels[3].max === 0) {
+    const visibleSprite = !sprite.placeholder || sprite.source === 'pokemon_silhouette';
+    const spriteStats = visibleSprite ? await sharp(sprite.buffer).ensureAlpha().stats() : null;
+    if (!spriteStats || spriteStats.channels[3].max === 0) {
       console.warn('[pokemon-jvm-media] hatch-reveal: arte indisponível, usando texto');
       return null;
     }

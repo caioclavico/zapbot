@@ -230,3 +230,58 @@ test('post-deploy receipt queues the approved announcement and freezes active gr
   assert.equal((await restarted.onWhatsAppReady()).count,0);
   assert.equal(f.sends,2);
 });
+
+test('preferência do piloto bloqueia novos envios sem alterar aprovações ou criar recibos',async t=>{
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  let optedOut=true;
+  const bot=createReleaseBootstrap({...f.options,recipientAllowsAnnouncements:()=>!optedOut});
+  assert.equal((await bot.onWhatsAppReady()).status,'group-opted-out');
+  assert.equal(f.sends,0);
+  assert.deepEqual(f.calls,[]);
+  optedOut=false;
+  assert.equal((await bot.onWhatsAppReady()).status,'completed');
+  assert.equal(f.sends,1);
+});
+
+test('preferência por grupo vale no lote já aprovado e não afeta os demais',async t=>{
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  const active=['11111@g.us','22222@g.us'];
+  const intents=active.map(chatId=>{
+    const i={...f.intent,chatId};
+    i.approval={...i.approval,previewDigest:previewDigest(i)};
+    return i;
+  });
+  fs.writeFileSync(f.intentPath,JSON.stringify({intents}));
+  const bot=createReleaseBootstrap({...f.options,allowGroupBatch:true,activeGroupIds:async()=>active,
+    recipientAllowsAnnouncements:id=>id==='22222@g.us'});
+  assert.equal((await bot.onWhatsAppReady()).count,1);
+  assert.equal(f.sends,1);
+  assert.deepEqual([...f.rows.values()].map(r=>r.chatId),['22222@g.us']);
+});
+
+test('bloqueio gravado durante preparação é respeitado antes do envio real',async t=>{
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  let optedOut=false;
+  const original=f.platform.beginReleaseAnnouncementSend;
+  f.platform.beginReleaseAnnouncementSend=async (...args)=>{
+    const r=await original(...args);
+    optedOut=true;
+    return r;
+  };
+  const bot=createReleaseBootstrap({...f.options,recipientAllowsAnnouncements:()=>!optedOut});
+  assert.equal((await bot.onWhatsAppReady()).status,'group-opted-out');
+  assert.equal(f.sends,0);
+  assert.equal([...f.rows.values()][0].status,'uncertain');
+});
+
+test('preferência indisponível suspende só o destino sem tocar no recibo',async t=>{
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  const bot=createReleaseBootstrap({...f.options,recipientAllowsAnnouncements:()=>{throw Error('offline');}});
+  assert.equal((await bot.onWhatsAppReady()).status,'group-opted-out');
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.sends,0);
+});

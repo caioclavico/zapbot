@@ -8,6 +8,7 @@
 const PAGE_SIZE = 12;
 const { availableEggs, summarizeEggInventory } = require('./egg-inventory-summary.cjs');
 const nomesGolpe = require('./move-names.cjs');
+const { trainerCharacterName, trainerCharacterCommand, trainerCharacterHelpCommands } = require('./pokemon-trainer-characters.cjs');
 const efeitosGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effects.json'), 'utf8'));
 const auditoriaGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effect-audit.json'), 'utf8'));
 const mecanicasGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-mechanics.json'), 'utf8'));
@@ -501,7 +502,7 @@ function nomeGolpeUi(golpe, idx) {
     }
   }
   const tipo = golpe && (golpe.tipo || golpe.type);
-  if (tipo) return `Golpe ${TIPOS_PT[tipo] || tipo}`;
+  if (tipo) return `Golpe ${TIPOS_PT[tipo] || tipo} #${idx + 1} (nome não identificado)`;
   if (golpe && golpe.golpeIrrecuperavel) return `Golpe ${idx + 1} (irrecuperável)`;
   return `Golpe ${idx + 1}`;
 }
@@ -806,10 +807,6 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   const xpAtual = perfil.xpAtual != null ? perfil.xpAtual : 0;
   const xpNec = perfil.xpNecessario != null ? perfil.xpNecessario : 5;
   const vitorias = perfil.vitoriasTreinador;
-  const peGin = perfil.peGinasios || 0;
-  const peRaid = perfil.peRaids || 0;
-  const xpIns = Number(perfil.xpInsignias || 0);
-  const xpMis = Number(perfil.xpMissoes || 0);
   const seq = perfil.sequenciaCapturas;
   const recorde = perfil.maiorSequenciaCapturas;
   const economiaOk = d.economiaConfiavel === true;
@@ -820,10 +817,8 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   const shiny = Number(d.shinyCount != null ? d.shinyCount : 0);
   const bagCap = d.capacidadeMochila;
   const bagOcc = d.ocupacaoMochila;
-  const gymDef = Number(d.gymDefenseCount || 0);
   const titulo = d.titulo || d.titleLabel || null;
-  const ginasiosNomes = d.ginasiosNomes || 'nenhuma';
-  const insignias = Array.isArray(d.insignias) ? d.insignias : [];
+  const conquistas = Array.isArray(d.conquistas) ? d.conquistas : [];
 
   const lines = [
     `🧢 *Treinador: ${nome}*`
@@ -831,17 +826,20 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   if (titulo) lines.push(`🏷️ Título: *${titulo}*`);
   lines.push(`⭐ Nível ${nivel} • ✨ PE ${xp} • próximo ${xpAtual}/${xpNec}`);
   lines.push(barraXp(xpAtual, xpNec));
-  lines.push(
-    `🎖️ PE extra: insígnias +${xpIns} • missões +${xpMis}`
-    + ` • ginásios +${peGin} • raides +${peRaid}`
-  );
-  lines.push(`🏛️ Ginásios: ${ginasiosNomes}`);
+  lines.push('', '🏆 *Jornada do treinador*');
   if (vitorias != null && Number(vitorias) > 0) {
     lines.push(`🏅 Vitórias: ${vitorias}`);
   }
   lines.push(`🔥 Capturas: sequência ${seq || 0} • recorde ${recorde || 0}`);
 
-  lines.push('');
+  if (conquistas.length) {
+    const atingidas = conquistas.filter(c => c?.conquistada === true);
+    const ultima = atingidas.slice(-3).map(c => c.nome).filter(Boolean);
+    lines.push(`🌟 Conquistas pessoais: *${atingidas.length}/${conquistas.length}*`);
+    if (ultima.length) lines.push(`Desbloqueadas: ${ultima.join(' · ')}`);
+  }
+
+  lines.push('', '👥 *Pokémon e equipe*');
   lines.push(formatPokemonStorageLine(d));
   if (partyDefined) {
     lines.push(`👥 Equipe: ${Number(party) || 0}`);
@@ -872,7 +870,7 @@ function formatTrainer(data, playerName, prefix = '!pk') {
     lines.push(`Saves: ${d.savesCount} · _${prefix} saves_`);
   }
 
-  lines.push('');
+  lines.push('', '🎒 *Recursos e cuidados*');
   if (economiaOk && (d.coins != null || perfil.coins != null)) {
     lines.push(`💰 Moedas: ${d.coins != null ? d.coins : perfil.coins}`);
   } else if (d.economiaConfiavel === false || d.coinsStatus === 'unknown-pending') {
@@ -893,23 +891,67 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   } else if (hunt.cooldownOk === true) {
     lines.push('🎯 Caça: disponível');
   }
-  if (gymDef > 0) {
-    lines.push(`🏛️ Em ginásios: ${gymDef} Pokémon`);
-  }
+  lines.push(...pokemonFooter([
+    `\`${prefix} time\` — ver seus Pokémon`,
+    `\`${prefix} conquistas\` — ver seus marcos e requisitos`,
+    `\`${prefix} títulos\` — equipar um título desbloqueado`,
+    `\`${prefix} insignias\` — abrir o álbum de Kanto`
+  ]));
 
-  if (insignias.length) {
-    const done = insignias.filter((i) => i.conquistada === true).length;
-    lines.push('');
-    lines.push(`🏅 *Conquistas: ${done}/${insignias.length}*`);
-    for (const i of insignias) {
-      const mark = i.conquistada ? '🏅' : '🔒';
-      const pe = i.xpRecompensa != null ? i.xpRecompensa : 0;
-      lines.push(`${mark} ${i.nome} — ${i.requisito} (+${pe} PE)`);
-    }
-    lines.push(`_Título: ${prefix} titulo_`);
-  }
+  lines.push('', `🎨 Personagem: *${trainerCharacterName(d.trainerCharacter)}*`,
+    `\`${trainerCharacterCommand(prefix)}\` — trocar personagem do cartão`);
 
   return lines.join('\n');
+}
+
+const ACHIEVEMENT_GROUPS = [
+  ['doacoes', '🤝 Doações'], ['vitorias', '⚔️ Vitórias'], ['capturas', '🎯 Capturas seguidas']
+];
+
+function formatAchievements(data, prefix = '!pk') {
+  const all = Array.isArray(data?.conquistas) ? data.conquistas.filter(c => c?.nome) : [];
+  const total = all.filter(c => c.conquistada === true).length;
+  const grouped = new Map(ACHIEVEMENT_GROUPS.map(([key]) => [key, []]));
+  const other = [];
+  for (const c of all) (grouped.get(c.categoria) || other).push(c);
+  const sections = [...ACHIEVEMENT_GROUPS.map(([key, title]) => [title, grouped.get(key)]), ['⭐ Outros marcos', other]];
+  return [
+    '🌟 *CONQUISTAS DO TREINADOR*',
+    all.length ? `Seu progresso: *${total}/${all.length} desbloqueadas*` : 'Nenhuma conquista disponível nesta consulta.',
+    ...sections.flatMap(([heading, rows]) => rows.length ? [
+      '', `*${heading}*`,
+      ...rows.map(c => {
+        const done = c.conquistada === true;
+        const progress = !done && Number.isFinite(c.progresso) && Number.isFinite(c.meta)
+          ? ` · ${Math.min(c.progresso, c.meta)}/${c.meta}` : '';
+        const reward = c.xpRecompensa > 0 ? ` · +${c.xpRecompensa} PE` : '';
+        return `${done ? '✅' : '🔒'} *${c.nome}* · ${c.requisito || 'Requisito não informado'}${progress}${reward}`;
+      })
+    ] : []),
+    ...pokemonFooter([
+      `\`${prefix} títulos\` — equipe um título desbloqueado`,
+      `\`${prefix} treinador\` — volte ao perfil`
+    ])
+  ].join('\n');
+}
+
+function formatTitles(data, prefix = '!pk') {
+  const titles = Array.isArray(data?.titles) ? data.titles : [];
+  const selected = titles.find(t => t.id === data?.selected);
+  const firstAlternative = titles.findIndex(t => t.id !== data?.selected);
+  const equipIndex = firstAlternative >= 0 ? firstAlternative + 1 : null;
+  return [
+    '🏷️ *TÍTULOS DO TREINADOR*',
+    selected ? `Em uso: *${selected.label || selected.id}*` : 'Em uso: nenhum título.',
+    '',
+    titles.length ? `*Disponíveis para equipar (${titles.length})*` : 'Você ainda não desbloqueou nenhum título.',
+    ...titles.map((t, i) => `${i + 1}. *${t.label || t.id}*${t.id === selected?.id ? ' ✅ Em uso' : ''}`),
+    ...pokemonFooter([
+      equipIndex ? `\`${prefix} título equipar ${equipIndex}\` — equipe o título nº ${equipIndex}` : null,
+      `\`${prefix} conquistas\` — veja o que falta desbloquear`,
+      `\`${prefix} treinador\` — veja seu perfil`
+    ])
+  ].join('\n');
 }
 
 /**
@@ -1779,6 +1821,7 @@ function formatError(err) {
     NO_ACTIVE_POKEMON: '❓ Você precisa de um Pokémon na equipe para caçar.',
     HUNT_NO_CANDIDATES: '❌ Não consegui buscar um pokémon selvagem agora. Tente de novo.',
     POKEAPI_HTTP: '❌ A PokeAPI falhou ao buscar espécies. Tente de novo.',
+    POKEMON_CATALOG_UNAVAILABLE: '⚠️ O catálogo local não tem espécies disponíveis para este surto. Escolha outra área ou tente mais tarde.',
     POKEAPI_EMPTY: '❌ Não consegui buscar um pokémon selvagem agora. Tente de novo.',
     GYM_LOCKED: '🔒 Você ainda não pode desafiar este ginásio.\n\nRequisito: conquistar a insígnia anterior.\n\nPróximo comando:\n`!pk gym`',
     GYM_PROTECTED: '🛡️ Este ginásio está protegido.\n\nEnquanto isso, você pode disputar a insígnia contra o NPC, se estiver elegível: `!pk gym npc <tipo>`.',
@@ -1991,6 +2034,22 @@ function isKantoChampionVictory(data, encounter) {
     && result?.campeao?.transferiu !== false;
 }
 
+const ELITE_STAGE_ORDER = Object.freeze(['lorelei', 'bruno', 'agatha', 'lance']);
+const ELITE_STAGE_NAMES = Object.freeze(['Lorelei', 'Bruno', 'Agatha', 'Lance']);
+
+function eliteVictoryStage(data, encounter) {
+  const battle = data?.battle || {};
+  const result = data?.gymResolve;
+  const outcome = battle.outcome || data?.outcome;
+  if ((battle.modo || encounter?.modo) !== 'elite' || result?.venceu !== true || (outcome && outcome !== 'win')) return null;
+  const cleared = result.eliteProgresso;
+  const n = Array.isArray(cleared) ? cleared.length : 0;
+  if (n < 1 || n > 4 || cleared.some((id, i) => id !== ELITE_STAGE_ORDER[i])) return null;
+  if ((battle.gymId || encounter?.gymId) !== ELITE_STAGE_ORDER[n - 1]) return null;
+  if (n === 4 && result.eliteCompleta !== true) return null;
+  return { count: n, defeated: ELITE_STAGE_NAMES[n - 1], next: ELITE_STAGE_NAMES[n] || null };
+}
+
 function gymBattleTitle(b) {
   const mode = gymBattleMode(b);
   if (mode === 'elite') return '❄️ *ELITE DOS QUATRO*';
@@ -2137,22 +2196,36 @@ function formatWorldInfo(plan, prefix = '!pk') {
   ].filter(line => line != null).join('\n');
 }
 
-/** Surto rotativo 6h — espelha master ver-evento (sem recomeço/loja). */
-function formatEventInfo(plan, prefix = '!pk') {
+/** Eventos temáticos e surto de caça têm o mesmo peso visual. */
+function formatEventInfo(plan, prefix = '!pk', now = Date.now()) {
   const ev = (plan && (plan.eventoAtual || plan['evento-atual'] || plan.evento)) || {};
-  const especies = Array.isArray(ev.especies) ? ev.especies : [];
-  const fim = Number(ev.fim);
-  const agora = Date.now();
-  const minutos = Number.isFinite(fim)
-    ? Math.max(0, Math.ceil((fim - agora) / 60000))
-    : '?';
-  return [
-    `🎉 *${ev.nome || 'Evento'}*`,
-    `Espécies em destaque: ${especies.join(', ') || '?'}`,
-    `${ev.chance ?? 25}% das caçadas encontram uma dessas espécies. As demais passam pelo sorteio de clima, bioma e evento temático.`,
-    `Troca de evento em ${minutos} minutos. Os eventos mudam a cada 6 horas.`,
-    `Use ${prefix} cacar. As três tentativas e a chance de fuga continuam valendo.`
-  ].join('\n');
+  const raw = plan && (plan.eventosTematicos || plan['eventos-tematicos']);
+  const thematic = Array.isArray(raw) ? raw.filter(t => t?.nome || t?.id) : [];
+  const especies = Array.isArray(ev.especies) ? ev.especies
+    .filter(s => typeof s === 'string' && s.trim()).map(s => s.trim()) : [];
+  const minutos = Number.isFinite(ev.fim) ? Math.max(0, Math.ceil((ev.fim - now) / 60000)) : null;
+  const restante = minutos == null ? null : minutos < 60 ? `${minutos} min`
+    : `${Math.floor(minutos / 60)}h${minutos % 60 ? String(minutos % 60).padStart(2, '0') : ''}`;
+  const blocks = [];
+  if (thematic.length) {
+    blocks.push([
+      thematic.length === 1 ? '🎊 *Evento temático ativo*' : '🎊 *Eventos temáticos ativos*',
+      ...thematic.map(t => `${t.emoji || '✨'} *${t.nome || t.id}*`)
+    ].join('\n'));
+  }
+  if (especies.length) {
+    const names = especies.map(s => s.charAt(0).toUpperCase() + s.slice(1));
+    const list = new Intl.ListFormat('pt-BR').format(names);
+    blocks.push([
+      '🌿 *Surto de caça · 6h*',
+      `${ev.emoji || '🎉'} *${ev.nome || 'Destaques da janela'}*`,
+      `Em destaque: ${list}`,
+      `${ev.chance ?? 25}% das caçadas sorteiam um encontro dessa lista.`,
+      restante == null ? null : `⏳ Próximo surto em ${restante}`
+    ].filter(Boolean).join('\n'));
+  }
+  if (!blocks.length) return 'Não há evento Pokémon ativo neste chat agora.';
+  return [...blocks, `🎯 \`${prefix} cacar\``].join('\n\n');
 }
 
 function formatHuntStart(plan, result, prefix = '!pk') {
@@ -2263,7 +2336,11 @@ function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
   const regularNext = gymResolve.premio === 'primeira'
     ? `\`${prefix} insignias\` — veja sua nova insígnia`
     : (gymResolve.occupied && battle?.gymId ? `\`${prefix} gym ${battle.gymId}\` — veja o seu território` : null);
-  const next = mode === 'elite' ? `\`${prefix} elite progresso\` — confira em que ponto da Elite você está`
+  const eliteStage = eliteVictoryStage({ battle, gymResolve });
+  const eliteConcluida = mode === 'elite' && gymResolve.venceu && gymResolve.eliteCompleta === true;
+  const next = eliteConcluida ? `\`${prefix} campeao desafiar\` — dispute a coroa de Kanto`
+    : eliteStage?.next ? `\`${prefix} elite desafiar\` — enfrente ${eliteStage.next}`
+    : mode === 'elite' ? `\`${prefix} elite progresso\` — confira em que ponto da Elite você está`
     : (mode === 'campeao' ? `\`${prefix} campeao\` — confira o campeão do grupo` : `\`${prefix} gym\` — veja os desafios disponíveis`);
   if (gymResolve.venceu) {
     const rew = gymResolve.reward || {};
@@ -2271,7 +2348,10 @@ function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
       isKantoChampionVictory({ battle, gymResolve })
         ? '🏆 *VOCÊ É O NOVO CAMPEÃO DE KANTO!*'
         : `🏆 *VITÓRIA ${resultName}!*`,
-      `🏛️ *${nome}*`,
+      eliteStage ? `❄️ *${eliteStage.defeated} derrotad${eliteStage.count === 2 || eliteStage.count === 4 ? 'o' : 'a'}!*` : `🏛️ *${nome}*`,
+      eliteStage ? `Elite dos Quatro: *${eliteStage.count}/4 vitórias*` : null,
+      eliteStage?.next ? `⚔️ Próximo adversário: *${eliteStage.next}*\nNão há cura automática. Se precisar, passe na Joy antes de continuar.` : null,
+      eliteConcluida ? '👑 Elite dos Quatro concluída! O desafio do Campeão foi liberado.' : null,
       gymResolve.premio === 'primeira'
         ? 'Nova insígnia conquistada e próximo ginásio liberado!'
         : (gymResolve.premio === 'revanche'
@@ -2821,7 +2901,7 @@ function resolveGymSubcommand(token) {
 }
 
 const SEASON_END_DATE = new Intl.DateTimeFormat('pt-BR', {
-  timeZone: 'America/Campo_Grande',
+  timeZone: 'America/Sao_Paulo',
   weekday: 'long',
   day: '2-digit',
   month: '2-digit',
@@ -2833,10 +2913,10 @@ const SEASON_END_DATE = new Intl.DateTimeFormat('pt-BR', {
 function formatGymSeasonDeadline(season) {
   const end = season?.fimMs;
   if (!Number.isFinite(end) || end <= 0 || end > 8.64e15) {
-    return '⏳ A temporada de territórios vira toda segunda às 00h (horário de MS).';
+    return '⏳ A temporada de territórios vira toda segunda às 00h (horário de São Paulo).';
   }
   const parts = Object.fromEntries(SEASON_END_DATE.formatToParts(end).map(({ type, value }) => [type, value]));
-  return `⏳ Temporada de territórios termina: *${parts.weekday}, ${parts.day}/${parts.month} às ${parts.hour}h${parts.minute}* (horário de MS).`;
+  return `⏳ Temporada de territórios termina: *${parts.weekday}, ${parts.day}/${parts.month} às ${parts.hour}h${parts.minute}* (horário de São Paulo).`;
 }
 
 function formatGymSeason(season, prefix = '!pk') {
@@ -2854,6 +2934,64 @@ function formatGymSeason(season, prefix = '!pk') {
   ].join('\n');
 }
 
+function formatBadgeAlbum(status = {}, prefix = '!pk') {
+  const { KANTO_BADGES } = require('./pokemon-kanto-badges.cjs');
+  const earned = status.insignias || {};
+  const won = KANTO_BADGES.filter(b => Object.hasOwn(earned, b.id));
+  const missing = KANTO_BADGES.filter(b => !Object.hasOwn(earned, b.id));
+  const row = (b, icon) => {
+    const leader = GYM_CATALOG.find(g => g.id === b.id)?.lider;
+    return `${icon} *${b.label}*${leader ? ' · ' + leader : ''}`;
+  };
+  const next = missing.find(b => b.id === status.proximoGinasio?.id);
+  const complete = missing.length === 0;
+  return [
+    '🏅 *ÁLBUM DE INSÍGNIAS DE KANTO*',
+    `Seu progresso: *${won.length}/8 insígnias*`,
+    '',
+    '✅ *Conquistadas*',
+    ...((won.length ? won.map(b => row(b, '🏅')) : ['Você ainda não conquistou uma insígnia.'])),
+    ...(!complete ? ['', '🎯 *Faltam conquistar*', ...missing.map(b => row(b, b === next ? '🔓' : '▫️'))] : []),
+    '',
+    'Insígnias são suas: perder um território não tira nenhuma delas.',
+    ...pokemonFooter([
+      complete && status.eliteCompleta === true ? `\`${prefix} campeao\` — confira a disputa pela coroa`
+        : complete ? `\`${prefix} elite\` — suas oito insígnias liberaram a Elite`
+        : next && status.desafioHabilitado !== false ? `\`${prefix} gym npc ${next.id}\` — dispute a insígnia de ${next.label}`
+        : `\`${prefix} gym\` — confira os ginásios e o próximo desafio`,
+      `\`${prefix} liga\` — veja a jornada de Kanto`
+    ])
+  ].join('\n');
+}
+
+function formatLeagueInvite(data = {}, prefix = '!pk') {
+  const gyms = Array.isArray(data?.gyms) ? data.gyms : null;
+  const badges = gyms ? gyms.filter(g => g.insignia).length : null;
+  const nextGym = gyms?.find(g => !g.insignia && g.desbloqueado);
+  const champ = data?.liga?.campeao?.nome;
+  const eliteComplete = badges === 8 && data?.liga?.eliteCompleta === true;
+  const next = data?.semTreinador ? `\`${prefix} iniciar\` — crie seu treinador`
+    : data?.desafioHabilitado === false ? `\`${prefix} gym\` — consulte a Liga; os desafios estão pausados`
+    : eliteComplete ? `\`${prefix} campeao\` — veja o título e a disputa pela coroa`
+    : badges === 8 ? `\`${prefix} elite desafiar\` — siga para a Elite dos Quatro`
+    : nextGym?.id ? `\`${prefix} gym npc ${nextGym.id}\` — dispute a insígnia de ${nextGym.nome}`
+    : `\`${prefix} gym\` — encontre seu primeiro desafio`;
+  return [
+    '🏆 *A COROA DE KANTO TE ESPERA!*',
+    'Sua jornada começa no primeiro ginásio. Até onde seu time consegue chegar?',
+    '',
+    '🏅 *Conquiste as 8 insígnias.* Vença os líderes NPC. Não precisa disputar territórios.',
+    '⚔️ *Supere a Elite dos Quatro.* Lorelei → Bruno → Agatha → Lance.',
+    '👑 *Dispute o título do grupo.* Vença o campeão atual para assumir a coroa.',
+    '',
+    badges == null ? null : `🎖️ Suas insígnias: *${badges}/8*`,
+    champ ? `👑 Campeão do grupo: *${champ}*` : null,
+    '',
+    '📌 *Seu próximo passo*',
+    next
+  ].filter(line => line != null).filter((line, i, lines) => line !== '' || lines[i - 1] !== '').join('\n');
+}
+
 function formatGymsOverview(data, prefix = '!pk') {
   const gyms = data.gyms || [];
   const badges = gyms.filter(g => g.insignia).length;
@@ -2861,6 +2999,17 @@ function formatGymsOverview(data, prefix = '!pk') {
   const permitido = data.desafioHabilitado !== false;
   const proximo = gyms.find(g => !g.insignia && g.desbloqueado);
   const tudo = badges >= 8;
+  const liga = data.liga;
+  const eliteCompleta = tudo && liga?.eliteCompleta === true;
+  const campeao = liga?.campeao?.nome;
+  const membro = liga?.proximoElite?.nome;
+  const caminho = [
+    '🏆 *Caminho até a coroa*',
+    '8 insígnias → Elite dos Quatro → Campeão de Kanto',
+    liga ? (campeao ? `👑 Campeão do grupo: *${campeao}*` : '👑 O título está com o campeão NPC.') : null,
+    `\`${prefix} elite\` — veja a ordem das batalhas`,
+    `\`${prefix} campeao\` — veja como disputar o título`
+  ].filter(Boolean);
   const lines = [
     '🏟️ *LIGA POKÉMON DE KANTO*',
     formatGymSeasonDeadline(data.temporada),
@@ -2872,15 +3021,20 @@ function formatGymsOverview(data, prefix = '!pk') {
       return `${flag} ${g.nome}${lider && (g.insignia || g.desbloqueado) ? ` · 🏰 ${lider}` : ''}`;
     }),
     '',
+    ...caminho,
+    '',
     '🎯 *Seu próximo objetivo*',
     !permitido ? '🚧 Desafios pausados pra manutenção. Você ainda pode consultar a liga.'
       : proximo ? `Disputar a insígnia de *${proximo.nome}* contra o NPC.`
-      : tudo ? 'As oito insígnias são suas. A Elite dos Quatro é o próximo passo!'
+      : eliteCompleta ? 'Você venceu a Elite. Agora pode disputar a coroa de Kanto!'
+      : tudo ? (membro ? `Enfrentar *${membro}* na Elite dos Quatro.` : 'As oito insígnias são suas. A Elite dos Quatro é o próximo passo!')
       : 'Confira o álbum para saber quais insígnias faltam.',
     ...pokemonFooter([
       permitido && proximo ? `\`${prefix} gym npc ${proximo.id}\` — dispute a insígnia` : null,
-      permitido && tudo ? `\`${prefix} elite\` — veja o desafio da Elite` : null,
+      permitido && eliteCompleta ? `\`${prefix} campeao desafiar\` — dispute a coroa` : null,
+      permitido && tudo && !eliteCompleta ? `\`${prefix} elite desafiar\` — enfrente o próximo da Elite` : null,
       proximo ? `\`${prefix} gym ${proximo.id}\` — veja os detalhes` : null,
+      `\`${prefix} liga\` — veja o caminho até a coroa`,
       `\`${prefix} temporada\` — veja a classificação da semana e o prazo`,
       `\`${prefix} gym ranking\` — veja as estatísticas dos ginásios`,
       `\`${prefix} ajuda gym\` — entenda insígnia e território`
@@ -2956,12 +3110,12 @@ function formatGymTeamSaved(data, prefix = '!pk') {
 
 function formatGymDefenderTeam(data, gymId, prefix = '!pk', provided = false) {
   const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
-  const equipe = provided ? 'Time salvo' : 'Time salvo reutilizado';
+  const equipe = provided ? 'Seu trio pessoal foi salvo' : 'Seu trio salvo foi reutilizado';
   return [
     `✅ ${equipe} (coleção: ${idxs}).`,
     data.defenseUpdated
       ? `🛡️ Defesa de *${gymId}* atualizada.`
-      : `🏰 Equipe preparada para *${gymId}*.`,
+      : `ℹ️ A defesa de *${gymId}* não mudou. Só o líder do território pode alterá-la.`,
     ...pokemonFooter([data.defenseUpdated ? `\`${prefix} gym ${gymId}\` — veja os defensores` : `\`${prefix} gym desafiar ${gymId}\` — dispute o território`, `\`${prefix} gym time\` — confira o trio salvo`])
   ].join('\n');
 }
@@ -4354,29 +4508,18 @@ function resolveHatchEggIndex(data, oneBased) {
 }
 
 function formatShop(data, prefix = '!loja') {
-  const itens = (data && data.itens) || [];
-  const lines = [
+  const d = data || {};
+  return [
     '🏪 *Loja Pokémon*',
-    `💰 Saldo: ${data.coins != null ? data.coins : 0} moedas`,
-    `🎒 Mochila: ${data.ocupacaoMochila || 0}/${data.capacidadeMochila || '?'} (${data.livres != null ? data.livres : '?'} livres)`,
-    ''
-  ];
-  for (const it of itens) {
-    const id = it.itemId || it['item-id'] || '?';
-    const desc = String(it.descricao || '').trim();
-    const efeito = desc.length > 90 ? `${desc.slice(0, 87)}…` : desc;
-    lines.push(`${it.emoji || '•'} *${it.nome}* — ${it.preco} moedas`);
-    lines.push(`   \`${id}\`${efeito ? ` · ${efeito}` : ''}`);
-    lines.push(`   Comprar: \`${prefix} comprar ${id}\``);
-  }
-  lines.push(
+    `💰 Saldo: ${d.coins ?? 0} moedas`,
     '',
-    `Detalhes: \`${prefix} detalhes <item>\``,
-    'Inventário: `!mochila`',
-    'Pokébolas e pedras *não* estão à venda aqui (missões/ginásios).',
-    'Incubadoras extra/especial: 200/400 moedas (`incubadora-extra`, `incubadora-especial`).'
-  );
-  return lines.join('\n');
+    ...((d.itens || []).map(it => `${it.emoji || '•'} *${it.nome}* · ${it.preco} moedas`)),
+    ...pokemonFooter([
+      `\`${prefix} detalhes faixa-foco\` — ver o efeito de um item`,
+      `\`${prefix} comprar restos\` — exemplo de compra`,
+      '\`!mochila\` — ver seus itens'
+    ])
+  ].join('\n');
 }
 
 function formatShopBuy(data) {
@@ -4388,13 +4531,28 @@ function formatShopBuy(data) {
   return `${emoji} Comprou *${nome}*! Saldo: ${data.coins} moedas.`;
 }
 
-function formatShopDetails(item, prefix = '!loja') {
-  if (!item) return `❓ Item não encontrado. Use ${prefix}.`;
+function formatShopDetails(item, prefix = '!loja', pk = '!pk') {
+  const example = `${prefix} detalhes faixa-foco`;
+  if (!item) return [
+    '❓ Não encontrei esse item. Use o nome que aparece na loja ou na mochila.',
+    ...pokemonFooter([`\`${example}\` — exemplo`, '\`!loja\` — ver itens à venda'])
+  ].join('\n');
+  const id = item.itemId || item['item-id'] || '';
+  const origem = ({ missoes: 'recompensa de missões', diario: 'recompensa diária', ginasio: 'recompensa de ginásio' })[item.origem];
   return [
-    `${item.emoji || '•'} *${item.nome}* (\`${item.itemId}\`)`,
-    item.preco != null ? `💰 Preço: ${item.preco} moedas` : '🎁 Não está à venda',
-    item.descricao || ''
-  ].filter(Boolean).join('\n');
+    `${item.emoji || '•'} *${item.nome}*`,
+    item.preco != null ? `💰 Preço: ${item.preco} moedas` : `🎁 Fora da loja${origem ? ` · ${origem}` : ''}`,
+    '',
+    `*Efeito:* ${item.descricao || 'Ainda sem descrição no catálogo.'}`,
+    ...pokemonFooter([
+      item.preco != null ? `\`!loja comprar ${id}\` — comprar` : null,
+      item.equipavel ? `\`${pk} equipar <n> ${id}\` — equipar no Pokémon escolhido` : null,
+      item.equipavel ? `\`${pk} item equipado\` — conferir o Pokémon ativo` : null,
+      (id === 'catalisador-evolutivo' || id.startsWith('pedra-') || (item.equipavel && item.origem === 'missoes'))
+        ? `\`${pk} item ${id}\` — ver Pokémon compatíveis` : null,
+      `\`${pk} item\` — voltar ao menu de itens`
+    ])
+  ].join('\n');
 }
 
 function formatBagKit(data, prefix = '!mochila') {
@@ -4478,6 +4636,7 @@ function formatInventory(data, prefix = '!mochila') {
   lines.push(...pokemonFooter([
     pendentes.length ? `\`${prefix} resgatar\` — recolher o que couber` : null,
     `\`!loja\` — ver itens e preços`,
+    `\`!pk item\` — consultar efeitos e equipamento`,
     `\`!loja comprar mochila\` — ampliar a mochila`
   ]));
   return lines.join('\n');
@@ -5151,7 +5310,12 @@ function formatItemUse(data, prefix = '!pk') {
     return `💎 *${nome}* foi revivido com HP completo. 1 Reviver consumido. ${prefix} time`;
   }
   if (data && data.kind === 'equip') {
-    return `🎒 *${nome}* agora segura \`${data.itemId}\`.`;
+    const id = data.itemId;
+    const slot = Number.isInteger(data.idx) ? ` ${data.idx + 1}` : '';
+    return [
+      `🎒 *${nome}* agora segura \`${id}\`.`,
+      ...pokemonFooter([`\`${prefix} item equipado${slot}\` — conferir`, `\`${prefix} item detalhes ${id}\` — ver o efeito`])
+    ].join('\n');
   }
   return `✅ Item usado em *${nome}*.`;
 }
@@ -5197,7 +5361,9 @@ const HELP_TOPICS = {
         emoji: '👤',
         nome: 'TREINADOR E PERFIL',
         itens: [
-          ['treinador', 'Perfil, saves e títulos'],
+          ['treinador', 'Cartão, personagens, saves e títulos'],
+          ['conquistas', 'Marcos e requisitos'],
+          ['titulos', 'Títulos desbloqueados'],
           ['retrospectiva', 'Sua jornada Pokémon no ano'],
           ['pokemometro', 'Números do jogo no WhatsApp'],
           ['recompensas', 'Moedas, PE e conquistas']
@@ -5222,6 +5388,7 @@ const HELP_TOPICS = {
         itens: [
           ['cacar', 'Caçadas e captura'],
           ['batalha', 'Combate selvagem'],
+          ['liga', 'A jornada de Kanto'],
           ['ginasio', 'Ginásios e territórios'],
           ['insignias', 'Álbum das oito insígnias'],
           ['temporada', 'Ranking semanal'],
@@ -5349,7 +5516,7 @@ const HELP_TOPICS = {
     aliases: ['temporadas', 'ranking'],
     titulo: '📅 *Ajuda — Temporadas*',
     corpo: (p) => [
-      'Cada grupo tem uma temporada que fecha na segunda, 00:00, horário de Campo Grande.',
+      'Cada grupo tem uma temporada que fecha na segunda, 00:00, horário de São Paulo.',
       '',
       'Conquista 25, defesa 10, derrota com participação 3, permanência 2 pontos por hora (até 8 horas).',
       'Desafio de insígnia não pontua. O mesmo par não farmar dentro de 12 horas.',
@@ -5463,7 +5630,7 @@ const HELP_TOPICS = {
       '',
       'Bolas: Pokébola, Grande Bola, Ultra Bola.',
       'Frambo aumenta a chance da próxima captura.',
-      `\`${p} item equipado [n]\` — consulte o item do Pokémon; sem número, usa o ativo`,
+      `\`${p} item equipado 3\` — consulte o Pokémon nº 3; sem o número, vê o ativo`,
       `\`${p} ovos\` — veja a lista e as raridades dos ovos`,
       `\`${p} professor doces\` — veja os doces por família`,
       '',
@@ -5540,29 +5707,23 @@ const HELP_TOPICS = {
   },
   item: {
     aliases: [],
-    titulo: '🪨 *Ajuda — Itens de evolução e equipamento*',
+    titulo: '🎒 *Ajuda — Itens e equipamento*',
     corpo: (p) => [
-      'Descubra quais Pokémon do seu save ativo podem usar uma pedra ou o Catalisador Evolutivo, sem abrir cada ficha.',
+      `\`${p} item equipado\` — vê o que o Pokémon ativo está segurando.`,
+      `\`${p} item equipado 3\` — consulta o Pokémon nº 3 da coleção.`,
       '',
-      `\`${p} item pedra da lua\` — lista os Pokémon compatíveis, com o número da coleção e a evolução.`,
-      `\`${p} item pedra da lua txt\` — mostra a mesma lista em texto, sem imagem.`,
-      `\`${p} item equipado [n]\` — consulta o que o Pokémon está segurando; sem número, consulta o ativo.`,
-      'A consulta não gasta o item. Para evoluir, use o comando indicado no resultado.',
+      `\`${p} item detalhes faixa-foco\` · \`${p} item detalhes restos\` — efeito e como usar.`,
+      `\`${p} item pedra da lua\` — lista as evoluções compatíveis na coleção.`,
+      `\`${p} item pedra da lua txt\` — consulta sem imagem.`,
+      `\`${p} equipar <n> <item>\` — equipa um item da mochila.`,
       '',
-      '📌 *Próximo comando*',
-      `\`${p} item pedra da lua\``
+      ...pokemonFooter(['\`!loja\` — preços', '\`!loja detalhes restos\` — detalhes antes de comprar'])
     ].join('\n')
   },
   liga: {
     aliases: ['ligas', 'lig'],
-    titulo: '🏆 *Categorias de liga*',
-    corpo: (p) => [
-      'As categorias e escalações salvas ainda não são usadas nas batalhas. A Liga de Kanto é separada.',
-      '',
-      '📌 *Próximos comandos*',
-      `\`${p} ajuda pvp\` — ver como batalhar agora`,
-      `\`${p} gym\` — jogar a Liga de Kanto`
-    ].join('\n')
+    titulo: '🏆 *Ajuda — Liga de Kanto*',
+    corpo: (p) => formatLeagueInvite({}, p)
   },
   evoluir: {
     aliases: ['evolucao', 'evolução', 'evo'],
@@ -5708,7 +5869,7 @@ const HELP_TOPICS = {
       `\`${p} trocar <número>\` — escolha no \`${p} time\` durante a luta`,
       `\`${p} sair\` — abandona (regras do desafio)`,
       '',
-      'O desafio começa com seu Pokémon ativo e mostra a faixa de níveis aceita. Não usa a escalação salva de liga.',
+      'O desafio começa com seu Pokémon ativo e mostra a faixa de níveis aceita.',
       'Cada treinador pode trocar três vezes, com 60s entre trocas. Trocar passa a vez e exige até 3 níveis de diferença do adversário em campo.',
       '1 desafio/batalha PvP por chat.'
     ].join('\n')
@@ -5757,13 +5918,17 @@ const HELP_TOPICS = {
     ].join('\n')
   },
   treinador: {
-    aliases: ['perfil', 'tre', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
+    aliases: ['perfil', 'tre', 'personagem', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'amizade'],
     titulo: '👤 *Ajuda — Treinador*',
     corpo: (p) => [
-      'Perfil, progresso e saves.',
+      'Perfil, conquistas pessoais, equipe e saves. As insígnias de Kanto ficam no álbum.',
       '',
-      `\`${p} treinador\` / \`${p} perfil\` — resumo`,
-      `\`${p} titulo\` · \`${p} titulo <n>\` — títulos`,
+      `\`${p} treinador\` / \`${p} perfil\` — cartão com nível, progresso e Pokémon ativo`,
+      `\`${trainerCharacterCommand(p)}\` — abre o card de escolha de personagem`,
+      `Troque direto: ${trainerCharacterHelpCommands(p)}`,
+      `\`${p} insignias\` — álbum de Kanto, separado do perfil`,
+      `\`${p} conquistas\` — marcos, requisitos e progresso`,
+      `\`${p} títulos\` — títulos disponíveis para equipar`,
       `\`${p} saves\` · \`${p} save <nome>\` — saves`,
       `\`${p} novo save [nome]\` — cria save`,
       `\`${p} ativar <nome|número>\` — selecione um save`,
@@ -5772,6 +5937,24 @@ const HELP_TOPICS = {
       `\`${p} iniciar\` — começa a jornada`,
       '',
       `Menu geral: \`${p}\` ou \`${p} menu\``
+    ].join('\n')
+  },
+  conquistas: {
+    aliases: ['conquista'],
+    titulo: '🌟 *Ajuda — Conquistas*',
+    corpo: (p) => [
+      'Conquistas pessoais são marcos de doações, vitórias e capturas seguidas, diferentes das insígnias dos ginásios.',
+      `\`${p} conquistas\` — todos os marcos, seus requisitos e recompensas`,
+      `\`${p} títulos\` — veja os títulos que você já pode equipar`
+    ].join('\n')
+  },
+  titulos: {
+    aliases: ['titulo', 'título', 'títulos'],
+    titulo: '🏷️ *Ajuda — Títulos*',
+    corpo: (p) => [
+      `\`${p} títulos\` — lista os títulos desbloqueados e marca o que está em uso`,
+      `\`${p} título equipar <número>\` — troque pelo número da lista`,
+      `\`${p} conquistas\` — veja como desbloquear novos títulos`
     ].join('\n')
   },
   recompensas: {
@@ -5870,6 +6053,7 @@ const ALIASES = {
   ajuda: 'ajuda', help: 'ajuda', '?': 'ajuda', ajd: 'ajuda',
   professor: 'professor', prof: 'professor',
   titulo: 'titulo', título: 'titulo', titulos: 'titulo', 'títulos': 'titulo',
+  conquistas: 'conquistas', conquista: 'conquistas',
   amizade: 'amizade', happy: 'amizade',
   treinador: 'treinador', perfil: 'treinador', tre: 'treinador',
   retrospectiva: 'retrospectiva',
@@ -6400,20 +6584,8 @@ module.exports = {
   formatError,
   formatUnavailable,
   formatFriendship: d => `💛 ${d && d.species ? d.species : 'Pokémon'}: ${d && d.value != null ? d.value : 70}/255 — ${d && d.label ? d.label : 'ainda se conhecendo'}`,
-  formatTitles: (d, prefix = '!pk') => {
-    const titles = Array.isArray(d && d.titles) ? d.titles : [];
-    const selectedId = d && d.selected;
-    const selectedLabel = selectedId
-      ? ((titles.find((t) => t.id === selectedId) || {}).label || selectedId)
-      : null;
-    const head = selectedLabel
-      ? `🏷️ *Títulos conquistados* (atual: *${selectedLabel}*)`
-      : '🏷️ *Títulos conquistados*';
-    const body = titles.length
-      ? titles.map((t, i) => `${i + 1}. ${t.label || t.id}`).join('\n')
-      : 'Nenhum ainda. Complete conquistas do treinador.';
-    return `${head}\n${body}\n\nEscolha com ${prefix} titulo <número>.`;
-  },
+  formatAchievements,
+  formatTitles,
   formatProfessorCards: (d, prefix = '!pk') => {
     const cards = (d && d.cards) || {};
     const lines = Object.keys(cards)
@@ -6551,8 +6723,11 @@ module.exports = {
   resolveGymId,
   GYM_CATALOG,
   formatGymsOverview,
+  formatLeagueInvite,
+  formatBadgeAlbum,
   formatGymSeason,
   isKantoChampionVictory,
+  eliteVictoryStage,
   formatGymDetail,
   formatGymTeam,
   formatGymTeamSaved,

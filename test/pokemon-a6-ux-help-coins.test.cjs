@@ -138,12 +138,11 @@ const shop = present.formatShop({
     descricao: 'Incubadora temporária (3 usos, +25% PI).'
   }]
 });
-assert.match(shop, /!loja comprar mt/);
-assert.match(shop, /incubadora-extra/);
-assert.match(shop, /incubadora-especial/);
-assert.match(shop, /200\/400 moedas/);
-assert.match(shop, /!loja comprar incubadora-extra/);
-assert.match(shop, /!loja comprar incubadora-especial/);
+assert.match(shop, /MT de Ataque\* · 200 moedas/);
+assert.match(shop, /Incubadora Extra\* · 200 moedas/);
+assert.match(shop, /Incubadora Especial\* · 400 moedas/);
+assert.doesNotMatch(shop, /temporária|3 usos|25% PI|ataque compatível/);
+assert.match(shop, /!loja detalhes/);
 assert.doesNotMatch(shop, /Incubadoras \*não\* se compram/);
 
 const incubadorasHelp = present.formatHelp('incubadoras', '!pk');

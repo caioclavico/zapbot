@@ -1,6 +1,17 @@
 # Versões do Odisseu
 
-## 0.22.0 — candidata, ainda não publicada
+## 0.23.0 — candidata, ainda não publicada
+
+- O `!ajuda` geral separa Grupo, Utilidades, Jogos e Administração.
+- Admins podem escolher se o grupo recebe avisos do Odisseu com `!bloquear anúncio` e `!desbloquear anúncio`.
+- A moderação verifica o cargo atual no WhatsApp antes de agir.
+- `!pk liga` mostra a jornada de Kanto, com cartas de vitória da Elite e acesso ao desafio do Campeão.
+- O perfil ganhou as opções Ash, Brock e Misty; insígnias, conquistas e títulos têm menus próprios.
+- `!pk eventos` diferencia festival e surto. Os surtos têm rotação e dão espaço a espécies menos capturadas.
+- Corrige abertura de raids, golpes repetidos e consultas de itens de evolução. A loja ficou mais enxuta.
+- A temporada de territórios termina toda segunda à meia-noite no horário de São Paulo. A telemetria também usa esse fuso.
+
+## 0.22.0 — publicada
 
 - `!pk info`: mostra a versão instalada, o que dá para jogar e os comandos mais úteis.
 - `!pk novidades [versão]`: consulta as mudanças recentes ou uma versão do histórico no WhatsApp.

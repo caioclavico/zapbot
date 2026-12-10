@@ -28,7 +28,8 @@ test('comandos no rodapé são copiáveis e respeitam o prefixo do bot', () => {
 });
 
 test('histórico tem múltiplas versões e consulta pontual sem ecoar entrada', () => {
-  assert.match(changelog(), /v0\.22\.0[\s\S]+v0\.21\.1[\s\S]+v0\.21\.0/);
+  assert.match(changelog(), /v0\.23\.0[\s\S]+v0\.22\.0[\s\S]+v0\.21\.1/);
+  assert.match(changelog('!', 'v0.21.0'), /silhueta/);
   const one = changelog('!', ' V0.21.1 ');
   assert.match(one, /\*v0\.21\.1\*/);
   assert.doesNotMatch(one, /0\.22\.0|0\.21\.0/);
@@ -40,7 +41,16 @@ test('histórico tem múltiplas versões e consulta pontual sem ecoar entrada', 
 test('o WhatsApp consulta o changelog distribuído na imagem e conhece versões históricas', () => {
   const markdown = readFileSync(join(__dirname, '../CHANGELOG.md'), 'utf8');
   assert.match(readFileSync(join(__dirname, '../Dockerfile'), 'utf8'), /COPY package\*\.json CHANGELOG\.md/);
-  const bullet = markdown.split('\n').find(line => line.startsWith('- ')).slice(2);
-  assert.ok(changelog().includes(bullet.replace(/`/g, '').replace('!pk info', '`!pk info`')));
+  const [unreleased] = markdown.split(/^## \d+\.\d+\.\d+ /m);
+  const installed = markdown.split(/^## /m).find(section => section.startsWith(pkg.version + ' '));
+  assert.ok(installed, 'o histórico precisa conter a seção da versão instalada');
+  const bullet = installed.split(/\r?\n/).find(line => line.startsWith('- ')).slice(2);
+  const rendered = changelog();
+  assert.ok(rendered.includes(bullet.replace(/`/g, '').replace('!pk info', '`!pk info`')));
+  if (/^## Próxima versão\s*$/m.test(unreleased)) {
+    const draft = unreleased.split(/\r?\n/).find(line => line.startsWith('- '));
+    assert.ok(draft, 'a seção de próximas mudanças deve ter conteúdo');
+    assert.ok(!rendered.includes(draft.slice(2).replace(/`/g, '')), 'mudanças futuras não aparecem no histórico');
+  }
   assert.match(changelog('!', 'v0.18.0'), /Raids nos ginásios/);
 });

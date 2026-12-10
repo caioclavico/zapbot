@@ -17,8 +17,11 @@
 (def ^:private jvm-event-card (js/require "../scripts/lib/pokemon-event-command.cjs"))
 (def ^:private jvm-media (js/require "../scripts/lib/pokemon-jvm-media.cjs"))
 (def ^:private gym-cards (js/require "../scripts/lib/pokemon-kanto-gym-cards.cjs"))
+(def ^:private profile-cards (js/require "../scripts/lib/pokemon-profile-cards.cjs"))
 (def ^:private ^js node-maintenance (js/require "../scripts/lib/a6-maintenance.cjs"))
 (def ^:private item-eligibility (js/require "../scripts/lib/pokemon-item-eligibility.cjs"))
+(def ^:private trainer-characters (js/require "../scripts/lib/pokemon-trainer-characters.cjs"))
+(def ^:private trainer-character-card (js/require "../scripts/lib/pokemon-trainer-character-card.cjs"))
 (def ^:private pokeapi (js/require "../scripts/lib/pokemon-pokeapi.cjs"))
 (def ^:private pokedex-species (js/require "../scripts/lib/pokemon-pokedex-species.cjs"))
 (def ^:private pokedex-pilot (js/require "../scripts/lib/pokedex-species-pilot.cjs"))
@@ -569,6 +572,12 @@
                                #(.renderGymCard gym-cards tela gym-id))]
      (.gymCardEnvelope gym-cards (:requestId pedido) texto tela gym-id img))))
 
+(defn- envelope-cards-perfil!
+  [ctx pedido tela data texto]
+  (p/let [img (render-seguro! ctx "pokemon_jvm_media_profile"
+                              #(.renderProfileCard profile-cards tela data))]
+    (.profileCardEnvelope profile-cards (:requestId pedido) tela texto img)))
+
 (defn- codigo-jvm [erro]
   (str/upper-case (str (or (some-> erro .-code) ""))))
 
@@ -589,7 +598,7 @@
        :candidates cands})
 
 (defn- preparar-caca-apos-pokeapi!
-  "Fence/save frescos após pokeapi. Se o slot ativo mudou desde o plano, replaneja
+  "Fence/save frescos após consultar o catálogo local. Se o slot ativo mudou desde o plano, replaneja
   e revalida elegibilidade — não inicia caça planejada para outro save."
   [jvm pokeapi ctx chat-id player-id area-pedida plano cands]
   (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})]
@@ -603,9 +612,9 @@
               bloqueio (.formatHuntEligibility jvm-present plano2)]
         (if bloqueio
           {:plano plano2 :cands nil :ativo ativo :bloqueio bloqueio}
-          (p/let [cands2 (desempenho/medir! ctx "pokemon_jvm_pokeapi_replan"
+          (p/let [cands2 (desempenho/medir! ctx "pokemon_jvm_catalog_hunt_replan"
                              #(.buildHuntCandidates pokeapi plano2))
-                  ;; Fence de novo após o segundo pokeapi (mesmo TOCTOU).
+                  ;; Fence de novo após o segundo acesso ao catálogo (mesmo TOCTOU).
                   ativo2 (.getActiveSave jvm #js {:chatId chat-id
                                                   :playerId player-id})]
             (if (not= (str (.-activeSaveId ativo2)) (str (.-activeSaveId plano2)))
@@ -1443,7 +1452,12 @@
                            #(.renderKantoChampionCard jvm-media
                               (or (some-> data .-gymResolve .-campeao .-nome)
                                   (:playerName pedido)))))
-          img (or champion-img egg-img
+          elite-stage (.eliteVictoryStage jvm-present data encontro)
+          elite-img (when elite-stage
+                      (render-seguro! ctx "pokemon_jvm_media_elite_victory"
+                        #(.renderEliteVictoryCard gym-cards (.-count elite-stage))))
+          milestone-img (or champion-img elite-img)
+          img (or milestone-img egg-img
                   (when venceu?
                     (render-seguro! ctx "pokemon_jvm_media_conquista"
                       #(.renderBattleConquista jvm-media (if gym? "gym" "wild")
@@ -1462,7 +1476,7 @@
                          :efeito (.efeitoDeTurno jvm-media data)
                          :mostrarEntrada false})))]
     (let [envelope (envelope-turno pedido present img)]
-      (when (and champion-img egg-img)
+      (when (and milestone-img egg-img)
         (.push (.-messages envelope)
                (aget (.-messages (envelope-jvm pedido "🥚 Ovo recebido!" egg-img)) 0)))
       envelope)))
@@ -1687,8 +1701,11 @@
     (if (and help-req (not recovery?))
       (let [tema (or (.-topic help-req) "")
             texto (.formatHelp jvm-present tema (str config/prefix "pk"))]
-        (p/let [envelope (if (= "ginasio" (.resolveHelpTopic jvm-present tema))
-                           (envelope-ginasio! ctx pedido texto "help")
+        (p/let [envelope (case (.resolveHelpTopic jvm-present tema)
+                           "ginasio" (envelope-ginasio! ctx pedido texto "help")
+                           "liga" (envelope-ginasio! ctx pedido texto "league")
+                           "elite" (envelope-ginasio! ctx pedido texto "elite")
+                           "campeao" (envelope-ginasio! ctx pedido texto "campeao")
                            (envelope-jvm pedido texto))]
           (entregar-envelope-jvm! message ctx pedido envelope)))
     (if recovery?
@@ -1889,18 +1906,39 @@
                                                       :saveId (.-activeSaveId ativo) :collectionIndex idx})]
                   (envelope-jvm pedido (.formatFriendship jvm-present data)))
 
+                "conquistas"
+                (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                        data (desempenho/medir! ctx "pokemon_jvm_conquistas"
+                               #(.getTitles jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)}))]
+                  (envelope-cards-perfil! ctx pedido "conquistas" data
+                                         (.formatAchievements jvm-present data (str config/prefix "pk"))))
+
                 "titulo"
-                (let [sub (str/lower-case (str (or (first resto) "")))]
-                  (if (re-matches #"[0-9]+" sub)
-                    (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                            data (.selectTitle jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)
-                                                        :fenceGeneration (.-fenceGeneration ativo)
-                                                        :titleIndex (dec (js/parseInt sub 10))
-                                                        :operationId (.stableOperationId jvm-transport (:requestId pedido) (str "title:" sub))})]
-                      (envelope-jvm pedido (str "🏅 Título selecionado: " (or (.-label data) (.-title data)))))
+                (let [prefix (str config/prefix "pk")
+                      tokens (vec resto)
+                      equipar? (= "equipar" (str/lower-case (str (first tokens))))
+                      numero (when (= (count tokens) (if equipar? 2 1))
+                               (str (last tokens)))]
+                  (cond
+                    (empty? tokens)
                     (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                             data (.getTitles jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)})]
-                      (envelope-jvm pedido (.formatTitles jvm-present data (str config/prefix "pk"))))))
+                      (envelope-cards-perfil! ctx pedido "titulos" data
+                                             (.formatTitles jvm-present data prefix)))
+
+                    (and numero (re-matches #"[1-9][0-9]?" numero))
+                    (let [idx (dec (js/parseInt numero 10))]
+                      (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                              data (.selectTitle jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)
+                                                          :fenceGeneration (.-fenceGeneration ativo)
+                                                          :titleIndex idx
+                                                          :operationId (.stableOperationId jvm-transport (:requestId pedido) (str "title:" numero))})]
+                        (envelope-jvm pedido (str "🏷️ Título equipado: *" (or (.-label data) (.-title data)) "*."
+                                                  "\n\n📌 `" prefix " treinador` — veja no seu perfil."))))
+
+                    :else
+                    (envelope-jvm pedido (str "❓ Use `" prefix " títulos` para ver a lista ou `"
+                                              prefix " título equipar <número>` para trocar."))))
 
                 "professor"
                 (let [prefix (str config/prefix "pk")
@@ -2006,15 +2044,41 @@
                     (envelope-jvm pedido (str "Use " prefix " retrospectiva ou " prefix " retrospectiva 2025."))))
 
                 "treinador"
-                (p/let [data (desempenho/medir! ctx "pokemon_jvm_trainer"
-                                #(.getTrainer jvm #js {:chatId chat-id :playerId player-id}))
-                        texto (.formatTrainer jvm-present data player-name)
-                        ativo (.-ativo data)
-                        img (render-seguro! ctx "pokemon_jvm_media_trainer"
-                              #(.renderTrainerCard jvm-media ativo
-                                                   #js {:filename "treinador-pokemon.png"
-                                                        :playerName player-name}))]
-                  (envelope-jvm pedido texto img))
+                (let [prefix (str config/prefix "pk")
+                      chooser? (= "personagem" (str/lower-case (str (first resto))))
+                      selected (when (and chooser? (= 2 (count resto)))
+                                 (.resolveTrainerCharacter trainer-characters (second resto)))]
+                  (if (and (seq resto) (not selected))
+                    (p/let [data (.getTrainer jvm #js {:chatId chat-id :playerId player-id})
+                            character (.-trainerCharacter data)
+                            text (.formatTrainerCharacters trainer-characters character prefix
+                                   (boolean (or (not chooser?) (> (count resto) 1))))
+                            img (render-seguro! ctx "pokemon_jvm_media_trainer_characters"
+                                  #(.renderTrainerCharacterCard trainer-character-card character))]
+                      (envelope-jvm pedido text img))
+                    (p/let [updated (when selected
+                                      (p/let [save (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})]
+                                        (.selectTrainerCharacter jvm
+                                          #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId save)
+                                               :fenceGeneration (.-fenceGeneration save)
+                                               :trainerCharacter selected
+                                               :operationId (.stableOperationId jvm-transport (:requestId pedido)
+                                                                (str "trainer-character:" selected))})))
+                            data (desempenho/medir! ctx "pokemon_jvm_trainer"
+                                     #(.getTrainer jvm #js {:chatId chat-id :playerId player-id}))
+                            formato (.formatTrainer jvm-present data player-name prefix)
+                            texto (if updated
+                                    (str "✅ Personagem escolhido: *"
+                                         (.trainerCharacterName trainer-characters (.-trainerCharacter data))
+                                         "*\n\n" formato)
+                                    formato)
+                            img (render-seguro! ctx "pokemon_jvm_media_trainer"
+                                  #(.renderTrainerCard jvm-media (.-ativo data)
+                                       #js {:filename "treinador-pokemon.png" :playerName player-name
+                                            :character (.-trainerCharacter data)
+                                            :profile (.-profile data)
+                                            :title (or (.-titulo data) (.-titleLabel data))}))]
+                      (envelope-jvm pedido texto img))))
 
                 "time"
                 (let [prefix (str config/prefix "pk")
@@ -2128,18 +2192,17 @@
                                                        :name nome :indices (clj->js idxs)})]
                           (envelope-jvm pedido (str "✅ Escalação *" nome "* salva.")))))
                     (= sub "usar")
-                    (let [dest (if (#{"liga" "ginasio" "ginásio"} (str/lower-case (str (last restp))))
-                                 (str/lower-case (str (last restp))) "liga")
-                          nome (team-name (if (= dest "liga") restp (butlast restp)))]
+                    (let [gym-suffix? (#{"ginasio" "ginásio"} (str/lower-case (str (last restp))))
+                          nome (team-name (if gym-suffix? (butlast restp) restp))]
+                      (when (str/blank? nome)
+                        (throw (erro-contrato (str "❓ Use " config/prefix "pk times usar <nome> ginasio."))))
                       (p/let [a (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                              d (.useTeam jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId a)
-                                                   :fenceGeneration (.-fenceGeneration a) :operationId (op-id (str "team-use:" nome ":" dest))
-                                                   :name nome :destination (if (= dest "ginásio") "ginasio" dest)})]
-                        (envelope-jvm pedido (if (= dest "liga")
-                                                 (str "✅ Escalação *" nome "* guardada para a categoria de liga."
-                                                      "\nO PvP atual não usa esse time: começa com o Pokémon ativo."
-                                                      "\n\n📌 *Próximo comando*\n`" config/prefix "pk ajuda pvp`")
-                                                 (str "✅ Escalação *" nome "* preparada para " dest ".")))))
+                              _ (.useTeam jvm #js {:chatId chat-id :playerId player-id
+                                                   :saveId (.-activeSaveId a)
+                                                   :fenceGeneration (.-fenceGeneration a)
+                                                   :operationId (op-id (str "team-use:" nome ":ginasio"))
+                                                   :name nome :destination "ginasio"})]
+                        (envelope-jvm pedido (str "✅ Escalação *" nome "* preparada para Kanto."))))
                     (contains? #{"excluir" "apagar" "remover"} sub)
                     (let [nome (team-name restp)]
                       (p/let [a (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
@@ -2154,26 +2217,15 @@
                     :else (throw (erro-contrato (str "❓ Use " config/prefix "pk times salvar|usar|excluir.")))))
 
                 "liga"
-                (let [league-map {"iniciante" [1 10] "bronze" [11 25] "prata" [26 40]
-                                  "ouro" [41 60] "diamante" [61 100]}
-                      selected (str/lower-case (str (or (first resto) "")))]
-                  (if (str/blank? selected)
-                    (envelope-jvm pedido
-                                  (str "🏆 *Ligas*\n"
-                                       (str/join "\n" (map (fn [[n [lo hi]]] (str "• " n ": níveis " lo "–" hi)) league-map))
-                                       "\n\nEstas categorias e escalações podem ser salvas, mas ainda não são usadas nas batalhas."
-                                       "\n\n📌 *Próximos comandos*\n`" config/prefix "pk ajuda pvp` — batalhar com o Pokémon ativo."
-                                       "\n`" config/prefix "pk gym` — jogar a Liga de Kanto."))
-                    (if-not (contains? league-map selected)
-                      (envelope-jvm pedido "❓ Liga inválida. Consulte !pk liga.")
-                      (p/let [a (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                              d (.selectLeague jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId a)
-                                                        :fenceGeneration (.-fenceGeneration a)
-                                                        :operationId (.stableOperationId jvm-transport (:requestId pedido) (str "league:" selected))
-                                                        :leagueId selected})]
-                        (envelope-jvm pedido (str "✅ Categoria " selected " salva no seu save."
-                                                  "\nEla ainda não altera suas batalhas."
-                                                  "\n\n📌 *Próximo comando*\n`" config/prefix "pk ajuda pvp` — ver como batalhar hoje."))))))
+                (p/let [data (-> (desempenho/medir! ctx "pokemon_jvm_league_invite"
+                                   #(.listGyms jvm #js {:chatId chat-id :playerId player-id}))
+                                 (p/catch (fn [err]
+                                            (if (= "PLAYER_NOT_FOUND" (codigo-jvm err))
+                                              #js {:semTreinador true}
+                                              (throw err)))))]
+                  (envelope-ginasio! ctx pedido
+                                     (.formatLeagueInvite jvm-present data (str config/prefix "pk"))
+                                     "league"))
 
                 "pokedex"
                 (let [prefix (str config/prefix "pk")
@@ -2811,11 +2863,11 @@
                           bloqueio (.formatHuntEligibility jvm-present plano)]
                     (if bloqueio
                       (envelope-jvm pedido bloqueio)
-                      (p/let [cands (desempenho/medir! ctx "pokemon_jvm_pokeapi"
+                      (p/let [cands (desempenho/medir! ctx "pokemon_jvm_catalog_hunt"
                                        #(.buildHuntCandidates pokeapi plano))
                               op-id (.stableOperationId jvm-transport
                                                         (:requestId pedido) "hunt-start")
-                              ;; Fence fresco pós-pokeapi; 1 retry só em stale.
+                              ;; Fence fresco pós-catálogo; 1 retry só em stale.
                               started (start-hunt-jvm!
                                        jvm pokeapi ctx chat-id player-id
                                        area-pedida
@@ -3227,11 +3279,10 @@
                                                        #js {:filename "loja-pokemon.png"}))]
                       (envelope-jvm pedido texto img))
 
-                    (or (= "detalhes" sub) (= "detalhe" sub) (= "info" sub))
-                    (p/let [data (desempenho/medir! ctx "pokemon_jvm_shop"
-                                     #(.getShop jvm #js {:chatId chat-id :playerId player-id}))
-                            it (.findShopItem jvm-present data item-raw)]
-                      (envelope-jvm pedido (.formatShopDetails jvm-present it "!loja")))
+                    (contains? #{"detalhes" "detalhe" "info"} sub)
+                    (p/let [d (when (seq item-raw) (.getShopItem jvm item-raw))]
+                      (envelope-jvm pedido (.formatShopDetails jvm-present (some-> d .-item) "!loja"
+                                                                       (str config/prefix "pk"))))
 
                     (= "comprar" sub)
                     (do
@@ -3553,13 +3604,24 @@
 
                 "item"
                 (let [prefix (str config/prefix "pk")
+                      sub (str/lower-case (str (first resto)))
                       txt? (contains? #{"txt" "texto"} (last resto))
                       args-item (if txt? (butlast resto) resto)
                       pagina? (and (> (count args-item) 1)
                                    (re-matches #"[1-9][0-9]*" (str (last args-item))))
                       item (str/join " " (if pagina? (butlast args-item) args-item))
                       pagina (if pagina? (last args-item) 1)]
-                  (if (= "equipado" (first resto))
+                  (cond
+                    (contains? #{"ajuda" "help" "?"} sub)
+                    (envelope-jvm pedido (.formatHelp jvm-present "item" prefix))
+
+                    (contains? #{"detalhes" "detalhe" "info"} sub)
+                    (let [nome (str/join " " (rest resto))]
+                      (p/let [d (when (seq nome) (.getShopItem jvm nome))]
+                        (envelope-jvm pedido (.formatShopDetails jvm-present (some-> d .-item)
+                                                                              (str prefix " item") prefix))))
+
+                    (= "equipado" sub)
                     (let [idx (second resto)]
                       (if (and (<= (count resto) 2)
                                (or (nil? idx) (re-matches #"[1-9][0-9]*" idx)))
@@ -3567,6 +3629,7 @@
                                        #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))]
                           (envelope-jvm pedido (.formatHeldItem item-eligibility col idx prefix)))
                         (envelope-jvm pedido (.formatHeldItem item-eligibility nil "invalid" prefix))))
+                    :else
                     (if (.resolveEvolutionItem item-eligibility item)
                       (p/let [col (desempenho/medir! ctx "pokemon_jvm_collection"
                                      #(.getCollection jvm #js {:chatId chat-id :playerId player-id}))
@@ -4163,36 +4226,34 @@
         camp (.-campeao status)]
     (case modo
       "insignias"
-      (str "🏅 *Álbum de insígnias*\n"
-           badges "/8\n"
-           (if (>= badges 8)
-             (str "As oito insígnias estão com você.\n\n📌 *Próximos comandos*\n`"
-                  prefix " elite`\n`" prefix " ajuda elite`")
-             (str "Próxima: " (or (some-> prox .-nome) "Pedra")
-                  "\n\n📌 *Próximos comandos*\n`"
-                  prefix " gym`\n`"
-                  prefix " gym npc " (or (some-> prox .-id) "pedra") "`")))
+      (.formatBadgeAlbum jvm-present status prefix)
       "elite"
       (str "❄️ *Elite dos Quatro*\n"
-           (or (.-regras status) "") "\n\n"
-           (if (.-eliteCompleta status)
-             (str "Você venceu os quatro.\n\n📌 *Próximos comandos*\n`"
-                  prefix " campeao`\n`" prefix " ajuda campeao`")
-             (str "Próximo: " (or (some-> prox .-nome) "Lorelei")
-                  " (" (or (some-> prox .-especialidade) "") ")\n"
-                  "Insígnias: " badges "/8\n\n"
-                  "📌 *Próximos comandos*\n`"
-                  prefix " elite desafiar`\n`"
-                  prefix " elite progresso`")))
+           "Lorelei → Bruno → Agatha → Lance\n"
+           "Insígnias: " badges "/8 · Vitórias na Elite: "
+           (count (or (some-> status .-eliteProgresso array-seq) [])) "/4\n\n"
+           "Para entrar, tenha 8 insígnias e 3 Pokémon saudáveis. As lutas são 3×3, sem cura automática. Perdeu ou desistiu? Volta pra Lorelei.\n\n"
+           (cond
+             (< badges 8)
+             (str "🔒 Faltam " (- 8 badges) " insígnias pra liberar a Elite.\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix " gym`"))
+             (.-eliteCompleta status)
+             (str "👑 Você venceu os quatro! Agora pode disputar o título do grupo.\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix " campeao desafiar`"))
+             :else
+             (str "⚔️ Próxima batalha: *" (or (some-> prox .-nome) "Lorelei") "*\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix " elite desafiar`"))))
       "campeao"
-      (str "👑 *Campeão Pokémon*\n"
+      (str "👑 *Campeão de Kanto*\n"
            (if camp
-             (str "Atual: " (.-nome camp)
-                  "\nDefesas: " (or (.-defesas camp) 0) "\n")
-             "O título ainda está com o campeão NPC.\n")
-           "\n📌 *Próximos comandos*\n`"
-           prefix " campeao desafiar`\n`"
-           prefix " campeao historico`")
+             (str "Atual: *" (.-nome camp) "*\nDefesas: " (or (.-defesas camp) 0) "\n")
+             "O título está com o campeão NPC.\n")
+           "O título é do grupo e não expira com a temporada de territórios.\n\n"
+           (if (and (>= badges 8) (.-eliteCompleta status))
+             (str "Vença o campeão atual para assumir o título.\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix " campeao desafiar`"))
+             (str "🔒 Junte as 8 insígnias e supere a Elite pra poder disputar a coroa.\n\n📌 *Próximo passo*\n"
+                  (str "`" prefix (if (< badges 8) " gym" " elite") "`"))))
       "temporada"
       (.formatGymSeason jvm-present (.-temporada status) prefix))))
 
@@ -4202,7 +4263,10 @@
         sub (str/lower-case (str (or (first resto) "")))]
     (cond
       (contains? #{"ajuda" "help"} sub)
-      (envelope-jvm pedido (.formatHelp jvm-present modo prefix))
+      (let [texto (.formatHelp jvm-present modo prefix)]
+        (if (#{"elite" "campeao"} modo)
+          (envelope-ginasio! ctx pedido texto modo)
+          (envelope-jvm pedido texto)))
 
       (#{"atk" "trocar" "desistir" "batalha"} sub)
       (p/let [enc (.getEncounter jvm #js {:chatId chat-id :playerId player-id})
@@ -4270,7 +4334,9 @@
                                 :conquistadas ids
                                 :total (.-badges status)
                                 :proximo (some-> status .-proximoElite .-nome)}))))]
-        (envelope-turno pedido (turno-apresentado texto nil player-id) img))
+        (if (#{"elite" "campeao"} modo)
+          (envelope-ginasio! ctx pedido texto modo)
+          (envelope-turno pedido (turno-apresentado texto nil player-id) img)))
 
       (= sub "desafiar")
       (p/let [status (.getLeagueStatus jvm #js {:chatId chat-id :playerId player-id})

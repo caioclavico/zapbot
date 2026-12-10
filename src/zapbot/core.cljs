@@ -769,6 +769,8 @@
                      ;; Allowlist própria — NÃO usa chat-autorizado?/ALLOW_ALL_GROUPS.
                      :isChatAuthorized (fn [chat-id]
                                          (boolean (config/release-chat-autorizado? chat-id)))
+                     :recipientAllowsAnnouncements (fn [chat-id]
+                                                       (not (bloqueio/anuncios-bloqueados? chat-id)))
                      :client client
                      :platform (platform/release-client)
                      :checkJvmHealth (fn []

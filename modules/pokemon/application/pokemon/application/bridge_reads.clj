@@ -200,25 +200,18 @@
          perfil (cond-> perfil*
                   (and perfil* (pos? spendable)) (assoc :coins spendable)
                   (and perfil* (not economia-ok?) (zero? spendable)) (dissoc :coins))
-         insignias (when save (xp/insignias-treinador save))
+         conquistas (when save (xp/insignias-treinador save))
          titulo (when save (xp/titulo-label (:title save)))
-         ginasios-map (or (:ginasios save) {})
-         ginasios-nomes (if (seq ginasios-map)
-                          (->> (keys ginasios-map)
-                               (map #(or (:nome (gym/obter-ginasio %)) (str %)))
-                               (str/join ", "))
-                          "nenhuma")
          body (merge {:chat-id chat-id
                       :player-id player-id
                       :active-save-id slot
                       :active-save-name (:display-name save)
+                      :trainer-character (or (:trainer-character player) "ash")
                       :fence-generation (:fence-generation player)
                       :active-battle-id (:active-battle-id player)
-                      :gym-defense-count (:gym-defense-count player 0)
                       :profile perfil
                       :titulo titulo
-                      :insignias (or insignias [])
-                      :ginasios-nomes ginasios-nomes
+                      :conquistas (or conquistas [])
                       :ativo-index ativo-idx
                       :ativo (when ativo (pokemon-dto ativo))
                       :collection-count (count colecao)
@@ -697,17 +690,22 @@
         rows (mapv (fn [g]
                      (let [ocup (gym-app/get-occupation store chat-id (:id g))]
                        (gym-catalog-row g insignias ocup agora)))
-                   gym/ginasios)]
+                   gym/ginasios)
+        progress (vec (or (:elite-progress save) []))
+        champion (league/champion store chat-id)]
     {:chat-id chat-id
      :player-id player-id
      :active-save-id slot
      :fence-generation (:fence-generation player 0)
+     :liga {:elite-completa? (gym/elite-completa? progress)
+            :proximo-elite (select-keys (gym/proximo-elite progress) [:nome])
+            :campeao (when champion (select-keys champion [:nome]))}
      :gym-defense-count (:gym-defense-count player 0)
      :insignias insignias
      :desafio-habilitado (gym/challenges-enabled?)
      :desafio-bloqueio (when-not (gym/challenges-enabled?)
                          "desafios temporariamente suspensos (manutenção)")
-     :temporada (select-keys (gym/semana-campo-grande agora) [:week :fim-ms])
+     :temporada (select-keys (gym/semana-territorial agora) [:week :fim-ms])
      :gyms rows}))
 
 (defn gym-detail
@@ -732,6 +730,12 @@
         progresso (vec (or (:elite-progress save) []))
         agora (long (or agora-ms (System/currentTimeMillis)))
         prox (gym/proximo-elite progresso)
+        proximo-ginasio (some (fn [g]
+                               (let [id (:id g)]
+                                 (when (and (not (contains? insignias id))
+                                            (gym/desbloqueado? insignias id))
+                                   (select-keys g [:id :nome]))))
+                             gym/ginasios)
         season (league/season store chat-id agora)
         camp (league/champion store chat-id)
         ranking (gym/ranking-ordenado (:estado season))]
@@ -742,6 +746,8 @@
      :nome (:display-name player)
      :insignias insignias
      :badges (count (filter #(contains? insignias (:id %)) gym/ginasios))
+     :proximo-ginasio proximo-ginasio
+     :desafio-habilitado (gym/challenges-enabled?)
      :elite-progresso progresso
      :proximo-elite (when prox (select-keys prox [:id :nome :especialidade :nivel]))
      :elite-species (vec (take 3 (or (:pool prox) [])))
@@ -756,7 +762,7 @@
      :champion-species (if camp [] (vec (take 3 (:pool gym/campeao-npc))))
      :temporada {:week (:week season)
                  :fim-ms (or (:fim-ms (:estado season))
-                             (:fim-ms (gym/semana-campo-grande agora)))
+                             (:fim-ms (gym/semana-territorial agora)))
                  :ranking (mapv #(select-keys % [:nome :pontos :conquistas :defesas :player-key])
                                 ranking)}
      :titulos (vec (or (:gym-titles save) []))}))
@@ -1137,7 +1143,6 @@
                              :nome (:nome it)
                              :emoji (:emoji it)
                              :preco (:preco it)
-                             :descricao (:descricao it)
                              :expansao (boolean (:expansao? it))})
                           (shop-app/catalog))}
       storage (merge {:capacidade-pokemon (:capacidade storage)
@@ -1147,6 +1152,9 @@
                       :colecao-cheia (:cheio? storage)
                       :expansoes-pokemon-50 (:expansoes-pokemon-50 storage)
                       :economia-confiavel (shop/economia-confiavel? save)}))))
+
+(defn shop-item [item-name]
+  {:item (shop/item-detalhes item-name)})
 
 (defn inventory-bag
   "Inventário do save ativo + capacidade da mochila."

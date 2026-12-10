@@ -7,6 +7,9 @@
  * como fonte canônica de HP de combate/coleção (não depender do HP suavizado).
  */
 
+const { createReadCache } = require('./pokemon-read-cache.cjs');
+// Only public, immutable reference lookups, never player/game state.
+const referenceCache = createReadCache({ ttlMs: 60 * 60 * 1000, maxEntries: 128, maxPending: 32 });
 const MEDIA = 75;
 const FATOR = 0.5;
 const TOTAL = 1025;
@@ -217,13 +220,24 @@ function nivelAprendizado(movimento) {
 
 async function cadeiaEvolucaoSinistea(slug) {
   if (String(slug || '').toLowerCase() !== 'sinistea') return null;
+  const {lookupEvolutionChain} = require('./pokemon-dex-library.cjs');
+  const chain = lookupEvolutionChain('sinistea');
+  if (destinosSinistea(chain).length) return chain;
   const sp = await fetchJson(`https://pokeapi.co/api/v2/pokemon-species/${encodeURIComponent(slug)}`);
   const url = sp && sp.evolution_chain && sp.evolution_chain.url;
   if (!url) return null;
   return fetchJson(url);
 }
 
-async function fetchJson(url, { timeoutMs = 15000 } = {}) {
+function fetchJson(url, options) {
+  // Avoid storing unrelated media, user data or arbitrary URLs.
+  if (!/^https:\/\/pokeapi\.co\/api\/v2\/(?:pokemon|pokemon-species|move|evolution-chain)\/[a-z0-9-]+\/?$/.test(url)) {
+    return fetchReference(url, options);
+  }
+  return referenceCache.get(url.replace(/\/$/, ''), () => fetchReference(url, options));
+}
+
+async function fetchReference(url, { timeoutMs = 15000 } = {}) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -234,13 +248,16 @@ async function fetchJson(url, { timeoutMs = 15000 } = {}) {
       err.status = res.status;
       throw err;
     }
-    return res.json();
+    return await res.json();
   } finally {
     clearTimeout(t);
   }
 }
 
 async function carregarGolpe(nome) {
+  const {lookupMove, toCombatMove} = require('./pokemon-move-library.cjs');
+  const local = lookupMove(nome);
+  if (local) return toCombatMove(local);
   try {
     const d = await fetchJson(`https://pokeapi.co/api/v2/move/${nome}`);
     const classe = d.damage_class && d.damage_class.name;
@@ -292,6 +309,10 @@ async function escolherGolpes(movesBrutos, tipos, nivel = 1) {
   });
   const nomes = [...new Set(aprendidos.map(m => m.move && m.move.name).filter(Boolean))];
   const loaded = (await Promise.all(nomes.map(carregarGolpe))).filter(Boolean);
+  return selecionarGolpes(loaded, tipos);
+}
+
+function selecionarGolpes(loaded, tipos) {
   const tiposSet = new Set(tipos || []);
   const byPower = (a, b) => (b.poder || 0) - (a.poder || 0);
   const proprio = loaded.filter(g => tiposSet.has(g.tipo)).sort(byPower);
@@ -367,6 +388,10 @@ async function enrichSpecies(pokemon) {
 async function finalizeWild(pokemon) {
   const withSp = await enrichSpecies(pokemon);
   const golpes = await escolherGolpes(withSp.movesBrutos, withSp.tipos, withSp.nivel || 1);
+  return wildPayload(withSp, golpes);
+}
+
+function wildPayload(withSp, golpes) {
   const { movesBrutos, ...rest } = withSp;
   // Não serializar null: JVM (long/double nil) → INTERNAL_ERROR.
   // taxa-captura ausente é opcional (raridade cai no fallback por poder).
@@ -391,58 +416,91 @@ async function finalizeWild(pokemon) {
   return out;
 }
 
+let localCatalog;
+function catalog() {
+  if (!localCatalog) {
+    const data = require('./pokemon-catalog-v1.json');
+    if (data.version !== 1 || !/^[a-f0-9]{40}$/.test(data.revision) || !Array.isArray(data.pokemon)) {
+      throw Object.assign(new Error('Catálogo Pokémon inválido.'), {code: 'POKEMON_CATALOG_INVALID'});
+    }
+    const byId = new Map(data.pokemon.map(row => [row[0], row]));
+    const byName = new Map(data.pokemon.map(row => [row[1], row]));
+    for (const row of data.pokemon) {
+      if (row[12] && !byName.has(row[2])) byName.set(row[2], row);
+    }
+    for (let id=1;id<=TOTAL;id++) {
+      if (!byId.has(id)) throw Object.assign(new Error('Catálogo Pokémon incompleto.'), {code: 'POKEMON_CATALOG_INVALID'});
+    }
+    localCatalog = {byId, byName, moves:data.moves};
+  }
+  return localCatalog;
+}
+
+const statNames = ['hp','attack','defense','special-attack','special-defense','speed'];
+function fromCatalog(row, moves) {
+  if (!row) return null;
+  const [id,name,species,height,stats,types,ability,starter,capture,legendary,mythical,paradox]=row;
+  const sprites='https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/';
+  const pokemon = pokemonDeDados({
+    name,species:{name:species},height,
+    types:types.map(name=>({type:{name}})),
+    stats:stats.map((value,i)=>({stat:{name:statNames[i]},base_stat:value})),
+    abilities:ability?[{is_hidden:false,ability:{name:ability}}]:[],
+    sprites: {front_default:sprites+id+'.png',front_shiny:sprites+'shiny/'+id+'.png'}
+  });
+  const available=starter.map(key=>moves[key]).filter(Boolean);
+  const attacks=selecionarGolpes(available, types).map(move=>({...move}));
+  return wildPayload({...pokemon,taxaCaptura:capture,lendarioApi:legendary,miticoApi:mythical,paradoxApi:paradox},attacks);
+}
+
 async function fetchPokemonById(id) {
-  const data = await fetchJson(`https://pokeapi.co/api/v2/pokemon/${id}`);
+  const {byId,moves}=catalog();
+  const row=byId.get(Number(id));
+  if (row) return fromCatalog(row,moves);
+  const data = await fetchJson(`https://pokeapi.co/api/v2/pokemon/${encodeURIComponent(id)}`);
   return finalizeWild(pokemonDeDados(data));
 }
 
 async function fetchPokemonByName(name) {
-  const data = await fetchJson(`https://pokeapi.co/api/v2/pokemon/${String(name).toLowerCase()}`);
+  const slug=String(name || '').trim().toLowerCase();
+  const {byName,moves}=catalog();
+  const row=byName.get(slug);
+  if (row) return fromCatalog(row,moves);
+  const data = await fetchJson(`https://pokeapi.co/api/v2/pokemon/${encodeURIComponent(slug)}`);
   return finalizeWild(pokemonDeDados(data));
 }
 
-/**
- * Monta candidatos para o plano JVM.
- * Surto: uma espécie do evento. No sorteio por bioma, às vezes tenta
- * primeiro uma espécie em destaque, sujeita ao limite de poder no JVM.
- */
+function localEventRows(list, byName) {
+  return list.map(name=>byName.get(String(name||'').trim().toLowerCase())).filter(Boolean);
+}
+
+/** Resolve candidates locally; never consult the internet on the hunt path.
+ * The game service retains power, eligibility, rarity and encounter rules. */
 async function buildHuntCandidates(plan, { random = Math.random } = {}) {
+  const {byId,byName,moves}=catalog();
   if (plan.surto && plan.evento && Array.isArray(plan.evento.especies)) {
-    const list = plan.evento.especies;
-    const nome = list[Math.floor(random() * list.length)];
-    return [await fetchPokemonByName(nome)];
-  }
-  const max = Math.min(Number(plan.tentativasMax) || 25, 25);
-  const out = [];
-  const destaques = plan.especiesDestaque;
-  if (Array.isArray(destaques) && destaques.length && random() < 0.5) {
-    const nome = destaques[Math.floor(random() * destaques.length)];
-    try {
-      out.push(await fetchPokemonByName(nome));
-    } catch (err) {
-      if (err.code !== 'POKEAPI_HTTP' || err.status !== 404) throw err;
+    const pool=localEventRows(plan.evento.especies,byName);
+    if (!pool.length) {
+      throw Object.assign(new Error('Não há espécies do surto no catálogo local.'), {code:'POKEMON_CATALOG_UNAVAILABLE'});
     }
+    return [fromCatalog(pool[Math.floor(random()*pool.length)],moves)];
   }
-  const seen = new Set();
-  for (let i = out.length; i < max; i++) {
-    let id;
-    do {
-      id = 1 + Math.floor(random() * TOTAL);
-    } while (seen.has(id));
-    seen.add(id);
-    try {
-      out.push(await fetchPokemonById(id));
-    } catch (err) {
-      if (err.code === 'POKEAPI_HTTP' && err.status === 404) continue;
-      throw err;
-    }
+  const max=Math.min(25,Math.max(1,Math.floor(Number(plan.tentativasMax)||25)));
+  const rows=[];
+  if (Array.isArray(plan.especiesDestaque)&&plan.especiesDestaque.length&&random()<0.5) {
+    const pool=localEventRows(plan.especiesDestaque,byName);
+    if(pool.length)rows.push(pool[Math.floor(random()*pool.length)]);
   }
-  if (!out.length) {
-    const err = new Error('PokeAPI não retornou candidatos.');
-    err.code = 'POKEAPI_EMPTY';
-    throw err;
+  const pool=Array.from({length:TOTAL},(_,i)=>i+1).filter(id=>id!==rows[0]?.[0]);
+  // Uniform sampling without replacement, even if a test RNG is constant.
+  while(rows.length<max) {
+    const i=Math.floor(random()*pool.length);
+    const id=pool[i];
+    pool[i]=pool[pool.length-1];
+    pool.pop();
+    rows.push(byId.get(id));
   }
-  return out;
+  return rows.map(row=>fromCatalog(row,moves));
 }
 
 async function fetchImageBase64(url) {
