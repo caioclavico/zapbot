@@ -2137,22 +2137,36 @@ function formatWorldInfo(plan, prefix = '!pk') {
   ].filter(line => line != null).join('\n');
 }
 
-/** Surto rotativo 6h — espelha master ver-evento (sem recomeço/loja). */
-function formatEventInfo(plan, prefix = '!pk') {
+/** Eventos temáticos e surto de caça têm o mesmo peso visual. */
+function formatEventInfo(plan, prefix = '!pk', now = Date.now()) {
   const ev = (plan && (plan.eventoAtual || plan['evento-atual'] || plan.evento)) || {};
-  const especies = Array.isArray(ev.especies) ? ev.especies : [];
-  const fim = Number(ev.fim);
-  const agora = Date.now();
-  const minutos = Number.isFinite(fim)
-    ? Math.max(0, Math.ceil((fim - agora) / 60000))
-    : '?';
-  return [
-    `🎉 *${ev.nome || 'Evento'}*`,
-    `Espécies em destaque: ${especies.join(', ') || '?'}`,
-    `${ev.chance ?? 25}% das caçadas encontram uma dessas espécies. As demais passam pelo sorteio de clima, bioma e evento temático.`,
-    `Troca de evento em ${minutos} minutos. Os eventos mudam a cada 6 horas.`,
-    `Use ${prefix} cacar. As três tentativas e a chance de fuga continuam valendo.`
-  ].join('\n');
+  const raw = plan && (plan.eventosTematicos || plan['eventos-tematicos']);
+  const thematic = Array.isArray(raw) ? raw.filter(t => t?.nome || t?.id) : [];
+  const especies = Array.isArray(ev.especies) ? ev.especies
+    .filter(s => typeof s === 'string' && s.trim()).map(s => s.trim()) : [];
+  const minutos = Number.isFinite(ev.fim) ? Math.max(0, Math.ceil((ev.fim - now) / 60000)) : null;
+  const restante = minutos == null ? null : minutos < 60 ? `${minutos} min`
+    : `${Math.floor(minutos / 60)}h${minutos % 60 ? String(minutos % 60).padStart(2, '0') : ''}`;
+  const blocks = [];
+  if (thematic.length) {
+    blocks.push([
+      thematic.length === 1 ? '🎊 *Evento temático ativo*' : '🎊 *Eventos temáticos ativos*',
+      ...thematic.map(t => `${t.emoji || '✨'} *${t.nome || t.id}*`)
+    ].join('\n'));
+  }
+  if (especies.length) {
+    const names = especies.map(s => s.charAt(0).toUpperCase() + s.slice(1));
+    const list = new Intl.ListFormat('pt-BR').format(names);
+    blocks.push([
+      '🌿 *Surto de caça · 6h*',
+      `${ev.emoji || '🎉'} *${ev.nome || 'Destaques da janela'}*`,
+      `Em destaque: ${list}`,
+      `${ev.chance ?? 25}% das caçadas sorteiam um encontro dessa lista.`,
+      restante == null ? null : `⏳ Próximo surto em ${restante}`
+    ].filter(Boolean).join('\n'));
+  }
+  if (!blocks.length) return 'Não há evento Pokémon ativo neste chat agora.';
+  return [...blocks, `🎯 \`${prefix} cacar\``].join('\n\n');
 }
 
 function formatHuntStart(plan, result, prefix = '!pk') {

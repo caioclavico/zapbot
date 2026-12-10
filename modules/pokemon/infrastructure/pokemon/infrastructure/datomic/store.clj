@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [datomic.client.api :as d]
             [pokemon.application.league :as league]
+            [pokemon.application.hunt :as hunt-app]
             [pokemon.application.ports :as ports]
             [pokemon.domain.battle :as battle]
             [pokemon.domain.battle-idle :as battle-idle]
@@ -38,6 +39,7 @@
             [pokemon.application.mission-economy :as mission-economy-app]
             [pokemon.infrastructure.datomic.mission-queries :as mission-reads]
             [pokemon.infrastructure.datomic.mission-events :as mission-events]
+            [pokemon.infrastructure.datomic.outbreak-captures :as outbreak-captures]
             [pokemon.infrastructure.datomic.mission-economy :as mission-economy]
             [pokemon.infrastructure.datomic.account-provisioning :as provisioning]
             [pokemon.infrastructure.datomic.adventure-store :as adventure-store]
@@ -1829,6 +1831,10 @@
           (throw ex))))))
 
 (defrecord DatomicTrainerStore [conn]
+  hunt-app/OutbreakCaptures
+  (outbreak-capture-counts [_ window-start-ms]
+    (outbreak-captures/counts-for-window conn window-start-ms))
+
   mission-queries/MissionQueries
   (read-missions [_ chat-id player-id save-id options]
     (mission-reads/read-missions conn chat-id player-id save-id options))
