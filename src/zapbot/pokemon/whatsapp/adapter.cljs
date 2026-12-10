@@ -1687,8 +1687,10 @@
     (if (and help-req (not recovery?))
       (let [tema (or (.-topic help-req) "")
             texto (.formatHelp jvm-present tema (str config/prefix "pk"))]
-        (p/let [envelope (if (= "ginasio" (.resolveHelpTopic jvm-present tema))
-                           (envelope-ginasio! ctx pedido texto "help")
+        (p/let [envelope (case (.resolveHelpTopic jvm-present tema)
+                           "ginasio" (envelope-ginasio! ctx pedido texto "help")
+                           "elite" (envelope-ginasio! ctx pedido texto "elite")
+                           "campeao" (envelope-ginasio! ctx pedido texto "campeao")
                            (envelope-jvm pedido texto))]
           (entregar-envelope-jvm! message ctx pedido envelope)))
     (if recovery?
@@ -4202,7 +4204,10 @@
         sub (str/lower-case (str (or (first resto) "")))]
     (cond
       (contains? #{"ajuda" "help"} sub)
-      (envelope-jvm pedido (.formatHelp jvm-present modo prefix))
+      (let [texto (.formatHelp jvm-present modo prefix)]
+        (if (#{"elite" "campeao"} modo)
+          (envelope-ginasio! ctx pedido texto modo)
+          (envelope-jvm pedido texto)))
 
       (#{"atk" "trocar" "desistir" "batalha"} sub)
       (p/let [enc (.getEncounter jvm #js {:chatId chat-id :playerId player-id})
@@ -4270,7 +4275,9 @@
                                 :conquistadas ids
                                 :total (.-badges status)
                                 :proximo (some-> status .-proximoElite .-nome)}))))]
-        (envelope-turno pedido (turno-apresentado texto nil player-id) img))
+        (if (#{"elite" "campeao"} modo)
+          (envelope-ginasio! ctx pedido texto modo)
+          (envelope-turno pedido (turno-apresentado texto nil player-id) img)))
 
       (= sub "desafiar")
       (p/let [status (.getLeagueStatus jvm #js {:chatId chat-id :playerId player-id})

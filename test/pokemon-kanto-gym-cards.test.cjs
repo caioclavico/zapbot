@@ -78,3 +78,23 @@ test('só vitória decisiva do Campeão recebe a mensagem e o card de Kanto', ()
   assert.equal(isKantoChampionVictory({ ...win, gymResolve: { venceu: true, campeao: { transferiu: false } } }), false);
   assert.equal(isKantoChampionVictory({ ...win, gymResolve: { venceu: false } }), false);
 });
+
+test('Elite e Campeão enviam artes distintas e mantêm a legenda copiável', async (t) => {
+  const net = t.mock.method(globalThis, 'fetch', () => { throw new Error('rede inesperada'); });
+  const [elite, campeao, geral] = await Promise.all(
+    ['elite', 'campeao', 'overview'].map(view => renderGymCard(view)));
+  assert.equal(new Set([elite.base64, campeao.base64, geral.base64]).size, 3);
+  for (const [view, card] of [['elite', elite], ['campeao', campeao]]) {
+    assert.equal(card.filename, `kanto-${view}.png`);
+    const { width, height, format } = await sharp(Buffer.from(card.base64, 'base64')).metadata();
+    assert.deepEqual([width, height, format], [960, 480, 'png']);
+    const text = formatHelp(view);
+    assert.match(text, new RegExp('!pk ' + view + ' desafiar'));
+    const result = gymCardEnvelope('pedido', text, view, null, card);
+    assert.equal(result.messages[0].type, 'image');
+    assert.equal(result.messages.at(-1).text, text);
+    assert.deepEqual(gymCardEnvelope('pedido', text, view, null, null).messages,
+      [{ type: 'text', text }]);
+  }
+  assert.equal(net.mock.callCount(), 0);
+});

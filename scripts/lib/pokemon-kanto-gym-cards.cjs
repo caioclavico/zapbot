@@ -14,7 +14,9 @@ const VIEWS = Object.freeze({
   defense: 'Defesa do território',
   recovery: 'Cuidados do defensor',
   territory: 'Território do ginásio',
-  battle: 'Batalha de ginásio'
+  battle: 'Batalha de ginásio',
+  elite: 'Elite dos Quatro',
+  campeao: 'Campeão de Kanto'
 });
 const badges = new Map(KANTO_BADGES.map(badge => [badge.id, badge]));
 const cache = new Map();
@@ -26,9 +28,47 @@ function captionFor(view, gymId) {
   return gym ? `${title} · ${gym.label}` : title;
 }
 
+function leagueCardSvg(view) {
+  const elite = view === 'elite';
+  const accent = elite ? '#9ee8fa' : '#ffd780';
+  const panel = elite ? '#243e65' : '#533451';
+  const title = elite ? 'ELITE DOS QUATRO' : 'CAMPEÃO DE KANTO';
+  const subtitle = elite ? 'Quatro batalhas. Um caminho até a coroa.' : 'O título mais alto da Liga de Kanto.';
+  const eliteSteps = ['Lorelei', 'Bruno', 'Agatha', 'Lance'].map((nome, i) => `
+    <g transform="translate(${164 + i * 210} 0)">
+      <path d="M-65 378v-72l65-30 65 30v72Z" fill="#162645" stroke="#5178a4" stroke-width="3"/>
+      <path d="m0 302 19 19-19 19-19-19Z" fill="${['#a5e8ff','#ffb695','#d9b7ff','#ffdf87'][i]}"/>
+      <text x="0" y="330" font-size="20" font-weight="700" text-anchor="middle" fill="#15213a">${i + 1}</text>
+      <text x="0" y="368" font-size="25" font-weight="700" text-anchor="middle" fill="#fff7e3">${nome}</text>
+    </g>`).join('');
+  const trophy = `
+    <g transform="translate(771 215)" stroke="#633742" stroke-width="6" stroke-linejoin="round">
+      <path d="M-108-66h50v18h-31q4 53 47 54v19q-64 0-66-91ZM108-66H58v18h31Q85 5 42 6v19q64 0 66-91Z" fill="#ffaa4e"/>
+      <path d="M-70-82H70V-43Q68 15 17 31v39h27l17 21H-61l17-21h27V31Q-68 15-70-43Z" fill="#ffd780"/>
+      <path d="M-70-75H70M-49-59v20q1 26 16 41" stroke="#fff1bb" stroke-width="7" fill="none" stroke-linecap="round"/>
+      <path d="m0-55 8 17 19 3-14 13 3 19L0-12l-16 9 3-19-14-13 19-3Z" fill="#fff4c6" stroke-width="3"/>
+      <path d="M-65 91H65v25H-65Z" fill="#a75b5d"/>
+    </g>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" font-family="DejaVu Sans,sans-serif">
+    <defs><linearGradient id="room" x2="0" y2="1"><stop stop-color="#121e42"/><stop offset="1" stop-color="${panel}"/></linearGradient></defs>
+    <rect width="960" height="480" fill="#111e38"/>
+    <rect x="24" y="24" width="912" height="432" rx="25" fill="url(#room)" stroke="${accent}" stroke-width="2"/>
+    <path d="M23 413 384 247h192l360 166v19H23Z" fill="#fff7e3" opacity=".1"/>
+    <path d="M59 405h842M154 369h652M257 322h446" stroke="${accent}" opacity=".3"/>
+    <rect x="58" y="52" width="254" height="41" rx="20" fill="#ef7364"/>
+    <text x="185" y="79" text-anchor="middle" fill="#fff7e3" font-size="17" font-weight="bold" letter-spacing="1">POKÉMON ODISSEU</text>
+    <text x="58" y="173" fill="#fff7e3" font-size="47" font-weight="700">${title}</text>
+    <text x="61" y="219" fill="${accent}" font-size="23" font-weight="700">${subtitle}</text>
+    ${elite ? eliteSteps : trophy}
+    <path d="M58 405h844" stroke="${accent}" opacity=".7"/>
+    <text x="60" y="435" fill="${accent}" font-size="16" letter-spacing="2">LIGA POKÉMON DE KANTO</text>
+  </svg>`;
+}
+
 function gymCardSvg(view, gymId) {
   const title = captionFor(view, gymId);
   if (!title || (view === 'detail' && !badges.has(gymId))) return null;
+  if (view === 'elite' || view === 'campeao') return leagueCardSvg(view);
   const gym = badges.get(gymId);
   const badgesRow = KANTO_BADGES.map(({ art }, i) => `
     <g transform="translate(${90 + i * 96} 352)">
