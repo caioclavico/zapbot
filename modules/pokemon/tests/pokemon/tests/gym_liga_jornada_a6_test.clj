@@ -5,6 +5,7 @@
             [odisseu.persistence.datomic :as persistence]
             [pokemon.application.battle :as battle-app]
             [pokemon.application.bridge-tx :as tx]
+            [pokemon.application.bridge-reads :as reads]
             [pokemon.application.collection :as collection]
             [pokemon.application.gym :as gym-app]
             [pokemon.application.hunt :as hunt-app]
@@ -99,9 +100,19 @@
         chat "chat-jornada"
         agora 1764558000000]
     (seed! s chat "ash" ["rock"] 9000)
+    (is (= "pedra" (get-in (reads/league-status s chat "ash" {:agora-ms agora}) [:proximo-ginasio :id])))
     (doseq [[i gid] (map-indexed vector (map :id gym/ginasios))]
       (lutar! s chat "ash" gid "insignia" (str "ins-" gid) (+ agora i)))
     (is (= 8 (count (:ginasios (ports/get-save s chat "ash" "a")))))
+    (let [perfil (reads/trainer s chat "ash" {:agora-ms agora})
+          album (reads/league-status s chat "ash" {:agora-ms agora})]
+      (is (= 8 (:badges album)))
+      (is (= 8 (count (:insignias album))))
+      (is (nil? (:proximo-ginasio album)))
+      (is (seq (:conquistas perfil)))
+      (is (not (contains? perfil :insignias)))
+      (is (not (contains? perfil :ginasios-nomes)))
+      (is (not (contains? perfil :gym-defense-count))))
     (is (some #(= "pedra-rei" (:item-id %)) (ports/list-inventory s chat "ash" "a")))
     (let [antes (count (ports/list-collection s chat "ash" "a"))]
       (lutar! s chat "ash" "pedra" "territorio" "terra" (+ agora 100))

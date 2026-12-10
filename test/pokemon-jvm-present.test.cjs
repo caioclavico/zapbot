@@ -188,7 +188,7 @@ test('formatTrainer recovery-v1 cheio sem moedas falsas', () => {
   assert.match(text, /Mochila de itens: 3\/100/);
   assert.match(text, /Joy: 2 em tratamento/);
   assert.match(text, /Caça: cooldown/);
-  assert.match(text, /Em ginásios: 3/);
+  assert.doesNotMatch(text, /Em ginásios: 3/);
   assert.match(text, /!pk saves/);
 });
 

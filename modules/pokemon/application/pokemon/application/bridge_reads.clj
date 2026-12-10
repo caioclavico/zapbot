@@ -200,25 +200,17 @@
          perfil (cond-> perfil*
                   (and perfil* (pos? spendable)) (assoc :coins spendable)
                   (and perfil* (not economia-ok?) (zero? spendable)) (dissoc :coins))
-         insignias (when save (xp/insignias-treinador save))
+         conquistas (when save (xp/insignias-treinador save))
          titulo (when save (xp/titulo-label (:title save)))
-         ginasios-map (or (:ginasios save) {})
-         ginasios-nomes (if (seq ginasios-map)
-                          (->> (keys ginasios-map)
-                               (map #(or (:nome (gym/obter-ginasio %)) (str %)))
-                               (str/join ", "))
-                          "nenhuma")
          body (merge {:chat-id chat-id
                       :player-id player-id
                       :active-save-id slot
                       :active-save-name (:display-name save)
                       :fence-generation (:fence-generation player)
                       :active-battle-id (:active-battle-id player)
-                      :gym-defense-count (:gym-defense-count player 0)
                       :profile perfil
                       :titulo titulo
-                      :insignias (or insignias [])
-                      :ginasios-nomes ginasios-nomes
+                      :conquistas (or conquistas [])
                       :ativo-index ativo-idx
                       :ativo (when ativo (pokemon-dto ativo))
                       :collection-count (count colecao)
@@ -737,6 +729,12 @@
         progresso (vec (or (:elite-progress save) []))
         agora (long (or agora-ms (System/currentTimeMillis)))
         prox (gym/proximo-elite progresso)
+        proximo-ginasio (some (fn [g]
+                               (let [id (:id g)]
+                                 (when (and (not (contains? insignias id))
+                                            (gym/desbloqueado? insignias id))
+                                   (select-keys g [:id :nome]))))
+                             gym/ginasios)
         season (league/season store chat-id agora)
         camp (league/champion store chat-id)
         ranking (gym/ranking-ordenado (:estado season))]
@@ -747,6 +745,8 @@
      :nome (:display-name player)
      :insignias insignias
      :badges (count (filter #(contains? insignias (:id %)) gym/ginasios))
+     :proximo-ginasio proximo-ginasio
+     :desafio-habilitado (gym/challenges-enabled?)
      :elite-progresso progresso
      :proximo-elite (when prox (select-keys prox [:id :nome :especialidade :nivel]))
      :elite-species (vec (take 3 (or (:pool prox) [])))

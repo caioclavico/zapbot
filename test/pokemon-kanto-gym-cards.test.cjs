@@ -172,3 +172,29 @@ test('convite de Kanto guia o jogador por insígnias, Elite e campeão', async (
   assert.equal(env.messages[0].type, 'image');
   assert.equal(env.messages.at(-1).text, newPlayer);
 });
+
+test('perfil retém conquistas pessoais e álbum agrupa apenas as oito insígnias', () => {
+  const {formatBadgeAlbum, formatTrainer, resolveCommand} = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const perfil = formatTrainer({
+    profile: {nivel: 8, xp: 42, peGinasios: 9, xpInsignias: 7},
+    conquistas: [{nome: 'Primeira vitória', conquistada: true}, {nome: 'Veterano', conquistada: false}],
+    insignias: [{nome: 'Insígnia estranha', conquistada: true}], ginasiosNomes: 'Pedra', gymDefenseCount: 2
+  }, 'Caio', '.pk');
+  assert.match(perfil, /Conquistas pessoais: \*1\/2\*/);
+  assert.match(perfil, /Primeira vitória/);
+  assert.doesNotMatch(perfil, /Veterano|Insígnia estranha|Em ginásios|Pedra|PE extra/);
+  assert.match(perfil, /\.pk insignias/);
+  assert.equal(resolveCommand(['insígnias']), 'insignias');
+  const album = formatBadgeAlbum({
+    insignias: {pedra: {}, agua: {}, falsa: {}}, proximoGinasio: {id:'eletrico'}, desafioHabilitado:true
+  });
+  assert.match(album, /2\/8 insígnias/);
+  assert.match(album, /Conquistadas[\s\S]*Pedra.*Brock[\s\S]*Água.*Misty[\s\S]*Faltam conquistar[\s\S]*Elétrico.*Lt\. Surge/);
+  assert.match(album, /!pk gym npc eletrico/);
+  assert.doesNotMatch(album, /falsa|Primeira vitória/);
+  assert.doesNotMatch(formatBadgeAlbum({proximoGinasio: {id:'pedra'}, desafioHabilitado:false}), /!pk gym npc pedra/);
+  const oito = Object.fromEntries(KANTO_BADGES.map(b => [b.id, {}]));
+  assert.match(formatBadgeAlbum({insignias:oito}), /!pk elite/);
+  assert.match(formatBadgeAlbum({insignias:oito, eliteCompleta:true}), /!pk campeao/);
+  assert.doesNotMatch(formatBadgeAlbum({insignias:oito}), /Faltam conquistar/);
+});

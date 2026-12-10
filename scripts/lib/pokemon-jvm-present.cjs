@@ -806,10 +806,6 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   const xpAtual = perfil.xpAtual != null ? perfil.xpAtual : 0;
   const xpNec = perfil.xpNecessario != null ? perfil.xpNecessario : 5;
   const vitorias = perfil.vitoriasTreinador;
-  const peGin = perfil.peGinasios || 0;
-  const peRaid = perfil.peRaids || 0;
-  const xpIns = Number(perfil.xpInsignias || 0);
-  const xpMis = Number(perfil.xpMissoes || 0);
   const seq = perfil.sequenciaCapturas;
   const recorde = perfil.maiorSequenciaCapturas;
   const economiaOk = d.economiaConfiavel === true;
@@ -820,10 +816,8 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   const shiny = Number(d.shinyCount != null ? d.shinyCount : 0);
   const bagCap = d.capacidadeMochila;
   const bagOcc = d.ocupacaoMochila;
-  const gymDef = Number(d.gymDefenseCount || 0);
   const titulo = d.titulo || d.titleLabel || null;
-  const ginasiosNomes = d.ginasiosNomes || 'nenhuma';
-  const insignias = Array.isArray(d.insignias) ? d.insignias : [];
+  const conquistas = Array.isArray(d.conquistas) ? d.conquistas : [];
 
   const lines = [
     `🧢 *Treinador: ${nome}*`
@@ -831,17 +825,20 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   if (titulo) lines.push(`🏷️ Título: *${titulo}*`);
   lines.push(`⭐ Nível ${nivel} • ✨ PE ${xp} • próximo ${xpAtual}/${xpNec}`);
   lines.push(barraXp(xpAtual, xpNec));
-  lines.push(
-    `🎖️ PE extra: insígnias +${xpIns} • missões +${xpMis}`
-    + ` • ginásios +${peGin} • raides +${peRaid}`
-  );
-  lines.push(`🏛️ Ginásios: ${ginasiosNomes}`);
+  lines.push('', '🏆 *Jornada do treinador*');
   if (vitorias != null && Number(vitorias) > 0) {
     lines.push(`🏅 Vitórias: ${vitorias}`);
   }
   lines.push(`🔥 Capturas: sequência ${seq || 0} • recorde ${recorde || 0}`);
 
-  lines.push('');
+  if (conquistas.length) {
+    const atingidas = conquistas.filter(c => c?.conquistada === true);
+    const ultima = atingidas.slice(-3).map(c => c.nome).filter(Boolean);
+    lines.push(`🌟 Conquistas pessoais: *${atingidas.length}/${conquistas.length}*`);
+    if (ultima.length) lines.push(`Desbloqueadas: ${ultima.join(' · ')}`);
+  }
+
+  lines.push('', '👥 *Pokémon e equipe*');
   lines.push(formatPokemonStorageLine(d));
   if (partyDefined) {
     lines.push(`👥 Equipe: ${Number(party) || 0}`);
@@ -872,7 +869,7 @@ function formatTrainer(data, playerName, prefix = '!pk') {
     lines.push(`Saves: ${d.savesCount} · _${prefix} saves_`);
   }
 
-  lines.push('');
+  lines.push('', '🎒 *Recursos e cuidados*');
   if (economiaOk && (d.coins != null || perfil.coins != null)) {
     lines.push(`💰 Moedas: ${d.coins != null ? d.coins : perfil.coins}`);
   } else if (d.economiaConfiavel === false || d.coinsStatus === 'unknown-pending') {
@@ -893,21 +890,11 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   } else if (hunt.cooldownOk === true) {
     lines.push('🎯 Caça: disponível');
   }
-  if (gymDef > 0) {
-    lines.push(`🏛️ Em ginásios: ${gymDef} Pokémon`);
-  }
-
-  if (insignias.length) {
-    const done = insignias.filter((i) => i.conquistada === true).length;
-    lines.push('');
-    lines.push(`🏅 *Conquistas: ${done}/${insignias.length}*`);
-    for (const i of insignias) {
-      const mark = i.conquistada ? '🏅' : '🔒';
-      const pe = i.xpRecompensa != null ? i.xpRecompensa : 0;
-      lines.push(`${mark} ${i.nome} — ${i.requisito} (+${pe} PE)`);
-    }
-    lines.push(`_Título: ${prefix} titulo_`);
-  }
+  lines.push(...pokemonFooter([
+    `\`${prefix} time\` — ver seus Pokémon`,
+    `\`${prefix} titulo\` — consultar títulos e conquistas`,
+    `\`${prefix} insignias\` — abrir o álbum de Kanto`
+  ]));
 
   return lines.join('\n');
 }
@@ -2874,6 +2861,36 @@ function formatGymSeason(season, prefix = '!pk') {
     'Ao encerrar, os territórios voltam aos NPCs. Insígnias e o título de Campeão de Kanto continuam.',
     'Desafios de insígnia não pontuam neste ranking.',
     ...pokemonFooter([`\`${prefix} gym\` — voltar à Liga de Kanto`, `\`${prefix} ajuda temporada\` — ver como pontuar`])
+  ].join('\n');
+}
+
+function formatBadgeAlbum(status = {}, prefix = '!pk') {
+  const { KANTO_BADGES } = require('./pokemon-kanto-badges.cjs');
+  const earned = status.insignias || {};
+  const won = KANTO_BADGES.filter(b => Object.hasOwn(earned, b.id));
+  const missing = KANTO_BADGES.filter(b => !Object.hasOwn(earned, b.id));
+  const row = (b, icon) => {
+    const leader = GYM_CATALOG.find(g => g.id === b.id)?.lider;
+    return `${icon} *${b.label}*${leader ? ' · ' + leader : ''}`;
+  };
+  const next = missing.find(b => b.id === status.proximoGinasio?.id);
+  const complete = missing.length === 0;
+  return [
+    '🏅 *ÁLBUM DE INSÍGNIAS DE KANTO*',
+    `Seu progresso: *${won.length}/8 insígnias*`,
+    '',
+    '✅ *Conquistadas*',
+    ...((won.length ? won.map(b => row(b, '🏅')) : ['Você ainda não conquistou uma insígnia.'])),
+    ...(!complete ? ['', '🎯 *Faltam conquistar*', ...missing.map(b => row(b, b === next ? '🔓' : '▫️'))] : []),
+    '',
+    'Insígnias são suas: perder um território não tira nenhuma delas.',
+    ...pokemonFooter([
+      complete && status.eliteCompleta === true ? `\`${prefix} campeao\` — confira a disputa pela coroa`
+        : complete ? `\`${prefix} elite\` — suas oito insígnias liberaram a Elite`
+        : next && status.desafioHabilitado !== false ? `\`${prefix} gym npc ${next.id}\` — dispute a insígnia de ${next.label}`
+        : `\`${prefix} gym\` — confira os ginásios e o próximo desafio`,
+      `\`${prefix} liga\` — veja a jornada de Kanto`
+    ])
   ].join('\n');
 }
 
@@ -5822,9 +5839,10 @@ const HELP_TOPICS = {
     aliases: ['perfil', 'tre', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
     titulo: '👤 *Ajuda — Treinador*',
     corpo: (p) => [
-      'Perfil, progresso e saves.',
+      'Perfil, conquistas pessoais, equipe e saves. As insígnias de Kanto ficam no álbum.',
       '',
       `\`${p} treinador\` / \`${p} perfil\` — resumo`,
+      `\`${p} insignias\` — álbum de Kanto, separado do perfil`,
       `\`${p} titulo\` · \`${p} titulo <n>\` — títulos`,
       `\`${p} saves\` · \`${p} save <nome>\` — saves`,
       `\`${p} novo save [nome]\` — cria save`,
@@ -6614,6 +6632,7 @@ module.exports = {
   GYM_CATALOG,
   formatGymsOverview,
   formatLeagueInvite,
+  formatBadgeAlbum,
   formatGymSeason,
   isKantoChampionVictory,
   eliteVictoryStage,

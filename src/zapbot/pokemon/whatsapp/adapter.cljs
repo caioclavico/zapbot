@@ -2016,7 +2016,7 @@
                 "treinador"
                 (p/let [data (desempenho/medir! ctx "pokemon_jvm_trainer"
                                 #(.getTrainer jvm #js {:chatId chat-id :playerId player-id}))
-                        texto (.formatTrainer jvm-present data player-name)
+                        texto (.formatTrainer jvm-present data player-name (str config/prefix "pk"))
                         ativo (.-ativo data)
                         img (render-seguro! ctx "pokemon_jvm_media_trainer"
                               #(.renderTrainerCard jvm-media ativo
@@ -4159,15 +4159,7 @@
         camp (.-campeao status)]
     (case modo
       "insignias"
-      (str "🏅 *Álbum de insígnias*\n"
-           badges "/8\n"
-           (if (>= badges 8)
-             (str "As oito insígnias estão com você.\n\n📌 *Próximos comandos*\n`"
-                  prefix " elite`\n`" prefix " ajuda elite`")
-             (str "Próxima: " (or (some-> prox .-nome) "Pedra")
-                  "\n\n📌 *Próximos comandos*\n`"
-                  prefix " gym`\n`"
-                  prefix " gym npc " (or (some-> prox .-id) "pedra") "`")))
+      (.formatBadgeAlbum jvm-present status prefix)
       "elite"
       (str "❄️ *Elite dos Quatro*\n"
            "Lorelei → Bruno → Agatha → Lance\n"
