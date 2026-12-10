@@ -77,6 +77,20 @@
 (defn comando-bloqueado? [cid comando]
   (contains? (get-in @estado [cid :comandos] #{}) comando))
 
+(defn anuncios-bloqueados?
+  "Preferência de avisos institucionais, independente do bloqueio de jogos."
+  [cid]
+  (or (bot-bloqueado? cid)
+      (comando-bloqueado? cid "anuncio")
+      (comando-bloqueado? cid "anúncio")))
+
+(defn- normalizar-alvo [args]
+  (let [alvo (-> args str/trim str/lower-case)]
+    (cond
+      (str/blank? alvo) "tudo"
+      (contains? #{"anuncio" "anuncios" "anúncio" "anúncios"} alvo) "anuncio"
+      :else alvo)))
+
 (defn pokemon-gameplay-bloqueado?
   "Bot inteiro ou comando pokemon/jogos bloqueados nesse chat."
   [cid]
@@ -114,11 +128,13 @@
 
 (defn- formatar-lista [cid]
   (let [{:keys [bot? comandos]} (get @estado cid)]
-    (str "📋 *Status nesse chat:*\n"
+    (let [comandos (disj (or comandos #{}) "anuncio" "anúncio")]
+      (str "📋 *Status nesse chat:*\n"
          "Bot: " (if bot? "🔇 bloqueado" "🔊 ativo") "\n"
+         "Anúncios do Odisseu: " (if (anuncios-bloqueados? cid) "🔇 bloqueados" "🔊 ativos") "\n"
          "Comandos bloqueados: " (if (seq comandos)
                                     (str/join ", " (map #(str config/prefix %) comandos))
-                                    "nenhum"))))
+                                    "nenhum")))))
 
 (defn- bloquear-cassandra! [cid alvo]
   (cond
@@ -150,7 +166,7 @@
         "🔊 Todos os jogos foram liberados nesse chat.")
 
     :else
-    (do (swap! estado update-in [cid :comandos] (fnil disj #{}) alvo)
+    (do (swap! estado update-in [cid :comandos] (fnil disj #{}) alvo (if (= alvo "anuncio") "anúncio" alvo))
         (persistir!)
         (str "🔊 " config/prefix alvo " liberado nesse chat."))))
 
@@ -184,7 +200,7 @@
                    (platform/unblock-commands! cid (vec jogos-comandos) op)
 
                    :else
-                   (platform/unblock-commands! cid [alvo] op))]
+                   (platform/unblock-commands! cid (if (= alvo "anuncio") ["anuncio" "anúncio"] [alvo]) op))]
       (apply-blocks-wire! (.-blocks data))
       (cond
         (= alvo "tudo") "🔊 Bot reativado nesse chat."
@@ -214,13 +230,26 @@
   [message cmd args]
   (p/let [status (status-autorizacao message)
           cid (chat-id message)
-          arg (let [a (-> args str/trim str/lower-case)] (if (str/blank? a) "tudo" a))
+          arg (normalizar-alvo args)
           texto (cond
                   (= "unavailable" status)
                   "⚠️ Não consegui confirmar se você é admin neste grupo. Nenhum bloqueio foi alterado. Tente de novo em instantes."
 
                   (not= "admin" status)
                   "🚫 Você precisa ser administrador do grupo para usar esse comando."
+
+                  (and (= arg "anuncio") (not (.groupId grupo-admin cid)))
+                  "⚠️ A preferência de anúncios só pode ser alterada no próprio grupo."
+
+                  (= arg "anuncio")
+                  (p/let [_ (if (= cmd "bloquear") (bloquear! cid arg) (desbloquear! cid arg))]
+                    (cond
+                      (= cmd "bloquear")
+                      "🔇 Anúncios do Odisseu bloqueados neste grupo. Os comandos, lembretes solicitados e avisos do jogo continuam funcionando."
+                      (bot-bloqueado? cid)
+                      "🔊 Preferência de anúncios reativada. O grupo voltará a receber avisos quando o bot for reativado."
+                      :else
+                      "🔊 Este grupo voltou a receber anúncios do Odisseu."))
 
                   (= arg "listar")
                   (formatar-lista cid)
