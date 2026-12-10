@@ -47,6 +47,7 @@
       "🛡️ *Administração*"
       (item "bloquear listar" "Admins: vejam o que está bloqueado no grupo.")
       (str "• " (c "bloquear <comando|jogos|tudo>") " e " (c "desbloquear <comando|jogos|tudo>") " · Só para admins.")
+      (str "• " (c "bloquear anúncio") " ou " (c "desbloquear anúncio") " · Escolha se o grupo recebe avisos do Odisseu.")
       (item "ban" "Admins: responda à mensagem da pessoa ou marque quem quer remover.")
       (str "• " (c "status") " mostra a versão e o estado do bot; " (c "meuid") " mostra seu ID do WhatsApp.")
       ""

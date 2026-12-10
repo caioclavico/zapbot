@@ -18,5 +18,7 @@
   (let [texto (ajuda/texto "Odisseu" "/")]
     (is (str/includes? texto "`/pk ajuda`"))
     (is (str/includes? texto "`/enquete fechar`"))
+    (is (str/includes? texto "`/bloquear anúncio`"))
+    (is (str/includes? texto "`/desbloquear anúncio`"))
     (is (str/includes? texto "`/resuma [30m|8h|hoje|ontem]`"))
     (is (not (str/includes? texto "`!")))))
