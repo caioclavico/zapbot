@@ -45,3 +45,17 @@ test('perfil tolera texto longo e usa o PE real, sem inventar progresso quando a
   assert.deepEqual(colors[0],colors[2]);
   assert.notDeepEqual(colors[0],colors[1]);
 });
+
+test('a ajuda e o perfil apontam para o menu e as mesmas escolhas do cartão', () => {
+  const {formatHelp} = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const prefix = '/pk';
+  assert.match(formatHelp(null,prefix), /`\/pk ajuda treinador`.*personagens/);
+  const help = formatHelp('treinador',prefix);
+  assert.equal(formatHelp('personagem',prefix),help);
+  assert.ok(help.includes('`/pk treinador personagem`'));
+  assert.ok(formatTrainer({},'Caio',prefix).includes('`/pk treinador personagem`'));
+  const menu = formatTrainerCharacters('ash',prefix);
+  const choices = menu.split('\n').filter(line => /^(✅|⬜) .* · /.test(line));
+  assert.equal(choices.length,3);
+  for (const row of choices) assert.ok(help.includes(row.split(' · ')[1]));
+});

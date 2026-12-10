@@ -8,7 +8,7 @@
 const PAGE_SIZE = 12;
 const { availableEggs, summarizeEggInventory } = require('./egg-inventory-summary.cjs');
 const nomesGolpe = require('./move-names.cjs');
-const { trainerCharacterName } = require('./pokemon-trainer-characters.cjs');
+const { trainerCharacterName, trainerCharacterCommand, trainerCharacterHelpCommands } = require('./pokemon-trainer-characters.cjs');
 const efeitosGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effects.json'), 'utf8'));
 const auditoriaGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effect-audit.json'), 'utf8'));
 const mecanicasGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-mechanics.json'), 'utf8'));
@@ -911,7 +911,7 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   }
 
   lines.push('', `🎨 Personagem: *${trainerCharacterName(d.trainerCharacter)}*`,
-    `\`${prefix} treinador personagem\` — trocar personagem do cartão`);
+    `\`${trainerCharacterCommand(prefix)}\` — trocar personagem do cartão`);
 
   return lines.join('\n');
 }
@@ -5202,7 +5202,7 @@ const HELP_TOPICS = {
         emoji: '👤',
         nome: 'TREINADOR E PERFIL',
         itens: [
-          ['treinador', 'Perfil, saves e títulos'],
+          ['treinador', 'Cartão, personagens, saves e títulos'],
           ['retrospectiva', 'Sua jornada Pokémon no ano'],
           ['pokemometro', 'Números do jogo no WhatsApp'],
           ['recompensas', 'Moedas, PE e conquistas']
@@ -5762,13 +5762,14 @@ const HELP_TOPICS = {
     ].join('\n')
   },
   treinador: {
-    aliases: ['perfil', 'tre', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
+    aliases: ['perfil', 'tre', 'personagem', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
     titulo: '👤 *Ajuda — Treinador*',
     corpo: (p) => [
       'Perfil, progresso e saves.',
       '',
-      `\`${p} treinador\` / \`${p} perfil\` — resumo`,
-      `\`${p} treinador personagem\` — escolha Ash, Brock ou Misty para o cartão`,
+      `\`${p} treinador\` / \`${p} perfil\` — cartão com nível, progresso e Pokémon ativo`,
+      `\`${trainerCharacterCommand(p)}\` — abre o card de escolha de personagem`,
+      `Troque direto: ${trainerCharacterHelpCommands(p)}`,
       `\`${p} titulo\` · \`${p} titulo <n>\` — títulos`,
       `\`${p} saves\` · \`${p} save <nome>\` — saves`,
       `\`${p} novo save [nome]\` — cria save`,

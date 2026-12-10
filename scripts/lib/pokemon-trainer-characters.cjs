@@ -8,6 +8,13 @@ function resolveTrainerCharacter(value) {
 function trainerCharacterName(value) {
   return CHARACTERS[resolveTrainerCharacter(value) || 'ash'];
 }
+function trainerCharacterCommand(prefix = '!pk', id = null) {
+  const root = prefix + ' treinador personagem';
+  return id ? root + ' ' + id : root;
+}
+function trainerCharacterHelpCommands(prefix = '!pk') {
+  return Object.keys(CHARACTERS).map(id => '`' + trainerCharacterCommand(prefix, id) + '`').join(' · ');
+}
 function formatTrainerCharacters(value, prefix = '!pk', invalid = false) {
   const active = resolveTrainerCharacter(value) || 'ash';
   return [
@@ -15,10 +22,10 @@ function formatTrainerCharacters(value, prefix = '!pk', invalid = false) {
     invalid ? 'Opção não reconhecida. Use um dos comandos abaixo:' : 'Quer mudar o visual do seu cartão? Use um dos comandos abaixo:',
     '',
     ...Object.entries(CHARACTERS).map(([id,name]) => (
-      `${active === id ? '✅' : '⬜'} ${name} · \`${prefix} treinador personagem ${id}\``
+      `${active === id ? '✅' : '⬜'} ${name} · \`${trainerCharacterCommand(prefix, id)}\``
     )),
     '',
     '✅ Personagem atual. A troca muda só o visual e vale para todos os seus saves neste grupo.'
   ].join('\n');
 }
-module.exports = { resolveTrainerCharacter, trainerCharacterName, formatTrainerCharacters };
+module.exports = { resolveTrainerCharacter, trainerCharacterName, trainerCharacterCommand, trainerCharacterHelpCommands, formatTrainerCharacters };
