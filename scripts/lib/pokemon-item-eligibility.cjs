@@ -1,7 +1,22 @@
 'use strict';
 
 const { PEDRAS, normalizarItem, destinoPedra, ITEM_CATALISADOR, destinoCandidatoEspecial } = require('./pokemon-pokeapi.cjs');
-const ITENS = { ...PEDRAS, [ITEM_CATALISADOR]: { nome: 'Catalisador Evolutivo', emoji: '🧬' } };
+// Presentation mirror of trade_evolution.clj; its parity is checked in tests.
+const TROCA = {
+  "revestimento-metalico": { "nome": "Revestimento Metálico", "emoji": "🔄", "alias": "metal-coat", "evolucoes": { "onix": "steelix", "scyther": "scizor" } },
+  "escama-dragao": { "nome": "Escama de Dragão", "emoji": "🔄", "alias": "dragon-scale", "evolucoes": { "seadra": "kingdra" } },
+  "upgrade": { "nome": "Upgrade", "emoji": "🔄", "alias": "up-grade", "evolucoes": { "porygon": "porygon2" } },
+  "protetor": { "nome": "Protetor", "emoji": "🔄", "alias": "protector", "evolucoes": { "rhydon": "rhyperior" } },
+  "pedra-rei": { "nome": "Pedra do Rei", "emoji": "🔄", "alias": "kings-rock", "evolucoes": { "poliwhirl": "politoed", "slowpoke": "slowking" } },
+  "eletrizador": { "nome": "Eletrizador", "emoji": "🔄", "alias": "electirizer", "evolucoes": { "electabuzz": "electivire" } },
+  "magmarizador": { "nome": "Magmarizador", "emoji": "🔄", "alias": "magmarizer", "evolucoes": { "magmar": "magmortar" } },
+  "tecido-ceifador": { "nome": "Tecido do Ceifador", "emoji": "🔄", "alias": "reaper-cloth", "evolucoes": { "dusclops": "dusknoir" } },
+  "escama-prisma": { "nome": "Escama Prisma", "emoji": "🔄", "alias": "prism-scale", "evolucoes": { "feebas": "milotic" } },
+  "chicote-doce": { "nome": "Chicote Doce", "emoji": "🔄", "alias": "whipped-dream", "evolucoes": { "swirlix": "slurpuff" } },
+  "sache-perfumado": { "nome": "Sachê Perfumado", "emoji": "🔄", "alias": "sachet", "evolucoes": { "spritzee": "aromatisse" } }
+};
+const DIRETOS = { ...PEDRAS, [ITEM_CATALISADOR]: { nome: 'Catalisador Evolutivo', emoji: '🧬' } };
+const ITENS = { ...DIRETOS, ...TROCA };
 
 const PAGE_SIZE = 8;
 const EXAMPLE = 'pedra da lua';
@@ -15,6 +30,9 @@ for (const [alias, id] of Object.entries({
   'leaf-stone': 'pedra-folha', 'sun-stone': 'pedra-solar',
   'pedra-do-sol': 'pedra-solar', 'pedra-sol': 'pedra-solar'
 })) aliases.set(alias, id);
+
+for (const [id, { alias }] of Object.entries(TROCA)) aliases.set(alias, id);
+aliases.set('tecido-do-ceifador', 'tecido-ceifador');
 
 function resolveEvolutionItem(raw) {
   const id = normalizarItem(raw);
@@ -38,7 +56,11 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
       '',
       'Veja quais Pokémon da sua coleção são compatíveis com um item de evolução.',
       '',
-      ...Object.values(ITENS).map(pedra => `${pedra.emoji} ${pedra.nome}`),
+      '*Uso direto*',
+      ...Object.values(DIRETOS).map(item => `${item.emoji} ${item.nome}`),
+      '',
+      '*Evolução por troca*',
+      ...Object.values(TROCA).map(item => `${item.emoji} ${item.nome}`),
       '',
       '📌 *Próximo comando*',
       `\`${prefix} item ${EXAMPLE}\``
@@ -47,6 +69,8 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
 
   const pedra = ITENS[itemId];
   const especial = itemId === ITEM_CATALISADOR;
+  const troca = Object.hasOwn(TROCA, itemId);
+  const metodo = troca ? '🔄 Na troca, o Pokémon precisa estar segurando este item. Quem recebe fica com o Pokémon evoluído.' : null;
   const collection = collectionResponse?.collection;
   if (!Array.isArray(collection)) {
     return { text: `⚠️ Não consegui consultar sua coleção. Tente \`${prefix} item ${itemId}\` de novo.` };
@@ -55,7 +79,10 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
   // The evolution handler forwards the ordinal of the selected collection slot,
   // not a filtered result's index or a species/Pokédex number.
   const matches = collection.flatMap((poke, index) => {
-    const destination = especial ? destinoCandidatoEspecial(poke?.species) : destinoPedra(itemId, poke?.species);
+    const species = normalizarItem(poke?.species);
+    const destination = troca
+      ? (Object.hasOwn(pedra.evolucoes, species) ? pedra.evolucoes[species] : null)
+      : especial ? destinoCandidatoEspecial(poke?.species) : destinoPedra(itemId, poke?.species);
     return typeof destination === 'string' && destination.length
       ? [{ slot: index + 1, poke, destination }]
       : [];
@@ -63,7 +90,9 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
 
   const title = `${pedra.emoji} *${pedra.nome}*`;
   if (!matches.length) {
-    return { text: [title, '', 'Nenhum Pokémon da coleção do seu save ativo é compatível com este item.', '',
+    const infoTroca = troca ? [metodo, ...Object.entries(pedra.evolucoes).map(([origem, destino]) =>
+      `• ${titleCase(origem)} → ${titleCase(destino)}`), ''] : [];
+    return { text: [title, '', ...infoTroca, 'Nenhum Pokémon da coleção do seu save ativo é compatível com este item.', '',
       '📌 *Próximos comandos*', `\`${prefix} time\` — ver sua coleção`,
       `\`${prefix} item\` — consultar outro item`].join('\n') };
   }
@@ -77,7 +106,14 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
   const suffix = txt ? ' txt' : '';
   const next = [
     '📌 *Próximos comandos*',
-    `\`${prefix} evoluir ${shown[0].slot} ${especial ? 'especial' : itemId}\` — exemplo; troque o número pelo Pokémon que quiser`,
+    ...(troca
+      ? [
+          ...(resolveEvolutionItem(shown[0].poke.item) === itemId
+            ? [`✅ O Pokémon #${shown[0].slot} já está segurando o item.`]
+            : [`\`${prefix} equipar ${shown[0].slot} ${itemId}\` — equipar no Pokémon #${shown[0].slot}`]),
+          `\`${prefix} troca\` — ver como fazer a troca`,
+        ]
+      : [`\`${prefix} evoluir ${shown[0].slot} ${especial ? 'especial' : itemId}\` — exemplo; troque o número pelo Pokémon que quiser`]),
     ...(page > 1 ? [`\`${prefix} item ${itemId} ${page - 1}${suffix}\` — página anterior`] : []),
     ...(page < pages ? [`\`${prefix} item ${itemId} ${page + 1}${suffix}\` — próxima página`] : []),
     `\`${prefix} mochila\` — conferir se tem o item`,
@@ -85,6 +121,7 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
   const text = [
     title,
     '',
+    ...(metodo ? [metodo, ''] : []),
     `*Sua coleção* · ${count}${pages > 1 ? ` · página ${page}/${pages}` : ''}`,
     ...shown.map(({ slot, poke, destination }) =>
       `• #${slot} ${poke.shiny ? '✨ ' : ''}*${label(poke.nome || poke.nickname || titleCase(poke.species)) || titleCase(poke.species)}* → ${titleCase(destination)}`
@@ -100,7 +137,7 @@ function buildItemEligibility(collectionResponse, raw, prefix = '!pk', pageRaw =
     nome: label(poke.nome || poke.nickname || titleCase(poke.species)) || titleCase(poke.species),
     proximaEvolucao: titleCase(destination), nivelProximaEvolucao: null, nivel_proxima_evolucao: null
   }));
-  const caption = [title, `*Sua coleção* · ${subtitle}`, '', ...next, '',
+  const caption = [title, ...(metodo ? [metodo, ''] : []), `*Sua coleção* · ${subtitle}`, '', ...next, '',
     `\`${prefix} item ${itemId}${page > 1 ? ' ' + page : ''} txt\` — mostrar em texto`
   ].join('\n');
   return { text, caption, grid, title: pedra.nome, subtitle };
@@ -113,8 +150,7 @@ function formatItemEligibility(...args) {
 const nomesEquipados = new Map(Object.entries({
   'exp-share': 'Exp. Share', restos: 'Restos', banda: 'Banda Musculosa',
   oculos: 'Óculos Sábios', 'faixa-foco': 'Faixa de Foco',
-  'revestimento-metalico': 'Revestimento Metálico', 'escama-dragao': 'Escama de Dragão',
-  'pedra-rei': 'Pedra do Rei'
+  ...Object.fromEntries(Object.entries(TROCA).map(([id, item]) => [id, item.nome]))
 }));
 
 function formatHeldItem(data, rawIndex, prefix = '!pk') {
@@ -143,4 +179,4 @@ function formatHeldItem(data, rawIndex, prefix = '!pk') {
     : `🎒 *${nome}*${!raw ? ' (ativo)' : ''} está sem item equipado.`;
 }
 
-module.exports = { resolveEvolutionItem, buildItemEligibility, formatItemEligibility, formatHeldItem };
+module.exports = { TROCA, resolveEvolutionItem, buildItemEligibility, formatItemEligibility, formatHeldItem };
