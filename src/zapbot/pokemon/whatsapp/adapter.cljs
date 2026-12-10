@@ -1897,18 +1897,37 @@
                                                       :saveId (.-activeSaveId ativo) :collectionIndex idx})]
                   (envelope-jvm pedido (.formatFriendship jvm-present data)))
 
+                "conquistas"
+                (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                        data (desempenho/medir! ctx "pokemon_jvm_conquistas"
+                               #(.getTitles jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)}))]
+                  (envelope-jvm pedido (.formatAchievements jvm-present data (str config/prefix "pk"))))
+
                 "titulo"
-                (let [sub (str/lower-case (str (or (first resto) "")))]
-                  (if (re-matches #"[0-9]+" sub)
-                    (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                            data (.selectTitle jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)
-                                                        :fenceGeneration (.-fenceGeneration ativo)
-                                                        :titleIndex (dec (js/parseInt sub 10))
-                                                        :operationId (.stableOperationId jvm-transport (:requestId pedido) (str "title:" sub))})]
-                      (envelope-jvm pedido (str "🏅 Título selecionado: " (or (.-label data) (.-title data)))))
+                (let [prefix (str config/prefix "pk")
+                      tokens (vec resto)
+                      equipar? (= "equipar" (str/lower-case (str (first tokens))))
+                      numero (when (= (count tokens) (if equipar? 2 1))
+                               (str (last tokens)))]
+                  (cond
+                    (empty? tokens)
                     (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                             data (.getTitles jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)})]
-                      (envelope-jvm pedido (.formatTitles jvm-present data (str config/prefix "pk"))))))
+                      (envelope-jvm pedido (.formatTitles jvm-present data prefix)))
+
+                    (and numero (re-matches #"[1-9][0-9]?" numero))
+                    (let [idx (dec (js/parseInt numero 10))]
+                      (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                              data (.selectTitle jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)
+                                                          :fenceGeneration (.-fenceGeneration ativo)
+                                                          :titleIndex idx
+                                                          :operationId (.stableOperationId jvm-transport (:requestId pedido) (str "title:" numero))})]
+                        (envelope-jvm pedido (str "🏷️ Título equipado: *" (or (.-label data) (.-title data)) "*."
+                                                  "\n\n📌 `" prefix " treinador` — veja no seu perfil."))))
+
+                    :else
+                    (envelope-jvm pedido (str "❓ Use `" prefix " títulos` para ver a lista ou `"
+                                              prefix " título equipar <número>` para trocar."))))
 
                 "professor"
                 (let [prefix (str config/prefix "pk")

@@ -892,11 +892,62 @@ function formatTrainer(data, playerName, prefix = '!pk') {
   }
   lines.push(...pokemonFooter([
     `\`${prefix} time\` — ver seus Pokémon`,
-    `\`${prefix} titulo\` — consultar títulos e conquistas`,
+    `\`${prefix} conquistas\` — ver seus marcos e requisitos`,
+    `\`${prefix} títulos\` — equipar um título desbloqueado`,
     `\`${prefix} insignias\` — abrir o álbum de Kanto`
   ]));
 
   return lines.join('\n');
+}
+
+const ACHIEVEMENT_GROUPS = [
+  ['doacoes', '🤝 Doações'], ['vitorias', '⚔️ Vitórias'], ['capturas', '🎯 Capturas seguidas']
+];
+
+function formatAchievements(data, prefix = '!pk') {
+  const all = Array.isArray(data?.conquistas) ? data.conquistas.filter(c => c?.nome) : [];
+  const total = all.filter(c => c.conquistada === true).length;
+  const grouped = new Map(ACHIEVEMENT_GROUPS.map(([key]) => [key, []]));
+  const other = [];
+  for (const c of all) (grouped.get(c.categoria) || other).push(c);
+  const sections = [...ACHIEVEMENT_GROUPS.map(([key, title]) => [title, grouped.get(key)]), ['⭐ Outros marcos', other]];
+  return [
+    '🌟 *CONQUISTAS DO TREINADOR*',
+    all.length ? `Seu progresso: *${total}/${all.length} desbloqueadas*` : 'Nenhuma conquista disponível nesta consulta.',
+    ...sections.flatMap(([heading, rows]) => rows.length ? [
+      '', `*${heading}*`,
+      ...rows.map(c => {
+        const done = c.conquistada === true;
+        const progress = !done && Number.isFinite(c.progresso) && Number.isFinite(c.meta)
+          ? ` · ${Math.min(c.progresso, c.meta)}/${c.meta}` : '';
+        const reward = c.xpRecompensa > 0 ? ` · +${c.xpRecompensa} PE` : '';
+        return `${done ? '✅' : '🔒'} *${c.nome}* · ${c.requisito || 'Requisito não informado'}${progress}${reward}`;
+      })
+    ] : []),
+    ...pokemonFooter([
+      `\`${prefix} títulos\` — equipe um título desbloqueado`,
+      `\`${prefix} treinador\` — volte ao perfil`
+    ])
+  ].join('\n');
+}
+
+function formatTitles(data, prefix = '!pk') {
+  const titles = Array.isArray(data?.titles) ? data.titles : [];
+  const selected = titles.find(t => t.id === data?.selected);
+  const firstAlternative = titles.findIndex(t => t.id !== data?.selected);
+  const equipIndex = firstAlternative >= 0 ? firstAlternative + 1 : null;
+  return [
+    '🏷️ *TÍTULOS DO TREINADOR*',
+    selected ? `Em uso: *${selected.label || selected.id}*` : 'Em uso: nenhum título.',
+    '',
+    titles.length ? `*Disponíveis para equipar (${titles.length})*` : 'Você ainda não desbloqueou nenhum título.',
+    ...titles.map((t, i) => `${i + 1}. *${t.label || t.id}*${t.id === selected?.id ? ' ✅ Em uso' : ''}`),
+    ...pokemonFooter([
+      equipIndex ? `\`${prefix} título equipar ${equipIndex}\` — equipe o título nº ${equipIndex}` : null,
+      `\`${prefix} conquistas\` — veja o que falta desbloquear`,
+      `\`${prefix} treinador\` — veja seu perfil`
+    ])
+  ].join('\n');
 }
 
 /**
@@ -5281,7 +5332,9 @@ const HELP_TOPICS = {
         emoji: '👤',
         nome: 'TREINADOR E PERFIL',
         itens: [
-          ['treinador', 'Perfil, saves e títulos'],
+          ['treinador', 'Perfil e saves'],
+          ['conquistas', 'Marcos e requisitos'],
+          ['titulos', 'Títulos desbloqueados'],
           ['retrospectiva', 'Sua jornada Pokémon no ano'],
           ['pokemometro', 'Números do jogo no WhatsApp'],
           ['recompensas', 'Moedas, PE e conquistas']
@@ -5836,14 +5889,15 @@ const HELP_TOPICS = {
     ].join('\n')
   },
   treinador: {
-    aliases: ['perfil', 'tre', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
+    aliases: ['perfil', 'tre', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'amizade'],
     titulo: '👤 *Ajuda — Treinador*',
     corpo: (p) => [
       'Perfil, conquistas pessoais, equipe e saves. As insígnias de Kanto ficam no álbum.',
       '',
       `\`${p} treinador\` / \`${p} perfil\` — resumo`,
       `\`${p} insignias\` — álbum de Kanto, separado do perfil`,
-      `\`${p} titulo\` · \`${p} titulo <n>\` — títulos`,
+      `\`${p} conquistas\` — marcos, requisitos e progresso`,
+      `\`${p} títulos\` — títulos disponíveis para equipar`,
       `\`${p} saves\` · \`${p} save <nome>\` — saves`,
       `\`${p} novo save [nome]\` — cria save`,
       `\`${p} ativar <nome|número>\` — selecione um save`,
@@ -5852,6 +5906,24 @@ const HELP_TOPICS = {
       `\`${p} iniciar\` — começa a jornada`,
       '',
       `Menu geral: \`${p}\` ou \`${p} menu\``
+    ].join('\n')
+  },
+  conquistas: {
+    aliases: ['conquista'],
+    titulo: '🌟 *Ajuda — Conquistas*',
+    corpo: (p) => [
+      'Conquistas pessoais são marcos de doações, vitórias e capturas seguidas, diferentes das insígnias dos ginásios.',
+      `\`${p} conquistas\` — todos os marcos, seus requisitos e recompensas`,
+      `\`${p} títulos\` — veja os títulos que você já pode equipar`
+    ].join('\n')
+  },
+  titulos: {
+    aliases: ['titulo', 'título', 'títulos'],
+    titulo: '🏷️ *Ajuda — Títulos*',
+    corpo: (p) => [
+      `\`${p} títulos\` — lista os títulos desbloqueados e marca o que está em uso`,
+      `\`${p} título equipar <número>\` — troque pelo número da lista`,
+      `\`${p} conquistas\` — veja como desbloquear novos títulos`
     ].join('\n')
   },
   recompensas: {
@@ -5950,6 +6022,7 @@ const ALIASES = {
   ajuda: 'ajuda', help: 'ajuda', '?': 'ajuda', ajd: 'ajuda',
   professor: 'professor', prof: 'professor',
   titulo: 'titulo', título: 'titulo', titulos: 'titulo', 'títulos': 'titulo',
+  conquistas: 'conquistas', conquista: 'conquistas',
   amizade: 'amizade', happy: 'amizade',
   treinador: 'treinador', perfil: 'treinador', tre: 'treinador',
   retrospectiva: 'retrospectiva',
@@ -6480,20 +6553,8 @@ module.exports = {
   formatError,
   formatUnavailable,
   formatFriendship: d => `💛 ${d && d.species ? d.species : 'Pokémon'}: ${d && d.value != null ? d.value : 70}/255 — ${d && d.label ? d.label : 'ainda se conhecendo'}`,
-  formatTitles: (d, prefix = '!pk') => {
-    const titles = Array.isArray(d && d.titles) ? d.titles : [];
-    const selectedId = d && d.selected;
-    const selectedLabel = selectedId
-      ? ((titles.find((t) => t.id === selectedId) || {}).label || selectedId)
-      : null;
-    const head = selectedLabel
-      ? `🏷️ *Títulos conquistados* (atual: *${selectedLabel}*)`
-      : '🏷️ *Títulos conquistados*';
-    const body = titles.length
-      ? titles.map((t, i) => `${i + 1}. ${t.label || t.id}`).join('\n')
-      : 'Nenhum ainda. Complete conquistas do treinador.';
-    return `${head}\n${body}\n\nEscolha com ${prefix} titulo <número>.`;
-  },
+  formatAchievements,
+  formatTitles,
   formatProfessorCards: (d, prefix = '!pk') => {
     const cards = (d && d.cards) || {};
     const lines = Object.keys(cards)
