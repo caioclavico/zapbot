@@ -22,3 +22,24 @@
 (deftest invalid-key-cannot-create-event
   (is (nil? (release/idempotency-key {:version "12.8.7" :content-hash "" :chat-id "pilot@g.us"})))
   (is (nil? (release/event {:version "12.8.7" :content-hash "abc" :chat-id nil}))))
+
+(deftest scoped-batch-has-no-pilot-fallback
+  (let [pilot "11111@g.us"
+        first-active "22222@g.us"
+        second-active "33333-44444@g.us"
+        scope (str "0.21.1|events-gifts-v0.21.1|" first-active "," second-active)
+        base {:chat-id first-active :version "0.21.1" :content-hash "events-gifts-v0.21.1"}
+        can? (fn [s m] (release/allowed-target? pilot s m (release/idempotency-key m)))]
+    (is (can? nil (assoc base :chat-id pilot)))
+    (is (not (can? nil base)))
+    (is (can? scope base))
+    (is (can? scope (assoc base :chat-id second-active)))
+    (is (not (can? scope (assoc base :chat-id pilot))) "O piloto já atendido não sai de novo")
+    (is (not (can? scope (assoc base :chat-id "99999@g.us"))))
+    (is (not (can? scope (assoc base :chat-id "22222@c.us"))))
+    (is (not (can? scope (assoc base :version "0.21.2"))))
+    (is (not (can? scope (assoc base :content-hash "different"))))
+    (is (not (release/allowed-target? pilot scope base "forged-key")))
+    (doseq [bad ["" "*" (str scope "," first-active) (str scope ",99999@c.us")]]
+      (is (not (can? bad base)))
+      (is (not (can? bad (assoc base :chat-id pilot)))))))

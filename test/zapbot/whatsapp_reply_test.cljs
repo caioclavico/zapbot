@@ -1,5 +1,6 @@
 (ns zapbot.whatsapp-reply-test
-  (:require [cljs.test :refer-macros [deftest is]]
+  (:require [cljs.test :refer-macros [async deftest is]]
+            [promesa.core :as p]
             [zapbot.whatsapp-reply :as reply]))
 
 (deftest resposta-cita-a-pergunta-com-id-atual
@@ -28,3 +29,14 @@
     (let [message #js {:id id}]
       (is (identical? message (reply/preparar! message)))
       (is (identical? id (.-id message))))))
+
+(deftest responde-em-duas-mensagens-na-ordem
+  (async done
+    (let [envios (atom [])
+          message #js {:reply (fn [texto]
+                               (swap! envios conj texto)
+                               (p/resolved nil))}]
+      (-> (reply/responder-em-ordem! message ["Confirme primeiro" "Resumo"])
+          (p/then (fn [_] (is (= ["Confirme primeiro" "Resumo"] @envios))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally done)))))

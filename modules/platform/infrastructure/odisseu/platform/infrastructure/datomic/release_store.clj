@@ -109,34 +109,58 @@
 (defn confirm-message!
   ([conn message-id ack]
    (let [a (find-by-message-id conn message-id)]
-     (if a (confirm-message! conn message-id ack (:claimant a) (:fence a))
+     (if a (confirm-message! conn message-id ack (:message-claimant a) (:message-fence a))
          {:confirmed false :reason "unknown_message"})))
   ([conn message-id ack claimant fence]
    (let [a (find-by-message-id conn message-id)]
     (cond
-      (nil? a) {:confirmed false :reason "unknown_message"}
-      (< (long ack) 1) {:confirmed false :reason "ack_insufficient" :announcement a}
+      (not= :release (:type a)) {:confirmed false :reason "unknown_message"}
+      (not (and (integer? ack) (<= 1 ack 4))) {:confirmed false :reason "ack_insufficient" :announcement a}
+      (not (and (seq claimant) (integer? fence) (pos? fence)
+                (= (str claimant) (str (:message-claimant a)) (str (:claimant a)))
+                (= fence (:message-fence a) (:fence a))))
+      {:confirmed false :reason "fence_mismatch" :announcement a}
       (= :completed (:status a)) {:confirmed true :duplicate true :announcement a}
-      (and (= :uncertain (:status a))
-           (= (str claimant) (str (:message-claimant a)))
-           (= (long fence) (:message-fence a))
-           (= (str claimant) (str (:claimant a)))
-           (= (long fence) (:fence a))
-           (> (long (or (:lease-until a) 0)) (System/currentTimeMillis)))
-      (do (d/transact conn {:tx-data [{:db/id (eid (d/db conn) (:idempotency-key a))
-                                       :platform.delivery/status :completed
-                                       :platform.delivery/confirmed-at (System/currentTimeMillis)}]})
-          {:confirmed true :announcement (find-release-announcement conn (:idempotency-key a))})
+      (and (= :uncertain (:status a)) (some? (:send-started-at a)) (some? (:sent-at a)))
+      ;; A send lease fences new sends, not acknowledgment of an already
+      ;; associated message. Uncertain deliveries cannot be reclaimed.
+      (let [key (:idempotency-key a) e (eid (d/db conn) key)]
+        (try
+          (d/transact conn {:tx-data [[:db/cas e :platform.delivery/status :uncertain :completed]
+                                      [:db/cas e :platform.delivery/fence fence fence]
+                                      {:db/id e :platform.delivery/confirmed-at (System/currentTimeMillis)}]})
+          {:confirmed true :announcement (find-release-announcement conn key)}
+          (catch Exception ex
+            (if (re-find #"cas-failed" (str ex))
+              (let [current (find-release-announcement conn key)]
+                (if (and (= :completed (:status current))
+                         (= message-id (:message-id current))
+                         (= claimant (:message-claimant current))
+                         (= fence (:message-fence current)))
+                  {:confirmed true :duplicate true :announcement current}
+                  {:confirmed false :reason "fence_mismatch" :announcement current}))
+              (throw ex)))))
       :else {:confirmed false :reason "fence_mismatch" :announcement a}))))
 
 (defn fail-release-announcement! [conn key claimant fence error-msg]
   (let [db (d/db conn) e (eid db key) cur (pull db e)]
     (if (and cur (#{:claimed :uncertain} (:status cur)) (= (str claimant) (str (:claimant cur)))
              (= (long fence) (:fence cur)))
-      (do (d/transact conn {:tx-data [{:db/id e :platform.delivery/status (if (= "transport_uncertain" (str error-msg)) :uncertain :failed)
-                                       :platform.delivery/fail-count (inc (:fail-count cur))
+      (let [status (:status cur)
+            ;; After send-started, no failure can make this delivery claimable
+            ;; again. CAS also prevents a slow failure overwriting a late ACK.
+            next-status (if (or (= :uncertain status) (= "transport_uncertain" (str error-msg)))
+                          :uncertain :failed)]
+        (try
+          (d/transact conn {:tx-data [[:db/cas e :platform.delivery/status status next-status]
+                                      [:db/cas e :platform.delivery/fence (long fence) (long fence)]
+                                      {:db/id e :platform.delivery/fail-count (inc (:fail-count cur))
                                        :platform.delivery/last-error (str error-msg)}]})
-          {:failed true :announcement (find-release-announcement conn key)})
+          {:failed true :announcement (find-release-announcement conn key)}
+          (catch Exception ex
+            (if (re-find #"cas-failed" (str ex))
+              {:failed false :reason "cas_conflict" :announcement (find-release-announcement conn key)}
+              (throw ex)))))
       {:failed false :reason (if (nil? cur) "not_found" "fence_mismatch") :announcement cur})))
 
 (defn begin-release-announcement-send! [conn key claimant fence]

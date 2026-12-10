@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { previewDigest } = require('../scripts/lib/release-announcer.cjs');
 const { ReleaseAnnouncerRuntime } = require('../scripts/lib/release-runtime.cjs');
 const { makeControl } = require('../scripts/lib/release-announcer-control.cjs');
 const fs = require('node:fs');
@@ -7,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const gates={jvmHealthy:true,nodeHealthy:true,whatsappReady:true,datomicAccessible:true,versionConfirmed:true,rollbackComplete:true};
-function intent(overrides={}) { return {status:'confirmed',deployedVersion:'12.8.31',confirmedVersion:'12.8.31',rollbackComplete:true,chatId:'pilot@g.us',release:{version:'12.8.31',contentHash:'h',highlights:['Ajuda']},...overrides}; }
+function intent(overrides={}) { const value={status:'confirmed',deployedVersion:'12.8.31',confirmedVersion:'12.8.31',rollbackComplete:true,chatId:'pilot@g.us',release:{version:'12.8.31',contentHash:'h',highlights:['Ajuda']},...overrides}; value.approval={messageId:'synthetic-owner-approval',previewDigest:previewDigest(value)}; return value; }
 function fakePlatform() {
   const calls=[]; let row=null;
   return {calls,

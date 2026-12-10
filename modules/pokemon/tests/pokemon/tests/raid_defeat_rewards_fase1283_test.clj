@@ -10,6 +10,8 @@
             [pokemon.application.reward :as reward-app]
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.event-missions :as em]
+            [pokemon.domain.growth :as growth]
+            [pokemon.domain.moves :as moves]
             [pokemon.domain.identities :as id]
             [pokemon.domain.raid :as raid]
             [pokemon.domain.xp :as xp]
@@ -475,3 +477,51 @@
       (is (= 3 (long (:pe-raids (ports/get-save s chat "ash" "a")))))
       (is (= col-r0 (count (ports/list-collection s chat "ash" "recovery-v1"))))
       (is (= pe-r0 (long (:pe-raids (ports/get-save s chat "ash" "recovery-v1") 0)))))))
+
+(deftest golpe-final-preserva-ofertas-acima-do-limite-de-edn
+  (let [{:keys [s conn]} (fresh! "win-offers-overflow")
+        chat "raid-overflow-chat" rid "raid-overflow" player "ash" save "a"
+        move (fn [i label]
+               (moves/golpe->registro
+                {:slug (str "fixture-" i) :nome-exibicao label
+                 :tipo "normal" :poder 80 :classe :fisico}))
+        bytes (fn [x] (alength (.getBytes ^String x "UTF-8")))
+        base-offers (mapv #(move % (str "Oferta " %)) (range 30))
+        offers (last (take-while #(<= (bytes (pr-str %)) 4050)
+                                 (map #(conj base-offers
+                                             (move 999 (apply str (repeat % "x"))))
+                                      (range 1800))))]
+    (is (= 4050 (bytes (pr-str offers))))
+    (boot! s chat player
+           (assoc mon-vitoria :golpes (mapv #(move (+ 100 %) "Ataque") (range 4))))
+    (open! s chat rid chefe-fraco)
+    (join-start! s chat rid [player])
+    (let [r (raid-app/get-raid s rid)
+          pk [:pokemon/id-pokemon (get-in r [:participantes player :pokemon :id-pokemon])]
+          total (dec (growth/total-xp-for-level :medium-fast 20))
+          residual (- total (growth/total-xp-for-level :medium-fast 19))
+          req {:chat-id chat :player-id player :save-id save
+               :operation-id "win-offers" :move-index 0 :agora-ms 10
+               :fence-generation (fence s chat player)
+               :expected-turn-index (:turn-index r)}
+          coins #(-> (ports/get-save s chat player save) :coins)]
+      (d/transact conn
+                  {:tx-data (into [[:db/add [:raid/id rid] :raid/hp-chefe 1]]
+                                  (map (fn [[k v]] [:db/add pk k v]))
+                                  {:pokemon/level 19 :pokemon/xp-total total
+                                   :pokemon/xp residual :pokemon/xp-desde-nivel residual
+                                   :pokemon/growth-rate "medium-fast"
+                                   :pokemon/xp-progress-version "growth-v1"
+                                   :pokemon/ofertas-golpes-edn (pr-str offers)})})
+      (is (= offers (:ofertas-golpes (first (ports/list-collection s chat player save)))))
+      (is (true? (:venceu (tx/raid-attack! s req))))
+      (is (= "vitoria" (:fase (raid-app/get-raid s rid))))
+      (let [saved (:pokemon/ofertas-golpes-edn
+                   (d/pull (d/db conn) [:pokemon/ofertas-golpes-edn] pk))
+            reread (:ofertas-golpes (first (ports/list-collection s chat player save)))]
+        (is (<= (bytes saved) 4000))
+        (is (= (inc (count offers)) (count reread)))
+        (is (= offers (pop reread))))
+      (is (= 50 (coins)))
+      (is (true? (:duplicate (tx/raid-attack! s req))))
+      (is (= 50 (coins))))))

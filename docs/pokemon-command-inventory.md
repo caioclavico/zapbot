@@ -2,9 +2,9 @@
 
 Análise do código existente em 2026-10-03. Este documento descreve comportamento atual e pontos de separação; não implementa a extração nem altera regras. O prefixo configurável é representado como `!` nos exemplos. `!pk` e `!pokemon` são equivalentes.
 
-Atualização do PvP em produção: o Odisseu usa `zapbot.pokemon-http` e o domínio
+Atualização do PvP em produção: o Odisseu usa `zapbot.pokemon.whatsapp.adapter` e o domínio
 autoritativo fica em `pokemon-service/src`. Consulte [o novo fluxo PvP](pokemon-pvp.md).
-As referências históricas abaixo ao código legado `src/zapbot/pokemon/core.cljs`
+As referências históricas abaixo ao código legado `src/zapbot/pokemon/legacy/core.cljs`
 não significam que esse domínio rode no processo WhatsApp.
 
 ## Entrada e sequência de processamento
@@ -35,7 +35,7 @@ O primeiro token de `!loja` aceita `:` removidos e minúsculas; a normalização
 
 ## Catálogo completo por família de comando
 
-Nas referências de testes: **C** = `test/zapbot/pokemon/core_test.cljs`; **PC** = `pc_test.cljs`; **P** = `professor_test.cljs`; **R** = `raids_test.cljs`; **L** = `loja_test.cljs`; **M** = `missoes_test.cljs`; **A** = `aventuras_test.cljs`; **E** = `evento_recomeco_test.cljs`; **H** = `ajuda_test.cljs`; **G** = `golpes_test.cljs`. Os nomes completos de todos os testes Pokémon estão no apêndice. As referências abaixo indicam cobertura relacionada, não cobertura exaustiva de cada comando ou de cada erro.
+Nas referências de testes: **C** = `test/zapbot/pokemon/legacy/core_test.cljs`; **PC** = `pc_test.cljs`; **P** = `professor_test.cljs`; **R** = `raids_test.cljs`; **L** = `loja_test.cljs`; **M** = `missoes_test.cljs`; **A** = `aventuras_test.cljs`; **E** = `evento_recomeco_test.cljs`; **H** = `ajuda_test.cljs`; **G** = `golpes_test.cljs`. Os nomes completos de todos os testes Pokémon estão no apêndice. As referências abaixo indicam cobertura relacionada, não cobertura exaustiva de cada comando ou de cada erro.
 
 | Comando após `!pk` e aliases completos | Handler e principais funções | Dependências, efeito e resposta | Testes relacionados |
 | --- | --- | --- | --- |

@@ -11,6 +11,7 @@
             [pokemon.application.raid :as raid-app]
             [pokemon.application.shop :as shop-app]
             [pokemon.application.trainer :as trainer]
+            [pokemon.application.writer :as writer]
             [pokemon.domain.egg-activity :as egg-activity]
             [pokemon.domain.eggs :as eggs]
             [pokemon.domain.capacity :as capacity]
@@ -510,6 +511,12 @@
      :party (mapv pokemon-dto (:party snap))
      :inventory (:inventory snap)}))
 
+(defn active-writer
+  "Identidade do escritor em uma leitura; a mutação revalida o fence."
+  [store chat-id player-id]
+  (let [{:keys [save-id fence-generation]} (writer/freeze-writer store chat-id player-id)]
+    {:active-save-id save-id :fence-generation fence-generation}))
+
 (defn- encounter-pokemon-dto
   "DTO de apresentação (HP atual/máx + golpes). `hp-atual` vem do mapa de batalha.
    Raridade: canônica do motor (`assegurar-raridade`) — nunca inventa `?`/`comum` silencioso.
@@ -617,8 +624,9 @@
                   :last-switch (:last-switch battle)
                   :reservas-x (count (get-in battle [:reservas :x] []))
                   :reservas-o (count (get-in battle [:reservas :o] []))
-                  :pokemon-x (encounter-pokemon-dto (get-in battle [:pokemons :x])
-                                                    (get-in battle [:hp :x]))
+                  :pokemon-x (when-let [pokemon (encounter-pokemon-dto (get-in battle [:pokemons :x])
+                                                                       (get-in battle [:hp :x]))]
+                               (update pokemon :golpes #(battle/apresentar-golpes-ginasio battle :x %)))
                   :pokemon-o (encounter-pokemon-dto poke-o
                                                     (get-in battle [:hp :o]))
                   :inventory (or inv [])}
@@ -699,6 +707,7 @@
      :desafio-habilitado (gym/challenges-enabled?)
      :desafio-bloqueio (when-not (gym/challenges-enabled?)
                          "desafios temporariamente suspensos (manutenção)")
+     :temporada (select-keys (gym/semana-campo-grande agora) [:week :fim-ms])
      :gyms rows}))
 
 (defn gym-detail
@@ -1148,6 +1157,9 @@
         inv (when slot (ports/list-inventory store chat-id player-id slot))
         cap (when save (shop/capacidade-mochila-save save))
         occ (shop/ocupacao-mochila (or inv []))
+        ovos-total (eggs/inventariados-count (adv/get-account store chat-id player-id))
+        doces (when slot (:cards (ports/professor-cards store chat-id player-id slot)))
+        doces-total (reduce + 0 (filter #(and (integer? %) (pos? %)) (vals doces)))
         linhas (mapv (fn [{:keys [item-id qty]}]
                        (let [meta (or (shop/item item-id) {})]
                          {:item-id item-id
@@ -1164,4 +1176,6 @@
      :ocupacao-mochila occ
      :livres (when cap (max 0 (- (long cap) occ)))
      :expansoes-mochila-50 (long (:expansoes-mochila-50 save 0))
+     :ovos-total ovos-total
+     :doces-total doces-total
      :itens linhas}))

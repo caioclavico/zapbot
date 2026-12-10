@@ -65,8 +65,8 @@ test('menu do ginásio: o comando do golpe 3 resolve o índice 2', () => {
       }
     })
   }, '!pk');
-  assert.match(turno.split('Escolha:')[0], /Rosnar/);
-  assert.doesNotMatch(turno.split('Escolha:')[0], /Investida/);
+  assert.match(turno.split('⚔️ *Golpes de')[0], /Rosnar/);
+  assert.doesNotMatch(turno.split('⚔️ *Golpes de')[0], /Investida/);
 });
 
 test('elite e campeão anunciam o comando da própria modalidade', () => {

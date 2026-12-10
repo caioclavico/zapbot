@@ -135,10 +135,10 @@ test('media: tipo inválido cai em null (fallback texto)', async () => {
 
 test('present: texto de ovos/incubacao permanece como fallback', () => {
   const status = present.formatAdventureStatus(dtoEggs, '!pk');
-  assert.match(status, /Ovos disponíveis/);
+  assert.match(status, /Meus ovos/);
   assert.match(status, /especial/);
   assert.match(status, /incubar 1/);
-  assert.match(status, /aguardando espaço/);
+  assert.match(status, /Na fila, fora dessas vagas/);
   assert.doesNotMatch(status, /incubando|45\/100/);
   const help = present.formatIncubationHelp(dtoEggs, '!pk');
   assert.match(help, /40\/150/);
@@ -199,7 +199,7 @@ test('handler: !pk ovos anexa PNG único no envelope', async () => {
   assert.equal(env.messages[0].mimeType, 'image/png');
   assert.equal(env.messages[0].filename, 'ovos.png');
   assert.ok(env.messages[0].base64.length > 100);
-  assert.match(env.messages[0].text, /Ovos disponíveis/);
+  assert.match(env.messages[0].text, /Meus ovos/);
   assert.doesNotMatch(env.messages[0].text, /Bulbasaur|Pichu|species/i);
   const meta = await sharp(Buffer.from(env.messages[0].base64, 'base64')).metadata();
   assert.deepEqual([meta.width, meta.height], [640, 820]);
@@ -226,7 +226,7 @@ test('handler: falha Sharp → fallback texto sem quebrar', async () => {
   const env = await handleOvosLikeCljs(dtoEggs, { failRender: true });
   assert.equal(env.messages.length, 1);
   assert.equal(env.messages[0].type, 'text');
-  assert.match(env.messages[0].text, /Ovos disponíveis/);
+  assert.match(env.messages[0].text, /Meus ovos/);
 });
 
 test('handler: retry mesmo requestId não multiplica mensagens no envelope', async () => {
@@ -259,4 +259,42 @@ test('metas PI canônicas e hatched omitido do inventário visual', async () => 
 test('media: exports egg/incubator renderers', () => {
   assert.equal(typeof media.renderEggInventoryCard, 'function');
   assert.equal(typeof media.renderIncubatorCard, 'function');
+});
+
+test('ovos: 7 disponíveis + 2 em outros estados ocupam 9 vagas; fila de 3 fica fora', () => {
+  const eggs = [
+    { eggId: 'c', state: 'incubating', category: 'comum' },
+    ...Array.from({ length: 7 }, (_, i) => ({ eggId: 'a'+i, state: 'inventory', category: i === 5 ? 'raro' : 'comum' })),
+    { eggId: 'r', state: 'ready-to-hatch', category: 'raro' },
+    { eggId: 'h', state: 'hatched', category: 'comum' }
+  ];
+  const dto = { eggs, inventarioCount: 9, limiteInventario: 9, pendingEggGrants: 3 };
+  const text = present.formatAdventureStatus(dto);
+  assert.match(text, /Vagas ocupadas: \*9\/9\*/);
+  assert.match(text, /Disponíveis para incubar: \*7\*/);
+  assert.match(text, /Em incubação: 1/);
+  assert.match(text, /Prontos para chocar: 1/);
+  assert.match(text, /Na fila, fora dessas vagas: 3/);
+  const svg = eggCards.eggsSvg(dto);
+  assert.match(svg, /Vagas ocupadas: 9\/9/);
+  assert.match(svg, /Para incubar: 7 .*Incubando: 1 .*Prontos: 1/);
+  assert.match(svg, /Na fila \(fora das vagas\): 3/);
+  assert.match(svg, /Em incubação/);
+  assert.match(svg, /Pronto para chocar/);
+  assert.doesNotMatch(svg, /Vaga livre|!pk incubar [89]/);
+  assert.equal((svg.match(/!pk incubar /g) || []).length, 7);
+  assert.equal(present.resolveEggIndex(dto, 7).eggId, 'a6');
+  assert.equal(present.resolveEggIndex(dto, 8), null);
+});
+
+test('ovos: nascimento pendente ocupa vaga; sem detalhes não vira vaga livre', () => {
+  const dto = { eggs: [{ state: 'delivery-pending' }], 'inventario-count': 2, 'limite-inventario': 3 };
+  const text = present.formatAdventureStatus(dto);
+  assert.match(text, /Nascimento pendente: 1/);
+  assert.match(text, /sem detalhes: 1/);
+  const svg = eggCards.eggsSvg(dto);
+  assert.equal((svg.match(/>Vaga livre</g) || []).length, 1);
+  assert.match(svg, />Ocupado</);
+  assert.match(svg, /Nascimento pendente: 1/);
+  assert.doesNotMatch(svg, /!pk incubar/);
 });

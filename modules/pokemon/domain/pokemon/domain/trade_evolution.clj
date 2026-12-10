@@ -43,6 +43,7 @@
    "poliwhirl" [{:target "politoed" :item "kings-rock"}]
    "slowpoke" [{:target "slowking" :item "kings-rock"}]
    "porygon" [{:target "porygon2" :item "up-grade"}]
+   "feebas" [{:target "milotic" :item "prism-scale"}]
    "dusclops" [{:target "dusknoir" :item "reaper-cloth"}]
    "rhydon" [{:target "rhyperior" :item "protector"}]
    "magmar" [{:target "magmortar" :item "magmarizer"}]
@@ -57,7 +58,7 @@
    "aromatisse" [101 72 72 99 89 29] "slurpuff" [82 80 86 85 75 72]
    "steelix" [75 85 200 55 65 30] "scizor" [70 130 100 55 80 65]
    "kingdra" [75 95 95 95 95 85] "politoed" [90 75 75 90 100 70]
-   "slowking" [95 75 80 100 110 30] "porygon2" [85 80 90 105 95 60]
+   "slowking" [95 75 80 100 110 30] "porygon2" [85 80 90 105 95 60] "milotic" [95 60 79 100 125 81]
    "huntail" [55 104 105 94 75 52] "gorebyss" [55 84 105 114 75 52]
    "dusknoir" [45 100 135 65 135 45] "rhyperior" [115 140 130 55 55 40]
    "magmortar" [75 95 67 125 95 83] "electivire" [75 123 67 95 85 95]})
@@ -69,7 +70,7 @@
    "escavalier" ["bug" "steel"] "accelgor" ["bug"] "aromatisse" ["fairy"]
    "slurpuff" ["fairy"] "steelix" ["steel" "ground"] "scizor" ["bug" "steel"]
    "kingdra" ["water" "dragon"] "politoed" ["water"] "slowking" ["water" "psychic"]
-   "porygon2" ["normal"] "huntail" ["water"] "gorebyss" ["water"]
+   "porygon2" ["normal"] "milotic" ["water"] "huntail" ["water"] "gorebyss" ["water"]
    "dusknoir" ["ghost"] "rhyperior" ["ground" "rock"] "magmortar" ["fire"]
    "electivire" ["electric"]})
 
@@ -78,7 +79,7 @@
    "gigalith" 526 "conkeldurr" 534 "trevenant" 709 "gourgeist" 711
    "escavalier" 589 "accelgor" 617 "aromatisse" 683 "slurpuff" 685
    "steelix" 208 "scizor" 212 "kingdra" 230 "politoed" 186
-   "slowking" 199 "porygon2" 233 "dusknoir" 477 "rhyperior" 464
+   "slowking" 199 "porygon2" 233 "milotic" 350 "dusknoir" 477 "rhyperior" 464
    "magmortar" 467 "electivire" 466})
 
 (def ^:private abilities
@@ -86,7 +87,7 @@
    "gigalith" "sturdy" "conkeldurr" "guts" "trevenant" "natural-cure" "gourgeist" "pickup"
    "escavalier" "swarm" "accelgor" "hydration" "aromatisse" "healer" "slurpuff" "sweet-veil"
    "steelix" "rock-head" "scizor" "swarm" "kingdra" "swift-swim" "politoed" "water-absorb"
-   "slowking" "oblivious" "porygon2" "trace" "huntail" "swift-swim" "gorebyss" "swift-swim"
+   "slowking" "oblivious" "porygon2" "trace" "milotic" "marvel-scale" "huntail" "swift-swim" "gorebyss" "swift-swim"
    "dusknoir" "pressure" "rhyperior" "lightning-rod" "magmortar" "flame-body" "electivire" "motor-drive"})
 
 (defn- slug [x]

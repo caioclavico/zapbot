@@ -243,6 +243,14 @@ class PostV3RunnerTests(unittest.TestCase):
         self.assertEqual(report["steps"], list(ops.SUPERVISED_STEPS))
         self.assertEqual(report["hold"], "true")
         journal = load(self.root)
+        self.assertTrue(journal["holdRestored"])
+        restored = next(i for i, event in enumerate(journal["events"])
+                        if event.get("kind") == "done" and event.get("op") == "hold_restore"
+                        and event.get("hold") == "true")
+        resumed = next(i for i, event in enumerate(journal["events"])
+                       if event.get("kind") == "intent" and event.get("op") == "resume_jvm")
+        self.assertLess(restored, resumed)
+        self.assertIsNone(journal["pending"])
         self.assertTrue(journal["postV3"]["gateVerified"])
         self.assertEqual(journal["postV3"]["proof"], self.helper.proof)
         commands = "\n".join(" ".join(c) for c in self.world.calls)
@@ -272,6 +280,27 @@ class PostV3RunnerTests(unittest.TestCase):
 
         self.assertEqual(self.hold.value, "true")
         self.assertFalse(report["datomicRestored"])
+
+    def test_unverified_hold_read_does_not_resume_or_mark_restored(self):
+        class UnconfirmedHold(MemoryHold):
+            read_unconfirmed = False
+
+            def restore(self):
+                super().restore()
+                self.read_unconfirmed = True
+
+            def read(self):
+                if self.read_unconfirmed:
+                    self.read_unconfirmed = False
+                    return "unknown"
+                return super().read()
+
+        self.hold = UnconfirmedHold()
+        report = self.run_window()
+        self.assertFalse(report["deployComplete"])
+        self.assertIn("hold_not_restored", report["blocked"])
+        self.assertNotIn("resume", report["steps"])
+        self.assertFalse(load(self.root)["holdRestored"])
 
     def test_oauth_protection_reaches_t0_without_writing_or_releasing_hold(self):
         report = self.run_protection_window()

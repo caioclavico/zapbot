@@ -162,3 +162,20 @@ test('formatBattleTurn preserva nomes/tipos/golpes', () => {
   assert.match(text, /12\/80/);
   assert.match(text, /poder 80/);
 });
+
+test('efeito de água no ginásio não cobre a área do sprite', async () => {
+  const sharp = require('sharp');
+  const data = {
+    gymId: 'venenoso', pokemonX: squirtle, pokemonO: magikarp, mostrarEntrada: false
+  };
+  async function pixel(effect, x, y) {
+    const arena = await media.renderHuntArena({ ...data, efeito: effect });
+    return sharp(Buffer.from(arena.base64, 'base64'))
+      .extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer();
+  }
+  for (const [origem, spriteX, effectX] of [['x', 240, 395], ['o', 520, 365]]) {
+    const effect = { tipo: 'water', origem, dano: 90 };
+    assert.deepEqual(await pixel(effect, spriteX, 210), await pixel(null, spriteX, 210));
+    assert.notDeepEqual(await pixel(effect, effectX, 210), await pixel(null, effectX, 210));
+  }
+});

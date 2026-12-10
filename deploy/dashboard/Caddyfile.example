@@ -1,0 +1,13 @@
+# Exemplo de integração ao proxy TLS existente no host. Não sobe novo serviço.
+# Use o hostname real sob administração do projeto, com DNS válido.
+dashboard.example.invalid {
+    header Strict-Transport-Security "max-age=31536000"
+
+    @dashboard path /admin /pokemometro /dashboard-assets/dashboard.css /dashboard-assets/dashboard.js /api/admin/metrics /api/public/pokemometro
+    handle @dashboard {
+        reverse_proxy 127.0.0.1:3002
+    }
+    handle {
+        respond 404
+    }
+}

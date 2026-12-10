@@ -381,7 +381,7 @@ describe('group-allowlist — wiring no config.cljs', () => {
 
   it('outbox/raid delivery e admin notify usam chat-autorizado?', () => {
     const http = fs.readFileSync(
-      path.join(__dirname, '../src/zapbot/pokemon_http.cljs'),
+      path.join(__dirname, '../src/zapbot/pokemon/whatsapp/adapter.cljs'),
       'utf8'
     );
     const core = fs.readFileSync(

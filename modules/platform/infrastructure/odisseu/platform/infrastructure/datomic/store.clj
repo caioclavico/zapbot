@@ -411,6 +411,19 @@
       :platform.participant/player-id pid
       :platform.participant/name (str name)}]))
 
+(defn- load-chat-participants
+  [db chat-id]
+  ;; Resolve the chat's unique identity first; follow only its incoming
+  ;; participant refs rather than reading every chat's member set.
+  (into {} (d/q '[:find ?pid ?nome
+                 :in $ ?cid
+                 :where
+                 [?chat :platform.chat/id ?cid]
+                 [?member :platform.participant/chat ?chat]
+                 [?member :platform.participant/player-id ?pid]
+                 [?member :platform.participant/name ?nome]]
+               db (str chat-id))))
+
 (defn- load-blocks
   [db]
   (let [rows (d/q '[:find ?cid ?bot ?cmd
@@ -1219,8 +1232,8 @@
       (ensure-chat! conn cid)
       (d/transact conn {:tx-data (participant-put-tx cid pid nome)}))
     (ports/get-participant-state this))
-  (get-chat-participants [this chat-id]
-    (get (ports/get-participant-state this) (str chat-id) {}))
+  (get-chat-participants [_ chat-id]
+    (load-chat-participants (d/db conn) chat-id))
   (upsert-participant! [this chat-id player-id name operation-id]
     (let [cid (str chat-id)
           pid (str player-id)
@@ -1239,8 +1252,9 @@
 
         (receipt-dup? dup)
         {:duplicate true
-         :name (get (ports/get-chat-participants this cid) pid)
-         :state (ports/get-participant-state this)}
+         :name (:platform.participant/name
+                (d/pull (d/db conn) [:platform.participant/name]
+                        [:platform.participant/key (parts/participant-key cid pid)]))}
 
         :else
         (do
@@ -1250,9 +1264,10 @@
                                       [{:platform.op/id op
                                         :platform.op/domain "participantes"
                                         :platform.op/payload-hash hash}])})
+          ;; HTTP callers need only this participant, never all chats. Keep
+          ;; state loading in the explicit read/hydration operations.
           {:duplicate false
-           :name nome
-           :state (ports/get-participant-state this)})))))
+           :name nome})))))
 
 (defn make-store
   [conn]

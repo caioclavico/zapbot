@@ -1,5 +1,7 @@
 'use strict';
 
+const {createHash} = require('node:crypto');
+
 function idempotencyKey({ version, contentHash, chatId }) {
   return `${version}:${contentHash}:${chatId}`;
 }
@@ -11,9 +13,31 @@ function ready(gates = {}) {
 }
 
 function render(release) {
-  const highlights = (release.highlights || []).slice(0, 5)
-    .map(item => `• ${item}`).join('\n');
-  return `🚀 *ODISSEU POKÉMON ATUALIZADO!*\n\n📦 *Versão ${release.version}*\n\n✨ *PRINCIPAIS NOVIDADES*\n${highlights}\n\n📖 Consulte: \u0060!pk ajuda\u0060\n🆕 Novidades: \u0060!pk novidades\u0060`;
+  const lines = ['📣 *Odisseu atualizado!*', '', '🏷️ *Versão v' + release.version.replace(/^v/, '') + '*'];
+  for (const [title, entries] of [
+    ['🧭 *Odisseu*', release.odisseu],
+    ['🎮 *Pokémon*', release.highlights],
+    ['🔧 *Correções*', release.fixes],
+    ['📌 *Pra experimentar*', release.newCommands]
+  ]) {
+    if (Array.isArray(entries) && entries.length) lines.push('', title, ...entries.map(item => '• ' + item));
+  }
+  if (release.playerVisibleChanges === false) lines.push('', '🛠️ Esta atualização trouxe apenas ajustes internos.');
+  return lines.join('\n');
 }
 
-module.exports = { idempotencyKey, ready, render };
+function previewDigest(intent) {
+  return createHash('sha256').update(JSON.stringify([
+    intent.chatId, intent.release.version, intent.release.contentHash, render(intent.release)
+  ])).digest('hex');
+}
+
+function validPreviewApproval(intent) {
+  const approval = intent?.approval;
+  const version = intent?.release?.version;
+  if (!approval || typeof approval.messageId !== 'string' || !approval.messageId.trim() ||
+      typeof approval.previewDigest !== 'string' || typeof version !== 'string') return false;
+  return approval.previewDigest === previewDigest(intent);
+}
+
+module.exports = { idempotencyKey, ready, render, previewDigest, validPreviewApproval };

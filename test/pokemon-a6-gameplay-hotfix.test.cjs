@@ -149,7 +149,7 @@ test('!pk 1 e !pk atk 1 sem escopo não são ataque de raid', () => {
   assert.match(msg, /Você está participando de uma raid/);
   assert.match(msg, /!pk raid atk 1/);
   assert.match(msg, /Comandos sem `raid` não executam ações nessa batalha/);
-  const src = fs.readFileSync('src/zapbot/pokemon_http.cljs', 'utf8');
+  const src = fs.readFileSync('src/zapbot/pokemon/whatsapp/adapter.cljs', 'utf8');
   assert.match(src, /!pk 1 \/ !pk atk 1 sem scope NÃO avançam a raid/);
   assert.match(src, /Comandos sem `raid` não executam ações nessa batalha/);
   assert.match(src, /shouldRenderHatchReveal/);

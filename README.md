@@ -4,14 +4,20 @@ Bot para WhatsApp escrito em **ClojureScript**, rodando sobre Node.js com a
 biblioteca [whatsapp-web.js](https://github.com/pedroslopez/whatsapp-web.js)
 (automação do WhatsApp Web via navegador, não oficial).
 
-## Extração Pokémon por HTTP
+## Produção atual: Odisseu A6
 
-O novo build delega Pokémon ao serviço independente em [`pokemon-service`](pokemon-service/README.md).
-Configure `POKEMON_SERVICE_URL` e `POKEMON_SERVICE_TOKEN` antes do corte.
-As fontes antigas permanecem para regressão; o rollback usa a imagem anterior.
-Consulte o contrato, os inventários em `docs/pokemon-*.md` e o procedimento de
-corte para impedir dois escritores simultâneos no Cassandra.
-Veja as evidências, medições e limitações no [relatório da migração](docs/pokemon-migration-report.md).
+O Odisseu em produção usa **Node/Chromium + JVM/Datomic**. Para manutenção
+e publicação, consulte a [janela oficial A6](docs/a6-auto-deploy.md) e o
+[inventário Docker/Compose](docs/odisseu-container-inventory.md), que distingue
+- [Arquitetura Pokémon: WhatsApp, JVM e legado](docs/pokemon-code-boundaries.md).
+imagens oficiais, homologação, recuperação e arquivos históricos.
+**Não use o Compose padrão ou o Compose legado de produção para atualizar o A6.**
+
+O [serviço Pokémon HTTP extraído](pokemon-service/README.md) está preservado
+para regressão e recuperação de dados históricos. O [relatório da migração](docs/pokemon-migration-report.md)
+descreve esse caminho anterior com Cassandra. As instruções de instalação,
+execução e persistência abaixo descrevem o **desenvolvimento legado**, não o
+procedimento de deploy da produção atual.
 
 ## Funcionalidades
 
@@ -764,7 +770,7 @@ A consulta funciona durante partidas sem gastar turno nem acionar o líder.
   disponíveis `pedra-agua`, `pedra-trovao`, `pedra-fogo`,
   `pedra-folha` e `pedra-lua`. A forma evoluída é consultada na
   [PokéAPI](https://pokeapi.co/docs/v2); a lista de compatibilidade desta
-  versão fica em `src/zapbot/pokemon/aventuras.cljs`. Evoluções regionais ou com
+  versão fica em `src/zapbot/pokemon/legacy/aventuras.cljs`. Evoluções regionais ou com
   outras condições não são inferidas. Nível, XP e item equipado são
   preservados, e os atributos são recalculados no mesmo nível.
   Pedras recebidas com mochila cheia ficam pendentes para `!mochila resgatar`.

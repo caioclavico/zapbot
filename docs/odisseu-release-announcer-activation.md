@@ -279,6 +279,7 @@ Registro histórico: a execução inicial do harness falhou porque chamou `platf
 - Não há varredura de releases históricas nem geração automática de intent retroativa. A ativação documentada usa somente intent aprovada da próxima release.
 - Chave Datomic determinística por versão + content hash + chat; claim concorrente é protegido por CAS, lease e fence.
 - ACK_SERVER (nível 1+) confirma aceitação pelo servidor WhatsApp apenas; não prova entrega ao aparelho nem leitura. ACK desconhecido/insuficiente não completa.
+- A conclusão do anúncio exige o ACK associado ao mesmo ID de mensagem, processo que reservou o envio e fence. O ACK pode chegar como evento, no snapshot devolvido pelo envio ou por consulta pontual ao mesmo ID após o timeout. Um ACK correlacionado continua válido se chegar após a expiração do lease de envio; isso não abre um novo lease nem permite reenvio. Ausência de ACK permanece incerta e nunca dispara uma repetição automática. Os logs identificam o nível do ACK e se ele é repetido, sem expor o chat ou a mensagem.
 - Resultado incerto fica persistido e não é reenviado automaticamente. Reconciliação é manual; duplicação visual continua possível se o transporte aceitou envio mas a correlação/ACK se perdeu.
 - Falhas do announcer são isoladas do fluxo do jogo. Migration Pokémon 033 e scheduler permanecem sem diff neste RC.
 

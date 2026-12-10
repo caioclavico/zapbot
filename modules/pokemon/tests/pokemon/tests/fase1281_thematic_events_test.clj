@@ -155,5 +155,21 @@
         end (events/announce-end-text ev)]
     (is (re-find #"FESTIVAL DOS DRAGÕES COMEÇOU" start))
     (is (re-find #"missoes evento" start))
-    (is (re-find #"ENCERRADO" end))
+    (is (str/includes? end "OS DRAGÕES VOLTARAM"))
     (is (not (re-find #"\+3 Doces" start)))))
+
+(deftest abertura-nomeia-os-tipos-do-catalogo
+  (let [opening #(events/announce-start-text (events/by-id %) "48h")
+        count-types #(count (re-seq #"\*[^*]+\*" (second (str/split (opening %) #"\n\n"))))]
+    (doseq [{:keys [id tipos-favorecidos]} events/catalog]
+      (is (= (count tipos-favorecidos) (count-types id)) id))
+    (is (str/includes? (opening "festival-dragoes")
+                       "Pokémon do tipo *Dragão* aparecem com mais frequência!"))
+    (is (str/includes? (opening "noite-sombras")
+                       "Pokémon dos tipos *Fantasma* e *Sombrio* aparecem com mais frequência!"))
+    (is (str/includes? (opening "eclipse-mistico")
+                       "Pokémon dos tipos *Fada*, *Fantasma* e *Psíquico* aparecem com mais frequência!"))
+    (is (not (str/includes?
+              (events/announce-start-text
+                (assoc (events/by-id "festival-dragoes") :tipos-favorecidos #{}) "48h")
+              "aparecem com mais frequência")))))
