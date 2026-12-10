@@ -4349,7 +4349,19 @@
           due-blocked (vec (filter blocked? due-all))
           due (vec (remove blocked? due-all))
           deferred (mapv #(defer-due-for-admin-block! conn % agora) due-blocked)
-          spawned (mapv #(spawn-auto-for-chat! conn % agora) due)]
+          spawned (mapv (fn [chat]
+                          (try
+                            (spawn-auto-for-chat! conn chat agora)
+                            (catch clojure.lang.ExceptionInfo e
+                              (if (= :raid_boss_no_eligible (err/error-code e))
+                                (do
+                                  ;; A configuração desse grupo continua pendente. Um erro de
+                                  ;; seleção não deve impedir outros grupos de abrir lobbies.
+                                  (raid-auto-log/emit! :raid_auto_spawn_blocked
+                                                       {:result "raid_boss_no_eligible"})
+                                  {:acao :blocked-boss-selection :chat-id chat})
+                                (throw e)))))
+                        due)]
       {:enabled true
        :agora agora
        :fail-closed false
