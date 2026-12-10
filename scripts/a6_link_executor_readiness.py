@@ -29,7 +29,7 @@ def candidate_readiness(*, host, read_plan, read_images, clock):
     if (type(plan) is not dict or not isinstance(plan.get("window"), str)
             or not re.fullmatch(r"[a-z0-9-]{4,80}", plan["window"])
             or not isinstance(plan_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", plan_hash)
-            or plan.get("planHash") != plan_hash or not isinstance(plan.get("sha"), str)
+            or plan.get("planHash", plan_hash) != plan_hash or not isinstance(plan.get("sha"), str)
             or not re.fullmatch(r"[a-f0-9]{40}", plan["sha"]) or plan["sha"] == SHA
             or any(not isinstance(plan.get(s), str) or not re.fullmatch(r"[a-f0-9]{64}", plan[s])
                    for s in PINS)):
@@ -42,6 +42,7 @@ def candidate_readiness(*, host, read_plan, read_images, clock):
     if (type(proof) is not dict or set(proof) != {"baseline", *DEPS}
             or proof["baseline"] != plan_hash or any(proof[k] is not True for k in DEPS)):
         raise ValueError("executor-dependencies-not-verified")
+    proof = dict(proof)
     images = read_images(SHA)
     expected = {s: {"dockerId": pin, "digest": pin} for s, pin in PINS.items()}
     if type(images) is not dict or images != expected:

@@ -70,6 +70,12 @@ class ExecutorReadiness(unittest.TestCase):
             self.report()
         self.assertEqual(self.posted, [])
 
+    def test_canonical_reader_returns_sealed_hash_separately(self):
+        self.plan.pop("planHash")
+        r = self.report()
+        self.assertEqual(r["sourcePlanHash"], self.source_hash)
+        self.assertEqual(r["sourceWindow"], self.plan["window"])
+
     def test_refused_observation_is_not_ready(self):
         with self.assertRaisesRegex(ValueError, "not-recorded"):
             self.report(reply=False)
