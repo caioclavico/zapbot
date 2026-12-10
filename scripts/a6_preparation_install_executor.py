@@ -58,7 +58,14 @@ def _execute(*, archive, ledger, persist, authorization, signature, health_raw, 
                                   assert_authorized=guard)
         need(driver.check_origin(before) is True, "preparation-install-driver-preflight-refused")
         unchanged_locked()
-        install._consume_attempt(ledger, auth, gate)
+        reserved_at = clock()
+        need(type(reserved_at) is int and auth["issuedAt"] <= reserved_at < auth["expiresAt"],
+             "preparation-install-expired")
+        attempt = {"purpose": "odisseu-preparation-install-attempt-v2", "authorization": auth,
+                   "preflightHash": checksum(gate), "reservedAt": reserved_at,
+                   "priorNode": before["node"], "linkAuthorized": False,
+                   "deployAuthorized": False, "announcementAuthorized": False}
+        registry._put_new(ledger, attempt)
         reserved = True
         guard()
         need(driver.import_node(archive, BUILD) == BUILD, "preparation-install-imported-id-mismatch")
@@ -70,7 +77,8 @@ def _execute(*, archive, ledger, persist, authorization, signature, health_raw, 
              "preparation-install-postcheck-drift")
         return persist({"purpose": "odisseu-preparation-install-observation-v1",
                         "authorization": auth, "signature": signature.hex(),
-                        "preflightHash": checksum(gate), "observedNodeHash": checksum(observed["node"]),
+                        "preflightHash": checksum(gate), "attemptHash": checksum(attempt),
+                        "observedNodeHash": checksum(observed["node"]),
                         "observedAt": clock(), "linkAuthorized": False, "deployAuthorized": False,
                         "announcementAuthorized": False})
 
