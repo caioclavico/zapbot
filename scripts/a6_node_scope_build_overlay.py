@@ -62,5 +62,6 @@ if __name__ == "__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--review",required=True,type=Path)
     p.add_argument("--live",required=True,type=Path)
+    p.add_argument("--ec0c73e", action="store_true")
     args=p.parse_args()
     print(json.dumps(overlay(args.review.resolve(),args.live.resolve(),ec0c73e=args.ec0c73e),sort_keys=True))
