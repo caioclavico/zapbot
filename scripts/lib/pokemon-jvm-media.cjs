@@ -15,6 +15,11 @@ const { renderKantoBadgeCells } = require('./pokemon-kanto-badges.cjs');
 const {tmpdir} = require('node:os');
 const {createSpriteCache} = require('./pokemon-sprite-cache.cjs');
 const {createSilhouetteStore} = require('./pokemon-silhouettes.cjs');
+const {createLocalArtStore} = require('./pokemon-local-art.cjs');
+const localArtPath = process.env.ODISSEU_LOCAL_POKEMON_ART_DIR;
+const localArt = localArtPath ? createLocalArtStore(localArtPath) : null;
+const readLocalArt = (p, front = false) => localArt?.read(p, {front, shiny:isShiny(p)});
+
 const battleSilhouettes = createSilhouetteStore(process.env.ODISSEU_SILHOUETTE_DIR ||
   path.join(__dirname, '..', '..', 'assets', 'pokemon-silhouettes'));
 
@@ -460,7 +465,7 @@ function tamanhoVisual(pokemon, maximo) {
 }
 
 function isShiny(pokemon) {
-  return Boolean(pokemon && (pokemon.shiny === true || pokemon.shiny === 1));
+  return Boolean(pokemon && (pokemon.shiny === true || pokemon.shiny === 1 || pokemon['shiny?'] === true));
 }
 
 function spriteUrl(pokemon) {
@@ -475,7 +480,7 @@ function spriteUrl(pokemon) {
  * Rehidrata via PokeAPI pela espécie/nome quando a imagem falta (somente leitura).
  */
 async function ensurePokemonSprite(pokemon) {
-  if (!pokemon || spriteUrl(pokemon)) return pokemon;
+  if (!pokemon || localArt || spriteUrl(pokemon)) return pokemon;
   const raw = pokemon.species || pokemon.nome || pokemon.name || pokemon.speciesId;
   const species = String(raw || '')
     .trim()
@@ -542,6 +547,7 @@ async function compactBattleSprite(buffer) {
 }
 
 async function loadBattleSprite(pokemon, key, localOnly) {
+  if (localArt) return readLocalArt(pokemon, true);
   const cached = await battleSprites.read(key);
   if (cached) return cached;
   const url = battleSpriteUrl(pokemon);
@@ -589,7 +595,7 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleM
   const tamanho = tamanhoVisual(pokemon, maximo);
   const url = spriteUrl(pokemon);
   const buf = battleMode === null
-    ? await baixarBuffer(url)
+    ? await (localArt ? readLocalArt(pokemon) : baixarBuffer(url))
     : await loadBattleSprite(pokemon, battleSpriteKey(pokemon), battleMode === 'local');
   if (!buf) return battleSilhouetteFallback(pokemon, tamanho, diagPhase,
     { cache: url ? 'miss' : 'no_url' });
@@ -606,7 +612,7 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleM
       .png()
       .toBuffer();
     logSpriteDiag(diagPhase, {
-      source: 'url',
+      source: localArt ? 'local_art' : 'url',
       width: meta.width || null,
       height: meta.height || null,
       hasAlpha: Boolean(meta.hasAlpha),
@@ -619,7 +625,7 @@ async function spriteProporcional(pokemon, maximo, diagPhase = 'sprite', battleM
       tamanho,
       hasAlpha: Boolean(meta.hasAlpha),
       channels: meta.channels,
-      source: 'url',
+      source: localArt ? 'local_art' : 'url',
       placeholder: false
     };
   } catch (err) {
@@ -1024,7 +1030,7 @@ async function renderBattleConquista(kind, pokemon) {
   try {
     // Resultado final só tenta o sprite no cache. Sem rede nos golpes.
     const url = pokemon && battleSpriteUrl(pokemon);
-    const sprite = pokemon && (await battleSprites.read(battleSpriteKey(pokemon)) || (url && cacheGet(url)));
+    const sprite = pokemon && (localArt ? (await readLocalArt(pokemon, true) || await battleSilhouettes.read(pokemon)) : (await battleSprites.read(battleSpriteKey(pokemon)) || (url && cacheGet(url))));
     return await renderConquistaCard(kind, {
       name: pokemon && (pokemon.nome || pokemon.species || pokemon.name),
       shiny: Boolean(pokemon && (pokemon.shiny || pokemon['shiny?'])),
@@ -1110,7 +1116,8 @@ function svgPokedexShell(width, height, screen) {
  * sem escala por altura — Diglett/Wailord ficam legíveis na mesma moldura).
  */
 async function spriteFixoPokedex(pokemon, tamanho) {
-  const buf = await baixarBuffer(spriteUrl(pokemon));
+  const buf = await (localArt ? readLocalArt(pokemon) : baixarBuffer(spriteUrl(pokemon)));
+  if (!buf && localArt) return battleSilhouetteFallback(pokemon, tamanho, 'pokedex_sprite', {cache:'miss'});
   if (!buf) {
     const out = await sharp(svgPlaceholder(tamanho)).png().toBuffer();
     return { buffer: out, tamanho, placeholder: true };
@@ -1359,7 +1366,7 @@ async function renderTrainerCard(pokemon, {
     if (pokemon) {
       try {
         // O retrato preenche o espaço do card, independente da altura da espécie.
-        const source = await baixarBuffer(spriteUrl(pokemon));
+        const source = localArt ? (await readLocalArt(pokemon) || await battleSilhouettes.read(pokemon)) : await baixarBuffer(spriteUrl(pokemon));
         if (source) {
           const sprite = sharp(source, SHARP_REMOTE_OPTS);
           const { width, height } = await sprite.metadata();
@@ -1871,7 +1878,7 @@ async function renderHatchRevealCard(data, { filename = 'ovo-chocou.png' } = {})
     const pokemon = { ...reg, shiny, imagem: reg.imagem || reg.imageUrl };
     let visual = await ensurePokemonSprite(pokemon);
     let sprite = await spriteFixoPokedex(visual, 300);
-    if (sprite.placeholder && spriteUrl(pokemon)) {
+    if (!localArt && sprite.placeholder && spriteUrl(pokemon)) {
       // Um DTO pode trazer uma URL expirada. Tente as artes da espécie.
       visual = await ensurePokemonSprite({
         ...pokemon, imagem: null, imagemShiny: null, 'imagem-shiny': null
@@ -1880,8 +1887,9 @@ async function renderHatchRevealCard(data, { filename = 'ovo-chocou.png' } = {})
         sprite = await spriteFixoPokedex(visual, 300);
       }
     }
-    const spriteStats = sprite.placeholder ? null : await sharp(sprite.buffer).ensureAlpha().stats();
-    if (sprite.placeholder || spriteStats.channels[3].max === 0) {
+    const visibleSprite = !sprite.placeholder || sprite.source === 'pokemon_silhouette';
+    const spriteStats = visibleSprite ? await sharp(sprite.buffer).ensureAlpha().stats() : null;
+    if (!spriteStats || spriteStats.channels[3].max === 0) {
       console.warn('[pokemon-jvm-media] hatch-reveal: arte indisponível, usando texto');
       return null;
     }
