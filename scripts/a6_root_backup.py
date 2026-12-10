@@ -328,6 +328,13 @@ def rehearse_node_only_registration(*, read_guarded_origin, verify_artifact, pro
                                  verify_artifact=verify_artifact, propose_node=propose_node)
 
 
+def register_node_only_observation(*, before, verify_artifact, authorization, signature, clock):
+    """Official Node-only registration after authorized activation (not a CLI deploy)."""
+    from a6_node_operational_registry import register_on_host
+    return register_on_host(before=before,verify_artifact=verify_artifact,
+                            authorization=authorization,signature=signature,clock=clock)
+
+
 def cli(argv=None):
     args = sys.argv[1:] if argv is None else argv
     post_ops = ('--post-v3-preflight', '--post-v3-backup', '--post-v3-audit', '--post-v3-status',
