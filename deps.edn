@@ -11,6 +11,9 @@
          "modules/platform/infrastructure"
          "modules/platform/tests"]
 
+ ;; Host canônico do Maven Central, usado também no CI.
+ :mvn/repos {"central" {:url "https://repo.maven.apache.org/maven2/"}}
+
  ;; Núcleo Clojure/JVM — desenvolvimento (M1+).
  ;; Não ligado ao runtime WhatsApp/Node nem ao deploy atual.
  :deps {org.clojure/clojure {:mvn/version "1.12.1"}

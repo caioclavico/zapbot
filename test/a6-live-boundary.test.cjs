@@ -19,7 +19,10 @@ test('o bundle WhatsApp não alcança o motor Pokémon legado, nem por dependên
     if (visited.has(ns)) continue;
     visited.add(ns);
     assert.doesNotMatch(ns, /^zapbot\.pokemon\.legacy(?:\.|$)/, ns);
-    const relative = 'src/' + ns.replace(/\./g, '/').replace(/-/g, '_') + '.cljs';
+    const stem = 'src/' + ns.replace(/\./g, '/').replace(/-/g, '_');
+    const relative = ['.cljs', '.cljc'].map(extension => stem + extension)
+      .find(candidate => fs.existsSync(path.join(root, candidate)));
+    assert.ok(relative, `namespace do bundle sem fonte CLJS: ${ns}`);
     const text = source(relative);
     assert.doesNotMatch(text, /js\/require\s+"[^"]*pokemon\/legacy/, relative);
     for (const [, imported] of text.matchAll(/\[(zapbot(?:\.[a-z][a-z0-9-]*)+)(?=\s|\])/g)) {
@@ -27,6 +30,7 @@ test('o bundle WhatsApp não alcança o motor Pokémon legado, nem por dependên
     }
   }
   assert.ok(visited.has('zapbot.router'));
+  assert.ok(visited.has('zapbot.ajuda'));
   assert.ok(visited.has('zapbot.pokemon.whatsapp.adapter'));
   assert.match(source('shadow-cljs.edn'), /:main zapbot\.core\/main/);
 });
