@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
+const { resolveTrainerCharacter } = require('./pokemon-trainer-characters.cjs');
 const { isThematicEventArtwork, loadThematicEventArtwork } = require('./pokemon-thematic-finale.cjs');
 const { renderConquistaCard, pokebola, trainerPokemonName } = require('./pokemon-conquista-card.cjs');
 const { renderKantoBadgeCells } = require('./pokemon-kanto-badges.cjs');
@@ -1332,10 +1333,13 @@ async function renderRaidOpenedReveal(media = {}, { filename } = {}) {
  */
 async function renderTrainerCard(pokemon, {
   filename = 'treinador-pokemon.png',
-  playerName = 'Treinador'
+  playerName = 'Treinador',
+  character = 'ash'
 } = {}) {
   try {
-    const ashPath = path.join(ASSETS_DIR, STATIC_ASSETS.ash);
+    const selected = resolveTrainerCharacter(character) || 'ash';
+    const candidate = path.join(ASSETS_DIR, selected + '.png');
+    const portraitPath = fs.existsSync(candidate) ? candidate : path.join(ASSETS_DIR, STATIC_ASSETS.ash);
     const svg = Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="400">
         <defs>
@@ -1353,15 +1357,15 @@ async function renderTrainerCard(pokemon, {
       </svg>`
     );
     const overlays = [];
-    if (fs.existsSync(ashPath)) {
-      const ash = await sharp(ashPath)
+    if (fs.existsSync(portraitPath)) {
+      const portrait = await sharp(portraitPath)
         .resize(270, 350, {
           fit: 'contain',
           background: { r: 0, g: 0, b: 0, alpha: 0 }
         })
         .png()
         .toBuffer();
-      overlays.push({ input: ash, left: 78, top: 50 });
+      overlays.push({ input: portrait, left: 78, top: 50 });
     }
     if (pokemon) {
       try {

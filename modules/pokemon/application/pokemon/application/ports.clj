@@ -355,3 +355,6 @@
 
   (ack-battle-idle-notification! [this notify-id]
     "Ack idempotente de notificação de idle/leave."))
+
+(defprotocol TrainerCharacterStore
+  (select-trainer-character! [this request] "Seleciona o retrato cosmético do treinador."))

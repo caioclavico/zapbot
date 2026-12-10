@@ -19,6 +19,7 @@
 (def ^:private gym-cards (js/require "../scripts/lib/pokemon-kanto-gym-cards.cjs"))
 (def ^:private ^js node-maintenance (js/require "../scripts/lib/a6-maintenance.cjs"))
 (def ^:private item-eligibility (js/require "../scripts/lib/pokemon-item-eligibility.cjs"))
+(def ^:private trainer-characters (js/require "../scripts/lib/pokemon-trainer-characters.cjs"))
 (def ^:private pokeapi (js/require "../scripts/lib/pokemon-pokeapi.cjs"))
 (def ^:private pokedex-species (js/require "../scripts/lib/pokemon-pokedex-species.cjs"))
 (def ^:private pokedex-pilot (js/require "../scripts/lib/pokedex-species-pilot.cjs"))
@@ -2006,15 +2007,36 @@
                     (envelope-jvm pedido (str "Use " prefix " retrospectiva ou " prefix " retrospectiva 2025."))))
 
                 "treinador"
-                (p/let [data (desempenho/medir! ctx "pokemon_jvm_trainer"
-                                #(.getTrainer jvm #js {:chatId chat-id :playerId player-id}))
-                        texto (.formatTrainer jvm-present data player-name)
-                        ativo (.-ativo data)
-                        img (render-seguro! ctx "pokemon_jvm_media_trainer"
-                              #(.renderTrainerCard jvm-media ativo
-                                                   #js {:filename "treinador-pokemon.png"
-                                                        :playerName player-name}))]
-                  (envelope-jvm pedido texto img))
+                (let [prefix (str config/prefix "pk")
+                      chooser? (= "personagem" (str/lower-case (str (first resto))))
+                      selected (when (and chooser? (= 2 (count resto)))
+                                 (.resolveTrainerCharacter trainer-characters (second resto)))]
+                  (if (and (seq resto) (not selected))
+                    (p/let [data (.getTrainer jvm #js {:chatId chat-id :playerId player-id})]
+                      (envelope-jvm pedido (.formatTrainerCharacters trainer-characters
+                                             (.-trainerCharacter data) prefix
+                                             (boolean (or (not chooser?) (> (count resto) 1))))))
+                    (p/let [updated (when selected
+                                      (p/let [save (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})]
+                                        (.selectTrainerCharacter jvm
+                                          #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId save)
+                                               :fenceGeneration (.-fenceGeneration save)
+                                               :trainerCharacter selected
+                                               :operationId (.stableOperationId jvm-transport (:requestId pedido)
+                                                                (str "trainer-character:" selected))})))
+                            data (desempenho/medir! ctx "pokemon_jvm_trainer"
+                                     #(.getTrainer jvm #js {:chatId chat-id :playerId player-id}))
+                            formato (.formatTrainer jvm-present data player-name prefix)
+                            texto (if updated
+                                    (str "✅ Personagem escolhido: *"
+                                         (.trainerCharacterName trainer-characters (.-trainerCharacter data))
+                                         "*\n\n" formato)
+                                    formato)
+                            img (render-seguro! ctx "pokemon_jvm_media_trainer"
+                                  #(.renderTrainerCard jvm-media (.-ativo data)
+                                       #js {:filename "treinador-pokemon.png" :playerName player-name
+                                            :character (.-trainerCharacter data)}))]
+                      (envelope-jvm pedido texto img))))
 
                 "time"
                 (let [prefix (str config/prefix "pk")

@@ -135,6 +135,7 @@
     {:chat-id (:player/chat-id e)
      :player-id (:player/player-id e)
      :player-key (:player/key e)
+     :trainer-character (:player/trainer-character e)
      :active-save-id (:player/active-save-id e)
      :fence-generation (:player/fence-generation e)
      :active-battle-id (:player/active-battle-id e)
@@ -1834,6 +1835,9 @@
     (mission-reads/read-missions conn chat-id player-id save-id options))
   (prepare-missions! [_ writer options]
     (mission-reads/prepare! conn writer options))
+
+  ports/TrainerCharacterStore
+  (select-trainer-character! [_ request] (profile-store/select-character! conn request))
 
   ports/TrainerStore
 

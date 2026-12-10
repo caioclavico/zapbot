@@ -229,7 +229,7 @@
      :must_keep_stab_move :no_move_offer :move_not_in_history
      :cannot_forget_last_move :pokemon_not_found
      :pvp_level_incompatible :pvp_no_challenge :not_pvp_battle
-     :invalid_title :professor_invalid_token :professor_expired :professor_no_cards
+     :invalid_title :invalid_trainer_character :professor_invalid_token :professor_expired :professor_no_cards
      :professor_busy :pokemon_favorite :pokemon_in_treatment :pokemon_max_level
      :recovery_catalog_unavailable :recovery_request_not_found
      :recovery_request_owner_mismatch :recovery_request_not_confirmed
@@ -769,7 +769,7 @@
                       (when (or (str/blank? chat) (str/blank? player) (str/blank? save) (not= actor player)) (throw (err/error :invalid_query {})))
                       (ok! ex (ports/list-titles store chat player save))))
 
-                (contains? #{"/v1/profile/title" "/v1/professor/send" "/v1/professor/cancel"
+                (contains? #{"/v1/profile/title" "/v1/profile/character" "/v1/professor/send" "/v1/professor/cancel"
                              "/v1/professor/confirm" "/v1/professor/use"} path)
                 (do (require-method! ex #{"POST"})
                     (let [body (read-body ex) chat (g body "chatId") player (g body "playerId") save (g body "saveId")
@@ -779,6 +779,7 @@
                                         [i]))
                           req {:chat-id chat :player-id player :save-id save :fence-generation fence :operation-id op
                                :title-index (long-or-nil (g body "titleIndex"))
+                               :trainer-character (g body "trainerCharacter")
                                :collection-index (first indexes)
                                :collection-indexes indexes
                                :token (g body "token") :now (long (or (long-or-nil (g body "now")) (System/currentTimeMillis)))}]
@@ -786,6 +787,7 @@
                                 (nil? fence) (not= actor player)) (throw (err/error :invalid_query {})))
                       (ok! ex (with-operation! op #(case path
                         "/v1/profile/title" (ports/select-title! store req)
+                        "/v1/profile/character" (ports/select-trainer-character! store req)
                         "/v1/professor/send" (ports/professor-send! store req)
                         "/v1/professor/cancel" (ports/professor-cancel! store req)
                         "/v1/professor/confirm" (ports/professor-confirm! store req)

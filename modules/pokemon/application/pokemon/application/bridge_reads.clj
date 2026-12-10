@@ -212,6 +212,7 @@
                       :player-id player-id
                       :active-save-id slot
                       :active-save-name (:display-name save)
+                      :trainer-character (or (:trainer-character player) "ash")
                       :fence-generation (:fence-generation player)
                       :active-battle-id (:active-battle-id player)
                       :gym-defense-count (:gym-defense-count player 0)
