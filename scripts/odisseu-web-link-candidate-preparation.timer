@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the pinned Odisseu v0.23.0 preparation proof
+
+[Timer]
+OnBootSec=35s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
