@@ -3,7 +3,7 @@
 /**
  * Pokédex de espécie (top-level !pokedex / !dex / !pdx).
  * Porta o comportamento de zapbot.pokemon.legacy.pokedex da master para o adaptador A6:
- * PokeAPI → cache em memória → legenda pt-BR. Sem estado de treinador/Datomic.
+ * Catálogo local → cache em memória → legenda. Referência externa apenas fora do snapshot.
  */
 
 const { PEDRAS } = (() => {
@@ -263,7 +263,35 @@ async function traduzir(texto, origem = 'en', destino = 'pt') {
   }
 }
 
+const {lookupForm, lookupEvolutionChain} = require('./pokemon-dex-library.cjs');
+
+function buscarDadosLocais(slug) {
+  const form = lookupForm(slug);
+  if (!form) return null;
+  const [hp, ataque, defesa, atqEsp, defEsp, veloc] = form.stats;
+  const abilities = localized => form.abilities.map(({slug, namePt, hidden}) => {
+    const name = (localized && namePt) || nomeFormatado(slug);
+    return hidden ? `${name} (oculta)` : name;
+  }).join(', ');
+  return {
+    numero: form.id, nome: nomeFormatado(form.slug),
+    imagem: `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/${form.id}.png`,
+    tipos: form.types, altura: form.height / 10, peso: form.weight / 10,
+    hp, ataque, defesa, 'atq-esp': atqEsp, 'def-esp': defEsp, veloc,
+    'habilidades-en': abilities(false), 'habilidades-pt': abilities(true),
+    evolucoes: proximasEvolucoes(lookupEvolutionChain(form.speciesSlug), form.slug),
+    'versao-evolucoes': 2,
+    'descricao-en': form.descriptionEn, 'descricao-pt': form.descriptionPt,
+    'origem-dados': 'catalogo-local',
+  };
+}
+
 async function buscarDados(entrada) {
+  const local = buscarDadosLocais(normalizar(entrada));
+  return local || buscarDadosRemotos(entrada);
+}
+
+async function buscarDadosRemotos(entrada) {
   const slug = normalizar(entrada);
   const dados = await buscarJson(`https://pokeapi.co/api/v2/pokemon/${slug}`);
   if (!dados) return null;
@@ -302,7 +330,7 @@ async function dadosEspecie(entrada) {
   const chave = normalizar(entrada);
   return cache.get(chave, async () => {
     const pokemon = await buscarDados(chave);
-    if (!pokemon) return null;
+    if (!pokemon || pokemon['origem-dados'] === 'catalogo-local') return pokemon;
     const [descricaoPt, habilidadesPt] = await Promise.all([
       traduzir(pokemon['descricao-en'], 'en', 'pt'),
       traduzir(pokemon['habilidades-en'], 'en', 'pt'),
@@ -317,6 +345,7 @@ function cabecalho(botName) {
 
 function montarLegenda(pokemon, botName) {
   const descricaoPt = pokemon['descricao-pt'] || '';
+  const descricaoEn = pokemon['origem-dados'] === 'catalogo-local' ? pokemon['descricao-en'] : '';
   const habilidadesPt = pokemon['habilidades-pt'] || pokemon['habilidades-en'] || '';
   const altura = Number(pokemon.altura || 0).toFixed(1);
   const peso = Number(pokemon.peso || 0).toFixed(1);
@@ -331,6 +360,8 @@ function montarLegenda(pokemon, botName) {
     + `\n🔺 Evolução: ${formatarEvolucoes(pokemon)}`;
   if (descricaoPt && String(descricaoPt).trim()) {
     texto += `\n\n📜 _${descricaoPt}_`;
+  } else if (descricaoEn) {
+    texto += `\n\n📜 Descrição original (inglês): _${descricaoEn}_`;
   }
   return texto;
 }

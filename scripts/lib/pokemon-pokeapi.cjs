@@ -220,6 +220,9 @@ function nivelAprendizado(movimento) {
 
 async function cadeiaEvolucaoSinistea(slug) {
   if (String(slug || '').toLowerCase() !== 'sinistea') return null;
+  const {lookupEvolutionChain} = require('./pokemon-dex-library.cjs');
+  const chain = lookupEvolutionChain('sinistea');
+  if (destinosSinistea(chain).length) return chain;
   const sp = await fetchJson(`https://pokeapi.co/api/v2/pokemon-species/${encodeURIComponent(slug)}`);
   const url = sp && sp.evolution_chain && sp.evolution_chain.url;
   if (!url) return null;
@@ -252,6 +255,9 @@ async function fetchReference(url, { timeoutMs = 15000 } = {}) {
 }
 
 async function carregarGolpe(nome) {
+  const {lookupMove, toCombatMove} = require('./pokemon-move-library.cjs');
+  const local = lookupMove(nome);
+  if (local) return toCombatMove(local);
   try {
     const d = await fetchJson(`https://pokeapi.co/api/v2/move/${nome}`);
     const classe = d.damage_class && d.damage_class.name;

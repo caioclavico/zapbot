@@ -53,65 +53,6 @@ test('mensagemNaoEncontrado preserva a entrada', () => {
   assert.match(text, /Não encontrei/);
 });
 
-function pikachuPayload() {
-  return {
-    id: 25,
-    name: 'pikachu',
-    height: 4,
-    weight: 60,
-    types: [{ type: { name: 'electric' } }],
-    abilities: [
-      { ability: { name: 'static' }, is_hidden: false },
-      { ability: { name: 'lightning-rod' }, is_hidden: true }
-    ],
-    stats: [
-      { base_stat: 35, stat: { name: 'hp' } },
-      { base_stat: 55, stat: { name: 'attack' } },
-      { base_stat: 40, stat: { name: 'defense' } },
-      { base_stat: 50, stat: { name: 'special-attack' } },
-      { base_stat: 50, stat: { name: 'special-defense' } },
-      { base_stat: 90, stat: { name: 'speed' } }
-    ],
-    sprites: {
-      front_default: 'https://example.test/sprite.png',
-      other: {
-        'official-artwork': {
-          front_default: 'https://example.test/artwork.png'
-        }
-      }
-    }
-  };
-}
-
-function speciesPayload() {
-  return {
-    flavor_text_entries: [
-      { language: { name: 'en' }, flavor_text: 'When several of\nthese Pokémon gather, their electricity can cause lightning storms.' }
-    ],
-    evolution_chain: { url: 'https://pokeapi.co/api/v2/evolution-chain/10/' }
-  };
-}
-
-function evoPayload() {
-  return {
-    chain: {
-      species: { name: 'pichu' },
-      evolves_to: [{
-        species: { name: 'pikachu' },
-        evolution_details: [{ trigger: { name: 'level-up' }, min_happiness: 220 }],
-        evolves_to: [{
-          species: { name: 'raichu' },
-          evolution_details: [{
-            trigger: { name: 'use-item' },
-            item: { name: 'thunder-stone' }
-          }],
-          evolves_to: []
-        }]
-      }]
-    }
-  };
-}
-
 test('lookup rejeita espécie inválida (404 PokeAPI)', async (t) => {
   species._resetCacheForTests();
   const original = global.fetch;
@@ -122,38 +63,19 @@ test('lookup rejeita espécie inválida (404 PokeAPI)', async (t) => {
   assert.match(result.text, /Não encontrei/);
 });
 
-test('lookup por número conhecido retorna Pikachu (fixture)', async (t) => {
+test('lookup por número conhecido retorna Pikachu do catálogo, sem chamadas externas', async (t) => {
   species._resetCacheForTests();
-  const original = global.fetch;
-  t.after(() => { global.fetch = original; });
-  global.fetch = async (url) => {
-    const u = String(url);
-    if (u.includes('translate.googleapis.com')) {
-      return {
-        ok: true,
-        json: async () => [[['traduzido', 'When']]]
-      };
-    }
-    if (u.includes('/pokemon/25') || u.includes('/pokemon/pikachu')) {
-      return { ok: true, status: 200, json: async () => pikachuPayload() };
-    }
-    if (u.includes('/pokemon-species/')) {
-      return { ok: true, status: 200, json: async () => speciesPayload() };
-    }
-    if (u.includes('/evolution-chain/')) {
-      return { ok: true, status: 200, json: async () => evoPayload() };
-    }
-    return { ok: false, status: 404, json: async () => ({}) };
-  };
-
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw Error('offline'); });
   const result = await species.lookup('25', 'Odisseu');
-  assert.ok(result.pokemon, 'esperava espécie');
+  assert.ok(result.pokemon);
   assert.equal(result.pokemon.numero, 25);
   assert.match(result.pokemon.nome, /Pikachu/i);
-  assert.equal(result.pokemon.imagem, 'https://example.test/artwork.png');
+  assert.match(result.pokemon.imagem, /official-artwork\/25\.png$/);
   assert.match(result.text, /#025/);
   assert.match(result.text, /Elétrico/);
   assert.match(result.text, /Raichu/);
+  assert.match(result.text, /Descrição original \(inglês\)/);
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('renderPokedexCard gera PNG com moldura vermelha e sem caixa preta', async () => {
