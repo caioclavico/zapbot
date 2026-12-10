@@ -3,6 +3,7 @@
   (:require [promesa.core :as p]
             [clojure.string :as str]
             [zapbot.config :as config]
+            [zapbot.ajuda :as ajuda]
             [zapbot.telemetria :as telemetria]
             [zapbot.piadas :as piadas]
             [zapbot.curiosidades :as curiosidades]
@@ -34,73 +35,8 @@
 
 (def ^:private game-info (js/require "../scripts/lib/odisseu-game-info.cjs"))
 
-(def ^:private comandos
-  [{:emoji "🤡" :uso "piada [assunto]"   :desc "Conta uma piada variada, opcionalmente sobre um assunto"}
-   {:emoji "🧠" :uso "curiosidade [assunto]" :desc "Conta uma curiosidade variada, opcionalmente sobre um assunto"}
-   {:emoji "📰" :uso "noticias"           :desc "Mostra as últimas notícias"}
-   {:emoji "💱" :uso "cotacao [PAR ...]"  :desc "Cotação de moedas (padrão: USD-BRL, EUR-BRL, BTC-BRL)"}
-   {:emoji "🌦️" :uso "previsao [cidade]"  :desc "Previsão do tempo (também funciona como !tempo, !clima)"}
-   {:emoji "🔮" :uso "horoscopo [signo]"  :desc "Horóscopo do dia (ex.: aries, touro, gemeos, cancer... sem signo, sorteia um)"}
-   {:emoji "🎬" :uso "filme [nome]"        :desc "Sinopse e nota de um filme, em inglês/título original (sem nome, sugere um aleatório)"}
-   {:emoji "🎥" :uso "filmes <nome>"       :desc "Lista até 10 filmes encontrados com esse nome (sem sinopse/capa)"}
-   {:emoji "🏅" :uso "oscar [ano]"         :desc "Filme vencedor do Oscar de Melhor Filme daquele ano + concorrentes (sem ano, sorteia um vencedor)"}
-   {:emoji "🎭" :uso "genero [nome|listar]" :desc "Indica um filme popular de um gênero (ex.: acao, terror, comedia; 'listar' mostra as opções)"}   {:emoji "📚" :uso "defina <palavra>"    :desc "Mostra o significado de uma palavra (também funciona como !definir)"}   {:emoji "�🌐" :uso "traduza <frase>"    :desc "Traduz uma frase para português"}
-   {:emoji "📝" :uso "resuma [30m|8h|hoje|ontem]" :desc "Resume as mensagens do período (sem período, resume todo o histórico disponível)"}
-   {:emoji "🎉" :uso "retrospectiva [ano]" :desc "Mostra o ano do grupo e a sua participação"}
-   {:emoji "⏰" :uso "lembrete <tempo> <texto>" :desc "Cria um lembrete, ex.: !lembrete 10s caçar ou !lembrete 30m reunião; use !lembretes para listar"}
-   {:emoji "📊" :uso "enquete <pergunta> | <opção 1> | <opção 2>" :desc "Cria uma enquete; vote com !votar <número> e encerre com !enquete fechar"}
-    {:emoji "🗳️" :uso "apuracao [UF]" :desc "Apuração oficial 2026 pelo TSE: sem UF, o presidente no Brasil; com UF (ex.: SP), presidente, governador, senadores e deputados do estado"}
-   {:emoji "🤔" :uso "pergunta <texto>"   :desc "Faz uma pergunta livre para o tio Odisseu responder com IA"}
-   {:emoji "🎱" :uso "bola8 [pergunta]"    :desc "Bola 8 mágica: manda uma imagem e uma resposta aleatória"}
-   {:emoji "🎲" :uso "sorteio"            :desc "Sorteia uma pessoa conhecida do chat/grupo"}
-   {:emoji "⭕" :uso "velha [1-9|sair]"  :desc "Jogo da velha entre duas pessoas: abra/entre numa partida, jogue numa casa (1-9) ou saia"}
-   {:emoji "�" :uso "naval [coordenada|sair]" :desc "Batalha naval entre duas pessoas: abra/entre numa partida e atire numa coordenada (ex.: C4) ou saia"}
-   {:emoji "�🔤" :uso "adedonha [parar]" :desc "Sorteia uma letra e categorias pro grupo jogar STOP/adedonha - manda todas as respostas numa mensagem só (uma por linha, na ordem) que o bot pontua sozinho (também funciona como !stop)"}
-   {:emoji "🎵" :uso "musica [genero|generos]"   :desc "Indica uma música com link do Spotify (sem gênero, sorteia um; 'generos' lista sugestões)"}
-   {:emoji "🚫" :uso "ban"                :desc "Remove quem for mencionado/citado do grupo (apenas admins)"}
-   {:emoji "📊" :uso "status"             :desc "Mostra versão, últimas mudanças, consumo de recursos e uptime da VM"}
-   {:emoji "🧩" :uso "quiz [letra|sair]"  :desc "Pergunta de múltipla escolha: responda com a letra (a/b/c/d) ou cancele com 'sair'"}
-   {:emoji "⚡" :uso "pokemon [inicial|cacar [area]|clima|treinador|titulo|amizade|pokedex [n|descobertas]|ginasio|time|mochila|item|saves|save <nome|n>|novo save [nome]|renomear save <nome|n> <novo>|recuperar [v1|v2|ambos]|atacar|sair]" :desc "Batalhe, explore áreas com clima e complete sua Pokédex"}
-   {:emoji "🎉" :uso "pk retrospectiva [ano]" :desc "Mostra o ano do seu treinador Pokémon neste chat"}
-   {:emoji "🎮" :uso "pk info" :desc "Mostra a versão instalada e as informações do Pokémon Odisseu"}
-   {:emoji "📰" :uso "pk novidades [versão]" :desc "Mostra as mudanças recentes ou consulta uma versão publicada"}
-   {:emoji "📊" :uso "pk pokemometro" :desc "Mostra as estatísticas do jogo aqui no WhatsApp"}
-   {:emoji "🐛" :uso "pk bug" :desc "Registra no Cassandra a mensagem respondida ou a anterior, junto da versão atual"}
-   {:emoji "📖" :uso "pokedex [nome|numero]" :desc "Mostra tipo, altura, peso, habilidades e status de um Pokémon em português (sem args, sorteia um)"}
-   {:emoji "📚" :uso "pk ajuda [tema]" :desc "Central de ajuda Pokémon; por exemplo: !pk ajuda item, !pk ajuda time ou !pk ajuda raid"}
-   {:emoji "🏛️" :uso "pokemon ginasio [nome|time <1,2,3>|desafiar <nome>|fruta <nome> <1-3>]" :desc "Oito ginásios de Kanto: insígnias de NPC e disputa por território"}
-   {:emoji "🏛️" :uso "pokemon ginasio ranking [nome]" :desc "Líderes com mais defesas e maior permanência em cada ginásio"}
-   {:emoji "🛡️" :uso "pokemon ginasio historico [nome]" :desc "Últimas defesas, desafiantes e resultados"}
-   {:emoji "✨" :uso "pokemon shiny" :desc "Coleção shiny histórica; fotos dos disponíveis com pokemon time shiny"}
-   {:emoji "📅" :uso "missoes semanais [resgatar]" :desc "Objetivos semanais de ginásios, capturas e PvP com moedas"}
-   {:emoji "🤝" :uso "pk raid [abrir <ginasio>|entrar [n]|iniciar|atacar <1-4>|sair|cancelar]" :desc "Enfrente um chefe em grupo; consulte !pk ajuda raid para ver as regras"}
-   {:emoji "🪨" :uso "pk item <nome> [txt]" :desc "Lista os Pokémon compatíveis com o item de evolução; use txt para ver sem card"}
-   {:emoji "🎒" :uso "pk item equipado [n]" :desc "Mostra o item que o Pokémon segura; sem número, consulta o ativo"}
-   {:emoji "💎" :uso "pokemon evoluir <número> <pedra>" :desc "Evolua espécies compatíveis usando uma pedra da mochila"}
-   {:emoji "🔄" :uso "pk troca <seu nº> <nº do outro> @pessoa" :desc "Proponha uma troca (#N); aceite/confirme/recuse com !pk troca aceitar|confirmar|recusar N"}
-   {:emoji "🎉" :uso "pokemon eventos" :desc "Confira as espécies em destaque nas caçadas e o tempo restante do evento"}
-   {:emoji "🎁" :uso "presente @amigo" :desc "Envie um cartão comprado na loja com bolas sorteadas para um amigo"}
-   {:emoji "📋" :uso "missoes [resgatar]" :desc "Missões diárias com XP de treinador, Pokébolas e chance de Grande ou Ultra Bola"}
-   {:emoji "🎒" :uso "mochila [kit|diario|resgatar]" :desc "Veja itens e os totais de ovos e doces; resgate o kit inicial, o bônus diário ou recompensas pendentes"}
-   {:emoji "🏪" :uso "loja [comprar|detalhes <item>]" :desc "Compre curas, MT, itens equipáveis e expansões de mochila; consulte preços e efeitos"}
-   {:emoji "🏆" :uso "rank"                :desc "Mostra o rank de pontos desse chat (vitórias em !velha, !naval, !pokemon e !quiz)"}
-   {:emoji "🔇" :uso "bloquear [comando|jogos|tudo|listar]" :desc "(admin) Bloqueia um comando, todos os jogos ou o bot inteiro nesse chat"}
-   {:emoji "🔊" :uso "desbloquear [comando|jogos|tudo]" :desc "(admin) Libera um comando, todos os jogos ou o bot inteiro nesse chat"}
-   {:emoji "🪪" :uso "meuid"              :desc "Mostra seu ID do WhatsApp, pra colocar em ADMIN_NUMBERS no .env"}
-   {:emoji "❓" :uso "ajuda"              :desc "Mostra esta mensagem"}])
-
-(defn- formatar-comando [{:keys [emoji uso desc]}]
-  (str emoji " *" config/prefix uso "*\n" desc))
-
 (def texto-ajuda
-  (str "🤖 *" config/bot-name "*\n"
-       "_Seu assistente!_\n\n"
-       (str/join "\n\n" (map formatar-comando comandos))
-       "\n\n💡 Nos modelos, <campo> é obrigatório e [campo] é opcional. Troque esses campos por valores antes de enviar."
-       "\n\n✨ Exemplos prontos pra copiar:\n"
-       "*" config/prefix "pk ajuda raid*\n"
-       "*" config/prefix "retrospectiva*\n"
-       "*" config/prefix "musica rock*"))
+  (ajuda/texto config/bot-name config/prefix))
 
 (defn- remover-acentos [s]
   (-> s (.normalize "NFD") (str/replace #"[\u0300-\u036f]" "")))
@@ -108,10 +44,15 @@
 (def ^:private formato-comando (js/require "../scripts/lib/odisseu-command-format.cjs"))
 
 (def ^:private nomes-comandos
-  (clj->js (vec (into #{"tempo" "clima" "definir" "resumo" "resumir" "resume"
-                   "lembretes" "cancelarlembrete" "votar" "stop" "pokemometro"
-                   "dex" "pdx" "presentes"}
-                 (map #(first (str/split (:uso %) #"\s+"))) comandos))))
+  ;; Inclui atalhos aceitos mesmo quando não aparecem no menu geral.
+  (clj->js ["adedonha" "ajuda" "apuracao" "ban" "bloquear" "bola8" "cancelarlembrete"
+            "clima" "cotacao" "curiosidade" "defina" "definir" "desbloquear" "dex"
+            "enquete" "filme" "filmes" "genero" "horoscopo" "lembrete" "lembretes"
+            "loja" "meuid" "missoes" "mochila" "musica" "naval" "noticias"
+            "oscar" "pdx" "pergunta" "piada" "pk" "pokedex" "pokemometro"
+            "pokemon" "presente" "presentes" "previsao" "quiz" "rank" "resuma"
+            "resume" "resumir" "resumo" "retrospectiva" "sorteio" "status" "stop"
+            "tempo" "traduza" "velha" "votar"]))
 
 (defn texto-comando [texto]
   (.unwrap formato-comando texto config/prefix nomes-comandos))
