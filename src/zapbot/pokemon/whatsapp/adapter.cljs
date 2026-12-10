@@ -17,6 +17,7 @@
 (def ^:private jvm-event-card (js/require "../scripts/lib/pokemon-event-command.cjs"))
 (def ^:private jvm-media (js/require "../scripts/lib/pokemon-jvm-media.cjs"))
 (def ^:private gym-cards (js/require "../scripts/lib/pokemon-kanto-gym-cards.cjs"))
+(def ^:private profile-cards (js/require "../scripts/lib/pokemon-profile-cards.cjs"))
 (def ^:private ^js node-maintenance (js/require "../scripts/lib/a6-maintenance.cjs"))
 (def ^:private item-eligibility (js/require "../scripts/lib/pokemon-item-eligibility.cjs"))
 (def ^:private pokeapi (js/require "../scripts/lib/pokemon-pokeapi.cjs"))
@@ -568,6 +569,12 @@
    (p/let [img (render-seguro! ctx "pokemon_jvm_media_kanto"
                                #(.renderGymCard gym-cards tela gym-id))]
      (.gymCardEnvelope gym-cards (:requestId pedido) texto tela gym-id img))))
+
+(defn- envelope-cards-perfil!
+  [ctx pedido tela data texto]
+  (p/let [img (render-seguro! ctx "pokemon_jvm_media_profile"
+                              #(.renderProfileCard profile-cards tela data))]
+    (.profileCardEnvelope profile-cards (:requestId pedido) tela texto img)))
 
 (defn- codigo-jvm [erro]
   (str/upper-case (str (or (some-> erro .-code) ""))))
@@ -1901,7 +1908,8 @@
                 (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                         data (desempenho/medir! ctx "pokemon_jvm_conquistas"
                                #(.getTitles jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)}))]
-                  (envelope-jvm pedido (.formatAchievements jvm-present data (str config/prefix "pk"))))
+                  (envelope-cards-perfil! ctx pedido "conquistas" data
+                                         (.formatAchievements jvm-present data (str config/prefix "pk"))))
 
                 "titulo"
                 (let [prefix (str config/prefix "pk")
@@ -1913,7 +1921,8 @@
                     (empty? tokens)
                     (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                             data (.getTitles jvm #js {:chatId chat-id :playerId player-id :saveId (.-activeSaveId ativo)})]
-                      (envelope-jvm pedido (.formatTitles jvm-present data prefix)))
+                      (envelope-cards-perfil! ctx pedido "titulos" data
+                                             (.formatTitles jvm-present data prefix)))
 
                     (and numero (re-matches #"[1-9][0-9]?" numero))
                     (let [idx (dec (js/parseInt numero 10))]
