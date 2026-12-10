@@ -295,3 +295,18 @@
       (is (str/includes? body (str "," (:xp-nivel-atual expected) ","
                                    (:xp-proximo-nivel expected) ",")))
       (is (str/includes? body "Charizard")))))
+(deftest chimchar-apos-ultrapassar-o-nivel-evolui-no-proximo-xp-datomic
+  (let [s (fresh)]
+    (collection/adicionar-pokemon!
+     s "chat" "ash"
+     (base-fire {:id-pokemon "late-chim" :species "chimchar" :nome "Chimchar"
+                 :nivel 37 :xp-desde-nivel 0 :shiny true})
+     20 nil)
+    (collection/ganhar-xp-pokemon! s "chat" "ash" 0 1)
+    (let [after (first (ports/list-collection s "chat" "ash" "a"))]
+      (is (= ["late-chim" "monferno" 37 true]
+             ((juxt :id-pokemon :species :nivel :shiny) after))))
+    (collection/ganhar-xp-pokemon! s "chat" "ash" 0 1)
+    (let [after (first (ports/list-collection s "chat" "ash" "a"))]
+      (is (= ["late-chim" "infernape" 37 true]
+             ((juxt :id-pokemon :species :nivel :shiny) after))))))

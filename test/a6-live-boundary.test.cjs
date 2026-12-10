@@ -11,22 +11,34 @@ function source(relative) {
   return fs.readFileSync(path.join(root, relative), 'utf8');
 }
 
-test('o bundle WhatsApp não carrega o motor Pokémon legado', () => {
-  for (const arquivo of ['src/zapbot/core.cljs', 'src/zapbot/router.cljs', 'src/zapbot/pokemon_http.cljs']) {
-    const texto = source(arquivo);
-    assert.doesNotMatch(texto, /zapbot\.pokemon\.(core|golpes|treinador|loja|raids)/, arquivo);
-    assert.doesNotMatch(texto, /js\/require\s+"[^"]*pokemon\/core/, arquivo);
+test('o bundle WhatsApp não alcança o motor Pokémon legado, nem por dependência indireta', () => {
+  const todo = ['zapbot.core'];
+  const visited = new Set();
+  while (todo.length) {
+    const ns = todo.pop();
+    if (visited.has(ns)) continue;
+    visited.add(ns);
+    assert.doesNotMatch(ns, /^zapbot\.pokemon\.legacy(?:\.|$)/, ns);
+    const relative = 'src/' + ns.replace(/\./g, '/').replace(/-/g, '_') + '.cljs';
+    const text = source(relative);
+    assert.doesNotMatch(text, /js\/require\s+"[^"]*pokemon\/legacy/, relative);
+    for (const [, imported] of text.matchAll(/\[(zapbot(?:\.[a-z][a-z0-9-]*)+)(?=\s|\])/g)) {
+      todo.push(imported);
+    }
   }
-  assert.match(source('src/zapbot/router.cljs'), /\[zapbot\.pokemon-http :as pokemon\]/);
+  assert.ok(visited.has('zapbot.router'));
+  assert.ok(visited.has('zapbot.pokemon.whatsapp.adapter'));
   assert.match(source('shadow-cljs.edn'), /:main zapbot\.core\/main/);
 });
 
 test('reset, migração, catálogo e Sinistea continuam no lugar', () => {
   const shadow = source('shadow-cljs.edn');
   assert.match(shadow, /zapbot\.migrar-estado\/-main/);
-  assert.match(shadow, /zapbot\.pokemon\.resetar\/-main/);
-  assert.match(source('src/zapbot/pokemon/golpes.cljs'), /\(def nomes-pt/);
-  assert.match(source('src/zapbot/pokemon_http.cljs'), /evoluir-sinistea!/);
-  assert.match(source('src/zapbot/pokemon_http.cljs'), /catalisador-evolutivo/);
-  assert.match(source('src/zapbot/pokemon_http.cljs'), /O item não foi consumido/);
+  assert.match(shadow, /zapbot\.pokemon\.legacy\.resetar\/-main/);
+  assert.match(source('test/pokemon_benchmark.cljs'), /zapbot\.pokemon\.legacy\.core/);
+  assert.match(source('src/zapbot/pokemon/legacy/resetar.cljs'), /ns zapbot\.pokemon\.legacy\.resetar/);
+  assert.match(source('src/zapbot/pokemon/legacy/golpes.cljs'), /\(def nomes-pt/);
+  assert.match(source('src/zapbot/pokemon/whatsapp/adapter.cljs'), /evoluir-sinistea!/);
+  assert.match(source('src/zapbot/pokemon/whatsapp/adapter.cljs'), /catalisador-evolutivo/);
+  assert.match(source('src/zapbot/pokemon/whatsapp/adapter.cljs'), /O item não foi consumido/);
 });

@@ -53,9 +53,12 @@ WORKDIR /app
 RUN test "$(node --version)" = "v22.23.4"
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/target/main.js ./target/main.js
-COPY package*.json ./
+COPY package*.json CHANGELOG.md ./
 COPY assets ./assets
+COPY apps/odisseu-dashboard ./apps/odisseu-dashboard
 COPY scripts/lib ./scripts/lib
+COPY scripts/verify-pokemon-silhouettes.cjs ./scripts/verify-pokemon-silhouettes.cjs
+RUN node scripts/verify-pokemon-silhouettes.cjs ./assets/pokemon-silhouettes
 # O drain de produção tem de viajar com a imagem. Falha o build se sumir
 # ou se o bundle voltar a desligar o sandbox do Chromium.
 RUN node -e 'const fs=require("fs"); const files=["scripts/lib/a6-maintenance.cjs","scripts/lib/a6-shutdown.cjs"]; for (const f of files) { if (!fs.existsSync(f)) { console.error("missing "+f); process.exit(1); } } const js=fs.readFileSync("target/main.js","utf8"); const banned=["--no-"+"sandbox","--disable-"+"setuid-sandbox"]; for (const flag of banned) { if (js.indexOf(flag) !== -1) { console.error("sandbox flags reappeared in target/main.js"); process.exit(1); } }'

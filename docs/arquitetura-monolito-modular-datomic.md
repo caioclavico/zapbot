@@ -23,7 +23,7 @@ Não há Clojure/JVM de runtime hoje. Java aparece só no estágio de build (`de
 
 Hoje o bot **não** embute o domínio Pokémon completo no processo Chromium quando o HTTP está configurado:
 
-- `zapbot.router` despacha `pokemon` / `loja` / `mochila` / … para `zapbot.pokemon-http`.
+- `zapbot.router` despacha `pokemon` / `loja` / `mochila` / … para `zapbot.pokemon.whatsapp.adapter`.
 - `pokemon-http` monta contexto neutro (chatId, playerId, menções, citação) e chama o serviço via `scripts/lib/pokemon-http-client.cjs`.
 - O serviço responde texto/mídia; o bot entrega via `whatsapp-web.js`.
 
@@ -50,7 +50,7 @@ Isso é o padrão a preservar: **transporte WhatsApp em Node**, **domínio/persi
 1. **`rank`** — placar compartilhado entre velha, naval, quiz, adedonha e PvP Pokémon. Não pode ser “dois writers” em processos distintos sem coordenação.
 2. **`bugs` / `historico` / `bloqueio`** — atravessam WhatsApp e Pokémon (`pk bug`).
 3. **Pokémon canônico** — fencing de save A/B, `LateralIntent`, loja por save, raids carimbados, ginásios, Adventure: trabalho local recente ainda ancorado em Cassandra LWT. Qualquer migração Datomic deve preservar essas garantias ou substituí-las por transações Datomic equivalentes **antes** de desligar Cassandra.
-4. **Duplicação de código** — `src/zapbot/pokemon/*` ainda existe no monólito raiz além de `pokemon-service/` (legado / fallback). Planejar deprecação após o adaptador HTTP ser o único caminho.
+4. **Duplicação de código** — `src/zapbot/pokemon/legacy/*` ainda existe no monólito raiz além de `pokemon-service/` (legado / fallback). Planejar deprecação após o adaptador HTTP ser o único caminho.
 
 ---
 
@@ -214,7 +214,7 @@ Manter `operation-id` / effect receipts como entidades com unique identity — e
 4. **`quiz` / `velha` / `naval`** — estado em memória; só rank precisa de cuidado.
 5. **`pokemon`** — maior risco; só após schema de save/fence e import validado.
 6. **`ia` / utilitários** — podem ficar no Node por mais tempo.
-7. Remover duplicatas `src/zapbot/pokemon/*` quando HTTP/JVM for exclusivo.
+7. Remover duplicatas `src/zapbot/pokemon/legacy/*` quando HTTP/JVM for exclusivo.
 
 ---
 

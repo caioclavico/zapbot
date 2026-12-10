@@ -48,8 +48,8 @@ test('formatAdventureStatus e hatch', () => {
     eggs: [{ eggId: 'e1', category: 'comum', state: 'inventory', pointsGoal: 100, progressPct: 0 }],
     incubators: [{ incubatorId: 'permanente', kind: 'permanente', livre: true }]
   }, '!pk');
-  assert.match(text, /Ovos disponíveis/);
-  assert.match(text, /Para incubar agora/);
+  assert.match(text, /Meus ovos/);
+  assert.match(text, /Disponíveis para incubar/);
   assert.doesNotMatch(text, /Pichu|PI hoje/);
   assert.match(text, /espécie só é revelada/i);
   assert.match(present.formatEggHatch({

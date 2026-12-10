@@ -1,7 +1,7 @@
 # Imagens Pokémon: velocidade e memória
 
-O caminho de produção é `pokemon-service/src/zapbot/pokemon`, chamado pelo
-adaptador `src/zapbot/pokemon_http.cljs`. O antigo `src/zapbot/pokemon` fica
+O caminho de produção é `pokemon-service/src/zapbot/pokemon/legacy`, chamado pelo
+adaptador `src/zapbot/pokemon/whatsapp/adapter.cljs`. O antigo `src/zapbot/pokemon/legacy` fica
 preservado para testes e referência da migração; o entrypoint do Odisseu não
 importa esses renderizadores.
 

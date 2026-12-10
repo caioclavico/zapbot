@@ -77,6 +77,7 @@
       {:battle-id (:battle-id battle)
        :kind (name (:kind battle :wild))
        :gym-id (:gym-id battle)
+       :modo (some-> (:modo battle) name)
        :gym-nome (:gym-nome battle)
        :lider-nome (:lider-nome battle)
        :active (boolean (:active? battle))
@@ -102,7 +103,8 @@
        :last-switch (:last-switch battle)
        :reservas-x (count (get-in battle [:reservas :x] []))
        :reservas-o (count (get-in battle [:reservas :o] []))
-       :pokemon-x (present-pokemon px (get hp :x))
+       :pokemon-x (when-let [pokemon (present-pokemon px (get hp :x))]
+                    (update pokemon :golpes #(battle/apresentar-golpes-ginasio battle :x %)))
        :pokemon-o (present-pokemon po (get hp :o))})))
 
 (defn- save-summary
@@ -616,6 +618,13 @@
                                                 :nivel-final (long (:nivel-final r 1))})
                                              pokes)
                                        :reward (:reward gym-res)}
+                                (and (:venceu? gym-res) (= :elite (gym/modo-desafio (:modo battle)))
+                                     (seq (:elite-progresso gym-res)))
+                                (assoc :elite-progresso (vec (:elite-progresso gym-res)))
+                                (contains? gym-res :elite-completa?)
+                                (assoc :elite-completa? (boolean (:elite-completa? gym-res)))
+                                (:campeao gym-res)
+                                (assoc :campeao (select-keys (:campeao gym-res) [:nome :transferiu?]))
                                 (seq perm)
                                 (assoc :permanencia
                                        {:moedas (long (:moedas-permanencia perm 0))
@@ -637,22 +646,27 @@
 
 (defn set-gym-team!
   "Salva escalação 3 índices no save congelado."
-  [store {:keys [chat-id player-id save-id fence-generation indices]
+  [store {:keys [chat-id player-id save-id fence-generation indices gym-id save-only?]
           :as _req}]
   (when-not (and chat-id player-id save-id (integer? fence-generation))
     (throw (err/error :missing_writer_context
                       {:need [:chat-id :player-id :save-id :fence-generation]})))
   (model/validate-save-slot! save-id)
-  (let [idxs (mapv long (or indices []))
+  (let [idxs (when (some? indices) (mapv long indices))
         writer-ctx {:chat-id chat-id
                     :player-id player-id
                     :save-id save-id
                     :fence-generation (long fence-generation)}
-        result (gym-app/set-gym-team! store writer-ctx idxs)]
-    {:save-id save-id
-     :fence-generation (long fence-generation)
-     :indices (:time-ginasio result idxs)
-     :time-ginasio (:time-ginasio result idxs)}))
+        selection (cond
+                    gym-id {:gym-id gym-id :indices idxs}
+                    save-only? {:indices idxs}
+                    :else (or idxs []))
+        result (gym-app/set-gym-team! store writer-ctx selection)]
+    (cond-> {:save-id save-id
+             :fence-generation (long fence-generation)
+             :indices (:time-ginasio result)
+             :time-ginasio (:time-ginasio result)}
+      gym-id (assoc :defense-updated (boolean (:defense-updated result))))))
 
 (defn- named-team-writer
   [{:keys [chat-id player-id save-id fence-generation]}]
@@ -677,9 +691,6 @@
   (let [writer (named-team-writer req)]
     (ports/delete-named-team! store writer (select-keys req [:operation-id :name]))))
 
-(defn select-league! [store req]
-  (let [writer (named-team-writer req)]
-    (ports/select-league! store writer (select-keys req [:operation-id :league-id]))))
 
 (defn start-gym-challenge!
   "Inicia desafio 3×3. NPC: candidates da PokeAPI; ocupado: time do slot."
@@ -712,37 +723,14 @@
                   modo (assoc :modo modo)
                   (some? agora-ms) (assoc :agora agora-ms)
                   (some? dia) (assoc :dia dia)))
-        battle (:battle result)
-        px (get-in battle [:pokemons :x])
-        po (get-in battle [:pokemons :o])]
+        battle (:battle result)]
     {:operation-id (:operation-id result)
      :duplicate (boolean (:duplicate result))
      :save-id save-id
      :fence-generation (long fence-generation)
      :battle-id (:battle-id result)
      :gym-id (:gym-id result)
-     :battle {:battle-id (:battle-id battle)
-              :kind "gym"
-              :gym-id (:gym-id battle)
-              :gym-nome (:gym-nome battle)
-              :lider-nome (:lider-nome battle)
-              :active (boolean (:active? battle))
-              :hp (:hp battle)
-              :phase (:phase battle)
-              :turn-index (:turn-index battle 0)
-              :reservas-x (count (get-in battle [:reservas :x] []))
-              :reservas-o (count (get-in battle [:reservas :o] []))
-              :pokemon-x (when px
-                           (assoc (select-keys px [:nome :species :hp :hp-atual :nivel :imagem
-                                                   :imagem-shiny :altura :tipos :golpes
-                                                   :status :shiny :shiny?])
-                                  :golpes (present-golpes px)))
-              :pokemon-o (when po
-                           (assoc (select-keys po [:nome :species :hp :hp-atual :nivel :imagem
-                                                   :imagem-shiny :altura :tipos :golpes
-                                                   :status :shiny :shiny?
-                                                   :motivacao-ginasio])
-                                  :golpes (present-golpes po)))}}))
+     :battle (present-battle battle)}))
 
 (defn heal-gym-motivation!
   "Recupera motivação do líder. `item` → pontos no servidor."

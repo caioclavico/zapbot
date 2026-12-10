@@ -73,9 +73,12 @@
 (defn titles [conn chat player slot]
   (let [s (save (d/db conn) chat player slot)]
     (when-not (present? s) (throw (err/error :save_not_found {:save-id slot})))
-    {:selected (:save/title s) :titles (profile/available-titles
-      {:doacoes (:save/doacoes-pokemon s 0) :vitorias-treinador (:save/vitorias-treinador s 0)
-       :maior-sequencia-capturas (:save/maior-sequencia-capturas s 0)})}))
+    (let [metrics {:doacoes-pokemon (:save/doacoes-pokemon s 0)
+                   :vitorias-treinador (:save/vitorias-treinador s 0)
+                   :maior-sequencia-capturas (:save/maior-sequencia-capturas s 0)}]
+      {:selected (:save/title s)
+       :titles (profile/available-titles (assoc metrics :doacoes (:doacoes-pokemon metrics)))
+       :conquistas (xp/insignias-treinador metrics)})))
 
 (defn select-title! [conn ctx index]
   (let [payload {:action :select-title :index index}

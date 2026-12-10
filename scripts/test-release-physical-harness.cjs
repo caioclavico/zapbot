@@ -119,7 +119,9 @@ async function main() {
     const c = await platform.claimReleaseAnnouncement(key,claimant,lease,now);
     return c;
   };
-  const makeIntent = label => ({
+  const {previewDigest} = require('./lib/release-announcer.cjs');
+  const makeIntent = label => {
+    const intent = {
     status: 'confirmed', deployedVersion: '12.8.32', confirmedVersion: '12.8.32',
     rollbackComplete: true, chatId: PILOT,
     release: {
@@ -127,9 +129,12 @@ async function main() {
       highlights: ['release homologada no harness local'], fixes: [], newCommands: [],
       announcementPolicy: {enabled: true}
     }
-  });
+    };
+    intent.approval = {messageId: 'synthetic-owner-approval', previewDigest: previewDigest(intent)};
+    return intent;
+  };
   const makeBootstrap = ({intentPath, whatsapp, workerId}) => createReleaseBootstrap({
-    enabled: true, intentPath, pilotChatId: PILOT,
+    enabled: true, runningVersion: '12.8.32', intentPath, pilotChatId: PILOT,
     isChatAuthorized: chatId => chatId === PILOT,
     client: whatsapp, platform,
     checkJvmHealth: async () => true,

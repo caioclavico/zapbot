@@ -5,6 +5,7 @@
             [odisseu.persistence.datomic :as persistence]
             [pokemon.application.battle :as battle-app]
             [pokemon.application.bridge-tx :as tx]
+            [pokemon.application.bridge-reads :as reads]
             [pokemon.application.collection :as collection]
             [pokemon.application.gym :as gym-app]
             [pokemon.application.hunt :as hunt-app]
@@ -77,26 +78,41 @@
           (not (:active? cur)) n
           (>= n 24) (throw (ex-info "batalha nao terminou" {:tag tag :n n :battle cur}))
           :else
-          (do (battle-app/confirm-turn!
-               s chat player
-               {:operation-id (str tag "-" n)
-                :battle-id (:battle-id cur)
-                :expected-turn-index (:turn-index cur)
-                :action :attack
-                :move-index 0
-                :rng rng
-                :dia "2026-12-01"
-                :agora (+ agora n 1)})
-              (recur (inc n))))))))
+          (let [elite? (= modo "elite")
+                req {:chat-id chat :player-id player :save-id "a"
+                     :fence-generation (long (:fence-generation (ports/get-player s chat player) 0))
+                     :operation-id (str tag "-" n)
+                     :battle-id (:battle-id cur)
+                     :expected-turn-index (:turn-index cur)
+                     :action :attack :move-index 0 :rng rng :dia "2026-12-01" :agora (+ agora n 1)}
+                result (if elite? (tx/confirm-battle-turn! s req)
+                           (battle-app/confirm-turn! s chat player req))
+                resolution (:gym-resolve result)]
+            (when (and elite? (:venceu resolution))
+              (let [expected (mapv :id (take (inc (.indexOf (mapv :id gym/elite-quatro) gym-id)) gym/elite-quatro))]
+                (is (= expected (:elite-progresso resolution)))
+                (is (= gym-id (get-in result [:battle :gym-id])))
+                (is (= (= gym-id "lance") (:elite-completa? resolution)))))
+            (recur (inc n))))))))
 
 (deftest jornada-real-ate-a-virada
   (let [s (fresh!)
         chat "chat-jornada"
         agora 1764558000000]
     (seed! s chat "ash" ["rock"] 9000)
+    (is (= "pedra" (get-in (reads/league-status s chat "ash" {:agora-ms agora}) [:proximo-ginasio :id])))
     (doseq [[i gid] (map-indexed vector (map :id gym/ginasios))]
       (lutar! s chat "ash" gid "insignia" (str "ins-" gid) (+ agora i)))
     (is (= 8 (count (:ginasios (ports/get-save s chat "ash" "a")))))
+    (let [perfil (reads/trainer s chat "ash" {:agora-ms agora})
+          album (reads/league-status s chat "ash" {:agora-ms agora})]
+      (is (= 8 (:badges album)))
+      (is (= 8 (count (:insignias album))))
+      (is (nil? (:proximo-ginasio album)))
+      (is (seq (:conquistas perfil)))
+      (is (not (contains? perfil :insignias)))
+      (is (not (contains? perfil :ginasios-nomes)))
+      (is (not (contains? perfil :gym-defense-count))))
     (is (some #(= "pedra-rei" (:item-id %)) (ports/list-inventory s chat "ash" "a")))
     (let [antes (count (ports/list-collection s chat "ash" "a"))]
       (lutar! s chat "ash" "pedra" "territorio" "terra" (+ agora 100))

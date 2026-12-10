@@ -40,7 +40,7 @@ test('os dois artefatos de nome e de efeito são o mesmo arquivo', () => {
 });
 
 test('o JSON de nomes é o mesmo mapa de golpes.cljs', () => {
-  const src = fs.readFileSync(path.join(root, 'src/zapbot/pokemon/golpes.cljs'), 'utf8');
+  const src = fs.readFileSync(path.join(root, 'src/zapbot/pokemon/legacy/golpes.cljs'), 'utf8');
   const bloco = src.slice(src.indexOf('(def nomes-pt'), src.indexOf('(defn- normalizar-nome'));
   const pares = [...bloco.matchAll(/"((?:\\.|[^"\\])*)"\s+"((?:\\.|[^"\\])*)"/g)];
   assert.equal(pares.length, Object.keys(nomes.nomes).length);
