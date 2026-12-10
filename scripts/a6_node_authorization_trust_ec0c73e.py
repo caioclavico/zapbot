@@ -62,14 +62,14 @@ def _sigstore(raw, bundle, *, workflow, sourceRef, workflowCommit, subjectSha256
         return False
 
 
-def _executor_message(raw, envelope, *, now):
+def _executor_message(raw, envelope, *, now, body_limit=4096):
     """Bind the authenticated transport bytes to the exact canonical v2 receipt."""
     expected = {"method", "path", "runner", "stamp", "nonce", "signature", "body"}
     if type(envelope) is not dict or set(envelope) != expected:
         raise ValueError("node-authorization-v2-executor-envelope")
     method, path, runner, stamp, nonce, sig, body = (
         envelope[k] for k in ("method", "path", "runner", "stamp", "nonce", "signature", "body"))
-    if (method != "POST" or path != PATH or type(body) is not bytes or not 0 < len(body) <= 4096
+    if (method != "POST" or path != PATH or type(body) is not bytes or not 0 < len(body) <= body_limit
             or not all(type(x) is str for x in (runner, stamp, nonce, sig))
             or not re.fullmatch(r"[a-zA-Z0-9_-]{8,128}", runner)
             or _sha(runner.encode("ascii")) != RUNNER_SHA256
@@ -95,9 +95,9 @@ def _executor_message(raw, envelope, *, now):
     return message, signature
 
 
-def _executor_signature(raw, envelope):
+def _executor_signature(raw, envelope, *, body_limit=4096):
     try:
-        message, signature = _executor_message(raw, envelope, now=int(time.time()))
+        message, signature = _executor_message(raw, envelope, now=int(time.time()), body_limit=body_limit)
         key = _read_enrolled_key(EXECUTOR_KEY, EXECUTOR_SPKI_SHA256)
         with tempfile.TemporaryDirectory(prefix="node-v2-executor-verify-") as folder:
             key_file, body, sig = (Path(folder) / name for name in ("key.der", "message", "signature"))

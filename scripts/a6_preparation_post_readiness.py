@@ -132,10 +132,33 @@ def host_after_install(*, transaction, read_plan, read_images, health_raw, healt
                                       clock=lambda:int(time.time()))
 
 
+def observe_candidate_images(sha, inspect):
+    """Read both official tags and immutable IDs; no retrieval or import."""
+    from a6_production_deploy import image_tag
+    need(sha==v2.SHA, "post-install-candidate-images-unverified")
+    pins=v2._digests()
+    refs=[ref for role,digest in pins.items()
+          for ref in (image_tag(role,sha),digest)]
+    result=inspect(["docker","image","inspect",*refs])
+    need(result.returncode==0,"post-install-candidate-images-unverified")
+    docs=json.loads(result.stdout)
+    need(type(docs) is list and len(docs)==len(refs),"post-install-candidate-images-unverified")
+    observed={}
+    for index,(role,digest) in enumerate(pins.items()):
+        pair=docs[2*index:2*index+2]
+        need(all(type(d) is dict and d.get("Architecture")=="amd64"
+             and d.get("Id")==digest
+             and (d.get("Config",{}).get("Labels") or {}).get("org.opencontainers.image.revision")==sha
+             and refs[2*index] in (d.get("RepoTags") or [])
+             for d in pair),
+             "post-install-candidate-images-unverified")
+        observed[role]={"dockerId":pair[1]["Id"],"digest":digest}
+    return observed
+
+
 def host_after_install_enrolled(*, transaction, health_raw, health_bundle):
     """Concrete enrolled host reader; no signer, publishing route or queue."""
     need(os.geteuid()==0, "post-install-root-required")
-    from a6_auto_deploy import prepare_official_images
 
     def read_plan():
         fd=os.open(PLAN,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -149,11 +172,7 @@ def host_after_install_enrolled(*, transaction, health_raw, health_bundle):
         return json.loads(raw),sha256(raw).hexdigest()
 
     def read_images(sha):
-        pins=v2._digests()
-        need(sha==v2.SHA and prepare_official_images(
-            {"sha":sha,**{s+"Digest":d for s,d in pins.items()}},_docker_read) is True,
-            "post-install-candidate-images-unverified")
-        return {s:{"dockerId":d,"digest":d} for s,d in pins.items()}
+        return observe_candidate_images(sha,_docker_read)
 
     return host_after_install(transaction=transaction,read_plan=read_plan,read_images=read_images,
                               health_raw=health_raw,health_bundle=health_bundle)
