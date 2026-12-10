@@ -1779,6 +1779,7 @@ function formatError(err) {
     NO_ACTIVE_POKEMON: '❓ Você precisa de um Pokémon na equipe para caçar.',
     HUNT_NO_CANDIDATES: '❌ Não consegui buscar um pokémon selvagem agora. Tente de novo.',
     POKEAPI_HTTP: '❌ A PokeAPI falhou ao buscar espécies. Tente de novo.',
+    POKEMON_CATALOG_UNAVAILABLE: '⚠️ O catálogo local não tem espécies disponíveis para este surto. Escolha outra área ou tente mais tarde.',
     POKEAPI_EMPTY: '❌ Não consegui buscar um pokémon selvagem agora. Tente de novo.',
     GYM_LOCKED: '🔒 Você ainda não pode desafiar este ginásio.\n\nRequisito: conquistar a insígnia anterior.\n\nPróximo comando:\n`!pk gym`',
     GYM_PROTECTED: '🛡️ Este ginásio está protegido.\n\nEnquanto isso, você pode disputar a insígnia contra o NPC, se estiver elegível: `!pk gym npc <tipo>`.',
