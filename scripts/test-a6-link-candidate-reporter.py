@@ -1,6 +1,9 @@
 import base64
 import copy
 import json
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 from a6_link_candidate_reporter import TARGET, EXPECTED_HEALTH, evaluate, isolated_health
 
@@ -23,6 +26,10 @@ class Receipt(unittest.TestCase):
         return evaluate(**{**dict(read_current=lambda:(copy.copy(self.plan),self.pin),
             validate=lambda **_:self.check,ci_verified=lambda sha:sha==TARGET["sha"],
             prepared_images=lambda:True,health=lambda _:EXPECTED_HEALTH,post=post,clock=lambda:self.t,sleep=wait),**kw})
+    def test_import_under_the_systemd_isolation_flags(self):
+        source=str(Path(__file__).resolve().with_name('a6_link_candidate_reporter.py'))
+        subprocess.run([sys.executable,'-I','-B','-c',
+            'import runpy,sys; runpy.run_path(sys.argv[1],run_name="fixture")',source],check=True)
     def test_positive_is_candidate_receipt_not_hotfix(self):
         self.assertEqual(self.prepare(),"prepared")
         self.assertEqual([x["state"] for x in self.log],["preparing","prepared"])

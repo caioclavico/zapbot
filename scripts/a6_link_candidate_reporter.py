@@ -13,6 +13,8 @@ import time
 import urllib.error
 import urllib.request
 
+# Python -I does not put the entrypoint directory on sys.path.
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 import a6_link_preparation_reporter as current
 
 PURPOSE = "odisseu-link-candidate-preparation-v1"

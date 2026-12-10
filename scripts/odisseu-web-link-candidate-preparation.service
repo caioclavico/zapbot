@@ -7,7 +7,7 @@ ConditionPathExists=/etc/odisseu-window-link/next-live-identity/transport.key
 Type=oneshot
 User=root
 Group=root
-ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/odisseu-window-link/candidate-status-v1/a6_link_candidate_reporter.py
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/odisseu-window-link/candidate-status-v2/a6_link_candidate_reporter.py
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 TimeoutStartSec=45
 RuntimeDirectory=odisseu-link-candidate-preparation
