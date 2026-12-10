@@ -589,7 +589,7 @@
        :candidates cands})
 
 (defn- preparar-caca-apos-pokeapi!
-  "Fence/save frescos após pokeapi. Se o slot ativo mudou desde o plano, replaneja
+  "Fence/save frescos após consultar o catálogo local. Se o slot ativo mudou desde o plano, replaneja
   e revalida elegibilidade — não inicia caça planejada para outro save."
   [jvm pokeapi ctx chat-id player-id area-pedida plano cands]
   (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})]
@@ -603,9 +603,9 @@
               bloqueio (.formatHuntEligibility jvm-present plano2)]
         (if bloqueio
           {:plano plano2 :cands nil :ativo ativo :bloqueio bloqueio}
-          (p/let [cands2 (desempenho/medir! ctx "pokemon_jvm_pokeapi_replan"
+          (p/let [cands2 (desempenho/medir! ctx "pokemon_jvm_catalog_hunt_replan"
                              #(.buildHuntCandidates pokeapi plano2))
-                  ;; Fence de novo após o segundo pokeapi (mesmo TOCTOU).
+                  ;; Fence de novo após o segundo acesso ao catálogo (mesmo TOCTOU).
                   ativo2 (.getActiveSave jvm #js {:chatId chat-id
                                                   :playerId player-id})]
             (if (not= (str (.-activeSaveId ativo2)) (str (.-activeSaveId plano2)))
@@ -2811,11 +2811,11 @@
                           bloqueio (.formatHuntEligibility jvm-present plano)]
                     (if bloqueio
                       (envelope-jvm pedido bloqueio)
-                      (p/let [cands (desempenho/medir! ctx "pokemon_jvm_pokeapi"
+                      (p/let [cands (desempenho/medir! ctx "pokemon_jvm_catalog_hunt"
                                        #(.buildHuntCandidates pokeapi plano))
                               op-id (.stableOperationId jvm-transport
                                                         (:requestId pedido) "hunt-start")
-                              ;; Fence fresco pós-pokeapi; 1 retry só em stale.
+                              ;; Fence fresco pós-catálogo; 1 retry só em stale.
                               started (start-hunt-jvm!
                                        jvm pokeapi ctx chat-id player-id
                                        area-pedida

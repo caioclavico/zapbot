@@ -16,8 +16,11 @@ const { PEDRAS } = (() => {
 })();
 
 const TOTAL_POKEMONS = 1025;
-const CACHE_MAX = 256;
-const cache = new Map();
+const {createReadCache} = require('./pokemon-read-cache.cjs');
+const makeEntries = () => createReadCache({ttlMs:30*60*1000,maxEntries:256,maxPending:32});
+const makeLookups = () => createReadCache({ttlMs:60*60*1000,maxEntries:128,maxPending:32});
+let cache = makeEntries();
+let jsonCache = makeLookups();
 
 const TIPOS_PT = {
   normal: 'Normal', fire: 'Fogo', water: 'Água', electric: 'Elétrico',
@@ -136,7 +139,15 @@ function formatarTipos(tipos) {
     .join('/');
 }
 
-async function buscarJson(url) {
+function buscarJson(url) {
+  const key = url.replace(/\/$/, '');
+  if (!/^https:\/\/pokeapi\.co\/api\/v2\/(?:pokemon|pokemon-species|evolution-chain)\/[a-z0-9-]+$/.test(key)) {
+    throw new Error('URL inesperada no catálogo Pokémon.');
+  }
+  return jsonCache.get(key, () => buscarJsonDireto(url));
+}
+
+async function buscarJsonDireto(url) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 15000);
   try {
@@ -148,7 +159,7 @@ async function buscarJson(url) {
       err.status = res.status;
       throw err;
     }
-    return res.json();
+    return await res.json();
   } finally {
     clearTimeout(t);
   }
@@ -243,7 +254,7 @@ async function traduzir(texto, origem = 'en', destino = 'pt') {
     + `?client=gtx&dt=t&sl=${origem}&tl=${destino}`
     + `&q=${encodeURIComponent(texto)}`;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, {signal: AbortSignal.timeout(3000)});
     if (!res.ok) return texto;
     const data = await res.json();
     return (data[0] || []).map((row) => row[0]).join('') || texto;
@@ -256,7 +267,8 @@ async function buscarDados(entrada) {
   const slug = normalizar(entrada);
   const dados = await buscarJson(`https://pokeapi.co/api/v2/pokemon/${slug}`);
   if (!dados) return null;
-  const especie = await buscarJson(`https://pokeapi.co/api/v2/pokemon-species/${slug}`);
+  const especieSlug = normalizar(dados.species?.name || slug);
+  const especie = await buscarJson(`https://pokeapi.co/api/v2/pokemon-species/${especieSlug}`);
   let cadeia = null;
   if (especie && especie.evolution_chain && especie.evolution_chain.url) {
     cadeia = await buscarJson(especie.evolution_chain.url);
@@ -285,40 +297,17 @@ async function buscarDados(entrada) {
   };
 }
 
-function cachePut(chave, pokemon) {
-  if (cache.size >= CACHE_MAX) {
-    const first = cache.keys().next().value;
-    cache.delete(first);
-  }
-  cache.set(chave, pokemon);
-  if (pokemon && pokemon.nome) {
-    cache.set(normalizar(pokemon.nome), pokemon);
-  }
-  return pokemon;
-}
-
-/**
- * Resolve espécie enriquecida (textos pt). null = não encontrado.
- * Rejeita só em falha de rede/API inesperada (quem chama decide a mensagem).
- */
+/** Public Pokédex only: player state never goes through this cache. */
 async function dadosEspecie(entrada) {
   const chave = normalizar(entrada);
-  const cached = cache.get(chave);
-  if (cached && cached['versao-evolucoes'] === 2
-      && cached['descricao-pt'] != null
-      && cached['habilidades-pt'] != null) {
-    return cached;
-  }
-  const pokemon = await buscarDados(entrada);
-  if (!pokemon) return null;
-  const descricaoPt = pokemon['descricao-en']
-    ? await traduzir(pokemon['descricao-en'], 'en', 'pt')
-    : '';
-  const habilidadesPt = await traduzir(pokemon['habilidades-en'], 'en', 'pt');
-  return cachePut(chave, {
-    ...pokemon,
-    'descricao-pt': descricaoPt,
-    'habilidades-pt': habilidadesPt
+  return cache.get(chave, async () => {
+    const pokemon = await buscarDados(chave);
+    if (!pokemon) return null;
+    const [descricaoPt, habilidadesPt] = await Promise.all([
+      traduzir(pokemon['descricao-en'], 'en', 'pt'),
+      traduzir(pokemon['habilidades-en'], 'en', 'pt'),
+    ]);
+    return {...pokemon, 'descricao-pt':descricaoPt, 'habilidades-pt':habilidadesPt};
   });
 }
 
@@ -377,7 +366,8 @@ async function lookup(entrada, botName) {
 
 /** Só para testes. */
 function _resetCacheForTests() {
-  cache.clear();
+  cache = makeEntries();
+  jsonCache = makeLookups();
 }
 
 module.exports = {
