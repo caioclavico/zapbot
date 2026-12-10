@@ -68,6 +68,13 @@ class NodeOperationalRegistration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"mounts-mismatch"):
             self.verify(observed=a)
 
+    def test_docker_mount_order_is_not_identity_drift(self):
+        mounts=[{"Destination":"/b","Source":"/source2"},{"Destination":"/a","Source":"/source1"}]
+        self.assertEqual(reg.canonical_docker_mounts(mounts),reg.canonical_docker_mounts(mounts[::-1]))
+        self.assertEqual(reg.canonical_docker_mounts(mounts)[0],mounts[1])
+        with self.assertRaisesRegex(ValueError,"duplicate"):
+            reg.canonical_docker_mounts([mounts[0],mounts[0]])
+
     def test_registration_is_append_once(self):
         with tempfile.TemporaryDirectory() as temp:
             doc=self.verify();p=Path(temp)

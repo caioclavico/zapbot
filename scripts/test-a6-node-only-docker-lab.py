@@ -100,7 +100,7 @@ def fixture_data(engine, exact_jvm):
             observation[role]={"id":raw["Id"],"image":raw["Image"],
                "revision":raw["Config"]["Labels"][LABEL],"running":raw["State"]["Running"],
                "state":raw["State"]["Status"],"autoRemove":raw["HostConfig"]["AutoRemove"],
-               "mounts":raw["Mounts"]}
+               "mounts":reg.canonical_docker_mounts(raw["Mounts"])}
         return observation
 
     original=capture()
@@ -212,7 +212,8 @@ def run_locked_lab(engine, zip_path, evidence, held):
     require(docker("image","ls","--quiet",TAG,get=True).strip()=="","candidate already loaded")
     def observe():
         record=capture()
-        print("LAB_OBS",checksum(record), {k:record[k]["state"] for k in NAMES},flush=True)
+        print("LAB_OBS",checksum(record), {k:record[k]["state"] for k in NAMES},
+              "changed", [k for k in origin if origin[k]!=record[k]],flush=True)
         return record
     record=executor._transition(before=origin,gate=gate,evidence=evidence,authorization=auth,signature=signature,
       verify=verify,clock=lambda:int(time.time()),held=held,read=observe,

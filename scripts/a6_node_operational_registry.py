@@ -46,6 +46,12 @@ def _mounts(observed):
     return found
 
 
+def canonical_docker_mounts(value):
+    """Docker inspection order can vary; preserve every mount field by destination."""
+    mounts = _mounts(value)
+    return [mounts[key] for key in sorted(mounts)]
+
+
 def authorization_fields(*, before, artifact, transaction, issued_at, expires_at):
     """Exact fields the separate operator must sign; this function does not authorize."""
     validate_snapshot(before)
@@ -196,7 +202,7 @@ def read_live_snapshot():
         snapshot[role]={"id":c["Id"],"image":c["Image"],
                         "revision":image["Config"]["Labels"]["org.opencontainers.image.revision"],
                         "running":c["State"]["Running"],"state":c["State"]["Status"],
-                        "autoRemove":c["HostConfig"]["AutoRemove"],"mounts":c["Mounts"]}
+                        "autoRemove":c["HostConfig"]["AutoRemove"],"mounts":canonical_docker_mounts(c["Mounts"])}
     need(hold.read()=="true" and read(plan_path)==p and read(journal_path)==j,
          "node-transition-live-origin-changed")
     validate_snapshot(snapshot)
