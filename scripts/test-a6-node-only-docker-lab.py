@@ -62,7 +62,7 @@ def make_fixture(s, image, node_config):
     scope = "node" if s.lower().endswith("node") else "jvm"
     volume = "node-lab-state" if scope=="node" else LIVE_VOLUME
     args = ["create","--name",NAMES[s],"--network","none","--read-only","--cap-drop","ALL",
-            "--security-opt","no-new-privileges","--user","1000:1000",
+            "--security-opt","no-new-privileges","--init","--user","1000:1000",
             "--entrypoint","/bin/sh","--workdir","/app","--restart","no",
             "--health-cmd","true","--health-interval","1s","--health-timeout","1s",
             "--health-start-period","1s","--health-start-interval","1s","--health-retries","3",
@@ -198,10 +198,17 @@ def run_locked_lab(engine, zip_path, evidence, held):
         def check_origin(self, snapshot):return d.check_origin(snapshot)
         def import_node(self, image):return d.import_node(zip_path,image)
         def replace_node(self,*args):return d.replace_node(*args)
+    def holders():
+        ok=executor._same_datomic_holders()
+        print("LAB_HOLDER_CHECK",ok,
+              repr(docker("ps","-a","--filter","volume="+LIVE_VOLUME,
+                   "--format","{{.Names}}\t{{.State}}",get=True)),flush=True)
+        return ok
+
     require(docker("image","ls","--quiet",TAG,get=True).strip()=="","candidate already loaded")
     record=executor._transition(before=origin,gate=gate,evidence=evidence,authorization=auth,signature=signature,
       verify=verify,clock=lambda:int(time.time()),held=held,read=capture,
-      holders=executor._same_datomic_holders,driver=Adapter(),reserve=lambda *_:None,persist=lambda doc:doc)
+      holders=holders,driver=Adapter(),reserve=lambda *_:None,persist=lambda doc:doc)
     observed=capture()
     require(record["fullDeployAuthorized"] is False and observed["node"]["image"]==executor.BUILD
             and record["authorization"]["nodeImageSha"]==executor.OVERLAY

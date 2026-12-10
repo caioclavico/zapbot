@@ -78,7 +78,7 @@ class NodeOnlyExecutor(unittest.TestCase):
                 return trial
             with self.subTest(field=field),self.assertRaises(ValueError):
                 self.run_trial(model=bad)
-        with self.assertRaisesRegex(ValueError,"postcheck-drift"):
+        with self.assertRaisesRegex(ValueError,"postcheck-datomic-holder-drift"):
             self.run_trial(holders=lambda:False)
 
     def test_docker_plan_only_adds_private_scope_configuration(self):

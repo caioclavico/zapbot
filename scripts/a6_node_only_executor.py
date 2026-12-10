@@ -155,7 +155,9 @@ def _transition(*, before, gate, evidence, authorization, signature, verify, clo
     observed = read()
     record = _registration(before=before,observed=observed,evidence=evidence,authorization=authorization,
                            signature=signature,verify=verify,clock=clock,held=held)
-    need(holders() is True and held() is True and read() == observed, "node-transition-postcheck-drift")
+    need(holders() is True,"node-transition-postcheck-datomic-holder-drift")
+    need(held() is True,"node-transition-postcheck-lock-drift")
+    need(read() == observed,"node-transition-postcheck-inventory-drift")
     _authorized(before,evidence,authorization,signature,verify,clock)
     return persist(record)
 
