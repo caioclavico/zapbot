@@ -6,6 +6,7 @@
  */
 
 const PAGE_SIZE = 12;
+const { availableEggs, summarizeEggInventory } = require('./egg-inventory-summary.cjs');
 const nomesGolpe = require('./move-names.cjs');
 const efeitosGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effects.json'), 'utf8'));
 const auditoriaGolpe = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'move-effect-audit.json'), 'utf8'));
@@ -550,6 +551,12 @@ function menuGolpes(pokemon, tiposDefesa, habilidadeDefensor, comandoBase) {
   if (!gs.length) return null;
   return gs.map((g, i) => {
     const linha = linhaGolpe(i, g, tiposDefesa || [], habilidadeDefensor);
+    if (g && g.indisponivel) {
+      const motivo = g.motivoIndisponivel === 'torment' ? 'Tormento impede repetir'
+        : g.motivoIndisponivel === 'disabled' ? 'Desabilitado neste turno'
+          : 'Indisponível neste turno';
+      return `${linha}\n   🔒 ${motivo}`;
+    }
     if (!comandoBase) return linha;
     return `${linha}\n   → \`${comandoBase} ${i + 1}\``;
   }).join('\n');
@@ -737,6 +744,54 @@ function formatPokemonStorageLine(data) {
     return `📦 Armazenamento Pokémon: ${ocupacao}/${capacidade} — CHEIO`;
   }
   return `📦 Armazenamento Pokémon: ${ocupacao}/${capacidade}`;
+}
+
+function formatPokemonRetrospective(data) {
+  const year = data?.year;
+  const total = data?.eventCount;
+  if (!Number.isSafeInteger(year) || year < 2000 || year > 2099
+      || !Number.isSafeInteger(total) || total < 0) {
+    return '⚠️ Não consegui carregar a retrospectiva Pokémon agora.';
+  }
+  const header = `🎉 *RETROSPECTIVA POKÉMON ${year}*`;
+  const coverage = 'ℹ️ Os números podem estar incompletos, pois dependem do histórico disponível no Odisseu.';
+  if (!total) return `${header}\n\nAinda não há atividades Pokémon suas registradas para esse ano neste chat.\n\n${coverage}`;
+  const lines = [header, '', '🧢 *Sua jornada neste chat*'];
+  const fields = [
+    ['wildCaptures', '🎯 Capturas selvagens confirmadas'],
+    ['evolutions', '🧬 Evoluções registradas'],
+    ['gymWins', '🏟️ Vitórias em ginásios registradas'],
+    ['pvpWins', '⚔️ Vitórias PvP registradas'],
+    ['raidsJoined', '🤝 Inscrições em raids registradas']
+  ];
+  for (const [key, label] of fields) {
+    const value = data?.stats?.[key];
+    if (Number.isSafeInteger(value) && value > 0) lines.push(`${label}: ${value}`);
+  }
+  if (Number.isSafeInteger(data.activeDays) && data.activeDays > 0) {
+    lines.push(`📅 Dias com atividade registrada: ${data.activeDays}`);
+  }
+  const trophies = new Map([
+    ['wild-captures', 'Mestre da Caça'],
+    ['evolutions', 'Mestre das Evoluções'],
+    ['gym-wins', 'Lenda dos Ginásios'],
+    ['pvp-wins', 'Mestre do PvP'],
+    ['raids-joined', 'Presença de Ouro nas Raids']
+  ]);
+  const earned = new Map();
+  if (Array.isArray(data.trophies)) {
+    for (const item of data.trophies) {
+      if (trophies.has(item?.category)) earned.set(item.category, item.tied === true);
+    }
+  }
+  if (earned.size) {
+    lines.push('', data.leaderSoFar ? '🏆 *Liderança do ano até agora*' : '🏆 *Seus troféus do ano*');
+    for (const [category, title] of trophies) {
+      if (earned.has(category)) lines.push('• ' + title + (earned.get(category) ? ' (empate na liderança)' : ''));
+    }
+  }
+  lines.push('', coverage, '_Saves importados e mensagens do WhatsApp não entram na contagem._');
+  return lines.join('\n');
 }
 
 function formatTrainer(data, playerName, prefix = '!pk') {
@@ -1093,7 +1148,7 @@ function formatTeams(data, prefix = '!pk') {
     const indices = Array.isArray(team.indices) ? team.indices.map((i) => i == null ? '?' : Number(i) + 1) : [];
     return `• *${team.name || '?'}*: ${indices.length ? indices.join(', ') : ids.join(', ')}`;
   });
-  return `👥 *Escalações salvas*\n${lines.join('\n')}\n\nUse ${prefix} times usar <nome> [liga|ginasio].`;
+  return `👥 *Escalações salvas*\n${lines.join('\n')}\n\n📌 \`${prefix} times usar <nome> ginasio\` — prepara o time para Kanto.`;
 }
 
 function formatDiscoveries(data, prefix = '!pk') {
@@ -1453,27 +1508,33 @@ function formatMainMenu(onboarding, prefix = '!pk') {
   const st = (onboarding && onboarding.status) || 'not_started';
   if (!onboarding || !onboarding.hasTrainer || st === 'not_started') {
     return [
-      '🌟 *Pokémon RPG*',
+      '🧭 *Pokémon Odisseu*',
       'Bem-vindo, treinador! Sua jornada ainda não começou.',
       '',
-      `Para criar seu perfil e receber o kit inicial:`,
-      `👉 ${prefix} iniciar`
+      ...pokemonFooter([`\`${prefix} iniciar\` — criar seu perfil e receber o kit inicial`]).slice(1)
     ].join('\n');
   }
   if (st === 'awaiting_starter') {
     return [
-      '🌟 *Pokémon RPG*',
+      '🧭 *Pokémon Odisseu*',
       'Você já tem o kit inicial. Falta escolher o primeiro Pokémon!',
       '',
-      `Veja as opções: ${prefix} iniciar`,
-      `Escolha: ${prefix} inicial <1|2|3>`
+      ...pokemonFooter([
+        `\`${prefix} iniciar\` — ver as opções`,
+        `\`${prefix} inicial <1|2|3>\` — escolher seu Pokémon`
+      ]).slice(1)
     ].join('\n');
   }
   return [
-    '🧢 *Pokémon RPG* — menu',
+    '🧭 *Pokémon Odisseu* — Central do Treinador',
     ...MENU_CMDS.map((l) => `• ${l}`),
+    `• \`${prefix} temporada\` — ranking semanal de territórios`,
     '',
-    `Ex.: ${prefix} treinador · ${prefix} cacar · ${prefix} mochila`
+    ...pokemonFooter([
+      `\`${prefix} treinador\` — ver seu perfil`,
+      `\`${prefix} cacar\` — sair para caçar`,
+      `\`${prefix} ajuda\` — ver todos os comandos`
+    ]).slice(1)
   ].join('\n');
 }
 
@@ -1724,17 +1785,20 @@ function formatError(err) {
     ELITE_LOCKED: '🔒 A Elite dos Quatro pede as oito insígnias.\n\n📌 `!pk insignias`',
     ELITE_SEQUENCE: 'A Elite é em sequência. Derrota volta para Lorelei.\n\n📌 `!pk elite`',
     CHAMPION_LOCKED: '🔒 O campeonato abre depois da Elite.\n\n📌 `!pk elite`',
-    GYM_TERRITORY_LIMIT: '🏰 Você já domina dois ginásios.\n\nPara conquistar outro, primeiro libere um território com `!pk gym abandonar <tipo>`.',
-    GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nUtilize `!pk gym defender <tipo>`.',
+    GYM_TERRITORY_LIMIT: '🏰 Você atingiu o limite de territórios.\n\nPara liberar um, confirme com `!pk gym abandonar <tipo> sim` (ex.: `!pk gym abandonar eletrico sim`). Sem o `sim`, o bot só mostra os detalhes. Sua insígnia permanece.',
+    GYM_EMPTY: '🏳️ Esse ginásio já está com o líder NPC. Não há território para abandonar.',
+    NOT_GYM_LEADER: '⚠️ Este save não lidera esse ginásio. Confira seu território e seu save ativo antes de tentar novamente.',
+    GYM_TEAM_SPECIALTY: '❌ Sua equipe precisa de pelo menos dois Pokémon do tipo do ginásio.\n\nTroque o trio com `!pk gym time 1 2 3` ou informe os números no `!pk gym defender <tipo> 1 2 3`.',
     GYM_DEFENDER_LOCKED: '❌ Esse Pokémon está registrado como defensor.\n\nA Joy pode curá-lo. Para troca ou transferência, atualize a equipe com `!pk gym defender`.',
+    GYM_LEGACY_DEFENSE: '⚠️ A defesa antiga precisa ser conferida antes de trocar a equipe. Nada foi alterado.',
     GYM_DEFENDER_MISSING: '❌ A equipe defensora não pertence mais a este treinador.\n\nO líder precisa atualizar o time com `!pk gym defender`.',
     GYM_SWITCH_LIMIT: '🔄 Você já usou as três trocas voluntárias desta batalha de ginásio.',
     GYM_SWITCH_ONLY: '🔄 Troca voluntária só existe na batalha de ginásio: `!pk gym trocar <n>`.',
     GYM_SWITCH_INDEX: '❓ Esse número não está na reserva. Veja o painel com `!pk gym batalha`.',
     GYM_DAILY_LIMIT: '⏳ Você já recebeu a recompensa deste ginásio hoje. A revanche da insígnia abre à meia-noite de São Paulo.',
     CANNOT_CHALLENGE_OWN_GYM: '🏛️ Você já lidera este ginásio.',
-    INVALID_GYM_TEAM: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo> 1 2 3.',
-    GYM_TEAM_UNHEALTHY: '❓ Escale três Pokémon saudáveis: !pk gym defender <tipo>.',
+    INVALID_GYM_TEAM: '❓ Salve três Pokémon diferentes com `!pk gym time 1 2 3` ou passe os números no `!pk gym defender <tipo> 1 2 3`.',
+    GYM_TEAM_UNHEALTHY: '💚 Seu time de ginásio já está salvo, mas pelo menos um Pokémon está sem HP.\n\nVeja a equipe com `!pk gym time`, cure com `!pk joy` e tente de novo. Não precisa salvar a equipe de novo.',
     GYM_CHALLENGES_DISABLED: '🚧 Desafios de ginásio temporariamente suspensos para manutenção. Consultas e outros comandos seguem normais.',
     INVALID_GYM_NPC_TEAM: '❌ Não consegui montar o time do líder. Tente de novo.',
     UNKNOWN_GYM: '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta, venenoso, psiquico, fogo ou terrestre.',
@@ -1907,6 +1971,35 @@ function formatHuntStorageHint(plan) {
  * Estado de batalha estilo legado (HP barras + menu de golpes numerados).
  * Retorna texto ou mensagem de erro controlado se HP/golpes faltarem.
  */
+
+function pokemonFooter(commands) {
+  const rows = commands.filter(Boolean);
+  return rows.length ? ['', '📌 *Próximos comandos*', ...rows] : [];
+}
+
+function gymBattleMode(b) {
+  const mode = String(b?.modo || '').replace(/^:/, '');
+  return mode === 'elite' || mode === 'campeao' ? mode : 'gym';
+}
+
+function isKantoChampionVictory(data, encounter) {
+  const mode = gymBattleMode({ modo: data?.battle?.modo || encounter?.modo });
+  const outcome = data?.battle?.outcome || data?.outcome;
+  const result = data?.gymResolve;
+  return mode === 'campeao' && (!outcome || outcome === 'win')
+    && (result?.venceu ?? (outcome === 'win')) === true
+    && result?.campeao?.transferiu !== false;
+}
+
+function gymBattleTitle(b) {
+  const mode = gymBattleMode(b);
+  if (mode === 'elite') return '❄️ *ELITE DOS QUATRO*';
+  if (mode === 'campeao') return '👑 *DESAFIO DO CAMPEÃO*';
+  if (b.modo === 'insignia') return '🎖️ *DESAFIO DE INSÍGNIA*';
+  if (b.modo === 'territorio') return '🏰 *DISPUTA DE TERRITÓRIO*';
+  return '🏟️ *BATALHA DE GINÁSIO*';
+}
+
 function formatBattleState(battle, prefix = '!pk', opts = {}) {
   const b = battle || {};
   const x = b.pokemonX || (b.pokemons && b.pokemons.x) || {};
@@ -1916,8 +2009,7 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
   const area = b.area || opts.area || {};
   const clima = b.clima || opts.clima || {};
   const gym = b.kind === 'gym' || Boolean(b.gymId);
-  const modo = String(b.modo || '');
-  const verbo = (modo === 'elite' || modo === 'campeao') ? modo : 'gym';
+  const verbo = gymBattleMode(b);
   const hpX = hpPair(x, hp.x);
   const hpO = hpPair(o, hp.o);
   if (!hpX || !hpO) {
@@ -1927,19 +2019,41 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
   const comandoGolpe = gym ? `${prefix} ${verbo} atk` : `${prefix} atacar`;
   const golpes = menuGolpes(x, o.tipos || [], o.habilidade, comandoGolpe);
   if (!golpes) {
-    return `❌ Golpes ausentes para *${nomePokemon(x)}*. Reinicie a batalha.`;
+    return gym ? [`❌ Golpes ausentes para *${nomePokemon(x)}*.`, ...pokemonFooter([
+      `\`${prefix} ${verbo} batalha\` — voltar ao painel`
+    ])].join('\n') : `❌ Golpes ausentes para *${nomePokemon(x)}*. Reinicie a batalha.`;
+  }
+  if (gym) {
+    const firstReady = (x.golpes || []).findIndex(g => slotGolpeDisponivel(g, verbo));
+    const podeAtacar = hpX.atual > 0 && firstReady >= 0;
+    const podeTrocar = Number(b.reservasX) > 0;
+    return [
+      gymBattleTitle(b),
+      b.gymNome ? `📍 ${b.gymNome}` : null,
+      b.liderNome ? `👤 Adversário: *${b.liderNome}*` : null,
+      '',
+      `🐾 Seu Pokémon: *${nomePokemon(x)}*${emojiStatus(status.x)}${x.raridade ? ` · ${textoRaridade(x)}` : ''}`,
+      barraHp(hpX.atual, hpX.max),
+      `👾 Adversário: *${nomePokemon(o)}*${emojiStatus(status.o)}${o.raridade ? ` · ${textoRaridade(o)}` : ''}`,
+      barraHp(hpO.atual, hpO.max),
+      b.reservasX != null || b.reservasO != null ? `🔄 Reservas: você ${b.reservasX ?? '?'} · adversário ${b.reservasO ?? '?'}` : null,
+      '',
+      `⚔️ *Golpes de ${nomePokemon(x)}*`,
+      podeAtacar ? golpes : (hpX.atual <= 0 ? 'Seu Pokémon está sem HP.' : 'Nenhum golpe está disponível neste turno.'),
+      ...pokemonFooter([
+        podeAtacar ? `\`${prefix} ${verbo} atk ${firstReady + 1}\` — exemplo; escolha um golpe disponível acima` : null,
+        podeTrocar ? (verbo === 'gym' ? `\`${prefix} gym trocar\` — veja as opções de troca` : `\`${prefix} ${verbo} trocar <n>\` — informe o número da reserva`) : null,
+        `\`${prefix} ${verbo} batalha\` — reabra este painel`,
+        `\`${prefix} ${verbo} ${verbo === 'gym' ? 'sair' : 'desistir'}\` — encerre sua participação`
+      ])
+    ].filter(v => v != null).join('\n');
   }
   const nGolpes = ((x.golpes) || []).length;
-  const cabecalho = gym
-    ? `🏛️ *${b.gymNome || b.gymId || 'Ginásio'}* — vs ${b.liderNome || 'líder'}`
-    : [
+  const cabecalho = [
       area.nome
         ? `${area.emoji || '🗺️'} *${area.nome}*${clima.nome ? ` • ${clima.emoji || '☁️'} ${clima.nome}` : ''}`
         : null
     ].filter(Boolean).join('\n');
-  const reservas = gym && (b.reservasX != null || b.reservasO != null)
-    ? `Reservas: você ${b.reservasX != null ? b.reservasX : '?'} · líder ${b.reservasO != null ? b.reservasO : '?'}`
-    : null;
   // Raridade do mon do jogador = persistida nele (nunca fallback do adversário).
   const rarX = x.raridade ? ` · ${textoRaridade(x)}` : '';
   const rarO = o.raridade ? ` · ${textoRaridade(o)}` : '';
@@ -1950,16 +2064,13 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
     barraHp(hpX.atual, hpX.max),
     `👾 *${nomePokemon(o)}*${emojiStatus(status.o)}${rarO}`,
     barraHp(hpO.atual, hpO.max),
-    reservas,
     '',
-    gym
-      ? `Escolha: ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ${verbo} trocar · ${prefix} ${verbo} desistir · ${prefix} ${verbo} batalha`
-      : `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
+    `Escolha: ${prefix} atacar <1-${nGolpes}> · ${prefix} <1-${nGolpes}> · ${prefix} defender · ${prefix} pocao · ${prefix} sair`,
     golpes,
-    '',
-    gym
-      ? `📖 Ações: ${prefix} ${verbo} batalha · ${prefix} ${verbo} atk <1-${nGolpes}> · ${prefix} ajuda ${verbo}`
-      : `📖 Ações: ${prefix} atacar ajuda · ${prefix} defender · ${prefix} pocao · ${prefix} sair`
+    ...pokemonFooter([
+      `\`${prefix} atacar ajuda\` — ver ajuda dos golpes`,
+      `\`${prefix} defender\` · \`${prefix} pocao\` · \`${prefix} sair\``
+    ])
   ].filter(v => v !== null).join('\n');
 }
 
@@ -2141,16 +2252,25 @@ function formatGymPokemonRewards(gymResolve) {
   return lines;
 }
 
-function formatGymResolve(gymResolve, battle, data) {
+function formatGymResolve(gymResolve, battle, data, prefix = '!pk') {
   if (!gymResolve) return null;
   const nome = (battle && battle.gymNome) || 'ginásio';
   const peLines = formatGymPeBreakdown(gymResolve);
   const pokeLines = formatGymPokemonRewards(gymResolve);
   const piLines = formatConfirmedPiLines(data || gymResolve || {});
+  const mode = gymBattleMode(battle);
+  const resultName = mode === 'elite' ? 'NA ELITE' : (mode === 'campeao' ? 'NO DESAFIO DO CAMPEÃO' : 'NO GINÁSIO');
+  const regularNext = gymResolve.premio === 'primeira'
+    ? `\`${prefix} insignias\` — veja sua nova insígnia`
+    : (gymResolve.occupied && battle?.gymId ? `\`${prefix} gym ${battle.gymId}\` — veja o seu território` : null);
+  const next = mode === 'elite' ? `\`${prefix} elite progresso\` — confira em que ponto da Elite você está`
+    : (mode === 'campeao' ? `\`${prefix} campeao\` — confira o campeão do grupo` : `\`${prefix} gym\` — veja os desafios disponíveis`);
   if (gymResolve.venceu) {
     const rew = gymResolve.reward || {};
     return [
-      `🏆 *VITÓRIA NO GINÁSIO!*`,
+      isKantoChampionVictory({ battle, gymResolve })
+        ? '🏆 *VOCÊ É O NOVO CAMPEÃO DE KANTO!*'
+        : `🏆 *VITÓRIA ${resultName}!*`,
       `🏛️ *${nome}*`,
       gymResolve.premio === 'primeira'
         ? 'Nova insígnia conquistada e próximo ginásio liberado!'
@@ -2168,14 +2288,15 @@ function formatGymResolve(gymResolve, battle, data) {
       gymResolve.occupied
         ? '🏛️ Você é o novo líder. Seus Pokémon continuam na coleção e podem caçar, raidear e batalhar.'
         : null,
-      pokeLines.length || peLines.length || piLines.length ? '📈 *Recompensas recebidas!*' : null
-    ].filter(Boolean).join('\n');
+      pokeLines.length || peLines.length || piLines.length ? '📈 *Recompensas recebidas!*' : null,
+      ...pokemonFooter([regularNext, next])
+    ].filter(v => v != null).filter((v, i, arr) => v !== '' || arr[i - 1] !== '').join('\n');
   }
   if ((battle && battle.outcome) === 'draw') {
-    return `⚖️ Empate no ginásio *${nome}*. Sem ocupação nem recompensa diária.`;
+    return [`⚖️ *EMPATE ${resultName}*`, `🏟️ *${nome}*`, 'Sem conquista de território nem recompensa diária.', ...pokemonFooter([next])].join('\n');
   }
   return [
-    `💥 *DERROTA NO GINÁSIO!*`,
+    `💥 *DERROTA ${resultName}!*`,
     `🏛️ *${nome}*`,
     '',
     ...peLines,
@@ -2183,12 +2304,8 @@ function formatGymResolve(gymResolve, battle, data) {
     ...pokeLines,
     ...piLines,
     '',
-    'Cure o time com `!pk joy` ou uma poção antes de tentar de novo.',
-    '',
-    '*📌 Próximos comandos*',
-    '`!pk joy` — Curar na Enfermaria.',
-    '`!pk gym` — Ver o ginásio e o líder atual.',
-    '`!pk gym desafiar` — Preparar outra tentativa.'
+    'Recupere a equipe antes do próximo desafio.',
+    ...pokemonFooter([`\`${prefix} joy\` — ver a Enfermaria`, next])
   ].filter((line, idx, arr) => {
     if (line === '' && (idx === 0 || arr[idx - 1] === '')) return false;
     return line != null;
@@ -2214,7 +2331,7 @@ function formatGymChallengeStart(data, prefix = '!pk') {
   const b = (data && data.battle) || {};
   const intro = `🏛️ Desafio contra *${b.liderNome || 'líder'}*!`;
   if (b.pokemonX && ((b.pokemonX.golpes) || []).length && b.pokemonO) {
-    return `${intro}\n\n${formatBattleState(b, prefix)}`;
+    return formatBattleState(b, prefix);
   }
   const x = b.pokemonX || {};
   const o = b.pokemonO || {};
@@ -2224,7 +2341,7 @@ function formatGymChallengeStart(data, prefix = '!pk') {
     `HP: ${b.hp && b.hp.x != null ? b.hp.x : '?'} · ${b.hp && b.hp.o != null ? b.hp.o : '?'}`,
     `Reservas: você ${b.reservasX != null ? b.reservasX : 2} · líder ${b.reservasO != null ? b.reservasO : 2}`,
     golpesLinha(x) ? `Seus golpes: ${golpesLinha(x)}` : null,
-    `Ataque: ${prefix} gym atk <1-4> · painel: ${prefix} gym batalha`
+    ...pokemonFooter([`\`${prefix} ${gymBattleMode(b)} batalha\` — abra o painel para ver golpes e HP`])
   ].filter(Boolean).join('\n');
 }
 
@@ -2294,7 +2411,7 @@ function formatBattleTurn(data, prefix = '!pk') {
   const area = b.area || {};
   const gym = b.kind === 'gym' || Boolean(b.gymId);
   if (data.gymResolve || (!b.active && gym && b.outcome)) {
-    return formatGymResolve(data.gymResolve || { venceu: b.outcome === 'win' }, b, data);
+    return formatGymResolve(data.gymResolve || { venceu: b.outcome === 'win' }, b, data, prefix);
   }
   const bolsaCheiaLiberou = Boolean(
     data.selvagemLiberadoBolsaCheia || b.selvagemLiberadoBolsaCheia
@@ -2426,9 +2543,12 @@ function formatBattleTurn(data, prefix = '!pk') {
   }
   const rivalLinha = la.mensagemRival || null;
   const cabeçalhoTurno = [
-    switchLine,
+    gym ? null : switchLine,
     acaoLinha,
     rivalLinha,
+    gym && b.lastSwitch && b.lastSwitch.side === 'x' && b.lastSwitch.nome
+      ? `🔁 Seu Pokémon ativo agora é *${b.lastSwitch.nome}*.`
+      : gym ? switchLine : null,
     `⚔️ Turno ${b.turnIndex != null ? b.turnIndex : '?'}`
   ].filter(Boolean).join('\n');
   const estado = formatBattleState(b, prefix);
@@ -2686,7 +2806,7 @@ const GYM_SUB = {
   abandonar: 'abandonar', deixar: 'abandonar',
   atk: 'atk', atacar: 'atk', ataque: 'atk',
   trocar: 'trocar', troca: 'trocar',
-  desistir: 'desistir', render: 'desistir',
+  sair: 'desistir', desistir: 'desistir', render: 'desistir',
   batalha: 'batalha', painel: 'batalha',
   pot: 'pocao', pocao: 'pocao', 'poção': 'pocao',
   fru: 'fruta', fruta: 'fruta', 'fruta-dourada': 'fruta-dourada', dourada: 'fruta-dourada',
@@ -2700,128 +2820,129 @@ function resolveGymSubcommand(token) {
   return GYM_SUB[raw] || raw || null;
 }
 
-function formatGymsOverview(data, prefix = '!pk') {
-  const gyms = data.gyms || [];
-  const badges = gyms.filter((g) => g.insignia).length;
-  const terr = Number(data.gymDefenseCount || 0);
-  const lines = [
-    '🏟️ *LIGA POKÉMON DE KANTO*',
-    `🎖️ Suas insígnias: ${badges}/8`,
-    `🏰 Seus territórios: ${terr}/2`,
-    ''
-  ];
-  if (data.desafioHabilitado === false) {
-    lines.push(`🚧 Desafios temporariamente suspensos. ${data.desafioBloqueio || ''}`.trim());
-    lines.push('');
+const SEASON_END_DATE = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Campo_Grande',
+  weekday: 'long',
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23'
+});
+
+function formatGymSeasonDeadline(season) {
+  const end = season?.fimMs;
+  if (!Number.isFinite(end) || end <= 0 || end > 8.64e15) {
+    return '⏳ A temporada de territórios vira toda segunda às 00h (horário de MS).';
   }
-  let proximo = null;
-  for (const g of gyms) {
-    const lider = g.ocupacao
-      ? `Líder territorial: ${g.ocupacao.nome || g.ocupacao.playerId}`
-      : `Líder territorial: ${g.liderNpc}`;
-    if (g.insignia) {
-      lines.push(`✅ ${g.nome}`);
-      lines.push(lider);
-    } else if (g.desbloqueado) {
-      lines.push(`🔓 ${g.nome}`);
-      lines.push('Disponível para conquistar insígnia.');
-      if (!proximo) proximo = g;
-    } else {
-      lines.push(`🔒 ${g.nome}`);
-      if (!proximo) {
-        lines.push('Requer a insígnia anterior.');
-        proximo = g;
-      }
-    }
-  }
-  lines.push('');
-  lines.push('🎯 *Seu próximo objetivo*');
-  lines.push(proximo
-    ? `Conquistar a insígnia do ginásio ${String(proximo.nome || '').replace(/^[^ ]+ /, '')}.`
-    : 'Você já tem as oito insígnias. A Elite dos Quatro é o próximo passo.');
-  lines.push('');
-  lines.push('📌 *Próximos comandos*');
-  if (proximo) {
-    lines.push(`\`${prefix} gym ${proximo.id}\` — Ver detalhes.`);
-    lines.push(`\`${prefix} gym npc ${proximo.id}\` — Desafiar o NPC.`);
-  } else {
-    lines.push(`\`${prefix} gym fogo\` — Ver um ginásio.`);
-  }
-  lines.push(`\`${prefix} gym ranking\` — Ver classificação.`);
-  lines.push(`\`${prefix} ajuda gym\` — Diferença entre insígnia e território.`);
-  return lines.join('\n');
+  const parts = Object.fromEntries(SEASON_END_DATE.formatToParts(end).map(({ type, value }) => [type, value]));
+  return `⏳ Temporada de territórios termina: *${parts.weekday}, ${parts.day}/${parts.month} às ${parts.hour}h${parts.minute}* (horário de MS).`;
 }
 
-function barraMotivacao(pct) {
-  const n = Math.max(0, Math.min(100, Number(pct) || 0));
-  const filled = Math.round(n / 10);
-  return `${'█'.repeat(filled)}${'░'.repeat(10 - filled)}`;
+function formatGymSeason(season, prefix = '!pk') {
+  const ranking = Array.isArray(season?.ranking) ? season.ranking : [];
+  return [
+    '📅 *Temporada de territórios*',
+    formatGymSeasonDeadline(season),
+    '',
+    ...(ranking.length ? ranking.slice(0, 5).map((row, idx) => `${idx + 1}. ${row.nome || 'Treinador'} · ${row.pontos ?? 0} pts`)
+      : ['Ninguém pontuou ainda.']),
+    '',
+    'Ao encerrar, os territórios voltam aos NPCs. Insígnias e o título de Campeão de Kanto continuam.',
+    'Desafios de insígnia não pontuam neste ranking.',
+    ...pokemonFooter([`\`${prefix} gym\` — voltar à Liga de Kanto`, `\`${prefix} ajuda temporada\` — ver como pontuar`])
+  ].join('\n');
+}
+
+function formatGymsOverview(data, prefix = '!pk') {
+  const gyms = data.gyms || [];
+  const badges = gyms.filter(g => g.insignia).length;
+  const terr = Number(data.gymDefenseCount || 0);
+  const permitido = data.desafioHabilitado !== false;
+  const proximo = gyms.find(g => !g.insignia && g.desbloqueado);
+  const tudo = badges >= 8;
+  const lines = [
+    '🏟️ *LIGA POKÉMON DE KANTO*',
+    formatGymSeasonDeadline(data.temporada),
+    `🎖️ Insígnias: *${badges}/8*  ·  🏰 Territórios: *${terr > 2 ? `${terr} ocupados (limite 2)` : `${terr}/2`}*`,
+    '',
+    ...gyms.map(g => {
+      const flag = g.insignia ? '✅' : (g.desbloqueado ? '🔓' : '🔒');
+      const lider = g.ocupacao?.nome || g.liderNpc;
+      return `${flag} ${g.nome}${lider && (g.insignia || g.desbloqueado) ? ` · 🏰 ${lider}` : ''}`;
+    }),
+    '',
+    '🎯 *Seu próximo objetivo*',
+    !permitido ? '🚧 Desafios pausados pra manutenção. Você ainda pode consultar a liga.'
+      : proximo ? `Disputar a insígnia de *${proximo.nome}* contra o NPC.`
+      : tudo ? 'As oito insígnias são suas. A Elite dos Quatro é o próximo passo!'
+      : 'Confira o álbum para saber quais insígnias faltam.',
+    ...pokemonFooter([
+      permitido && proximo ? `\`${prefix} gym npc ${proximo.id}\` — dispute a insígnia` : null,
+      permitido && tudo ? `\`${prefix} elite\` — veja o desafio da Elite` : null,
+      proximo ? `\`${prefix} gym ${proximo.id}\` — veja os detalhes` : null,
+      `\`${prefix} temporada\` — veja a classificação da semana e o prazo`,
+      `\`${prefix} gym ranking\` — veja as estatísticas dos ginásios`,
+      `\`${prefix} ajuda gym\` — entenda insígnia e território`
+    ])
+  ];
+  return lines.join('\n');
 }
 
 function formatGymDetail(data, prefix = '!pk') {
   const g = data.gym || {};
-  if (!g.id) return '❓ Ginásio desconhecido. Use pedra, agua, eletrico, planta, venenoso, psiquico, fogo ou terrestre.';
+  if (!g.id) return ['❓ Ginásio desconhecido.', ...pokemonFooter([`\`${prefix} gym\` — veja os oito ginásios`])].join('\n');
   const ocup = g.ocupacao;
+  const dono = Boolean(data.playerId && ocup?.playerId === data.playerId);
+  const protegido = Boolean(ocup?.protecao || Number(ocup?.protecaoRestanteMs) > 0);
+  const permitido = data.desafioHabilitado !== false;
   const lines = [
-    `🏟️ *GINÁSIO* ${g.nome} — Nv.${g.nivel}`,
-    g.desbloqueado ? null : '🔒 Vença os ginásios anteriores primeiro.',
-    ocup
-      ? `Líder: *${ocup.nome || ocup.playerId}* (save ${ocup.saveId})`
-      : `Líder NPC: *${g.liderNpc}* · equipe ${((g.timeNpc) || []).join(', ')}`,
-    `Insígnia / pedra: ${g.item}`,
-    data.desafioHabilitado === false
-      ? `🚧 Desafiar bloqueado: ${data.desafioBloqueio || 'combate 3×3 pendente no JVM.'}`
-      : null,
-    `Nível efetivo máximo: ${g.nivel}. Quem passa disso luta com os atributos reduzidos a esse nível, sem perder o nível real.`,
-    g.desbloqueado
-      ? `Insígnia (não muda o líder): \`${prefix} gym npc ${g.id}\``
-      : null,
-    `Território (não dá insígnia): \`${prefix} gym desafiar ${g.id}\``,
-    `Equipe defensora: \`${prefix} gym defender ${g.id}\``
+    `🏟️ *GINÁSIO ${g.nome}* · Nv. ${g.nivel}`,
+    '',
+    '🎖️ *Insígnia*',
+    `👤 Líder NPC: *${g.liderNpc || 'Líder'}*`,
+    g.insignia ? '✅ Você já conquistou esta insígnia.'
+      : g.desbloqueado ? '🔓 Insígnia disponível contra o NPC.' : '🔒 Conquiste a insígnia anterior para liberar.',
+    g.item ? `🎁 Prêmio: ${g.item}` : null,
+    '',
+    '🏰 *Território*',
+    `👑 Líder atual: *${ocup?.nome || (dono ? 'Você' : (ocup ? 'Treinador' : (g.liderNpc || 'NPC')))}*`,
+    `⚖️ Nível efetivo até ${g.nivel} neste território. Seu nível real não muda.`,
+    protegido ? `🛡️ Território protegido${ocup?.protecao ? ` por ${ocup.protecao}` : ''}.` : null,
+    ocup?.tempoDefesa ? `⏱️ Defendendo há ${ocup.tempoDefesa}.` : null,
+    !permitido ? '🚧 Desafios pausados pra manutenção.' : null
   ];
-  if (ocup && Array.isArray(ocup.time) && ocup.time.length) {
-    lines.push('');
-    if (ocup.tempoDefesa) {
-      lines.push(`⏱️ Defendendo: ${ocup.tempoDefesa}`);
-    }
-    lines.push('*Defensores*');
+  if (Array.isArray(ocup?.time) && ocup.time.length) {
+    lines.push('', '🛡️ *Equipe defensora*');
     ocup.time.forEach((p, i) => {
-      const mot = (ocup.motivacao && ocup.motivacao[i] != null)
-        ? ocup.motivacao[i]
-        : (p.motivacaoGinasio != null ? p.motivacaoGinasio : '?');
-      const nivel = p.nivel != null ? p.nivel : (p.level != null ? p.level : '?');
-      lines.push(`${i + 1}. ${p.nome || '?'} — Nv. ${nivel}`);
-      lines.push(`   ❤️ Motivação: ${mot}%`);
-      if (Number.isFinite(Number(mot))) {
-        lines.push(`   ${barraMotivacao(mot)}`);
-      }
+      const mot = ocup.motivacao?.[i] ?? p.motivacaoGinasio;
+      lines.push(`${i + 1}. *${p.nome || 'Pokémon'}* · Nv. ${p.nivel ?? p.level ?? '?'}${mot != null ? ` · ❤️ ${mot}% de motivação` : ''}`);
     });
-    if (ocup.protecao) {
-      lines.push(`🛡️ Proteção: ${ocup.protecao}. Nesse período dá para disputar a insígnia contra o NPC, se você estiver elegível.`);
-    }
     if (ocup.economiaPermanenciaAtiva && ocup.recompensaEstimada != null) {
-      lines.push(`💰 Permanência estimada: ${ocup.recompensaEstimada} moedas`);
+      lines.push(`💰 Permanência estimada: ${ocup.recompensaEstimada} moedas.`);
     }
   }
-  lines.push('');
-  lines.push('📌 *Próximos comandos*');
-  lines.push(`\`${prefix} gym npc ${g.id}\``);
-  lines.push(`\`${prefix} gym desafiar ${g.id}\``);
-  lines.push(`\`${prefix} gym defender ${g.id}\``);
-  return lines.filter(Boolean).join('\n');
+  return [...lines, ...pokemonFooter([
+    permitido && g.desbloqueado && !g.insignia ? `\`${prefix} gym npc ${g.id}\` — jogue pela insígnia; não muda o território` : null,
+    permitido && g.desbloqueado && !dono && !protegido && Number(data.gymDefenseCount || 0) < 2 ?
+      `\`${prefix} gym desafiar ${g.id}\` — dispute o território; não dá insígnia` : null,
+    permitido && dono ? `\`${prefix} gym defender ${g.id}\` — atualize sua defesa com o trio salvo` : null,
+    permitido && g.desbloqueado && g.insignia ? `\`${prefix} gym npc ${g.id}\` — jogue a revanche` : null,
+    `\`${prefix} gym\` — volte à Liga de Kanto`
+  ])].filter(v => v != null).join('\n');
 }
 
 function formatGymTeam(data, prefix = '!pk') {
   if (!data.completo) {
     return [
       '❓ Time de ginásio incompleto.',
-      `Use ${prefix} gin time auto ou ${prefix} gin time 1,2,3 (números da coleção).`
+      ...pokemonFooter([`\`${prefix} gym time 1 2 3\` — exemplo para salvar o trio`, `\`${prefix} gym time auto\` — montar automaticamente`])
     ].join('\n');
   }
   const nomes = (data.membros || []).map(p => `*${p.nome || '?'}*`).join(', ');
   return [
     `✅ Time de ginásio: ${nomes}`,
-    `Desafiar: ${prefix} gin desafiar <pedra|agua|eletrico|planta|fogo>`
+    ...pokemonFooter([`\`${prefix} gym\` — veja a próxima insígnia ou território`, `\`${prefix} gym time 1 2 3\` — exemplo para trocar o trio`])
   ].join('\n');
 }
 
@@ -2829,18 +2950,30 @@ function formatGymTeamSaved(data, prefix = '!pk') {
   const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
   return [
     `✅ Time de ginásio salvo (índices coleção: ${idxs || '?'}).`,
-    `Consulte: ${prefix} gin time`,
-    `Desafiar: ${prefix} gin desafiar <id>`
+    ...pokemonFooter([`\`${prefix} gym time\` — confira o trio`, `\`${prefix} gym\` — escolha um desafio`])
   ].join('\n');
 }
 
-function formatGymHeal(data) {
+function formatGymDefenderTeam(data, gymId, prefix = '!pk', provided = false) {
+  const idxs = (data.indices || data.timeGinasio || []).map(i => Number(i) + 1).join(', ');
+  const equipe = provided ? 'Time salvo' : 'Time salvo reutilizado';
+  return [
+    `✅ ${equipe} (coleção: ${idxs}).`,
+    data.defenseUpdated
+      ? `🛡️ Defesa de *${gymId}* atualizada.`
+      : `🏰 Equipe preparada para *${gymId}*.`,
+    ...pokemonFooter([data.defenseUpdated ? `\`${prefix} gym ${gymId}\` — veja os defensores` : `\`${prefix} gym desafiar ${gymId}\` — dispute o território`, `\`${prefix} gym time\` — confira o trio salvo`])
+  ].join('\n');
+}
+
+function formatGymHeal(data, prefix = '!pk') {
   return [
     `🧪 Defensor ${Number(data.indice) + 1} recuperou motivação no ginásio *${data.gymId}*:`,
     `${data.antes}% → ${data.depois}%`,
     `${data.label || data.item} consumida.`,
-    data.duplicate ? '_idempotente: mesma operação já persistida_' : null
-  ].filter(Boolean).join('\n');
+    data.duplicate ? '_idempotente: mesma operação já persistida_' : null,
+    ...pokemonFooter([`\`${prefix} gym ${data.gymId}\` — veja a equipe defensora`])
+  ].filter(x => x != null).join('\n');
 }
 
 function formatGymBlocked(action) {
@@ -2932,15 +3065,12 @@ function formatRaidOpened(data, prefix = '!pk') {
   }
   lines.push(
     '',
-    '*Como participar*',
-    `\`${prefix} raid entrar\``,
-    `\`${prefix} raid entrar auto\` — melhor apto`,
-    '',
-    '*Outros comandos*',
-    `\`${prefix} raid sair\``,
-    `\`${prefix} raid status\` · \`${prefix} raid\``,
-    `\`${prefix} raid iniciar\` — começar (criador; 1+)`,
-    `\`${prefix} raid cancelar\` — só o criador`
+    ...pokemonFooter([
+      `\`${prefix} raid entrar\` — entrar na raid`,
+      `\`${prefix} raid entrar auto\` — entrar com o melhor Pokémon apto`,
+      `\`${prefix} raid status\` · \`${prefix} raid\` · \`${prefix} raid sair\``,
+      `\`${prefix} raid iniciar\` · \`${prefix} raid cancelar\` — só o criador`
+    ]).slice(1)
   );
   return lines.filter(v => v !== null).join('\n');
 }
@@ -3090,9 +3220,18 @@ function formatGymRanking(data) {
   const rows = (data && (data.rankingDefesas || data.ranking)) || [];
   const time = (data && data.rankingTempo) || rows;
   if (!rows.length) return '🏛️ Ainda não há defesas registradas neste ginásio.';
-  const list = (items, field, suffix) => items.map((r, i) =>
-    `${i + 1}. ${r.nome || r.playerId} — ${field === 'defesas' ? (r.defesas || 0) + ' defesa(s)' : Math.round((r.tempoMs || 0) / 1000) + 's'}`).join('\n');
-  return `🏛️ *Ranking — ${data.gymId}*\n🛡️ Defesas vencidas\n${list(rows, 'defesas')}\n\n⏱️ Permanência acumulada\n${list(time, 'tempo-ms')}`;
+  const list = (items, value) => items.map((r, i) =>
+    `${i + 1}. ${r.nome || r.playerId} — ${value(r)}`).join('\n');
+  const defesas = list(rows, r => `${r.defesas || 0} defesa(s)`);
+  const permanencia = list(time, r => {
+    const ms = Number(r.tempoMs);
+    const s = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
+    const min = Math.floor((s % 3600) / 60);
+    return `${Math.floor(s / 3600)} h${min ? ` ${min} min` : ''}`;
+  });
+  return `🏛️ *Ranking — ${data.gymId}*\n🛡️ Defesas vencidas\n${defesas}\n\n⏱️ Permanência acumulada\n${permanencia}`;
 }
 
 function formatGymHistory(data) {
@@ -3946,22 +4085,25 @@ function progressBar(pct) {
 }
 
 function formatAdventureStatus(data, prefix = '!pk') {
-  const eggs = (data && data.eggs) || [];
-  const available = eggs.filter((e) => e.state === 'inventory');
+  const { available, occupied, capacity, incubating, ready, deliveryPending, queued, withoutDetails } =
+    summarizeEggInventory(data);
   const lines = [
-    '🥚 *Ovos disponíveis*',
-    `Inventário total: ${data.inventarioCount != null ? data.inventarioCount : eggs.filter((e) => e.state !== 'hatched').length}/${data.limiteInventario || 9}`,
-    `Para incubar agora: *${available.length}*`
+    '🥚 *Meus ovos*',
+    `Vagas ocupadas: *${occupied}/${capacity}*`,
+    `Disponíveis para incubar: *${available.length}*`
   ];
-  if (data.pendingEggGrants > 0) {
-    lines.push(`⏳ Ovos aguardando espaço: ${data.pendingEggGrants}`);
-  }
+  if (incubating > 0) lines.push(`🪺 Em incubação: ${incubating}`);
+  if (ready > 0) lines.push(`✅ Prontos para chocar: ${ready}`);
+  if (deliveryPending > 0) lines.push(`🐣 Nascimento pendente: ${deliveryPending}`);
+  if (withoutDetails > 0) lines.push(`Ovos ocupando vaga sem detalhes: ${withoutDetails}`);
+  if (queued > 0) lines.push(`⏳ Na fila, fora dessas vagas: ${queued}`);
+  lines.push('');
   if (!available.length) {
     lines.push('Nenhum ovo disponível. Progresso fica em `' + prefix + ' incubadoras`.');
   } else {
     available.forEach((e, i) => {
       const n = i + 1;
-      const cat = e.category || '?';
+      const cat = e.category || e.categoria || '?';
       lines.push(`${n}. *${cat}* · \`${prefix} incubar ${n}\``);
     });
   }
@@ -4195,7 +4337,7 @@ function assertIncubatorUsable(selection, prefix = '!pk') {
 
 function resolveEggIndex(data, oneBased) {
   // Índices de !pk incubar N acompanham só ovos em inventory (mesma ordem do card).
-  const eggs = ((data && data.eggs) || []).filter((e) => e.state === 'inventory');
+  const eggs = availableEggs(data);
   const n = Number(oneBased);
   if (!Number.isFinite(n) || n < 1 || n > eggs.length) return null;
   return eggs[n - 1];
@@ -4315,21 +4457,29 @@ function formatInventory(data, prefix = '!mochila') {
     ''
   ];
   if (!itens.length) {
-    lines.push('Vazia. Compre em !loja.');
+    lines.push('Sem outros itens.');
   } else {
     for (const it of itens) {
       lines.push(`${it.emoji || '•'} ${it.nome || it.itemId} ×${it.qty}`);
     }
   }
+  if (Number.isSafeInteger(data.ovosTotal) || Number.isSafeInteger(data.docesTotal)) {
+    lines.push('');
+    if (Number.isSafeInteger(data.ovosTotal)) lines.push(`🥚 Ovos: *${data.ovosTotal}* · \`!pk ovos\``);
+    if (Number.isSafeInteger(data.docesTotal)) lines.push(`🍬 Doces Pokémon: *${data.docesTotal}* · \`!pk professor doces\``);
+  }
   const pendentes = (data && data.pendingRewards) || [];
   lines.push('');
   if (pendentes.length) {
-    lines.push(`🎁 Recompensas pendentes: ${formatMissionItems(pendentes)}.`,
-      `Use ${prefix} resgatar para recolher o que couber.`);
+    lines.push(`🎁 Recompensas pendentes: ${formatMissionItems(pendentes)}.`);
   } else {
-    lines.push(`🎁 Recompensas pendentes: nenhuma.`, `Expansão: !loja comprar mochila.`);
+    lines.push('🎁 Recompensas pendentes: nenhuma.');
   }
-  lines.push(`${prefix}`);
+  lines.push(...pokemonFooter([
+    pendentes.length ? `\`${prefix} resgatar\` — recolher o que couber` : null,
+    `\`!loja\` — ver itens e preços`,
+    `\`!loja comprar mochila\` — ampliar a mochila`
+  ]));
   return lines.join('\n');
 }
 
@@ -4802,14 +4952,48 @@ function formatMissionClaim(data, kind, prefix = '!pk') {
   return lines.join('\n');
 }
 
-function formatGift(data, prefix = '!presente') {
+function cleanGiftName(value) {
+  if (typeof value !== 'string') return '';
+  const name = Array.from(value.replace(/[\p{Cc}\p{Cf}*_~`@<>]/gu, '').replace(/\s+/gu, ' ').trim())
+    .slice(0, 48).join('');
+  return /\p{L}/u.test(name) &&
+    !/@(?:lid|c\.us|s\.whatsapp\.net)\b/i.test(value) ? name : '';
+}
+
+function giftRecipientName(target, contacts) {
+  for (const contact of Array.isArray(contacts) ? contacts : [contacts]) {
+    const id = contact?.id;
+    const serialized = typeof id === 'string' ? id : id?._serialized || id?.$1;
+    if (serialized !== target) continue;
+    const name = cleanGiftName(contact.pushname) || cleanGiftName(contact.verifiedName);
+    if (name) return name;
+  }
+  return '';
+}
+
+function formatGift(data, prefix = '!presente', recipientName = '') {
   const result = missionResult(data);
-  const target = String(result.targetPlayerId || '?').split('@')[0];
-  const lines = [`🎁 Presente enviado para @${target}!`, `🎁 ${formatMissionItems(result.items || [])}`];
-  if (result.pending && result.pending.length) lines.push(`🎒 Itens sem espaço ficaram pendentes: ${formatMissionItems(result.pending)}.`);
-  lines.push('📋 Envio registrado nas missões diárias e semanais.');
-  if (result.duplicate || data && data.reconciled) lines.push('_Mesma operação já confirmada._');
-  lines.push(`${prefix} @amigo`);
+  const name = cleanGiftName(recipientName);
+  const lines = ['🎁 *Presente enviado!*', '',
+    name ? `💌 Para: *${name}*` : '💌 Para a pessoa que você marcou',
+    `📦 No pacote: *${formatMissionItems(result.items || [])}*`];
+  if (Array.isArray(result.added) && Array.isArray(result.items)) {
+    const added = new Map(result.added.map(row => [row.itemId || row['item-id'], Number(row.qty)]));
+    const pendingGift = result.items.map(row => {
+      const itemId = row.itemId || row['item-id'];
+      return {itemId, qty: Number(row.qty) - (added.get(itemId) || 0)};
+    }).filter(row => row.qty > 0);
+    if (pendingGift.length) {
+      const full = !result.added.some(row => Number(row.qty) > 0);
+      lines.push('', '🎒 *Sua mochila ficou cheia!*',
+        full ? 'O presente inteiro ficou guardado.' : `O restante ficou guardado: ${formatMissionItems(pendingGift)}.`,
+        'Abra espaço na mochila e use `!mochila resgatar` no save que recebeu o presente.');
+
+    }
+  }
+  lines.push('', '✅ Contou pras missões diárias e semanais.');
+  if (result.duplicate || data && data.reconciled) lines.push('_Esse envio já estava confirmado._');
+  lines.push('', 'Quer mandar outro? `' + prefix + ' @amigo`');
   return lines.join('\n');
 }
 
@@ -5014,6 +5198,8 @@ const HELP_TOPICS = {
         nome: 'TREINADOR E PERFIL',
         itens: [
           ['treinador', 'Perfil, saves e títulos'],
+          ['retrospectiva', 'Sua jornada Pokémon no ano'],
+          ['pokemometro', 'Números do jogo no WhatsApp'],
           ['recompensas', 'Moedas, PE e conquistas']
         ]
       },
@@ -5021,8 +5207,12 @@ const HELP_TOPICS = {
         emoji: '🎒',
         nome: 'POKÉMON E COLEÇÃO',
         itens: [
-          ['pokemon', 'Time, PC e ativo'],
+          ['pokemon', 'Time, Pokédex e ativo'],
+          ['times', 'Escalações salvas para ginásios'],
+          ['professor', 'Transferências e Doces Pokémon'],
           ['evoluir', 'Evolução e pedras'],
+          ['item', 'Itens de evolução e item equipado'],
+          ['golpes', 'Aprender, reaprender e remover golpes'],
           ['mt', 'Máquinas Técnicas']
         ]
       },
@@ -5046,7 +5236,8 @@ const HELP_TOPICS = {
         nome: 'LOJA E ITENS',
         itens: [
           ['loja', 'Catálogo e compras'],
-          ['mochila', 'Inventário e resgates']
+          ['mochila', 'Inventário, ovos, doces e resgates'],
+          ['joy', 'Tratamento e retirada de Pokémon']
         ]
       },
       {
@@ -5208,8 +5399,10 @@ const HELP_TOPICS = {
       '',
       '*Equipe e batalha*',
       'O território pede três Pokémon, com pelo menos dois do tipo do ginásio.',
-      `\`${p} gym defender fogo\` · \`${p} gym defender fogo 1 2 4\``,
-      'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym desistir\`',
+      `\`${p} gym time 1 2 4\` — salva o trio; \`${p} gym time\` — consulta`,
+      `\`${p} gym defender fogo\` — usa o trio salvo; \`${p} gym defender fogo 1 2 4\` — escolhe na hora`,
+      'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym sair\`',
+      'Pra sair de uma raid, use \`' + p + ' raid sair\`.',
       'Caça, raid e PvP não andam o turno do ginásio.',
       '',
       '*Regras*',
@@ -5220,14 +5413,28 @@ const HELP_TOPICS = {
       '• 30 minutos de proteção depois da conquista',
       '• \`' + p + ' gym abandonar fogo\` explica; \`' + p + ' gym abandonar fogo sim\` confirma',
       '',
-      `Também: \`${p} gym ranking\` · \`${p} ajuda gym\``
+      `\`${p} temporada\` — prazo e classificação semanal dos territórios`,
+      `\`${p} gym ranking\` — estatísticas dos ginásios`
+    ].join('\n')
+  },
+  pokemometro: {
+    aliases: ['pokemômetro'],
+    titulo: '📊 *Ajuda — Pokemômetro*',
+    corpo: (p) => [
+      'Veja as estatísticas registradas do jogo aqui no WhatsApp.',
+      '',
+      '📌 *Próximo comando*',
+      `\`${p} pokemometro\``
     ].join('\n')
   },
   pokemon: {
-    aliases: ['time', 'tm', 'equipe', 'pc', 'colecao', 'coleção'],
+    aliases: ['time', 'tm', 'equipe', 'pc', 'colecao', 'coleção', 'shiny', 'favorito', 'fav', 'escolher', 'espaco', 'espaco-pokemon'],
     titulo: '🎒 *Ajuda — Pokémon / Time*',
     corpo: (p) => [
       'Gerencie sua coleção, o ativo e o espaço.',
+      `\`${p} time txt\` — veja a coleção sem imagens`,
+      `\`${p} time csv\` — baixe a planilha da coleção`,
+      `\`${p} shiny\` — liste seus Pokémon shiny`,
       '',
       `\`${p} time\` / \`${p} tm\` — coleção (páginas e filtros)`,
       `\`${p} time 2\` · \`${p} time fogo >\` · \`${p} time shiny\``,
@@ -5236,16 +5443,16 @@ const HELP_TOPICS = {
       `\`${p} pokedex\` / \`${p} dex\` — Pokédex e descobertas`,
       `\`${p} espaco\` · \`${p} espaco comprar\` — +50 vagas`,
       `\`${p} joy <n,n>\` — Enfermeira Joy`,
-      `\`${p} professor enviar <n>\` — troca por Doces (definitivo)`,
+      `\`${p} ajuda professor\` — transferências e Doces Pokémon`,
       '',
       `Comece com \`${p} inicial\` se ainda não tiver treinador.`
     ].join('\n')
   },
   mochila: {
-    aliases: ['inventario', 'inventário', 'mch', 'itens', 'recompensas'],
+    aliases: ['inventario', 'inventário', 'mch', 'itens', 'equipar', 'reviver', 'pocao', 'pocao-maxima', 'curar'],
     titulo: '🎒 *Ajuda — Mochila*',
     corpo: (p) => [
-      'Itens, bolas, poções e recompensas pendentes.',
+      'Itens, bolas, poções, recompensas pendentes e os totais de ovos e doces.',
       '',
       `\`${p} mochila\` ou \`!mochila\` — inventário`,
       `\`${p} mochila resgatar\` — coleta recompensas pendentes`,
@@ -5256,8 +5463,105 @@ const HELP_TOPICS = {
       '',
       'Bolas: Pokébola, Grande Bola, Ultra Bola.',
       'Frambo aumenta a chance da próxima captura.',
+      `\`${p} item equipado [n]\` — consulte o item do Pokémon; sem número, usa o ativo`,
+      `\`${p} ovos\` — veja a lista e as raridades dos ovos`,
+      `\`${p} professor doces\` — veja os doces por família`,
       '',
       `Também: \`${p} mochila ajuda\``
+    ].join('\n')
+  },
+  times: {
+    aliases: ["escalacao","escalações","escalacoes"],
+    titulo: "👥 *Ajuda — Escalações salvas*",
+    corpo: (p) => [
+      "Guarde três Pokémon do seu save ativo para reutilizar no ginásio.",
+      "",
+      `\`${p} time\` — veja os números na coleção`,
+      `\`${p} times\` — liste as escalações`,
+      `\`${p} times salvar defesa 1,2,3\` — salve o trio com o nome defesa`,
+      `\`${p} times usar defesa ginasio\` — carregue o trio para o ginásio`,
+      `\`${p} times excluir defesa\` — apague a escalação, não os Pokémon`,
+      "",
+      "📌 *Próximo comando*",
+      `\`${p} gym time\` — confira o trio carregado`
+    ].join('\n')
+  },
+  golpes: {
+    aliases: ["aprender","reaprender","removergolpe","apr","reap","rmg"],
+    titulo: "⚔️ *Ajuda — Golpes do Pokémon*",
+    corpo: (p) => [
+      "As ações abaixo usam seu Pokémon ativo. Escolha outro primeiro se for preciso.",
+      "",
+      `\`${p} escolher <n>\` — troque o Pokémon ativo`,
+      `\`${p} aprender\` — veja os golpes oferecidos`,
+      `\`${p} aprender <1-4>\` — escolha o slot indicado no menu`,
+      `\`${p} reaprender\` — veja os golpes que pode recuperar`,
+      `\`${p} removergolpe <1-4>\` — marque a remoção de um golpe`,
+      `\`${p} cancelar\` — cancele uma remoção pendente`,
+      "",
+      "📌 *Próximo comando*",
+      `\`${p} ajuda mt\` — veja como ensinar golpes com MT`
+    ].join('\n')
+  },
+  professor: {
+    aliases: ["doces","doce","prof"],
+    titulo: "🍬 *Ajuda — Professor e Doces*",
+    corpo: (p) => [
+      `\`${p} professor doces\` — veja quantos doces tem de cada família`,
+      `\`${p} professor usar <n>\` — use um doce da família e ganhe 3 XP no Pokémon`,
+      `\`${p} professor enviar <n>\` — prepare a transferência de um Pokémon`,
+      `\`${p} professor confirmar <código>\` — confirme o envio com o código exibido`,
+      `\`${p} professor cancelar\` — cancele antes de confirmar`,
+      "",
+      "A transferência confirmada é definitiva e dá um doce da família evolutiva.",
+      `\`${p} mochila\` — veja o total de doces no save ativo`
+    ].join('\n')
+  },
+  joy: {
+    aliases: ["enfermeira","enfermaria","hospital"],
+    titulo: "💚 *Ajuda — Enfermeira Joy*",
+    corpo: (p) => [
+      `\`${p} joy\` — veja a fila e recolha os Pokémon prontos`,
+      `\`${p} joy 1,2\` — envie os Pokémon nº 1 e nº 2 para tratamento`,
+      "",
+      "📌 *Próximo comando*",
+      `\`${p} time\` — veja os números da coleção`
+    ].join('\n')
+  },
+  retrospectiva: {
+    aliases: [],
+    titulo: "🎉 *Ajuda — Retrospectiva Pokémon*",
+    corpo: (p) => [
+      `\`${p} retrospectiva\` — veja sua jornada Pokémon no ano atual`,
+      `\`${p} retrospectiva 2025\` — consulte outro ano, se houver registros`,
+      "",
+      "É a retrospectiva do Pokémon, não a retrospectiva das mensagens do grupo. Os números dependem do histórico disponível no Odisseu."
+    ].join('\n')
+  },
+  item: {
+    aliases: [],
+    titulo: '🪨 *Ajuda — Itens de evolução e equipamento*',
+    corpo: (p) => [
+      'Descubra quais Pokémon do seu save ativo podem usar uma pedra ou o Catalisador Evolutivo, sem abrir cada ficha.',
+      '',
+      `\`${p} item pedra da lua\` — lista os Pokémon compatíveis, com o número da coleção e a evolução.`,
+      `\`${p} item pedra da lua txt\` — mostra a mesma lista em texto, sem imagem.`,
+      `\`${p} item equipado [n]\` — consulta o que o Pokémon está segurando; sem número, consulta o ativo.`,
+      'A consulta não gasta o item. Para evoluir, use o comando indicado no resultado.',
+      '',
+      '📌 *Próximo comando*',
+      `\`${p} item pedra da lua\``
+    ].join('\n')
+  },
+  liga: {
+    aliases: ['ligas', 'lig'],
+    titulo: '🏆 *Categorias de liga*',
+    corpo: (p) => [
+      'As categorias e escalações salvas ainda não são usadas nas batalhas. A Liga de Kanto é separada.',
+      '',
+      '📌 *Próximos comandos*',
+      `\`${p} ajuda pvp\` — ver como batalhar agora`,
+      `\`${p} gym\` — jogar a Liga de Kanto`
     ].join('\n')
   },
   evoluir: {
@@ -5268,6 +5572,7 @@ const HELP_TOPICS = {
       '',
       `\`${p} pokedex <n|nome>\` — vê requisitos na ficha`,
       `\`${p} evoluir <n> [item]\` — ex.: \`${p} evoluir 1 pedra-trovao\``,
+      `\`${p} item pedra da lua\` — encontra os Pokémon da sua coleção que podem usar essa pedra.`,
       `\`${p} evoluir <n> especial [destino]\` — Catalisador`,
       `\`${p} professor usar <n>\` — Doce (+3 XP)`,
       `\`${p} amizade [n]\` — amizade do Pokémon`,
@@ -5397,13 +5702,13 @@ const HELP_TOPICS = {
     corpo: (p) => [
       'Desafie outro treinador do chat.',
       '',
-      `\`${p} batalhar @jogador\` — abre desafio`,
-      `\`${p} batalhar aceitar\` · \`${p} batalhar cancelar\``,
+      `\`${p} escolher <n>\` — escolha o Pokémon ativo`,
+      `\`${p} batalhar\` — abre ou aceita um desafio no grupo`,
       `\`${p} atacar 1\` … — na sua vez`,
       `\`${p} trocar <número>\` — escolha no \`${p} time\` durante a luta`,
       `\`${p} sair\` — abandona (regras do desafio)`,
       '',
-      'O desafio começa com seu Pokémon ativo.',
+      'O desafio começa com seu Pokémon ativo e mostra a faixa de níveis aceita. Não usa a escalação salva de liga.',
       'Cada treinador pode trocar três vezes, com 60s entre trocas. Trocar passa a vez e exige até 3 níveis de diferença do adversário em campo.',
       '1 desafio/batalha PvP por chat.'
     ].join('\n')
@@ -5452,7 +5757,7 @@ const HELP_TOPICS = {
     ].join('\n')
   },
   treinador: {
-    aliases: ['perfil', 'tre', 'save', 'saves'],
+    aliases: ['perfil', 'tre', 'save', 'saves', 'ativar', 'renomear', 'novo', 'iniciar', 'inicial', 'titulo', 'titulos', 'amizade'],
     titulo: '👤 *Ajuda — Treinador*',
     corpo: (p) => [
       'Perfil, progresso e saves.',
@@ -5461,6 +5766,9 @@ const HELP_TOPICS = {
       `\`${p} titulo\` · \`${p} titulo <n>\` — títulos`,
       `\`${p} saves\` · \`${p} save <nome>\` — saves`,
       `\`${p} novo save [nome]\` — cria save`,
+      `\`${p} ativar <nome|número>\` — selecione um save`,
+      `\`${p} renomear save <número> <novo-nome>\` — renomeie um save`,
+      `\`${p} amizade [n]\` — veja a amizade; sem número, usa o ativo`,
       `\`${p} iniciar\` — começa a jornada`,
       '',
       `Menu geral: \`${p}\` ou \`${p} menu\``
@@ -5536,7 +5844,7 @@ function formatHelp(topicRaw, prefix = '!pk') {
     }
     lines.push('_Escolha uma categoria para ver os comandos._');
     lines.push(
-      `Também: \`${p} raid ajuda\` · \`${p} ginasio ajuda\` · \`${p} mochila ajuda\` · \`${p} mt\``
+      `Também: \`${p} raid ajuda\` · \`${p} ginasio ajuda\` · \`${p} mochila ajuda\``
     );
     return lines.join('\n');
   }
@@ -5564,6 +5872,7 @@ const ALIASES = {
   titulo: 'titulo', título: 'titulo', titulos: 'titulo', 'títulos': 'titulo',
   amizade: 'amizade', happy: 'amizade',
   treinador: 'treinador', perfil: 'treinador', tre: 'treinador',
+  retrospectiva: 'retrospectiva',
   meus: 'time', pokemons: 'time',
   time: 'time', equipe: 'time', tm: 'time',
   shiny: 'shiny',
@@ -5571,6 +5880,7 @@ const ALIASES = {
   espaco: 'espaco', espaço: 'espaco',
   times: 'times',
   liga: 'liga', ligas: 'liga', lig: 'liga',
+  item: 'item',
   pokedex: 'pokedex', dex: 'pokedex', colecao: 'pokedex', 'coleção': 'pokedex',
   favorito: 'favorito', fav: 'favorito',
   save: 'save',
@@ -5600,6 +5910,7 @@ const ALIASES = {
   chocar: 'chocar', nascer: 'chocar', hatch: 'chocar',
   loja: 'loja', shop: 'loja',
   equipar: 'equipar',
+  reviver: 'reviver', rev: 'reviver',
   mochila: 'mochila', mch: 'mochila', inventario: 'mochila', inventário: 'mochila',
   missoes: 'missoes', 'missões': 'missoes', mis: 'missoes',
   presente: 'presente', presentes: 'presente', pre: 'presente',
@@ -6061,6 +6372,7 @@ module.exports = {
   PAGE_SIZE,
   envelope,
   formatTrainer,
+  formatPokemonRetrospective,
   formatPokemonStorageLine,
   formatCollection,
   formatCollectionCardCaption,
@@ -6239,9 +6551,12 @@ module.exports = {
   resolveGymId,
   GYM_CATALOG,
   formatGymsOverview,
+  formatGymSeason,
+  isKantoChampionVictory,
   formatGymDetail,
   formatGymTeam,
   formatGymTeamSaved,
+  formatGymDefenderTeam,
   formatGymHeal,
   formatGymBlocked,
   formatGymRanking,
@@ -6335,6 +6650,7 @@ module.exports = {
   formatTrainerLevelUps,
   appendTrainerLevelUps,
   formatGift,
+  giftRecipientName,
   formatTradeCreated,
   formatTradeAccepted,
   formatTradeCompleted,

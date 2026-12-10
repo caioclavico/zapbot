@@ -1127,11 +1127,35 @@ def cli(argv=None):
         digest = os.environ.get("A6_" + service.upper() + "_SECCOMP_SHA256")
         if path and digest:
             profiles[service] = (path, digest)
+    batch_scope = os.environ.get("A6_RELEASE_BATCH_SCOPE")
+    if batch_scope is not None:
+        from a6_release_announcement import _approved
+        try:
+            if os.environ.get("A6_RELEASE_ANNOUNCEMENT") != "after-verified-receipt":
+                raise ValueError("announcement_batch_scope_invalid")
+            approved = _approved(os.environ.get("A6_WINDOW_ID"), os.environ.get("A6_IMAGE_SHA"))
+            release = approved["announcement"]["release"]
+            if batch_scope.split("|", 2)[:2] != [release["version"], release["contentHash"]]:
+                raise ValueError("announcement_batch_scope_invalid")
+        except (OSError, ValueError, KeyError, TypeError):
+            print("announcement_batch_scope_invalid", file=sys.stderr)
+            return 2
     materializer = Materializer(prefix, profiles=profiles,
-                               v3_release=os.environ.get(RELEASE_ENV) == RELEASE_MODE)
+                               v3_release=os.environ.get(RELEASE_ENV) == RELEASE_MODE,
+                               private_dashboard_profile=os.environ.get("A6_PRIVATE_DASHBOARD_PROFILE"),
+                               raid_text_pilot_group=os.environ.get("A6_RAID_TEXT_PILOT_GROUP"),
+                               retrospective_group=os.environ.get("A6_RETROSPECTIVA_LIVE_GROUP"),
+                               retrospective_all=os.environ.get("A6_RETROSPECTIVA_ALL_GROUPS"),
+                               retrospective_require_history=os.environ.get("A6_RETROSPECTIVA_REQUIRE_HISTORY_GROUPS"),
+                               announcement_window=os.environ.get("A6_WINDOW_ID") if
+                               os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None,
+                               announcement_sha=os.environ.get("A6_IMAGE_SHA") if
+                               os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None,
+                               announcement_batch_scope=batch_scope)
+    window_hold = MemoryHold("true") if protection_stage else github_hold()
     report = execute_window(
         _subprocess_runner,
-        MemoryHold("true") if protection_stage else github_hold(),
+        window_hold,
         input,
         os.environ.get("A6_IMAGE_SHA") or "",
         os.environ.get("A6_JVM_DIGEST") or "",
@@ -1147,6 +1171,14 @@ def cli(argv=None):
         key: report.get(key)
         for key in ("deployComplete", "blocked", "hold", "steps", "next", "datomicRestored", "decisions")
     }
+    if (not protection_stage and os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt"
+            and report.get("deployComplete") is True):
+        try:
+            from a6_release_announcement import post_confirmed
+            public["announcement"] = post_confirmed(report, dict(os.environ), _state_from_env(),
+                                                      prefix, window_hold)
+        except (DeployError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            public["announcement"] = "announcement-verification-pending"
     print(json.dumps(public, ensure_ascii=False))
     return 0 if report.get("deployComplete") else 2
 

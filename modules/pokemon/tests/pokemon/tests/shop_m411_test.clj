@@ -2,6 +2,7 @@
   "M4.11 — loja, inventário e uso de itens via bridge."
   (:require [clojure.test :refer [deftest is]]
             [odisseu.persistence.datomic :as persistence]
+            [pokemon.application.adventure :as adventure]
             [pokemon.application.bridge-reads :as reads]
             [pokemon.application.bridge-tx :as tx]
             [pokemon.application.collection :as collection]
@@ -241,3 +242,32 @@
       (is (= 1 (:expansoes-mochila-50 save)))
       (is (= 50 (:coins save)))
       (is (= 100 (:capacidade-mochila shop))))))
+
+(deftest mochila-soma-ovos-ativos-e-doces-sem-contar-como-slots
+  (let [s (fresh-store! "s411-bag-extras") chat "chat-bag-extras"]
+    (boot! s chat "ash" 100)
+    (let [vazia (reads/inventory-bag s chat "ash")
+          ctx {:chat-id chat :player-id "ash" :save-id "a"
+               :fence-generation (fence s chat "ash")}
+          mon {:hp 40 :hp-atual 40 :ataque 30 :defesa 20 :atq-esp 20 :def-esp 20
+               :veloc 40 :nivel 5 :raridade "comum" :tipos ["normal"]}]
+      (is (zero? (:ovos-total vazia)))
+      (is (zero? (:doces-total vazia)))
+      (doseq [[i species] (map-indexed vector ["pidgey" "rattata"])]
+        (collection/adicionar-pokemon! s chat "ash" (assoc mon :species species :nome species) 10 nil)
+        (let [sent (ports/professor-send! s (assoc ctx :operation-id (str "doe-" i) :collection-index 0 :now 1000))]
+          (is (:confirmed (ports/professor-confirm! s (assoc ctx :operation-id (str "confirm-" i) :token (:token sent) :now 1001))))))
+      (let [inicial (reads/inventory-bag s chat "ash")]
+        (with-redefs [adventure/get-account
+                    (fn [_ group player]
+                      (is (= [chat "ash"] [group player]))
+                      {:eggs [{:category :comum :state :inventory}
+                              {:category :raro :state :incubating}
+                              {:category :epico :state :ready-to-hatch}
+                              {:category :comum :state :hatched}]})]
+        (let [bag (reads/inventory-bag s chat "ash")]
+          (is (= 3 (:ovos-total bag)))
+          (is (= 2 (:doces-total bag)))
+          (is (= (:itens inicial) (:itens bag)))
+          (is (= (:ocupacao-mochila inicial) (:ocupacao-mochila bag)))
+          (is (not-any? #(contains? bag %) [:eggs :categorias :cards]))))))))

@@ -77,3 +77,27 @@
     (is (= :uncertain (:status row)))
     (is (nil? (:message-id row)))
     (is (pos? (:send-started-at row)))))
+
+(deftest late-whatsapp-ack-is-not-a-new-send-lease
+  (let [s (fresh) c (:conn s) key "12.8.13:late:pilot6@g.us"
+        now (System/currentTimeMillis)
+        _ (store/create-release-announcement! c {:type :release :release-version "12.8.13"
+                                                  :content-hash "late" :chat-id "pilot6@g.us"
+                                                  :idempotency-key key :eligibility :eligible})
+        w (store/claim-release-announcement! c key "w" 30000 now)
+        fence (:fence w) mid "wam-late"
+        _ (store/begin-release-announcement-send! c key "w" fence)
+        _ (store/associate-message! c key "w" fence mid)
+        e (ffirst (d/q '[:find ?e :in $ ?k :where [?e :platform.delivery/idempotency-key ?k]]
+                        (d/db c) key))]
+    ;; Expire the persisted lease deterministically; no sleep/race with test time.
+    (d/transact c {:tx-data [{:db/id e :platform.delivery/lease-until (dec now)}]})
+    (is (false? (:claimed (store/claim-release-announcement! c key "retry" 30000 now))))
+    (is (:failed (store/fail-release-announcement! c key "w" fence "unexpected_bridge_error")))
+    (is (= :uncertain (:status (store/find-release-announcement c key))))
+    (is (= "fence_mismatch" (:reason (store/confirm-message! c mid 1 "stale" fence))))
+    (doseq [ack [nil 0 1.5 true 5 "1"]]
+      (is (= "ack_insufficient" (:reason (store/confirm-message! c mid ack "w" fence)))))
+    (is (:confirmed (store/confirm-message! c mid 1 "w" fence)))
+    (is (false? (:failed (store/fail-release-announcement! c key "w" fence "transport_uncertain"))))
+    (is (= :completed (:status (store/find-release-announcement c key))))))

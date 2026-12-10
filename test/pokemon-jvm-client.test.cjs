@@ -74,6 +74,28 @@ test('leituras e escritas autenticadas com envelope {ok,data}', async () => {
   }
 });
 
+test('active-save envia a projeção writer sob demanda e mantém a consulta completa padrão', async () => {
+  const requests = [];
+  const f = await fixture((req, res) => {
+    requests.push([req.method, req.url, req.headers.authorization]);
+    const common = { activeSaveId: 'a', fenceGeneration: 0 };
+    const data = req.url.endsWith('&view=writer') ? common : { ...common, party: [], inventory: [] };
+    res.end(JSON.stringify({ ok: true, data }));
+  });
+  try {
+    const identity = { chatId: 'c@g.us', playerId: 'p@lid' };
+    assert.deepEqual(await f.client.getActiveSave({ ...identity, view: 'writer' }),
+      { activeSaveId: 'a', fenceGeneration: 0 });
+    assert.deepEqual((await f.client.getActiveSave(identity)).party, []);
+    assert.deepEqual(requests, [
+      ['GET', '/v1/active-save?chatId=c%40g.us&playerId=p%40lid&view=writer', 'Bearer test-token'],
+      ['GET', '/v1/active-save?chatId=c%40g.us&playerId=p%40lid', 'Bearer test-token'],
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
 test('erro de negócio estruturado sem retry com novo operationId', async () => {
   let calls = 0;
   const f = await fixture((req, res) => {

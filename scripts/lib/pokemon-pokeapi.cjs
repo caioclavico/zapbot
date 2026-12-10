@@ -19,7 +19,7 @@ const GOLPE_PADRAO = {
   classe: 'fisico'
 };
 
-/** Pedras de evolução — espelha zapbot.pokemon.aventuras/pedras (master). */
+/** Pedras de evolução — espelha zapbot.pokemon.legacy.aventuras/pedras (master). */
 const PEDRAS = {
   'pedra-agua': {
     nome: 'Pedra da Água', emoji: '💧',
@@ -91,6 +91,10 @@ const ITENS_SINISTEA = new Set(['cracked-pot', 'chipped-pot']);
 const DESTINO_SINISTEA = 'polteageist';
 const ITEM_CATALISADOR = 'catalisador-evolutivo';
 
+function destinoCandidatoEspecial(species) {
+  return String(species || '').toLowerCase() === 'sinistea' ? DESTINO_SINISTEA : null;
+}
+
 function destinosSinistea(cadeia) {
   const raiz = cadeia && (cadeia.chain || cadeia);
   const found = [];
@@ -132,7 +136,7 @@ function qtyItemInventario(inventario, itemId) {
 function planejarEvolucaoSinistea({ species, chain, destino, inventario } = {}) {
   const slug = String(species || '').toLowerCase();
   const recusa = (motivo, extra = {}) => ({ ok: false, consumir: false, motivo, ...extra });
-  if (slug !== 'sinistea') return recusa('especie');
+  if (!destinoCandidatoEspecial(slug)) return recusa('especie');
   const destinos = destinosSinistea(chain);
   if (!destinos.length) return recusa('sem-cadeia');
   const pedido = String(destino || '').trim().toLowerCase();
@@ -576,6 +580,8 @@ module.exports = {
   normalizarItem,
   destinoPedra,
   pedrasCompativeis,
+  ITEM_CATALISADOR,
+  destinoCandidatoEspecial,
   destinosSinistea,
   planejarEvolucaoSinistea,
   cadeiaEvolucaoSinistea,

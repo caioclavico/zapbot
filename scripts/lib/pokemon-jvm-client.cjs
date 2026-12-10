@@ -5,6 +5,7 @@
 const http = require('node:http');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const { getTelemetry } = require('./odisseu-telemetry.cjs');
 
 function failure(code, message, status, details) {
   return Object.assign(new Error(message), { code, status, details });
@@ -100,12 +101,14 @@ function createClient(config = {}) {
         reject(failure('LIMIT', 'Requisição da bridge JVM excedeu o limite.'));
         return;
       }
+      const bridgeObservation = getTelemetry()?.beginBridge();
       let finished = false;
       let connectionTimer;
       let totalTimer;
       const finish = (error, value) => {
         if (finished) return;
         finished = true;
+        bridgeObservation?.(!!error);
         clearTimeout(connectionTimer);
         clearTimeout(totalTimer);
         if (error) reject(error); else resolve(value);
@@ -230,17 +233,21 @@ function createClient(config = {}) {
   }
 
   return {
+    getPokemometroSnapshot: () => request('GET', '/v1/pokemometro/snapshot'),
     health: () => request('GET', '/health'),
     getTrainer: ({ chatId, playerId }) =>
       request('GET', `/v1/trainer${q({ chatId, playerId })}`),
+    getPokemonRetrospective: ({ chatId, playerId, year }) =>
+      request('GET', `/v1/trainer/retrospective${q({ chatId, playerId, year })}`,
+        undefined, { 'X-Actor-Player-Id': playerId }),
     getCollection: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/collection${q({ chatId, playerId, saveId })}`),
     getPokedex: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/pokedex${q({ chatId, playerId, saveId })}`),
     getPokemonFicha: ({ chatId, playerId, saveId, collectionIndex }) =>
       request('GET', `/v1/pokemon/ficha${q({ chatId, playerId, saveId, collectionIndex })}`),
-    getActiveSave: ({ chatId, playerId }) =>
-      request('GET', `/v1/active-save${q({ chatId, playerId })}`),
+    getActiveSave: ({ chatId, playerId, view }) =>
+      request('GET', `/v1/active-save${q({ chatId, playerId, view })}`),
     listSaves: ({ chatId, playerId }) =>
       request('GET', `/v1/saves${q({ chatId, playerId })}`),
     getRecoveryAvailable: ({ chatId, playerId }) =>

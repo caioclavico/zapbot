@@ -1,5 +1,6 @@
 (ns odisseu.platform.domain.release-announcements
-  "Contrato puro de anúncios; entrega permanece no pipeline com lease/fence.")
+  "Contrato puro de anúncios; entrega permanece no pipeline com lease/fence."
+  (:require [clojure.string :as str]))
 
 (def eligible-states #{:eligible :pending :claimed :uncertain :completed :failed})
 (def delivery-states #{:pending :claimed :uncertain :completed :failed})
@@ -7,6 +8,29 @@
 (defn idempotency-key [{:keys [version content-hash chat-id]}]
   (when (every? #(and (string? %) (not-empty %)) [version content-hash chat-id])
     (str version ":" content-hash ":" chat-id)))
+
+(defn allowed-target?
+  "Sem escopo operacional, mantém o piloto. Um escopo configurado substitui
+   o piloto somente pelo conjunto explícito daquela versão e conteúdo. O
+   Node ainda verifica a participação ativa de cada destino antes do envio."
+  [pilot scope {:keys [version content-hash chat-id] :as target} key]
+  (boolean
+   (and (some? (idempotency-key target))
+        (= (idempotency-key target) key)
+        (if (nil? scope)
+          (and (string? pilot) (not (str/blank? pilot)) (= pilot chat-id))
+          (when (and (string? scope) (<= 1 (count scope) 20000))
+            (let [[v hash ids :as fields] (str/split scope #"\|" -1)
+                  ordered (when ids (str/split ids #"," -1))
+                  allowed (set ordered)]
+              (and (= 3 (count fields))
+                   (re-matches #"v?[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?" v)
+                   (re-matches #"[a-zA-Z0-9._-]{1,128}" hash)
+                   (= version v) (= content-hash hash)
+                   (<= 1 (count ordered) 300)
+                   (= (count ordered) (count allowed))
+                   (every? #(re-matches #"[0-9]{5,24}(?:-[0-9]{5,24})?@g\.us" %) ordered)
+                   (contains? allowed chat-id))))))))
 
 (defn eligible?
   [{:keys [enabled? jvm-healthy? node-healthy? datomic-accessible?

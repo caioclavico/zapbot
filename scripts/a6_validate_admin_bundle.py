@@ -46,6 +46,7 @@ EXPECTED = {
     "a6_auto_deploy.py",
     "a6_container_residues.py",
     "a6_runtime_materialize.py",
+    "a6_release_announcement.py",
     "a6_oauth_scope_transition.py",
     "a6_post_v3_plan.py",
     "a6-operational-window.sh",

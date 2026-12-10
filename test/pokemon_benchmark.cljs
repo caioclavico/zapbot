@@ -1,6 +1,6 @@
 (ns pokemon-benchmark
   "Fixture local para comparar o renderizador preservado e o extraído."
-  (:require [zapbot.pokemon.core :as pokemon]))
+  (:require [zapbot.pokemon.legacy.core :as pokemon]))
 
 (defn render []
   (#'pokemon/criar-cartao-treinador

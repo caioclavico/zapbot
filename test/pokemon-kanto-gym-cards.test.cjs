@@ -1,0 +1,80 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const sharp = require('sharp');
+const { renderGymCard, gymCardEnvelope } = require('../scripts/lib/pokemon-kanto-gym-cards.cjs');
+const { KANTO_BADGES } = require('../scripts/lib/pokemon-kanto-badges.cjs');
+const { formatGymsOverview, formatGymDetail, formatHelp, resolveHelpRequest } = require('../scripts/lib/pokemon-jvm-present.cjs');
+
+test('a Liga e os oito ginásios produzem PNGs locais distintos', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('rede inesperada'); });
+  const [overview, ...gyms] = await Promise.all([
+    renderGymCard('overview'),
+    ...KANTO_BADGES.map(({ id }) => renderGymCard('detail', id))
+  ]);
+  assert.equal(overview.filename, 'kanto-overview.png');
+  assert.equal(new Set(gyms.map(card => card.base64)).size, 8);
+  assert.equal(await renderGymCard('overview'), overview);
+  for (const card of [overview, ...gyms]) {
+    const { width, height, format } = await sharp(Buffer.from(card.base64, 'base64')).metadata();
+    assert.deepEqual([width, height, format], [960, 480, 'png']);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('respostas do menu, detalhe e ajuda conservam a formatação e os comandos', async () => {
+  const gym = { id: 'pedra', nome: 'Pedra', nivel: 15, liderNpc: 'Brock', desbloqueado: true };
+  const cases = [
+    ['overview', null, formatGymsOverview({ gyms: [gym] }), /`!pk gym npc pedra`/],
+    ['detail', 'pedra', formatGymDetail({ gym }), /`!pk gym`/],
+    ['help', null, formatHelp(resolveHelpRequest(['ajuda', 'gym']).topic), /Insígnia e território/]
+  ];
+  for (const [view, id, texto, expected] of cases) {
+    const result = gymCardEnvelope('pedido', texto, view, id, await renderGymCard(view, id));
+    assert.equal(result.messages.length, texto.length > 900 ? 2 : 1);
+    assert.equal(result.messages[0].type, 'image');
+    assert.equal(result.messages.at(-1).text, texto);
+    assert.match(result.messages.at(-1).text, expected);
+  }
+});
+
+test('cada painel adicional tem arte própria, histórico longo fica íntegro e fallback mantém texto', async () => {
+  const views = ['ranking', 'history', 'team', 'defense', 'recovery', 'territory', 'battle'];
+  const rendered = await Promise.all(views.map(view => renderGymCard(view)));
+  assert.equal(new Set(rendered.map(card => card.base64)).size, views.length);
+  const texto = Array.from({ length: 100 }, (_, i) => `${i + 1}. Treinador × Líder`).join('\n');
+  const result = gymCardEnvelope('pedido', texto, 'history', null, rendered[1]);
+  assert.equal(result.messages[0].text, 'Histórico dos ginásios');
+  assert.deepEqual(result.messages[1], { type: 'text', text: texto });
+  assert.equal(await renderGymCard('detail', '../../outro'), null);
+  assert.equal(await renderGymCard('constructor'), null);
+  assert.deepEqual(gymCardEnvelope('pedido', texto, 'history', null, null).messages,
+    [{ type: 'text', text: texto }]);
+});
+
+test('menu e temporada exibem o prazo da bridge no fuso de MS, sem inventar data', () => {
+  const { formatGymSeason, formatMainMenu } = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const temporada = { fimMs: Date.parse('2026-12-14T04:00:00Z'), ranking: [{ nome: 'Lia', pontos: 25 }] };
+  for (const screen of [formatGymsOverview({ temporada }), formatGymSeason(temporada)]) {
+    assert.match(screen, /segunda-feira, 14\/12 às 00h00.*horário de MS/);
+  }
+  assert.match(formatGymSeason(temporada), /1\. Lia · 25 pts/);
+  assert.match(formatGymSeason(temporada), /Insígnias e o título de Campeão de Kanto continuam/);
+  assert.match(formatGymSeason({ fimMs: NaN }), /vira toda segunda às 00h/);
+  assert.match(formatGymsOverview({}), /`!pk temporada`/);
+  assert.match(formatHelp('gym'), /`!pk temporada`/);
+  assert.match(formatMainMenu({ hasTrainer: true, status: 'ready' }, '.pk'), /`\.pk temporada`/);
+});
+
+test('só vitória decisiva do Campeão recebe a mensagem e o card de Kanto', () => {
+  const { isKantoChampionVictory, formatBattleTurn } = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const win = { battle: { kind: 'gym', modo: 'campeao', active: false, outcome: 'win' },
+    gymResolve: { venceu: true, campeao: { nome: 'Lia', transferiu: true } } };
+  assert.equal(isKantoChampionVictory(win), true);
+  assert.match(formatBattleTurn(win), /VOCÊ É O NOVO CAMPEÃO DE KANTO/);
+  assert.equal(isKantoChampionVictory({ ...win, battle: { ...win.battle, modo: 'elite' } }), false);
+  assert.equal(isKantoChampionVictory({ ...win, battle: { ...win.battle, outcome: 'draw' } }), false);
+  assert.equal(isKantoChampionVictory({ ...win, gymResolve: { venceu: true, campeao: { transferiu: false } } }), false);
+  assert.equal(isKantoChampionVictory({ ...win, gymResolve: { venceu: false } }), false);
+});
