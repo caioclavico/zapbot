@@ -1,11 +1,10 @@
 """Real Docker integration using a disposable GitHub-hosted runner only."""
 from copy import deepcopy
-import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
 import runpy
-import stat
 import subprocess
 import sys
 import tarfile
@@ -41,7 +40,10 @@ def docker(*args, get=False):
 
 def command_read(args):
     require(args[0] == "docker" and args[1] in {"ps","inspect"},"lab unexpected probe")
-    return subprocess.run(["/usr/bin/docker",*args[1:]],capture_output=True,text=True,check=False)
+    result = subprocess.run(["/usr/bin/docker",*args[1:]],capture_output=True,text=True,check=False)
+    if result.returncode:
+        print("LAB_READ_FAILED",args[1],result.stderr.strip(),flush=True)
+    return result
 
 
 def docker_config(zip_path):
@@ -155,12 +157,24 @@ def main(zip_path, jvm_image):
             p.chmod(0o400)
         os.chown(p,1000,1000)
     engine=runpy.run_path(str(Path(__file__).with_name("deploy-service.py")))["Engine"]()
+    # Exercise preflight against terminal rollback containers, not never-started
+    # placeholders without the Docker State.Health fields.
+    for role in ("rollbackNode","rollbackJvm"):
+        docker("start",NAMES[role])
+        healthy(engine,NAMES[role])
+        docker("stop","--time","1",NAMES[role])
     for role in ("node","jvm"):
         docker("start",NAMES[role])
         healthy(engine,NAMES[role])
+    with (tmp/"node-only-lab.lock").open("xb") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        run_locked_lab(engine,zip_path,evidence,held=lambda:not lock.closed)
+
+
+def run_locked_lab(engine, zip_path, evidence, held):
     capture,checkpoint,backup=fixture_data(engine,True)
     origin=capture()
-    official=link_preflight(command_read,["docker"],checkpoint,lock_verified=True,hold_value="true")
+    official=link_preflight(command_read,["docker"],checkpoint,lock_verified=held(),hold_value="true")
     print("LAB_ORIGIN_PREFLIGHT",official["state"],official["blocked"],flush=True)
     if official["state"] != "baseline-verified":
         from a6_link_preflight import _registered, _terminal, _mounts
@@ -170,7 +184,7 @@ def main(zip_path, jvm_image):
     # Only HOLD, journal and backup evidence are fixture-scoped. The published
     # candidate pair is measured by the same image verifier as on the host.
     gate=executor.preflight(before=origin,report=official,backup=backup,official_images=executor._images(),
-                            evidence=evidence,held=lambda:True)
+                            evidence=evidence,held=held)
     now=int(time.time())
     auth=reg.authorization_fields(before=origin,artifact=evidence,transaction="a"*48,issued_at=now,expires_at=now+300)
     # No signature accepted by any operational key. This comparator exists
@@ -186,7 +200,7 @@ def main(zip_path, jvm_image):
         def replace_node(self,*args):return d.replace_node(*args)
     require(docker("image","ls","--quiet",TAG,get=True).strip()=="","candidate already loaded")
     record=executor._transition(before=origin,gate=gate,evidence=evidence,authorization=auth,signature=signature,
-      verify=verify,clock=lambda:int(time.time()),held=lambda:True,read=capture,
+      verify=verify,clock=lambda:int(time.time()),held=held,read=capture,
       holders=executor._same_datomic_holders,driver=Adapter(),reserve=lambda *_:None,persist=lambda doc:doc)
     observed=capture()
     require(record["fullDeployAuthorized"] is False and observed["node"]["image"]==executor.BUILD
@@ -195,7 +209,7 @@ def main(zip_path, jvm_image):
     require(all(observed[k]==origin[k] for k in reg.PROTECTED),"lab protected state changed")
     require(engine.inspect(d.saved)["Id"]==origin["node"]["id"] and
             engine.inspect(d.saved)["State"]["Running"] is False,"lab old Node not retained")
-    legacy=link_preflight(command_read,["docker"],checkpoint,lock_verified=True,hold_value="true")
+    legacy=link_preflight(command_read,["docker"],checkpoint,lock_verified=held(),hold_value="true")
     require(legacy["blocked"]==["digest_mismatch"],"legacy check accepted the mixed digest")
     for key,field,value in (("node","image","sha256:"+"d"*64),("jvm","image","sha256:"+"d"*64),
                            ("datomic","observationHash","d"*64),("rollbackNode","id","d"*64),
