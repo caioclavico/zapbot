@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
-import subprocess
+from subprocess import run as run_docker, PIPE, DEVNULL
 import sys
 import time
 from zipfile import ZipFile
@@ -36,7 +36,7 @@ setInterval(()=>{},1000);
 """
 
 def docker(*args, **kw):
-    return subprocess.check_output(["docker","--host=unix:///var/run/docker.sock",*args], **kw).decode().strip()
+    return run_docker(["docker","--host=unix:///var/run/docker.sock",*args], check=True, stdout=PIPE, **kw).stdout.decode().strip()
 
 @contextmanager
 def rejects():
@@ -148,8 +148,8 @@ def main(archive, temp):
         print("PASS two authenticated matching reads, two reconciliations, unsigned 35s body without IDs; stale health, wrong proof/peer/record and replay refused",flush=True)
     finally:
         for container in (name,name+"-retained"):
-            subprocess.run(["docker","--host=unix:///var/run/docker.sock","rm","-f",container],
-                           check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            run_docker(["docker","--host=unix:///var/run/docker.sock","rm","-f",container],
+                           check=False,stdout=DEVNULL,stderr=DEVNULL)
         fixture.doCleanups()
 
 if __name__=="__main__":
