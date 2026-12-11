@@ -92,3 +92,17 @@ automático a essa sondagem, preparar os artefatos pela entrada oficial e
 publicar ao painel apenas o recibo vinculado à revisão atual. Um recibo
 de check-only nunca substitui a nova prova da janela real ao clicar em
 Fazer deploy.
+
+
+O transportador da sondagem já usa o mesmo workflow federado, mas roda
+somente o job `plan-validation`. Esse modo tem flag própria, é recusado
+com HOLD aberto, exige CI/CD da master e envio de dois Image IDs exatos
+já disponíveis na VM. O job de deploy não roda em `validate_plan`;
+não há SCP, importação de imagens, chamada ao starter ou emissão de
+anúncio por esse caminho. O único artefato é o recibo restrito.
+
+Antes de habilitar a flag: instalar o pacote correspondente, preparar
+as imagens pelo fluxo oficial e verificar o escopo privado do anúncio.
+O painel ainda precisa enviar `validate_plan=true` e vincular a leitura
+do recibo à revisão solicitada e ao ID da execução. Não usar envio
+automático de deploy como substituto para a sondagem.
