@@ -81,3 +81,33 @@ test('a loja não repete efeitos; detalhes conservam efeito e atalhos', () => {
   assert.match(resposta,/`!pk item equipado 3`/);
   assert.match(resposta,/`!pk item detalhes restos`/);
 });
+
+test('cada produto à venda mostra um único comando copiável com o ID canônico', () => {
+  const text = present.formatShop({itens: [
+    {itemId:'pocao-maxima', nome:'Poção Máxima', preco:60},
+    {'item-id':'incubadora-extra', nome:'Incubadora Extra', preco:200},
+    {itemId:'magmarizador', nome:'Magmarizador', preco:null},
+    {itemId:'invalid\n!loja', nome:'ID inesperado', preco:20}
+  ]}, '/loja');
+  assert.match(text, /Poção Máxima\* · 60 moedas\n`\/loja comprar pocao-maxima`/);
+  assert.match(text, /Incubadora Extra\* · 200 moedas\n`\/loja comprar incubadora-extra`/);
+  assert.equal(text.split('\n').filter(line => line.includes(' comprar ')).length, 2);
+  assert.doesNotMatch(text, /comprar magmarizador|comprar invalid|undefined moedas/);
+});
+
+test('catálogo longo sai inteiro em texto copiável com a imagem separada', () => {
+  const itens = Array.from({length:20}, (_, i) =>
+    ({itemId:`produto-${i}`, nome:`Produto com nome comprido ${i}`, preco:50}));
+  const data = {coins:100, itens};
+  const image = {base64:'cG5n',filename:'loja-pokemon.png'};
+  const long = present.formatShopEnvelope('test', data, image);
+  assert.deepEqual(long.messages.map(m => m.type), ['image', 'text']);
+  assert.equal(long.messages[0].text, '🏪 *Loja Pokémon*');
+  assert.equal(long.messages[1].text, present.formatShop(data));
+  assert.match(long.messages[1].text, /`!loja comprar produto-19`/);
+  const short = present.formatShopEnvelope('test', {itens:itens.slice(0,1)}, image);
+  assert.deepEqual(short.messages.map(m => m.type), ['image']);
+  assert.match(short.messages[0].text, /`!loja comprar produto-0`/);
+  assert.deepEqual(present.formatShopEnvelope('test', data, null).messages,
+    [{type:'text',text:present.formatShop(data)}]);
+});
