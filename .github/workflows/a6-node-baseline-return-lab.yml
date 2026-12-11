@@ -1,0 +1,49 @@
+name: Ensaiar retorno do Node sem sessão de produção
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - '.github/workflows/a6-node-baseline-return-lab.yml'
+      - 'scripts/a6_node_baseline_lab.py'
+      - 'scripts/test-a6-node-baseline-lab.py'
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    if: github.event.pull_request.number == 217 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/odisseu-link-preflight-safe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Testar a topologia e recuperar após falha ou resposta perdida
+        run: python3 -B scripts/test-a6-node-baseline-lab.py -v
+      - name: Repetir a troca e a recuperação em Docker descartável e sem rede
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_EVENT_NAME" = pull_request
+          docker pull busybox:1.36.1
+          create() {
+            docker create --name "$1" --read-only --network=none --cap-drop=ALL \
+              --security-opt=no-new-privileges --restart=no --memory=64m \
+              --pids-limit=16 busybox:1.36.1 sleep 240
+          }
+          s() { docker inspect --format '{{.State.Status}}' "$1"; }
+          a=$(create a6-fixture-preparation)
+          b=$(create a6-fixture-hotfix)
+          docker start "$a"
+          test "$(s "$a")" = running && test "$(s "$b")" = created
+          docker stop --time 1 "$a"
+          docker rename "$a" a6-fixture-fallback
+          docker rename "$b" a6-fixture-preparation
+          docker start "$b"
+          test "$(s "$a")" = exited && test "$(s "$b")" = running
+          # Recuperação após perder a resposta do start: observar IDs primeiro.
+          docker stop --time 1 "$b"
+          docker rename "$b" a6-fixture-hotfix
+          docker rename "$a" a6-fixture-preparation
+          docker start "$a"
+          test "$(s "$a")" = running && test "$(s "$b")" = exited
