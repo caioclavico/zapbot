@@ -665,9 +665,18 @@ class AutoDeployTests(unittest.TestCase):
         self.assertEqual(mount[-4], image)
         self.assertNotIn("odisseu-a6-jvm-previous", mount)
 
-    def test_workflow_triggers_on_master_and_keeps_one_window(self):
+    def test_workflow_dispatch_requires_enrolled_panel_exact_master_and_keeps_one_window(self):
         workflow = (ROOT / ".github/workflows/a6-auto-deploy.yml").read_text(encoding="utf-8")
-        self.assertIn("branches: [master]", workflow)
+        trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("workflow_dispatch:", trigger)
+        self.assertNotIn("push:", trigger)
+        self.assertIn("github.ref == 'refs/heads/master'", workflow)
+        self.assertIn("github.actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR", workflow)
+        self.assertIn("github.triggering_actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR", workflow)
+        self.assertIn("github.run_attempt == 1", workflow)
+        self.assertLess(workflow.index('test "$APPROVED_SHA" = "$GITHUB_SHA"'),
+                        workflow.index("run: python3 scripts/a6_auto_deploy.py --read-hold"))
+        self.assertIn("test \"$(git rev-parse HEAD)\" = \"$APPROVED_SHA\"", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("ODISSEU_PRODUCTION_DEPLOY_HOLD", workflow)
