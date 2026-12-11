@@ -115,7 +115,7 @@ def _capacity():
     return budget(shutil.disk_usage(admin.BACKUP_ROOT).free, size)
 
 
-def install(window, source_root=INPUT_ROOT, plan_root=PLAN_ROOT, runner=subprocess.run):
+def _validate(window, source_root, plan_root, runner):
     if os.geteuid() != 0:
         raise DeployError("backup_root_required")
     value = _read_source(window, source_root)
@@ -130,12 +130,35 @@ def install(window, source_root=INPUT_ROOT, plan_root=PLAN_ROOT, runner=subproce
         _private(target, 0o600)
         if json.loads(target.read_text(encoding="utf-8")) != value:
             raise DeployError("post_v3_plan_conflict")
-        installed = post.plan(window)
+        if post.plan(window) != value:
+            raise DeployError("post_v3_plan_conflict")
+        already_installed = True
+    else:
+        already_installed = False
+    return value, target, sources, capacity, already_installed
+
+
+def check_only(window, source_root=INPUT_ROOT, plan_root=PLAN_ROOT, runner=subprocess.run):
+    """Runs the installer's validation, without creating an authoritative plan."""
+    value, _, sources, capacity, already_installed = _validate(window, source_root, plan_root, runner)
+    return {
+        "valid": True, "mode": "check-only", "alreadyInstalled": already_installed,
+        "windowId": window, "candidatePlanSha256": post.digest(value),
+        "sourceImages": sources, "capacity": capacity,
+    }
+
+
+def install(window, source_root=INPUT_ROOT, plan_root=PLAN_ROOT, runner=subprocess.run):
+    value, target, sources, capacity, already_installed = _validate(
+        window, source_root, plan_root, runner,
+    )
+    target_root = target.parent
+    if already_installed:
         return {
             "installed": True,
             "reused": True,
             "windowId": window,
-            "planSha256": post.digest(installed),
+            "planSha256": post.digest(value),
             "sourceImages": sources,
             "capacity": capacity,
         }
@@ -175,8 +198,10 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--window-id", required=True)
+    parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
     try:
-        print(json.dumps(install(args.window_id), sort_keys=True))
+        operation = check_only if args.check_only else install
+        print(json.dumps(operation(args.window_id), sort_keys=True))
     except (DeployError, post.ProductionBackupError, OSError, ValueError) as exc:
         raise SystemExit("post_v3_plan_blocked:" + (str(exc) or type(exc).__name__))
