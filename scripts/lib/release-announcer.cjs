@@ -13,6 +13,17 @@ function ready(gates = {}) {
 }
 
 function render(release) {
+  // Preserve a separately approved combined release verbatim. Bind the exact
+  // bytes to the idempotency key as well as to the existing preview digest.
+  if (Object.hasOwn(release, 'approvedText')) {
+    const text = release.approvedText;
+    if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > 4096 ||
+        /[\x00-\x09\x0B-\x1F\x7F]/.test(text) ||
+        createHash('sha256').update(text, 'utf8').digest('hex') !== release.contentHash) {
+      throw new Error('announcement_approved_text_invalid');
+    }
+    return text;
+  }
   const lines = ['📣 *Odisseu atualizado!*', '', '🏷️ *Versão v' + release.version.replace(/^v/, '') + '*'];
   for (const [title, entries] of [
     ['🧭 *Odisseu*', release.odisseu],
@@ -37,7 +48,8 @@ function validPreviewApproval(intent) {
   const version = intent?.release?.version;
   if (!approval || typeof approval.messageId !== 'string' || !approval.messageId.trim() ||
       typeof approval.previewDigest !== 'string' || typeof version !== 'string') return false;
-  return approval.previewDigest === previewDigest(intent);
+  try { return approval.previewDigest === previewDigest(intent); }
+  catch (_) { return false; }
 }
 
 module.exports = { idempotencyKey, ready, render, previewDigest, validPreviewApproval };
