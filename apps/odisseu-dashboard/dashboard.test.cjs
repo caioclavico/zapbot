@@ -114,3 +114,33 @@ test('admin keeps bearer out of URL, avoids anonymous requests, filters period a
   await e.refresh.fire('click');
   assert.equal(calls.length, 2);
 });
+
+test('admin labels partial activity instead of a misleading zero', async () => {
+  const { e } = render('admin', response(200, {
+    coverage: {usersPartialByWindow: {'24h':true,'7d':true,'30d':false}},
+    usage: {users: {active24h:0, active7d:2, active30d:2, totalObserved:2},
+      groups:{active24h:6}},
+  }));
+  e['admin-token'].value = 'test-token';
+  await e['admin-login'].fire('submit');
+  await settled();
+  const value = label => e.groups.all('dl')
+    .find(c => c.children[0].textContent === label).children[1].textContent;
+  assert.equal(value('Usuários ativos · 24h'), 'Contagem parcial');
+  assert.equal(value('Usuários ativos · 7d'), 'Pelo menos 2');
+  assert.equal(value('Usuários ativos · 30d'), '2');
+});
+
+test('shows audience history with one decimal and never replaces no history with zero', async () => {
+  const { e } = render('admin', response(200, {usage:{users:{averageDaily:1.5,daysMeasured:2,peak24h:3,
+    peak24hAt:'2026-12-03T00:00:00Z'}}}), response(200, {usage:{users:{averageDaily:null,peak24h:null}}}));
+  e['admin-token'].value = 'test-token';
+  await e['admin-login'].fire('submit');
+  await settled();
+  const value = label => e.groups.all('dl').find(c => c.children[0].textContent === label).children[1].textContent;
+  assert.equal(value('Média diária · 30d'), '1,5');
+  assert.equal(value('Recorde de usuários em 24h'), '3');
+  await e.refresh.fire('click');
+  assert.equal(value('Média diária · 30d'), 'Sem dados');
+  assert.equal(value('Recorde de usuários em 24h'), 'Sem dados');
+});

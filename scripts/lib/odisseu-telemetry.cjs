@@ -7,6 +7,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { performance } = require('node:perf_hooks');
 
 const DAY = 86_400_000;
+const MS_OFFSET = 4 * 3_600_000; // Dourados, UTC−04:00.
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
 const KEYS = Object.freeze(['messagesReceived', 'messagesResponded', 'commandsReceived', 'commandsValid',
@@ -164,7 +165,11 @@ function createTelemetry(options = {}) {
   let pending = 0, ready = false, stopped = false, dirty = false, durable = null, cache = null;
   let unresolvedCommands = 0, activeUsersPartial = false, activeGroupsPartial = false;
   let lastUserOmission = null, lastGroupOmission = null, sampleSequence = 0;
-  let startedAt = now(), reach = EMPTY_REACH, saving = null;
+  const activeDaily = new Map();
+  let activeRecord = null;
+  const collectionStartedAt = now();
+  let activityContinuousSince = options.whatsappRunning === false ? null : collectionStartedAt;
+  let startedAt = collectionStartedAt, reach = EMPTY_REACH, saving = null;
   let whatsappRunning = options.whatsappRunning === undefined ? null : !!options.whatsappRunning;
 
   function digest(domain, id) {
@@ -191,7 +196,70 @@ function createTelemetry(options = {}) {
     else if (kind === 'user') { activeUsersPartial = true; lastUserOmission = at; }
     else { activeGroupsPartial = true; lastGroupOmission = at; }
   }
-  function recordValid(user, group, type) {
+  // The phone mapping is only used to derive the existing pseudonym.
+  // Keep the memo in memory only, with bounded browser work.
+  const lidMemo = new Map(), resolving = new Map();
+  function observeUser(hash, at) {
+    if (stopped) return;
+    const key = hash.toString('hex', 0, 12);
+    observeHll(registers, hash);
+    if (at >= now() - 30 * DAY)
+      addIdentity(users, key, Math.max(users.get(key) ?? at, at), 'user');
+    dirty = true;
+  }
+  function omitUser(at, count = 1) {
+    if (stopped) return;
+    unresolvedCommands += count;
+    activeUsersPartial = true;
+    lastUserOmission = Math.max(lastUserOmission ?? at, at);
+    dirty = true;
+  }
+  function observeLid(user, client, at) {
+    const lid = jid(user);
+    if (!/^\d{5,20}@lid$/.test(lid || '') || typeof client?.getContactLidAndPhone !== 'function') {
+      omitUser(at);
+      return;
+    }
+    const key = digest('lid-lookup', lid).toString('hex');
+    const memo = lidMemo.get(key);
+    if (memo?.until > at) {
+      if (memo.hash) observeUser(memo.hash, at);
+      else omitUser(at);
+      return;
+    }
+    const current = resolving.get(key);
+    if (current && !current.done) {
+      current.count++;
+      current.last = Math.max(current.last, at);
+      return;
+    }
+    if (current || resolving.size >= 8) {
+      omitUser(at);
+      return;
+    }
+    const state = {count:1, last:at, done:false};
+    resolving.set(key, state);
+    const finish = hash => {
+      if (state.done || stopped) return;
+      state.done = true;
+      lidMemo.delete(key);
+      if (lidMemo.size >= 1000) lidMemo.delete(lidMemo.keys().next().value);
+      lidMemo.set(key, {hash, until:now() + (hash ? 10 * MINUTE : 30_000)});
+      if (hash) observeUser(hash, state.last);
+      else omitUser(state.last, state.count);
+    };
+    const timer = setTimeout(() => finish(null), 1500);
+    timer.unref();
+    Promise.resolve().then(() => client.getContactLidAndPhone([lid])).then(matches => {
+      const pn = Array.isArray(matches) && matches.length === 1 && jid(matches[0]?.lid) === lid
+        ? phoneAddress(matches[0]?.pn) : null;
+      finish(pn ? digest('user', pn) : null);
+    }).catch(() => finish(null)).finally(() => {
+      clearTimeout(timer);
+      resolving.delete(key);
+    });
+  }
+  function recordValid(user, group, type, client) {
     if (!ready || stopped) return;
     const context = ctxStore.getStore();
     if (context?.valid) return;
@@ -202,15 +270,8 @@ function createTelemetry(options = {}) {
     increment('commandsValid');
     if (!secret) return;
     const t = now(), u = phoneAddress(user), g = groupAddress(group);
-    if (u) {
-      const hash = digest('user', u);
-      observeHll(registers, hash);
-      addIdentity(users, hash.toString('hex', 0, 12), t, 'user');
-    } else {
-      unresolvedCommands++;
-      activeUsersPartial = true;
-      lastUserOmission = t;
-    }
+    if (u) observeUser(digest('user', u), t);
+    else observeLid(user, client, t);
     if (g) {
       const key = digest('group', g).toString('hex', 0, 12);
       if (groupTransitions.get(key)?.present !== false) addIdentity(groups, key, t, 'group');
@@ -412,10 +473,13 @@ function createTelemetry(options = {}) {
     if (valid() && step.value) commitReach(step.value,outcome,at);
   }
   function setWhatsAppRunning(running) {
+    if (running && whatsappRunning === false) activityContinuousSince = now();
+    if (!running) activityContinuousSince = null;
     whatsappRunning = !!running;
   }
 
   function prune(t) {
+    for (const [key, point] of activeDaily) if (point.at < t - 30 * DAY) { activeDaily.delete(key); dirty = true; }
     for (const key of seconds.keys()) if (key < floor(t, 1000) - 300) { seconds.delete(key); dirty = true; }
     for (const key of minutes.keys()) if (key < floor(t, MINUTE) - 4) { minutes.delete(key); dirty = true; }
     for (const key of hours.keys()) if (key < floor(t, HOUR) - 24 * retentionDays + 1) { hours.delete(key); dirty = true; }
@@ -439,6 +503,24 @@ function createTelemetry(options = {}) {
       if (time >= t - 7 * DAY) active7d++;
     }
     return {active24h, active7d, active30d};
+  }
+  function activitySummary(t, users24h, partial24h) {
+    if (Number.isSafeInteger(users24h) && activityContinuousSince !== null &&
+        t - activityContinuousSince >= DAY && !partial24h) {
+      const d = floor(t-MS_OFFSET, DAY);
+      const dayStart = d * DAY + MS_OFFSET;
+      if (!activeRecord || users24h > activeRecord.count) {
+        activeRecord = {count:users24h,at:t}; dirty = true;
+      }
+      // One measurement near midnight MS per closed calendar day. Missed
+      // or incomplete checkpoints are not replaced with zeroes.
+      if (t - dayStart <= 60_000 && !activeDaily.has(d)) {
+        activeDaily.set(d,{count:users24h,at:t}); dirty = true;
+      }
+    }
+    const daily = [...activeDaily.values()];
+    return {averageDaily:daily.length ? Math.round(10 * daily.reduce((n,p)=>n+p.count,0) / daily.length) / 10 : null,
+      daysMeasured:daily.length, peak24h:activeRecord?.count ?? null, peak24hAt:asIso(activeRecord?.at)};
   }
   function refresh() {
     if (!ready) return null;
@@ -464,13 +546,19 @@ function createTelemetry(options = {}) {
     }
     const freshReach = reach.collectedAt && t - Date.parse(reach.collectedAt) <= reachStaleMs;
     const visibleReach = {...reach, stale:!freshReach || whatsappRunning === false};
+    const partial = Object.fromEntries([["24h",DAY],["7d",7*DAY],["30d",30*DAY]].map(([key,width]) =>
+      [key, (lastUserOmission != null && lastUserOmission >= t - width) ||
+        [...resolving.values()].some(op => !op.done && op.last >= t - width)]));
+    const userCounts = active(users,t);
+    const summary = activitySummary(t, userCounts.active24h, partial['24h']);
     cache = {lastUpdated:asIso(t), stale:false,
       coverage:{startedAt:asIso(startedAt), durable, activeUsersPartial, activeGroupsPartial,
         validCommandDefinition:"allowed_recognized_top_level_route",
         unresolvedCommands, retentionDays, whatsappRunning, identifiersAvailable:!!secret,
+        usersPartialByWindow:partial,
         historicalUsersEstimated:true, detailedStageSamplePercent:detailed ? detailSample : 0,
         latencyQuantiles:'fixed_bucket_upper_bound', minuteWindows:'UTC bucketed'},
-      usage:{users:{...active(users,t),totalObserved:secret ? estimateHll(registers) : null},
+      usage:{users:{...userCounts,...summary,totalObserved:secret ? estimateHll(registers) : null},
         groups:{...active(groups,t,(key,seenAt)=>groupTransitions.get(key)?.present !== false &&
           (visibleReach.stale || !confirmedGroups || confirmedGroups.has(key) || seenAt > membershipCheckedAt)),connected:visibleReach.stale || !visibleReach.groupCoverageComplete ? null : visibleReach.groupsObserved}},
       reach:visibleReach,
@@ -519,6 +607,15 @@ function createTelemetry(options = {}) {
         if (typeof raw.registers === 'string' && raw.registers.length <= HLL_SIZE * 2) {
           const data = Buffer.from(raw.registers, 'base64');
           if (data.length === HLL_SIZE && data.every(v => v <= 29)) registers.set(data);
+        }
+        const validPoint = p => Number.isSafeInteger(p?.at) && p.at >= 0 && p.at <= t &&
+          Number.isSafeInteger(p.count) && p.count >= 0 && p.count <= ID_MAX;
+        if (validPoint(raw.activeRecord)) activeRecord = {at:raw.activeRecord.at,count:raw.activeRecord.count};
+        for (const pair of Array.isArray(raw.activeDaily) ? raw.activeDaily.slice(0,31) : []) {
+          if (!Array.isArray(pair)) continue;
+          const [key,p] = pair;
+          if (validPoint(p) && p.at >= t - 30 * DAY && key === floor(p.at-MS_OFFSET,DAY))
+            activeDaily.set(key,{at:p.at,count:p.count});
         }
         unresolvedCommands = cleanCount(raw.unresolvedCommands);
         if (Number.isSafeInteger(raw.lastUserOmission) && raw.lastUserOmission <= t && raw.lastUserOmission >= t - 30 * DAY) {
@@ -575,7 +672,7 @@ function createTelemetry(options = {}) {
     dirty = false;
     const payload = JSON.stringify({version:1,secretTag,startedAt,users:[...users],groups:[...groups],
       registers:Buffer.from(registers).toString('base64'),unresolvedCommands,lastUserOmission,lastGroupOmission,
-      hours:[...hours],seconds:[...seconds],minutes:[...minutes],reach,groupTransitions:[...groupTransitions]});
+      activeDaily:[...activeDaily],activeRecord,hours:[...hours],seconds:[...seconds],minutes:[...minutes],reach,groupTransitions:[...groupTransitions]});
     const pendingPath = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     saving = (async () => {
       try {
