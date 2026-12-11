@@ -1,13 +1,13 @@
 name: A6 named scope socket rehearsal
 on:
-  push:
-    branches: [fix/odisseu-link-preflight-safe]
+  pull_request:
     paths: [scripts/test-a6-link-named-scope.py]
 permissions:
   contents: read
 jobs:
   linux-named-socket:
     runs-on: ubuntu-24.04
+    if: github.event.pull_request.number == 217 && github.head_ref == 'fix/odisseu-link-preflight-safe'
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
