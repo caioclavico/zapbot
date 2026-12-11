@@ -19,6 +19,7 @@ from a6_node_transition_registrar import checksum, need
 from a6_preparation_install_executor import RECORDS
 
 PLAN = Path("/etc/odisseu-web-deploy/release/plan.json")
+ORIGIN_PURPOSE = "odisseu-node-only-source-v1"
 NO_ACTION = {"linkAuthorized": False, "deployAuthorized": False, "announcementAuthorized": False}
 
 
@@ -75,6 +76,17 @@ def reconcile(*, attempt, record, observed, retained, clock, verify_operator):
                                    for s,k in (("node","rollbackNode"),("jvm","rollbackJvm"))}}
 
 
+def _origin_summary(record, observed):
+    """Wire summary only; call exclusively after reconcile and live rechecks."""
+    return {
+        "purpose": ORIGIN_PURPOSE, "sourceWindow": observed["sourceWindow"],
+        "sourcePlanHash": observed["sourcePlanHash"], "checkpointHash": observed["checkpointHash"],
+        "recordSha256": checksum(record), "hold": True,
+        "nodeRevision": observed["node"]["revision"], "nodeDigest": observed["node"]["image"],
+        "jvmRevision": observed["jvm"]["revision"], "jvmDigest": observed["jvm"]["image"],
+    }
+
+
 def _read_record(root,transaction):
     need(type(transaction) is str and re.fullmatch(r"[a-f0-9]{48}",transaction),
          "post-install-transaction-invalid")
@@ -102,12 +114,14 @@ def _retained(transaction):
         "autoRemove":doc["HostConfig"]["AutoRemove"],"mounts":registry.canonical_docker_mounts(doc["Mounts"])}
 
 
-def host_after_install(*, transaction, read_plan, read_images, health_raw, health_bundle):
+def host_after_install(*, transaction, read_plan, read_images, health_raw, health_bundle, include_origin=False):
     """Root-managed read-only adapter. Returns an unsigned body, not an authorization.
 
     read_plan and read_images must be the trusted source plan and official image
     inspection; no HTTP input, cached group list, flag write or transport here.
     """
+    observations = []
+
     def baseline(*, expected_plan):
         current=registry.read_live_snapshot()
         plan,pin=read_plan()
@@ -122,14 +136,20 @@ def host_after_install(*, transaction, read_plan, read_images, health_raw, healt
         need(registry.read_live_snapshot()==current and _same_datomic_holders()
              and _read_record(ATTEMPTS,transaction)==a and _read_record(RECORDS,transaction)==r
              and _retained(transaction)==old, "post-install-source-drift")
+        if include_origin:
+            observations.append(_origin_summary(r, current))
         return result
     from a6_node_operational_registry import SCOPE_MOUNTS
     host=CanonicalEc0c73eHostAdapter.with_local_announcement_scope(
         read_plan=read_plan,official_preflight=baseline,read_images=read_images,
         read_backup=canonical_backup_readback,socket_path=SCOPE_MOUNTS[0]["Source"]+"/announcement-scope.sock",
         key_path=SCOPE_MOUNTS[1]["Source"],health_raw=health_raw,health_bundle=health_bundle)
-    return candidate_readiness_ec0c73e(host=host,read_plan=read_plan,read_images=read_images,
+    ready = candidate_readiness_ec0c73e(host=host,read_plan=read_plan,read_images=read_images,
                                       clock=lambda:int(time.time()))
+    if include_origin:
+        need(len(observations)==2 and observations[0]==observations[1], "post-install-origin-observations-drift")
+        return {**ready, "origin": observations[0]}
+    return ready
 
 
 def observe_candidate_images(sha, inspect):
@@ -156,7 +176,7 @@ def observe_candidate_images(sha, inspect):
     return observed
 
 
-def host_after_install_enrolled(*, transaction, health_raw, health_bundle):
+def host_after_install_enrolled(*, transaction, health_raw, health_bundle, include_origin=False):
     """Concrete enrolled host reader; no signer, publishing route or queue."""
     need(os.geteuid()==0, "post-install-root-required")
 
@@ -175,4 +195,4 @@ def host_after_install_enrolled(*, transaction, health_raw, health_bundle):
         return observe_candidate_images(sha,_docker_read)
 
     return host_after_install(transaction=transaction,read_plan=read_plan,read_images=read_images,
-                              health_raw=health_raw,health_bundle=health_bundle)
+                              health_raw=health_raw,health_bundle=health_bundle,include_origin=include_origin)

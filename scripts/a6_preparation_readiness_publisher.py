@@ -16,7 +16,7 @@ import a6_link_preparation_reporter as panel
 import a6_node_authorization_ec0c73e as candidate
 import a6_node_authorization_trust_ec0c73e as trust
 import a6_node_operational_registry as registry
-from a6_preparation_post_readiness import host_after_install_enrolled
+from a6_preparation_post_readiness import ORIGIN_PURPOSE, host_after_install_enrolled
 
 PATH = trust.PATH
 LIMIT = 96000
@@ -50,7 +50,7 @@ def _send(raw, headers, bearer):
 
 
 def _publish(*, transaction, health_raw, health_bundle, sign, clock, nonce,
-             read, authenticate, verify_health, deliver):
+             read, authenticate, verify_health, deliver, require_origin=False):
     if (type(health_raw) is not bytes or not 0 < len(health_raw) <= 4096
             or type(health_bundle) is not bytes or not 0 < len(health_bundle) <= 65536):
         raise ValueError("readiness-health-bytes-invalid")
@@ -62,6 +62,23 @@ def _publish(*, transaction, health_raw, health_bundle, sign, clock, nonce,
                      subjectSha256=digest, now=now) is not True:
         raise ValueError("readiness-health-unverified")
     body = read(transaction=transaction, health_raw=health_raw, health_bundle=health_bundle)
+    if type(body) is not dict:
+        raise ValueError("readiness-observation-invalid")
+    body = dict(body)
+    origin = body.pop("origin", None)
+    if require_origin:
+        fields={"purpose","sourceWindow","sourcePlanHash","checkpointHash","recordSha256",
+                "hold","nodeRevision","nodeDigest","jvmRevision","jvmDigest"}
+        if (type(origin) is not dict or set(origin)!=fields or origin["purpose"]!=ORIGIN_PURPOSE
+                or origin["hold"] is not True
+                or any(origin[k]!=body.get(k) for k in ("sourceWindow","sourcePlanHash"))
+                or any(not isinstance(origin[k],str) or not re.fullmatch(pattern,origin[k])
+                       for k,pattern in (("checkpointHash",r"[a-f0-9]{64}"),("recordSha256",r"[a-f0-9]{64}"),
+                           ("nodeRevision",r"[a-f0-9]{40}"),("jvmRevision",r"[a-f0-9]{40}"),
+                           ("nodeDigest",r"sha256:[a-f0-9]{64}"),("jvmDigest",r"sha256:[a-f0-9]{64}")))):
+            raise ValueError("readiness-registered-origin-invalid")
+    elif origin is not None:
+        raise ValueError("readiness-registered-origin-not-requested")
     now, token = clock(), nonce()
     exact_images = {s: {"dockerId": d, "digest": d} for s, d in candidate._digests().items()}
     if (type(body) is not dict or set(body) != readiness.FIELDS or body["purpose"] != readiness.PURPOSE
@@ -74,8 +91,11 @@ def _publish(*, transaction, health_raw, health_bundle, sign, clock, nonce,
             or not proof["checkedAt"] <= body["checkedAt"] or body["expiresAt"] > proof["checkedAt"] + 600
             or type(token) is not str or not re.fullmatch(r"[0-9a-f]{48}", token)):
         raise ValueError("readiness-observation-invalid")
-    raw = registry._bytes({"readiness": {**body, "healthSha256": digest},
-                           "proof": {"receipt": _b64(health_raw), "bundle": _b64(health_bundle)}})
+    packet = {"readiness": {**body, "healthSha256": digest},
+              "proof": {"receipt": _b64(health_raw), "bundle": _b64(health_bundle)}}
+    if require_origin:
+        packet["origin"] = origin
+    raw = registry._bytes(packet)
     if len(raw) > LIMIT:
         raise ValueError("readiness-packet-too-large")
     stamp = str(now)
@@ -98,7 +118,7 @@ def _publish(*, transaction, health_raw, health_bundle, sign, clock, nonce,
     return {"recorded": True, "checkedAt": body["checkedAt"], "expiresAt": body["expiresAt"]}
 
 
-def publish_after_install(*, transaction, health_raw, health_bundle, sign, bearer):
+def publish_after_install(*, transaction, health_raw, health_bundle, sign, bearer, include_origin=False):
     """Future explicit invocation, only after the genuine host record exists.
 
     No service activation, Docker import, flag change, or queue operation.
@@ -107,6 +127,7 @@ def publish_after_install(*, transaction, health_raw, health_bundle, sign, beare
     """
     return _publish(transaction=transaction, health_raw=health_raw, health_bundle=health_bundle,
                     sign=sign, clock=lambda: int(time.time()), nonce=lambda: secrets.token_hex(24),
-                    read=host_after_install_enrolled, verify_health=trust._sigstore,
+                    read=lambda **kw: host_after_install_enrolled(**kw, include_origin=include_origin),
+                    verify_health=trust._sigstore, require_origin=include_origin,
                     authenticate=lambda raw, env: trust._executor_signature(raw, env, body_limit=LIMIT),
                     deliver=lambda raw, headers: _send(raw, headers, bearer))

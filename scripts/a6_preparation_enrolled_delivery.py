@@ -77,9 +77,9 @@ def _sign(key, message):
                         "-passin", "pass:", "-in", str(msg))
 
 
-def publish_enrolled(*, transaction, health_raw, health_bundle):
+def publish_enrolled(*, transaction, health_raw, health_bundle, include_origin=False):
     """Explicit post-install invocation. Does not authorize install or linking."""
     key, bearer = _enrollment()
     return publish_after_install(transaction=transaction, health_raw=health_raw,
                                  health_bundle=health_bundle,
-                                 sign=lambda message: _sign(key, message), bearer=bearer)
+                                 sign=lambda message: _sign(key, message), bearer=bearer, include_origin=include_origin)
