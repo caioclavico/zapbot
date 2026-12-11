@@ -267,3 +267,21 @@ test('ranking individual vazio mantém o nome e oferece o caminho de volta', () 
     assert.ok(text.includes('`'+cmd+'`'));
   assert.doesNotMatch(text,/undefined|\/pk gym npc/);
 });
+
+test('rodapés da liga e das insígnias têm atalhos copiáveis com o prefixo configurado', () => {
+  const {formatLeagueInvite, formatBadgeAlbum, resolveScopedCommand, formatHelp} = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const footer = text => text.split('📌 *Próximos comandos*\n')[1] || '';
+  for (const data of [{}, {semTreinador: true}, {desafioHabilitado: false}]) {
+    const invite = footer(formatLeagueInvite(data, '.pk'));
+    assert.match(invite, /`\.pk insígnias`/);
+    assert.match(invite, /`\.pk ranking`/);
+  }
+  const album = footer(formatBadgeAlbum({}, '.pk'));
+  assert.match(album, /`\.pk liga`/);
+  assert.match(album, /`\.pk ranking`/);
+  assert.equal(resolveScopedCommand(['insígnias']).cmd, 'insignias');
+  assert.equal(resolveScopedCommand(['liga']).cmd, 'liga');
+  assert.equal(resolveScopedCommand(['ranking']).cmd, resolveScopedCommand(['temporada']).cmd);
+  assert.equal(resolveScopedCommand(['ranking']).cmd, 'temporada');
+  assert.match(formatHelp('temporada'), /`!pk ranking`/);
+});
