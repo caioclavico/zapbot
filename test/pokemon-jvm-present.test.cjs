@@ -43,7 +43,7 @@ test('ranking e histórico de ginásio apresentam DTOs persistidos', () => {
   const ranking = present.formatGymRanking({ gymId: 'pedra', ranking: [
     { nome: 'Ash', defesas: 2, tempoMs: 5000 }
   ] });
-  assert.match(ranking, /Ranking — pedra/);
+  assert.match(ranking, /Ranking — Pedra/);
   assert.match(ranking, /Ash/);
   const history = present.formatGymHistory({ gymId: 'pedra', history: [
     { nome: 'Ash', lider: 'Brock', venceu: true }

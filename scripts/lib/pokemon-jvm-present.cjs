@@ -3376,22 +3376,62 @@ function formatRaidCancelled(data, prefix = '!pk') {
   ].join('\n');
 }
 
-function formatGymRanking(data) {
-  const rows = (data && (data.rankingDefesas || data.ranking)) || [];
-  const time = (data && data.rankingTempo) || rows;
-  if (!rows.length) return '🏛️ Ainda não há defesas registradas neste ginásio.';
+function gymRankingStats(data, fallbackId) {
+  const { KANTO_BADGES } = require('./pokemon-kanto-badges.cjs');
+  const id = resolveGymId(data?.gymId || fallbackId);
+  const label = id === 'terrestre' ? 'Terrestre'
+    : KANTO_BADGES.find(b => b.id === id)?.label || 'Ginásio';
+  const defenses = Array.isArray(data?.rankingDefesas) ? data.rankingDefesas
+    : Array.isArray(data?.ranking) ? data.ranking : [];
+  const time = Array.isArray(data?.rankingTempo) ? data.rankingTempo : defenses;
+  return { id, label, defenses, time };
+}
+
+function gymRankingSection({label, defenses, time}) {
+  const heading = `🏛️ *Ranking — ${label}*`;
+  if (!defenses.length && !time.length)
+    return heading + '\nAinda não há defesas registradas neste ginásio.';
   const list = (items, value) => items.map((r, i) =>
-    `${i + 1}. ${r.nome || r.playerId} — ${value(r)}`).join('\n');
-  const defesas = list(rows, r => `${r.defesas || 0} defesa(s)`);
-  const permanencia = list(time, r => {
+    `${i + 1}. ${r.nome || r.playerId || 'Treinador'} — ${value(r)}`).join('\n');
+  const sections = [];
+  if (defenses.length) sections.push('🛡️ Defesas vencidas\n' + list(defenses, r => `${r.defesas || 0} defesa(s)`));
+  if (time.length) sections.push('⏱️ Permanência acumulada\n' + list(time, r => {
     const ms = Number(r.tempoMs);
-    const s = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
-    if (s < 60) return `${s} s`;
-    if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
-    const min = Math.floor((s % 3600) / 60);
-    return `${Math.floor(s / 3600)} h${min ? ` ${min} min` : ''}`;
-  });
-  return `🏛️ *Ranking — ${data.gymId}*\n🛡️ Defesas vencidas\n${defesas}\n\n⏱️ Permanência acumulada\n${permanencia}`;
+    const seconds = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
+    if (seconds < 60) return `${seconds} s`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min${seconds % 60 ? ` ${seconds % 60} s` : ''}`;
+    const min = Math.floor((seconds % 3600) / 60);
+    return `${Math.floor(seconds / 3600)} h${min ? ` ${min} min` : ''}`;
+  }));
+  return heading + '\n' + sections.join('\n\n');
+}
+
+function formatGymRanking(data, prefix = '!pk', fallbackId) {
+  const stats = gymRankingStats(data, fallbackId);
+  return [gymRankingSection(stats), ...pokemonFooter([
+    stats.id ? `\`${prefix} gym ${stats.id}\` — veja os detalhes do ginásio` : null,
+    `\`${prefix} gym ranking\` — confira todos os ginásios`,
+    `\`${prefix} liga\` — volte à Liga de Kanto`
+  ])].join('\n');
+}
+
+function formatGymRankings(results, prefix = '!pk') {
+  const stats = (Array.isArray(results) ? results : []).map(result => gymRankingStats(result));
+  const recorded = stats.filter(g => g.defenses.length || g.time.length);
+  const empty = stats.filter(g => !g.defenses.length && !g.time.length);
+  const lines = ['🏛️ *Ranking de territórios*', ''];
+  if (!recorded.length) {
+    lines.push('Nenhum ginásio tem defesas registradas ainda.');
+  } else {
+    lines.push(recorded.map(gymRankingSection).join('\n\n'));
+    if (empty.length) lines.push('', `Sem defesas registradas: ${empty.map(g => g.label).join(', ')}.`);
+  }
+  const example = recorded[0]?.id || 'pedra';
+  return [...lines, ...pokemonFooter([
+    `\`${prefix} gym ranking ${example}\` — consulte um ginásio`,
+    `\`${prefix} temporada\` — confira a temporada de territórios`,
+    `\`${prefix} liga\` — volte à Liga de Kanto`
+  ])].join('\n');
 }
 
 function formatGymHistory(data) {
@@ -6741,6 +6781,7 @@ module.exports = {
   formatGymHeal,
   formatGymBlocked,
   formatGymRanking,
+  formatGymRankings,
   formatGymHistory,
   formatGymChallengeStart,
   formatGymResolve,

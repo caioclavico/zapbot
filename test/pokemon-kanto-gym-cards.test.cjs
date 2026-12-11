@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const sharp = require('sharp');
 const { renderGymCard, gymCardEnvelope } = require('../scripts/lib/pokemon-kanto-gym-cards.cjs');
 const { KANTO_BADGES } = require('../scripts/lib/pokemon-kanto-badges.cjs');
-const { formatGymsOverview, formatGymDetail, formatHelp, resolveHelpRequest } = require('../scripts/lib/pokemon-jvm-present.cjs');
+const { formatGymsOverview, formatGymRanking, formatGymRankings, formatGymDetail, formatHelp, resolveHelpRequest } = require('../scripts/lib/pokemon-jvm-present.cjs');
 
 test('a Liga e os oito ginásios produzem PNGs locais distintos', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('rede inesperada'); });
@@ -234,4 +234,36 @@ test('card completo com os líderes entrega a imagem e preserva todo o texto se 
   assert.equal(result.messages[0].type,'image');
   assert.equal(result.messages.at(-1).text,text);
   assert.match(result.messages.at(-1).text,/Líder NPC: Giovanni/);
+});
+
+test('ranking geral vazio mostra um único aviso com rodapé copiável', () => {
+  const gyms = KANTO_BADGES.map(({id})=>({gymId:id,rankingDefesas:[],rankingTempo:[]}));
+  const text = formatGymRankings(gyms);
+  assert.equal(text.match(/Nenhum ginásio tem defesas registradas ainda\./g).length,1);
+  assert.doesNotMatch(text,/neste ginásio|Ranking —/);
+  for (const cmd of ['!pk gym ranking pedra','!pk temporada','!pk liga'])
+    assert.ok(text.includes('`'+cmd+'`'));
+  assert.equal(text.match(/Próximos comandos/g).length,1);
+});
+
+test('ranking geral misto mantém os nomes e o ranking só de permanência; vazios ficam numa linha', () => {
+  const text = formatGymRankings([
+    {gymId:'pedra',rankingDefesas:[{nome:'Treinador A',defesas:2}]},
+    {gymId:'agua',rankingDefesas:[],rankingTempo:[{nome:'Treinador B',tempoMs:65000}]},
+    {gymId:'eletrico',rankingDefesas:[],rankingTempo:[]},
+    {gymId:'terrestre',ranking:[]},
+  ]);
+  assert.match(text,/Ranking — Pedra[\s\S]*Treinador A — 2 defesa/);
+  assert.match(text,/Ranking — Água\*\n⏱️ Permanência acumulada\n1\. Treinador B — 1 min 5 s/);
+  assert.match(text,/Sem defesas registradas: Elétrico, Terrestre\./);
+  assert.doesNotMatch(text,/Ranking — Elétrico|Ranking — Terrestre|neste ginásio/);
+  assert.equal(text.match(/Próximos comandos/g).length,1);
+});
+
+test('ranking individual vazio mantém o nome e oferece o caminho de volta', () => {
+  const text = formatGymRanking({ranking:[]},'/pk','psiquico');
+  assert.match(text,/Ranking — Psíquico\*\nAinda não há defesas registradas neste ginásio\./);
+  for (const cmd of ['/pk gym psiquico','/pk gym ranking','/pk liga'])
+    assert.ok(text.includes('`'+cmd+'`'));
+  assert.doesNotMatch(text,/undefined|\/pk gym npc/);
 });
