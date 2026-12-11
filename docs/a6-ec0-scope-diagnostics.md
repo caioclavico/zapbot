@@ -1,0 +1,11 @@
+# Diagnóstico da primeira consulta de escopo pós-instalação
+
+Na tentativa 8, a instalação cache-only terminou. O publicador não chegou ao envio: o leitor Python da revisão `ec0c73e`, chamado pelo adaptador canônico, recusou a resposta do socket e o adaptador reportou `canonical-announcement-scope-provider-unavailable`.
+
+Leitura na VM: socket canônico encontrado em `/run/odisseu-announcement-scope/announcement-scope.sock`, UID 1000, modo 0600, diretório 0700. Montagens, caminho da chave 0400, igualdade da chave montada, janela, plano e hash do módulo Node conferiram. Duas sondagens independentes com a prova vigente chegaram à validação da resposta, não às guardas de caminho, chave, Sigstore ou peer, e não receberam uma resposta de sucesso. A revisão instalada responde na mesma forma genérica para vários bloqueios internos, incluindo a checagem de autenticação no servidor, prontidão, erro do callback, formato do resultado e prazo. A causa interna exata **não** está confirmada.
+
+Na página canônica existente, uma leitura direta de diagnóstico executou a função oficial, confirmou coleção disponível e um resultado dentro dos limites do protocolo. Só retornou indicadores booleanos; nenhum grupo ou conteúdo saiu da página. Isso não é evidência de prontidão nem prova de que o callback do socket teve o mesmo resultado.
+
+A mudança deste PR é de diagnóstico: para recusas **após** validação do HMAC, registrar localmente só códigos enumerados, no máximo uma vez por 30 s, sem alterar a resposta de rede nem as travas. Erros de framing e autenticação permanecem indistinguíveis para o cliente. O socket real isolado confirmou duas leituras iguais, recusa de chave errada e da ação de envio, e classificação de falhas do provedor. O ensaio Python confirmou corpo de prontidão sem lista de grupos, com erros de socket, peer, MAC, montagens, origem e leituras divergentes bloqueados.
+
+Nada foi recompilado para produção ou instalado nesta etapa. O módulo instalado ainda não emite o detalhe novo. Não substituir o provedor canônico pelo diagnóstico direto, não reinstalar o Node nem publicar recibo sem duas leituras válidas pelo canal inscrito. Uma eventual entrega dessa instrumentação é etapa separada.

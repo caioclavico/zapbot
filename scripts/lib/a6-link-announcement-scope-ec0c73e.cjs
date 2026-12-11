@@ -43,11 +43,12 @@ function readKey(file){
  }finally{fs.closeSync(fd);}
 }
 
-function createAnnouncementScopeServer({key,window,origin,clock=currentEpoch,isReady,getGroups}){
+function createAnnouncementScopeServer({key,window,origin,clock=currentEpoch,isReady,getGroups,onRefusal=()=>{}}){
  if(!Buffer.isBuffer(key)||key.length!==32||typeof window!=='string'||!/^[a-z0-9-]{4,80}$/.test(window)||
     !lowerHex(origin,64)||typeof isReady!=='function'||typeof getGroups!=='function')throw invalid();
  const seen=new Map();
  let pending=false;
+ let lastDiagnosticAt=-Infinity;
  const server=net.createServer({allowHalfOpen:true},socket=>{
   socket.setTimeout(2500,()=>socket.destroy());
   socket.on('error',()=>socket.destroy());
@@ -60,6 +61,17 @@ function createAnnouncementScopeServer({key,window,origin,clock=currentEpoch,isR
    if(nl<0)return;
    used=true;
    if(nl!==data.length-1)return socket.destroy();
+   let authenticated=false;
+   const deny=reason=>{
+    if(authenticated){
+     const now=clock();
+     if(Number.isSafeInteger(now)&&now-lastDiagnosticAt>=30){
+      lastDiagnosticAt=now;
+      try{onRefusal(reason);}catch{}
+     }
+    }
+    return send({ok:false});
+   };
    try{
     if(data.some(b=>b>127))return socket.destroy();
     const text=data.toString('ascii',0,nl),r=JSON.parse(text);
@@ -72,20 +84,24 @@ function createAnnouncementScopeServer({key,window,origin,clock=currentEpoch,isR
     if(!Number.isSafeInteger(now)||r.at>now||now-r.at>8||r.healthAt>r.at||now-r.healthAt>=600||
        !same(r.mac,token(key,'odisseu-scope/request-ec0c73e-v1',window,origin,candidate,nodeDigest,jvmDigest,manifest,r.healthSha,r.healthAt,r.at,r.nonce)))
       return send({ok:false});
+    authenticated=true;
     for(const [id,until] of seen)if(until<now)seen.delete(id);
-    if(seen.has(r.nonce)||seen.size>=256||pending||isReady()!==true)return send({ok:false});
+    if(seen.has(r.nonce))return deny('replay');
+    if(seen.size>=256||pending)return deny('busy');
+    if(isReady()!==true)return deny('not-ready');
     seen.set(r.nonce,r.at+8);
     pending=true;
     let g;
-    try{g=await getGroups();}finally{pending=false;}
+    try{g=await getGroups();}catch{return deny('provider-error');}finally{pending=false;}
     if(!Array.isArray(g)||g.length<1||g.length>300||
-       !g.every(x=>typeof x==='string'&&group.test(x))||new Set(g).size!==g.length)return send({ok:false});
+       !g.every(x=>typeof x==='string'&&group.test(x))||new Set(g).size!==g.length)return deny('provider-result-invalid');
     const at=clock();
-    if(!Number.isSafeInteger(at)||at<now||at-r.at>8||at-r.healthAt>=600||isReady()!==true)return send({ok:false});
+    if(!Number.isSafeInteger(at)||at<now||at-r.at>8||at-r.healthAt>=600)return deny('read-deadline');
+    if(isReady()!==true)return deny('readiness-changed');
     g=[...g].sort();
     send({ok:true,window,origin,candidate,nonce:r.nonce,at,groups:g,
      mac:token(key,'odisseu-scope/response-ec0c73e-v1',window,origin,candidate,nodeDigest,jvmDigest,manifest,r.healthSha,r.healthAt,at,r.nonce,g.join(','))});
-   }catch{return send({ok:false});}
+   }catch{return deny('uncategorized');}
   });
  });
  server.maxConnections=8;
@@ -99,7 +115,8 @@ function startFromEnv({env,isReady,getGroups}){
  if(path.basename(socket)!=='announcement-scope.sock')throw invalid();
  const key=readKey(env.ODISSEU_LINK_SCOPE_KEY_FILE||'');
  const server=createAnnouncementScopeServer({key,window:env.ODISSEU_LINK_SCOPE_SOURCE_WINDOW,
-  origin:env.ODISSEU_LINK_SCOPE_SOURCE_PLAN_HASH,isReady,getGroups});
+  origin:env.ODISSEU_LINK_SCOPE_SOURCE_PLAN_HASH,isReady,getGroups,
+  onRefusal:reason=>console.warn('[announcement-scope] authenticated read refused:',reason)});
  // No unlink of a potentially live or untrusted socket. Deployment
  // provisioning must give this instance a fresh private socket directory.
  server.on('error',()=>{});

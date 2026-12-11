@@ -88,12 +88,14 @@ class RegisteredOrigin(unittest.TestCase):
             def is_absolute(self):return True
             def resolve(self, **_):return self
             def lstat(self):return SimpleNamespace(st_mode=stat.S_IFSOCK|0o600,st_uid=1000)
+        self_outer=self
         class Socket:
             def __init__(self,*_):pass
             def __enter__(self):return self
             def __exit__(self,*_):return False
             def settimeout(self,_):pass
-            def connect(self,_):pass
+            def connect(self,_):
+                if self_outer.bad_scope=="socket":raise FileNotFoundError("fixture")
             def getsockopt(inner,*_):return struct.pack("3i",123,999 if self.bad_scope=="peer" else 1000,1000)
             def sendall(inner,raw):
                 self.groups+=1
@@ -128,6 +130,7 @@ class RegisteredOrigin(unittest.TestCase):
              patch.object(scope,"Path",SocketPath), \
              patch.object(scope,"_read_key",return_value=b"fixture"), \
              patch.object(scope,"_mac",side_effect=lambda k,kind,*_:("a" if "/request-" in kind else "b")*64), \
+             patch.object(scope.socket,"SO_PEERCRED",getattr(scope.socket,"SO_PEERCRED",17),create=True), \
              patch.object(scope.socket,"socket",Socket), \
              patch.object(canonical.CanonicalEc0c73eHostAdapter,"with_local_announcement_scope",side_effect=adapter):
             return post.host_after_install(**kw, read_plan=lambda:(deepcopy(self.plan),PLAN),
@@ -147,7 +150,7 @@ class RegisteredOrigin(unittest.TestCase):
     def test_missing_source_record_and_protected_drift_stop_before_publisher(self):
         original=deepcopy(self.observed)
         read=lambda:self.read(transaction="c"*48,health_raw=b"test",health_bundle=b"test")
-        for kind,key,value in (("jvm","image","sha256:"+"1"*64),("node","image","sha256:"+"1"*64),
+        for kind,key,value in (("jvm","image","sha256:"+"1"*64),("node","image","sha256:"+"1"*64),("node","mounts",[]),
                                ("datomic","observationHash","6"*64),("rollbackNode","id","6"*64),
                                ("rollbackJvm","id","6"*64),(None,"checkpointHash","3"*64),
                                (None,"sourcePlanHash","4"*64),(None,"hold",False)):
@@ -162,7 +165,7 @@ class RegisteredOrigin(unittest.TestCase):
         self.assertEqual(self.groups,0)
 
     def test_scope_peer_auth_and_two_equal_reads_are_required(self):
-        for failure in ("peer","mac","drift"):
+        for failure in ("peer","mac","drift","socket"):
             self.bad_scope=failure
             self.groups=0
             with self.subTest(failure=failure),self.assertRaises(ValueError):
