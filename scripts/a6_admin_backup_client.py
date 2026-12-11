@@ -92,3 +92,24 @@ def automatic_plan(destination, spec, proof):
         return _call(["--post-v3-auto-plan", _window(destination)], payload)
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise ProductionBackupError("post_v3_auto_unavailable") from exc
+
+
+def automatic_plan_check(destination, spec, proof):
+    """Run only the root-owned read-only validator; never fall back to install."""
+    window = _window(destination)
+    value = {key: spec[key] for key in ("sha", "jvmDigest", "nodeDigest")} | {"proof": proof}
+    if "announcementPreview" in spec:
+        value["announcementPreview"] = spec["announcementPreview"]
+    try:
+        report = _call(["--post-v3-auto-plan-check", window], json.dumps(value))
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ProductionBackupError("post_v3_auto_unavailable") from exc
+    expected = {
+        "valid": True, "holdProtected": True, "mode": "check-only", "windowId": window,
+        **{key: value[key] for key in ("sha", "jvmDigest", "nodeDigest")},
+    }
+    if (report.get("valid") is not True or report.get("holdProtected") is not True
+            or any(report.get(key) != val for key, val in expected.items())
+            or not re.fullmatch(r"[a-f0-9]{64}", str(report.get("candidatePlanSha256") or ""))):
+        raise ProductionBackupError("post_v3_auto_check_invalid")
+    return report

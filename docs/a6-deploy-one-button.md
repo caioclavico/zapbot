@@ -73,3 +73,22 @@ O endpoint de referência da GitHub API precisa continuar público e disponível
 na VM; limite de requisições, indisponibilidade ou mudança para repositório
 privado bloqueiam o modo novo com segurança. A prova não concede autorização
 de deploy e não modifica HOLD, fila, anúncios ou flags do painel.
+
+
+## Recibo de validação separado da troca
+
+A sondagem chama apenas `--post-v3-auto-plan-check`. O token da sondagem tem
+audiência `check-only`; o helper de gravação recusa esse token, mesmo para
+o mesmo SHA, janela, imagens e prévia. A sondagem também recusa tokens de
+deploy. O recibo identifica a revisão, os dois digests, a janela e o hash do
+plano que foi validado sem gravar; se foi pedida uma prévia de anúncio, a
+aprovação privada é validada antes de devolver sucesso. HOLD é exigido e
+permanece intacto.
+
+A interface da sondagem não inicia o executor, não abre janela, não importa
+imagens nem autoriza envio. Ela falha fechada até que as imagens exatas
+estejam disponíveis no host. Ainda é necessário conectar o gatilho
+automático a essa sondagem, preparar os artefatos pela entrada oficial e
+publicar ao painel apenas o recibo vinculado à revisão atual. Um recibo
+de check-only nunca substitui a nova prova da janela real ao clicar em
+Fazer deploy.

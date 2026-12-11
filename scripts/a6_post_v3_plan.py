@@ -278,12 +278,20 @@ def automatic(window, payload, *, check=False, runner=subprocess.run):
         raise DeployError("post_v3_auto_request_invalid")
     policy = _auto_policy()
     options = {"announcement_preview": value["announcementPreview"]} if "announcementPreview" in value else {}
+    if check:
+        options["check_only"] = True
     expires = verify(value["proof"], window, value["sha"], value["jvmDigest"], value["nodeDigest"], policy, **options)
     hold = github_hold()
     if master_head() != value["sha"]:
         raise DeployError("post_v3_auto_master_changed")
     if hold.read() != "true":
         raise DeployError("hold_not_protected")
+    if check and "announcementPreview" in value:
+        from a6_release_announcement import approved_panel
+        try:
+            approved_panel(window, value["sha"], value["announcementPreview"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise DeployError("announcement_approval_unavailable") from exc
     _private(PLAN_ROOT, 0o700)
     rollback, jvm, node, anchor = _rollback_from_registry(policy["bootstrapWindow"], runner)
     if value["sha"] == rollback or jvm == value["jvmDigest"] or node == value["nodeDigest"]:
@@ -306,7 +314,9 @@ def automatic(window, payload, *, check=False, runner=subprocess.run):
         raise DeployError("post_v3_auto_proof_expired")
     if check:
         return {"valid": True, "mode": "check-only", "windowId": window,
-                "candidatePlanSha256": post.digest(candidate), "alreadyInstalled": validated[-1]}
+                "candidatePlanSha256": post.digest(candidate), "alreadyInstalled": validated[-1],
+                "sha": value["sha"], "jvmDigest": value["jvmDigest"],
+                "nodeDigest": value["nodeDigest"], "holdProtected": True}
     return _write_validated(*validated)
 
 
