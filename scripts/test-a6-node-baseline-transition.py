@@ -60,6 +60,9 @@ class Adapter:
     def open(self, i):
         self.act("open", i)
 
+    def restore_phase(self, i):
+        self.open(i)
+
     def wait_ready(self, i):
         assert self.inspect(i)["State"]["Running"]
         if self.failure == "health":
