@@ -789,6 +789,8 @@
                   diagnostico client
                   (cond-> {:bind-host config/health-bind-host
                            :maintenance node-maintenance}
+                    release-coordinator
+                    (assoc :on-announcement-scope (fn [] (js-invoke release-coordinator "previewScope")))
                     config/staging-bootstrap-group?
                     (assoc :on-discover-groups
                            (fn []

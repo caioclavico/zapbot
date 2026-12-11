@@ -144,6 +144,20 @@
          (if-not (.authorized maintenance (some-> req .-headers (aget "x-a6-node-maintenance-token")))
            (json-res! res 401 {:status "error" :code "unauthorized"})
            (case path
+             "/ops/maintenance/announcement-scope"
+             (cond
+               (not= "GET" method) (json-res! res 405 {:status "error" :code "method_not_allowed"})
+               (not (#{"127.0.0.1" "::1" "::ffff:127.0.0.1"} (some-> req .-socket .-remoteAddress)))
+               (json-res! res 403 {:status "error" :code "local_only"})
+               (nil? (:on-announcement-scope opts)) (json-res! res 503 {:status "disabled"})
+               :else (-> ((:on-announcement-scope opts))
+                         (.then (fn [^js result]
+                                  (if (= "preview-only" (.-status result))
+                                    (json-res! res 200 {:status "preview-only" :version (.-version result)
+                                                        :active (.-active result) :eligible (.-eligible result)})
+                                    (json-res! res 503 {:status "scope-unavailable"}))))
+                         (.catch (fn [_] (json-res! res 503 {:status "scope-unavailable"})))))
+
              "/ops/maintenance/status"
              (if (= "GET" method)
                (json-res! res 200 (js->clj (.snapshot maintenance) :keywordize-keys true))
