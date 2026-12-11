@@ -10,7 +10,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from a6_link_retained_provision_lab import provision
 from a6_link_retained_socket_fixture import readings
 
 import a6_link_backup_registry as bind
@@ -46,7 +45,7 @@ class Registration(unittest.TestCase):
                  patch.object(official,"_private",side_effect=lambda path: self.assertEqual(path.parent,c.audit_root)):
                 official._verify_audit_code(document)
             return True
-        return provision(directory=c.plan_root, registry=c.reader, envelope=object(),
+        return official.install_retained_registration_lab(directory=c.plan_root, registry=c.reader, envelope=object(),
                          request=request, proposed=proposed, verify_request=lambda _:verified_request,
                          verify_audit_code=audit, verify_capacity=lambda:self.capacity, official_lock=held)
 
@@ -140,6 +139,28 @@ class Registration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"target-diverged"):
             self.record(c.req,self.candidate(),verified_request=c.req)
         self.assertEqual(c.before(),conflict)
+
+    def test_rejects_noncanonical_retry_and_expired_request(self):
+        c = self.case
+        with self.assertRaisesRegex(ValueError, "lab-provision-request"):
+            expired = {**c.req, "expiresAt": c.now}
+            self.record(expired, self.candidate(), verified_request=expired)
+        self.assertEqual(c.before(), self.before)
+        doc = self.candidate()
+        self.record(c.req, doc, verified_request=c.req)
+        self.dest.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        before_retry = c.before()
+        with self.assertRaisesRegex(ValueError, "lab-provision-noncanonical"):
+            self.record(c.req, doc, verified_request=c.req)
+        self.assertEqual(c.before(), before_retry)
+
+    def test_alternate_entry_rejects_nonisolated_path_before_adapters(self):
+        with self.assertRaisesRegex(ValueError, "lab-provision-path"):
+            official.install_retained_registration_lab(
+                directory=official.PLAN_ROOT, registry=None, envelope=None,
+                request=None, proposed=None, verify_request=None,
+                verify_audit_code=None, verify_capacity=None, official_lock=None,
+            )
 
     def test_real_unix_data_path_rejects_wrong_key_and_scope_drift(self):
         self.assertTrue(readings(self.case))
