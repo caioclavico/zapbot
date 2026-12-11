@@ -15,3 +15,19 @@ A mudança foi homologada isoladamente e não está ativa no painel publicado. P
 2. Homologar, sem cutover, a criação do plano da janela derivada do run e a compatibilidade da identidade federada para `workflow_dispatch` na `master`. Não reutilizar a identidade de um operador ou credencial de outro serviço.
 3. Promover o workflow em uma release revisada. Com o HOLD preservado, conferir que a promoção não dispara a publicação e que o painel não pode solicitar ref diferente da `master` nem SHA diferente do confirmado.
 4. Só habilitar a ação do painel depois de validar a identidade dedicada, a migração e a autorização operacional da janela. A instalação não deve disparar nenhuma solicitação nem publicar anúncio.
+
+### Ensaio do plano e inscrição do painel
+
+O utilitário administrativo `a6_post_v3_plan.py --window-id <id-de-ensaio> --check-only`
+usa a mesma validação do instalador: arquivo protegido, SHA, hashes de auditoria,
+identidades das imagens, contêineres de origem saudáveis e capacidade. O modo não
+cria arquivo temporário, não instala plano, não chama o executor e não prova que
+uma autorização foi concedida. A entrada continua sendo preparada pelo caminho
+administrativo autorizado; o ensaio não concede escrita ao painel no host.
+
+Para o GitHub, registrar uma identidade dedicada, instalar só em `caioclavico/zapbot`
+e guardar a credencial fora do código. O dispatch precisa de Actions: write; para
+as consultas existentes, Contents: read e Variables: read. Não ampliar a
+permissão do App da VM que administra o HOLD. Antes de ativar, confirmar o ator
+do GitHub em uma sondagem somente de leitura; não presumir o login do ator a
+partir do nome visível do App. Nenhum token pessoal é necessário no painel.

@@ -53,7 +53,7 @@ class PostV3PlanProvisionerTests(unittest.TestCase):
         self.source_file.write_text(json.dumps(value), encoding="utf-8")
         self.source_file.chmod(0o600)
 
-    def install(self, runner=None):
+    def install(self, runner=None, operation=provisioner.install):
         with (
             mock.patch.object(provisioner.os, "geteuid", return_value=0),
             mock.patch.object(provisioner, "_private"),
@@ -62,7 +62,7 @@ class PostV3PlanProvisionerTests(unittest.TestCase):
             mock.patch.object(provisioner, "_capacity", return_value={"sufficient": True}),
             mock.patch.object(provisioner.post, "plan", return_value=PLAN),
         ):
-            return provisioner.install(
+            return operation(
                 WINDOW, self.source, self.target, runner or (lambda *a, **k: docker_inspect())
             )
 
@@ -78,6 +78,31 @@ class PostV3PlanProvisionerTests(unittest.TestCase):
         reused = self.install()
         self.assertTrue(reused["reused"])
         self.assertEqual(reused["planSha256"], result["planSha256"])
+
+    def test_check_only_does_not_materialize_plan_and_matches_installation(self):
+        earlier = self.source_file.read_bytes()
+        with mock.patch.object(provisioner.tempfile, "mkstemp", side_effect=AssertionError("write")):
+            preview = self.install(operation=provisioner.check_only)
+        self.assertEqual(preview["mode"], "check-only")
+        self.assertTrue(preview["valid"])
+        self.assertFalse(preview["alreadyInstalled"])
+        self.assertNotIn("installed", preview)
+        self.assertEqual(list(self.target.iterdir()), [])
+        self.assertEqual(self.source_file.read_bytes(), earlier)
+        installed = self.install()
+        self.assertEqual(preview["candidatePlanSha256"], installed["planSha256"])
+        self.assertTrue(self.install(operation=provisioner.check_only)["alreadyInstalled"])
+
+    def test_check_only_enforces_source_and_destination_checks(self):
+        with self.assertRaisesRegex(DeployError, "post_v3_source_image_mismatch"):
+            self.install(runner=lambda *a, **k: docker_inspect(returncode=1),
+                         operation=provisioner.check_only)
+        installed = self.target / (WINDOW + ".json")
+        payload = json.dumps({**PLAN, "imageSha": "c" * 40})
+        installed.write_text(payload)
+        with self.assertRaisesRegex(DeployError, "post_v3_plan_conflict"):
+            self.install(operation=provisioner.check_only)
+        self.assertEqual(installed.read_text(), payload)
 
     def test_rejects_plan_conflict_and_unexpected_credential_fields(self):
         installed = self.target / (WINDOW + ".json")
