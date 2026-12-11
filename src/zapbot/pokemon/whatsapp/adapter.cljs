@@ -3271,11 +3271,10 @@
                     (or (str/blank? sub) (= "ver" sub) (= "catalogo" sub) (= "catálogo" sub))
                     (p/let [data (desempenho/medir! ctx "pokemon_jvm_shop"
                                      #(.getShop jvm #js {:chatId chat-id :playerId player-id}))
-                            texto (.formatShop jvm-present data "!loja")
                             img (render-seguro! ctx "pokemon_jvm_media_loja"
                                   #(.renderStaticAsset jvm-media "loja"
                                                        #js {:filename "loja-pokemon.png"}))]
-                      (envelope-jvm pedido texto img))
+                      (.formatShopEnvelope jvm-present (:requestId pedido) data img "!loja"))
 
                     (contains? #{"detalhes" "detalhe" "info"} sub)
                     (p/let [d (when (seq item-raw) (.getShopItem jvm item-raw))]
