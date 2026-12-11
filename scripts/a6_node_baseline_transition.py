@@ -22,12 +22,15 @@ def restore_baseline(engine, *, guard, preflight, record):
         operation()
         record({**identity, "phase": name, "status": "observed"})
 
-    def confirm(ident, expected):
+    def confirm(ident, expected, *, recovery=False):
         actual = engine.inspect(ident)
         need(actual["Name"] == LIVE and actual["Image"] == expected
              and actual["State"]["Running"] is True, "unverified-live-node")
         engine.wait_ready(ident)
-        engine.open(ident)
+        if recovery:
+            engine.restore_phase(ident)
+        else:
+            engine.open(ident)
         engine.wait_ready(ident)
         engine.protect_jvm()
 
@@ -57,6 +60,6 @@ def restore_baseline(engine, *, guard, preflight, record):
             engine.rename(old, LIVE)
         if not original["State"]["Running"]:
             engine.start_unique(old, peer=target)
-        confirm(old, PREP)
+        confirm(old, PREP, recovery=True)
         record({**identity, "phase": "preparation", "status": "restored"})
         return "preparation-restored"
