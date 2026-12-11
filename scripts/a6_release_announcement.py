@@ -32,7 +32,8 @@ def _trusted_config(config, limit):
     fd=os.open(config, os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
     with os.fdopen(fd,'rb') as stream:
         s=os.fstat(stream.fileno())
-        if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o022 or s.st_size>limit:
+        if (not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o022 or s.st_size>limit
+            or (config==PANEL_CONFIG and s.st_mode&0o007)):
             raise ValueError('untrusted_approval')
         raw=stream.read(limit+1)
     if len(raw)>limit:
