@@ -1,0 +1,28 @@
+name: Ensaiar orquestrador Node-only A6
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'scripts/a6_node_only_*.py'
+      - 'scripts/a6_node_operational_registry.py'
+      - 'scripts/a6_node_transition_*.py'
+      - 'scripts/a6_link_preflight.py'
+      - 'scripts/test-a6-node-only-executor.py'
+      - '.github/workflows/a6-node-only-executor.yml'
+permissions:
+  contents: read
+jobs:
+  memory-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensaiar pré-checagem, transição e registro sem acessar produção
+        run: |
+          set -euo pipefail
+          python3 -B scripts/test-a6-node-only-executor.py
+          python3 -B scripts/test-a6-node-operational-registry.py
+          python3 -B scripts/test-a6-node-transition-registrar.py
+          python3 -B scripts/test-a6-link-preflight.py

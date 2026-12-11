@@ -1,18 +1,32 @@
-name: Deploy automático do Odisseu A6
+name: Deploy Odisseu pelo painel
+run-name: Deploy Odisseu · ${{ inputs.approved_sha }} · ${{ inputs.request_id }}
 
-# Só a master dispara este arquivo. O PR que o adiciona não publica imagem
-# nem abre a janela. O hold é lido antes dos checks: true encerra com
-# hold_active; ausente ou ilegível bloqueia; false espera o CI/CD do SHA.
-
+# Um merge continua disparando CI, mas não inicia este workflow.
 on:
-  push:
-    branches: [master]
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: SHA completo confirmado no painel para produção
+        required: true
+        type: string
+      request_id:
+        description: Identificador único da decisão confirmada no painel
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   gates:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/master' &&
+      github.repository == 'caioclavico/zapbot' &&
+      vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR != '' &&
+      github.actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR &&
+      github.triggering_actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR &&
+      github.run_attempt == 1
     name: Ler o hold antes dos checks
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -31,6 +45,16 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
+      - name: Confirmar a revisão exata aprovada
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          test "$APPROVED_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
       - name: Validar o fluxo em memória
         run: python3 scripts/test-a6-auto-deploy.py
       - name: Ler o hold antes dos checks

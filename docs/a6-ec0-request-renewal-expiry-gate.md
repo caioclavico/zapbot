@@ -1,0 +1,7 @@
+# Renovação de pedido v59 e estado do pedido vencido
+
+Na verificação somente leitura de 2026-12-11, o painel publicado era o v59, fonte `1efad469ff7d8fa4fff14c7efedb51775001cf0f`. O único pedido da candidata `ec0c73e` ainda constava como `queued`, com expiração às 00:52:55 MS. Nenhuma ação foi feita no painel.
+
+No v59, a criação pelo caminho oficial chama `queue.add`. Antes do novo INSERT, o Worker atualiza para `expired` os pedidos `queued` vencidos do mesmo dono. O índice de unicidade impede deixar um pedido anterior sem resolução como `queued` e ainda inserir outro para o mesmo dono. O SQLite em memória confirmou, com a fonte exata do Worker, que a consulta de status é só leitura, e que o pedido anterior vira `expired` antes da tentativa de INSERT, inclusive quando o INSERT falha. O teste não usou a fila real nem dados do pedido real.
+
+**Ponto de parada:** não é possível criar o novo pedido pelo fluxo atual e, ao mesmo tempo, deixar o estado do pedido vencido intocado. Não foi renovada prova, não foi emitido recibo e nenhum pedido foi criado ou consumido. Prova e recibo devem ser renovados perto da ação somente quando o operador autorizar expressamente (i) a expiração automática, preservando a linha antiga e sem consumir o pedido vencido, e (ii) a criação de um único novo pedido. Nenhum clique, anúncio enviado, deploy, abertura de janela, serviço, assinatura do operador ou alteração de flag faz parte desta conferência.

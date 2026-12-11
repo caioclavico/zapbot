@@ -1,0 +1,12 @@
+# Registro isolado e escopo autenticado na VM
+
+Conferido em 2026-12-11 UTC a partir de `64a0c446ff97def1cfc9e9d965f21c7ea9becb6f`.
+
+- **Registro em laboratório.** [Nova execução do ensaio Linux](https://github.com/caioclavico/zapbot/actions/runs/48722070448/job/149785414478): 3 testes passaram com socket Unix por caminho e novo registro pelo gravador/leitor A6 isolado. Node de preparação ativo `18f55620…`, hotfix `2a840595…` retido como rollback; bytes e inode do plano do hotfix invariáveis. O novo artefato `16492687851` reproduziu o SHA-256 `010f40105ccefb72680b9991aa35cde942a21872e06e1c05ebf477c8ebd7b102` da entrada já testada no Worker v59 isolado.
+- **Prova fresca.** [Tentativa 14 da saúde isolada](https://github.com/caioclavico/zapbot/actions/runs/48657373196/attempts/14), artefato `16491144998`. As imagens exatas de Node e JVM da candidata `ec0c73e` passaram com HTTP 200. O artefato foi conferido antes de uso; prova SHA-256 `f7dee53ad3ab2e0e37a521038974275d73ffc2aec7a8dfffebe3a69ea4fadd13`, conferida pelo verificador Sigstore dedicado na VM. Saúde às 06:14:47 UTC, expiração às 06:24:47 UTC.
+- **Leitura na VM.** Depois de reconciliar a cadeia histórica, o leitor homologado fez duas consultas autenticadas ao socket Unix por caminho, com a identidade do processo Node conferida e prova Sigstore validada em cada leitura. Ambas retornaram o mesmo escopo antes da expiração (verificação encerrada às 06:16:21 UTC). Nenhum identificador foi emitido ou persistido nesta validação.
+- **Antes/depois.** Registro oficial da VM com os mesmos 49 planos, ainda sem `ec0c73e`. Mesmos inventário protegido, plano, diário, trava, socket, Datomic e rollbacks; JVM `13dc135`, HOLD ativo e consumidor inativo. Sem acesso à fila ou ao painel publicado, alteração operacional, aprovação, deploy ou assinatura de operador.
+
+O teste de retomada do host sem duplicação foi repetido no Linux. A repetição do Worker v59, as 44 regressões e os 9 testes do Worker são a [evidência anterior com a mesma entrada](a6-ec0-isolated-host-registration.md), não uma nova execução do replay ponta a ponta com a prova de hoje. As recusas de inversão e divergência de registro, imagem, assinatura ou identidade constam no [ensaio de provisionamento inerte](a6-ec0-inert-host-provisioning.md); não se enviaram entradas inválidas à produção.
+
+O registro isolado não substitui a inscrição de produção. A leitura autenticada está confirmada no horário acima, mas o consumidor deve continuar desligado enquanto a candidata não constar do registro oficial da VM.

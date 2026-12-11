@@ -1,0 +1,26 @@
+name: A6 named scope socket rehearsal
+on:
+  pull_request:
+    paths: [scripts/test-a6-link-named-scope.py]
+permissions:
+  contents: read
+jobs:
+  linux-named-socket:
+    runs-on: ubuntu-24.04
+    if: github.event.pull_request.number == 217 && github.head_ref == 'fix/odisseu-link-preflight-safe'
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Named AF_UNIX with fixture proofs only
+        run: python3 -B scripts/test-a6-link-named-scope.py
+      - name: Generate only a synthetic stage fixture
+        run: |
+          python3 -B scripts/test-a6-link-named-scope.py --stage-fixture > "$RUNNER_TEMP/named-socket-stage.json"
+          sha256sum "$RUNNER_TEMP/named-socket-stage.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: named-socket-stage
+          path: ${{ runner.temp }}/named-socket-stage.json
+          retention-days: 3

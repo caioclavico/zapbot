@@ -1,0 +1,10 @@
+# Composição isolada do host e registro da candidata
+
+Validado no [runner Linux](https://github.com/caioclavico/zapbot/actions/runs/48722070448), job `149770631197`, com socket Unix nomeado real. O adaptador do host de ensaio recebe duas leituras de escopo autenticadas, sem persistir identificadores. A inscrição usa o modo isolado homologado e o formato/gravador/leitor oficiais A6. Depois, o consumidor **somente lê** a inscrição e persiste o preparo local, associado ao ticket fictício, ao selo da origem e ao hash do registro. Não há ativação, troca, assinatura operacional, chamada ao painel publicado ou serviço persistente.
+
+- O registro criado é novo, exclusivo da candidata `ec0c73e`. A origem aceita o Node de preparação ativo `18f55620…`, mantém a JVM `13dc135…` e grava o hotfix retido `2a840595…` como rollback Node. Os bytes e o inode do registro do hotfix ficaram idênticos.
+- Uma nova instância do host recuperou o mesmo registro e o mesmo arquivo de preparo após perder a primeira resposta, mantendo bytes e inode. Registro ausente, identidade indevida e divergência no hash do preparo durável impediram a etapa seguinte. A bateria também cobre os negativos de inversão de papéis, registro divergente, digest divergente e assinatura inválida, sem gerar assinatura real.
+- O plano sintético do Linux (artefato `16490702735`) teve SHA-256 `010f40105ccefb72680b9991aa35cde942a21872e06e1c05ebf477c8ebd7b102`. O teste do Worker v59 privado conferiu esse hash **antes** do stage, com SQLite efêmero; os retries de stage e activate mantiveram um único vínculo simulado e zero autorizações de deploy.
+- **56 testes aprovados**: 3 de composição com socket Unix por caminho no runner, 44 regressões Python e 9 no Worker v59. Inventário, capacidade, saúde e identidades operacionais são fixtures; não foram usados segredos, assinaturas operacionais ou recibos reais.
+
+A VM e a fila real não foram acessadas. A janela, plano, diário, contêineres, rollbacks, volume, HOLD e flags de produção não foram alterados. Esta inscrição existe apenas no laboratório; nada foi instalado no host real. O provisionador legado e as travas de deploy permanecem inalterados.

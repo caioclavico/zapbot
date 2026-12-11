@@ -1,0 +1,22 @@
+[Unit]
+Description=Read-only receipt for exact Odisseu v0.23.0 candidate
+After=network-online.target docker.service
+ConditionPathExists=/etc/odisseu-window-link/next-live-identity/transport.key
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/odisseu-window-link/candidate-status-v2/a6_link_candidate_reporter.py
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+TimeoutStartSec=45
+RuntimeDirectory=odisseu-link-candidate-preparation
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
