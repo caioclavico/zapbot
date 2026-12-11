@@ -303,3 +303,30 @@ test('offline departure in two complete snapshots is reconciled; partial cache i
   assert.equal(x.refresh().usage.groups.active30d,1);
   assert.equal(x.snapshot().traffic.commandsValid,2);
 });
+
+test('verified LID counts once with its phone; foreign mappings remain partial', async t => {
+  const x = await using(t);
+  const lid = '980000001@lid';
+  const other = '980000002@lid';
+  let calls = 0;
+  const client = {getContactLidAndPhone: async ([id]) => {
+    calls++;
+    return [{lid: id === other ? lid : id, pn:uid(1)}];
+  }};
+  x.recordValid(uid(1), gid(1), 'pokemon', client);
+  x.recordValid(lid, gid(1), 'pokemon', client);
+  x.recordValid(lid, gid(1), 'pokemon', client);
+  assert.equal(x.refresh().coverage.usersPartialByWindow['24h'], true);
+  await new Promise(setImmediate);
+  assert.equal(x.refresh().usage.users.active24h, 1);
+  assert.equal(x.snapshot().coverage.usersPartialByWindow['24h'], false);
+  x.recordValid(other, gid(2), 'pokemon', client);
+  await new Promise(setImmediate);
+  const result = x.refresh();
+  assert.equal(calls, 2);
+  assert.equal(result.usage.users.active24h, 1);
+  assert.equal(result.usage.groups.active24h, 2);
+  assert.equal(result.coverage.unresolvedCommands, 1);
+  assert.equal(result.coverage.usersPartialByWindow['24h'], true);
+  assert.doesNotMatch(JSON.stringify(result), /@lid|@c\.us/);
+});

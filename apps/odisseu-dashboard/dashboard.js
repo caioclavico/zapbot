@@ -179,11 +179,24 @@
     const groups = u.groups ?? {};
     const reach = data.reach ?? {};
     const users = u.users ?? {};
+    const coverage = data.coverage ?? {};
+    function activeUsers(period) {
+      const key = 'active' + period;
+      const value = users[key];
+      const partial = (coverage.usersPartialByWindow?.[period] ?? (coverage.activeUsersPartial === true))
+        || (value === 0 && groups[key] > 0);
+      return ['Usuários ativos · ' + period,
+        partial ? (value > 0 ? 'Pelo menos ' + count(value) : 'Contagem parcial') : value,
+        partial ? String : count,
+        partial ? 'Alguns comandos não puderam ser associados a uma pessoa.' : undefined];
+    }
+    const historicalPartial = coverage.unresolvedCommands > 0 || coverage.activeUsersPartial ||
+      (users.totalObserved === 0 && (groups.active30d > 0 || t.commandsValid > 0));
     metricSet('Usuários e grupos', [
-      ['Usuários ativos · 24h', users.active24h],
-      ['Usuários ativos · 7d', users.active7d],
-      ['Usuários ativos · 30d', users.active30d],
-      ['Usuários observados', users.totalObserved],
+      ...['24h', '7d', '30d'].map(activeUsers),
+      ['Usuários observados', historicalPartial && users.totalObserved === 0 ? 'Contagem parcial' : users.totalObserved,
+        historicalPartial && users.totalObserved === 0 ? String : count,
+        historicalPartial ? 'Total apenas das identidades reconhecidas desde o início da coleta.' : undefined],
       ['Grupos conectados', groups.connected],
       ['Grupos ativos · 24h', groups.active24h],
       ['Grupos ativos · 7d', groups.active7d],

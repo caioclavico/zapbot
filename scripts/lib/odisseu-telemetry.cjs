@@ -191,7 +191,70 @@ function createTelemetry(options = {}) {
     else if (kind === 'user') { activeUsersPartial = true; lastUserOmission = at; }
     else { activeGroupsPartial = true; lastGroupOmission = at; }
   }
-  function recordValid(user, group, type) {
+  // The phone mapping is only used to derive the existing pseudonym.
+  // Keep the memo in memory only, with bounded browser work.
+  const lidMemo = new Map(), resolving = new Map();
+  function observeUser(hash, at) {
+    if (stopped) return;
+    const key = hash.toString('hex', 0, 12);
+    observeHll(registers, hash);
+    if (at >= now() - 30 * DAY)
+      addIdentity(users, key, Math.max(users.get(key) ?? at, at), 'user');
+    dirty = true;
+  }
+  function omitUser(at, count = 1) {
+    if (stopped) return;
+    unresolvedCommands += count;
+    activeUsersPartial = true;
+    lastUserOmission = Math.max(lastUserOmission ?? at, at);
+    dirty = true;
+  }
+  function observeLid(user, client, at) {
+    const lid = jid(user);
+    if (!/^\d{5,20}@lid$/.test(lid || '') || typeof client?.getContactLidAndPhone !== 'function') {
+      omitUser(at);
+      return;
+    }
+    const key = digest('lid-lookup', lid).toString('hex');
+    const memo = lidMemo.get(key);
+    if (memo?.until > at) {
+      if (memo.hash) observeUser(memo.hash, at);
+      else omitUser(at);
+      return;
+    }
+    const current = resolving.get(key);
+    if (current && !current.done) {
+      current.count++;
+      current.last = Math.max(current.last, at);
+      return;
+    }
+    if (current || resolving.size >= 8) {
+      omitUser(at);
+      return;
+    }
+    const state = {count:1, last:at, done:false};
+    resolving.set(key, state);
+    const finish = hash => {
+      if (state.done || stopped) return;
+      state.done = true;
+      lidMemo.delete(key);
+      if (lidMemo.size >= 1000) lidMemo.delete(lidMemo.keys().next().value);
+      lidMemo.set(key, {hash, until:now() + (hash ? 10 * MINUTE : 30_000)});
+      if (hash) observeUser(hash, state.last);
+      else omitUser(state.last, state.count);
+    };
+    const timer = setTimeout(() => finish(null), 1500);
+    timer.unref();
+    Promise.resolve().then(() => client.getContactLidAndPhone([lid])).then(matches => {
+      const pn = Array.isArray(matches) && matches.length === 1 && jid(matches[0]?.lid) === lid
+        ? phoneAddress(matches[0]?.pn) : null;
+      finish(pn ? digest('user', pn) : null);
+    }).catch(() => finish(null)).finally(() => {
+      clearTimeout(timer);
+      resolving.delete(key);
+    });
+  }
+  function recordValid(user, group, type, client) {
     if (!ready || stopped) return;
     const context = ctxStore.getStore();
     if (context?.valid) return;
@@ -202,15 +265,8 @@ function createTelemetry(options = {}) {
     increment('commandsValid');
     if (!secret) return;
     const t = now(), u = phoneAddress(user), g = groupAddress(group);
-    if (u) {
-      const hash = digest('user', u);
-      observeHll(registers, hash);
-      addIdentity(users, hash.toString('hex', 0, 12), t, 'user');
-    } else {
-      unresolvedCommands++;
-      activeUsersPartial = true;
-      lastUserOmission = t;
-    }
+    if (u) observeUser(digest('user', u), t);
+    else observeLid(user, client, t);
     if (g) {
       const key = digest('group', g).toString('hex', 0, 12);
       if (groupTransitions.get(key)?.present !== false) addIdentity(groups, key, t, 'group');
@@ -468,6 +524,9 @@ function createTelemetry(options = {}) {
       coverage:{startedAt:asIso(startedAt), durable, activeUsersPartial, activeGroupsPartial,
         validCommandDefinition:"allowed_recognized_top_level_route",
         unresolvedCommands, retentionDays, whatsappRunning, identifiersAvailable:!!secret,
+        usersPartialByWindow:Object.fromEntries([["24h",DAY],["7d",7*DAY],["30d",30*DAY]].map(([key, width]) =>
+          [key, (lastUserOmission != null && lastUserOmission >= t - width) ||
+            [...resolving.values()].some(op => !op.done && op.last >= t - width)])),
         historicalUsersEstimated:true, detailedStageSamplePercent:detailed ? detailSample : 0,
         latencyQuantiles:'fixed_bucket_upper_bound', minuteWindows:'UTC bucketed'},
       usage:{users:{...active(users,t),totalObserved:secret ? estimateHll(registers) : null},

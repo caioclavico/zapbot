@@ -97,4 +97,4 @@
     (let [chat (.-from message)
           user (or (.-author message)
                    (when (and (string? chat) (not (str/ends-with? chat "@g.us"))) chat))]
-      (.recordValid telemetry user chat (tipo-de-comando cmd)))))
+      (.recordValid telemetry user chat (tipo-de-comando cmd) (.-client message)))))
