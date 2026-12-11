@@ -9,7 +9,10 @@
             [pokemon.application.raid-auto :as raid-auto]
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.raid :as raid]
+            [pokemon.domain.raid-boss :as raid-boss]
+            [pokemon.domain.errors :as err]
             [pokemon.domain.raid-auto :as domain]
+            [pokemon.domain.raid-gym-theme :as gym-theme]
             [pokemon.infrastructure.datomic.store :as store]))
 
 (def ^:private system "odisseu-raid-auto-f3")
@@ -73,7 +76,8 @@
 (deftest pick-ginasio-round-robin
   (is (= "pedra" (:ginasio (domain/pick-ginasio 0))))
   (is (= "agua" (:ginasio (domain/pick-ginasio 1))))
-  (is (= "pedra" (:ginasio (domain/pick-ginasio 5)))))
+  (is (= "terrestre" (:ginasio (domain/pick-ginasio 7))))
+  (is (= "pedra" (:ginasio (domain/pick-ginasio 8)))))
 
 (deftest plan-skip-busy-e-spawn
   (let [sch (domain/normalize-schedule
@@ -89,6 +93,26 @@
     (is (= (domain/advance-next-at sch 1000 (:duracao-ms free)) (:next-at free)))
     (is (pos? (:duracao-ms free)))
     (is (pos? (:min-jogadores free)))))
+
+(deftest auto-respeita-a-categoria-nos-oito-cursores
+  (let [due 10000
+        base {:chat-id "fixture-auto" :enabled true :interval-ms domain/default-interval-ms
+              :next-at due :distribution "interval"}]
+    (doseq [cursor (range 8)
+            categoria ["raro" "epico" "lendario" "mitico"]]
+      (testing (str "cursor " cursor ", categoria " categoria)
+        (let [pick (domain/pick-ginasio cursor)
+              level (get {"planta" 35 "fogo" 40} (:ginasio pick) (:nivel-ginasio pick))
+              p (domain/plan-spawn (assoc base :ginasio-index cursor) nil due
+                                   {:forced-categoria categoria :rng (constantly 0.08)})]
+          (is (= :spawn (:acao p)))
+          (is (= categoria (:boss-categoria p)))
+          (is (= categoria (get-in p [:chefe :raridade])))
+          (is (= level (:nivel-ginasio p)))
+          (is (= level (get-in p [:chefe :nivel])))
+          (is (= (:id (raid/liga-para-nivel level)) (:liga p)))
+          (is (= (:nome (gym-theme/venue-for-boss (:chefe p))) (:nome-ginasio p)))
+          (is (= (mod (inc cursor) 8) (:next-ginasio-index p))))))))
 
 ;;;; Integração
 
@@ -357,3 +381,44 @@
       (is (true? (:acked (raid-auto/ack-event! s (:id ev) 3000))))
       (is (true? (:duplicate (raid-auto/ack-event! s (:id ev) 3001))))
       (is (empty? (raid-auto/pending-events s {:limit 5}))))))
+
+
+(deftest agendador-destrava-cursores-kanto-e-grava-abertura
+  (let [[s _] (fresh! "f3-new-kanto")
+        now 10000
+        chats ["raid-fixture-veneno" "raid-fixture-psiquico" "raid-fixture-terra"]]
+    (doseq [[chat cursor] (map vector chats [4 5 7])]
+      (raid-auto/upsert-schedule!
+       s {:chat-id chat :enabled true :interval-ms domain/default-interval-ms
+          :next-at now :ginasio-index cursor :agora-ms now}))
+    (let [first-tick (raid-auto/tick! s {:agora-ms now :global-enabled? true})
+          repeat-tick (raid-auto/tick! s {:agora-ms now :global-enabled? true})
+          outbox (raid-auto/pending-events s {:limit 20})]
+      (is (= 3 (count (filter #(= :spawn (:acao %)) (:spawned first-tick)))))
+      (is (empty? (:spawned repeat-tick)))
+      (is (= 3 (count outbox)))
+      (is (every? #(re-find #"RAID" (:texto %)) outbox))
+      (doseq [chat chats]
+        (is (= "inscricoes" (:fase (raid-app/active-raid s chat))))
+        (is (> (:next-at (raid-auto/get-schedule s chat)) now))))))
+
+(deftest falha-de-selecao-num-grupo-nao-aborta-o-tick
+  (let [[s _] (fresh! "f3-no-eligible-isolation")
+        now 10000
+        bad "a-raid-fixture"
+        good "z-raid-fixture"
+        select-boss raid-boss/select-boss]
+    (doseq [[chat cursor] [[bad 4] [good 0]]]
+      (raid-auto/upsert-schedule!
+       s {:chat-id chat :enabled true :interval-ms domain/default-interval-ms
+          :next-at now :ginasio-index cursor :agora-ms now}))
+    (with-redefs [raid-boss/select-boss (fn [opts]
+                                       (if (= 45 (:nivel opts))
+                                         (throw (err/error :raid_boss_no_eligible {}))
+                                         (select-boss opts)))]
+      (let [t (raid-auto/tick! s {:agora-ms now :global-enabled? true})]
+        (is (some #(and (= bad (:chat-id %)) (= :blocked-boss-selection (:acao %))) (:spawned t)))
+        (is (= now (:next-at (raid-auto/get-schedule s bad))))
+        (is (nil? (raid-app/active-raid s bad)))
+        (is (= "inscricoes" (:fase (raid-app/active-raid s good))))
+        (is (= 1 (count (raid-auto/pending-events s {:limit 5}))))))))

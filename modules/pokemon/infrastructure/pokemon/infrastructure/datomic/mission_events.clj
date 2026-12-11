@@ -12,6 +12,7 @@
             [pokemon.domain.mundo :as mundo]
             [pokemon.domain.profile :as profile]
             [pokemon.infrastructure.datomic.mission-queries :as queries]
+            [pokemon.infrastructure.datomic.thematic-event-progress :as thematic-progress]
             [pokemon.infrastructure.datomic.thematic-event-store :as thematic])
   (:import [java.time Instant]))
 
@@ -123,17 +124,19 @@
     (let [agora (.toEpochMilli instant)
           occs (thematic/active-occurrences db (:chat-id event) agora)
           action (thematic-action event)
-          events0 (read-edn (:save/missoes-eventos-edn save))]
+          events0 (thematic-progress/read-state (:save/missoes-eventos-edn save))]
       (when (seq occs)
-        (reduce
-         (fn [edn occ]
+        {:active-ids (mapv :occurrence-id occs)
+         :state
+         (reduce
+          (fn [edn occ]
            (if-not (event-missions/within-window? occ agora)
              edn
              (let [st0 (event-missions/occurrence-state edn (:occurrence-id occ))
                    st' (event-missions/apply-action st0 (:catalog-id occ) action)]
                (event-missions/upsert-occurrence-state edn (:occurrence-id occ) st'))))
-         events0
-         occs)))))
+          events0
+          occs)}))))
 
 (defn attach
   "Invocado somente pelo writer transacional com o resultado/recibo da ação.
@@ -195,7 +198,9 @@
                      (:weekly updated)
                      (conj [:db/add lookup :save/missoes-semanais-edn (pr-str (:weekly updated))])
                      thematic-edn
-                     (conj [:db/add lookup :save/missoes-eventos-edn (pr-str thematic-edn)]))
+                     (conj [:db/add lookup :save/missoes-eventos-edn
+                            (thematic-progress/write-state (:state thematic-edn)
+                                                           (:active-ids thematic-edn))]))
                 summary (assoc (read-edn (:operation-receipt/summary receipt)) :mission-event key)
                 summary (cond-> summary (map? (:result summary)) (assoc-in [:result :mission-event] key))]
             (-> built

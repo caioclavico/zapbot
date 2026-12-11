@@ -1009,6 +1009,18 @@
     :skip-reason acao}
    extra))
 
+(defn- select-scheduled-boss
+  "A categoria vem da agenda, não dos pesos das raids manuais.
+   O cursor só define nível/liga; o tema visual vem do tipo do chefe."
+  [{:keys [ginasio nivel-ginasio] :as gym} opts]
+  ;; Preserva os níveis já praticados antes do alargamento do catálogo de ginásios.
+  (let [nivel (get {"planta" 35 "fogo" 40} ginasio nivel-ginasio)
+        boss (raid-boss/select-boss (assoc opts :nivel nivel))]
+    (merge gym boss
+           {:nivel-ginasio nivel
+            :liga (:id (raid/liga-para-nivel nivel))
+            :chefe (update (:chefe boss) :fator-dificuldade min 1.25)})))
+
 (defn plan-spawn
   "Decide o que o tick deve fazer. Puro — store aplica CAS.
    Retorna {:acao :spawn|:skip-busy|:skip-daily-cap|:skip-outside-window|
@@ -1092,8 +1104,8 @@
              weights (or (:category-weights opts)
                          (force-category-weights cat))
              gym (pick-ginasio (:ginasio-index schedule))
-             boss0 (raid-boss/select-boss-for-ginasio
-                    (:ginasio gym)
+             boss0 (select-scheduled-boss
+                    gym
                     (cond-> {:recent-species recent
                              :category-weights weights}
                       (contains? opts :rng) (assoc :rng (:rng opts))

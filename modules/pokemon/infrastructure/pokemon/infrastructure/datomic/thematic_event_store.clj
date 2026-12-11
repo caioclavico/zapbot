@@ -11,6 +11,7 @@
             [pokemon.domain.identities :as id]
             [pokemon.domain.mission-rewards :as rewards]
             [pokemon.domain.xp :as xp]
+            [pokemon.infrastructure.datomic.thematic-event-progress :as thematic-progress]
             [pokemon.infrastructure.datomic.trainer-progression :as trainer-progression]))
 
 (defn- read-edn [s] (if (string? s) (edn/read-string s) (or s {})))
@@ -331,7 +332,7 @@
                                        :fence (:player/fence-generation player)})))
                 save (d/pull db '[*] [:save/key sk])
                 _ (when-not (:save/key save) (throw (err/error :save_not_found {:save-id save-id})))
-                events-edn (read-edn (:save/missoes-eventos-edn save))
+                events-edn (thematic-progress/read-state (:save/missoes-eventos-edn save))
                 st (event-missions/occurrence-state events-edn occurrence-id)
                 claim (event-missions/build-claim (:catalog-id occ) st (or draw (fn [_ _] 0)))
                 _ (when (empty? (:ids claim))
@@ -361,7 +362,11 @@
                 tx (into [[:db/cas ref :save/revision rev (inc (or rev 0))]
                           [:db/cas [:player/key pk] :player/active-save-id save-id save-id]
                           [:db/cas [:player/key pk] :player/fence-generation fence fence]
-                          [:db/add ref :save/missoes-eventos-edn (pr-str events')]
+                          [:db/add ref :save/missoes-eventos-edn
+                           (thematic-progress/write-state
+                            events' (conj (mapv :occurrence-id
+                                                (active-occurrences db chat-id (System/currentTimeMillis)))
+                                          occurrence-id))]
                           [:db/add ref :save/professor-cards-edn (pr-str cards')]]
                          (conj (:tx grant) receipt))
                 progressed (trainer-progression/enrich db {:tx tx :result result})

@@ -5,6 +5,7 @@
 const http = require('node:http');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const { getTelemetry } = require('./odisseu-telemetry.cjs');
 
 function failure(code, message, status, details) {
   return Object.assign(new Error(message), { code, status, details });
@@ -100,12 +101,14 @@ function createClient(config = {}) {
         reject(failure('LIMIT', 'Requisição da bridge JVM excedeu o limite.'));
         return;
       }
+      const bridgeObservation = getTelemetry()?.beginBridge();
       let finished = false;
       let connectionTimer;
       let totalTimer;
       const finish = (error, value) => {
         if (finished) return;
         finished = true;
+        bridgeObservation?.(!!error);
         clearTimeout(connectionTimer);
         clearTimeout(totalTimer);
         if (error) reject(error); else resolve(value);
@@ -230,17 +233,21 @@ function createClient(config = {}) {
   }
 
   return {
+    getPokemometroSnapshot: () => request('GET', '/v1/pokemometro/snapshot'),
     health: () => request('GET', '/health'),
     getTrainer: ({ chatId, playerId }) =>
       request('GET', `/v1/trainer${q({ chatId, playerId })}`),
+    getPokemonRetrospective: ({ chatId, playerId, year }) =>
+      request('GET', `/v1/trainer/retrospective${q({ chatId, playerId, year })}`,
+        undefined, { 'X-Actor-Player-Id': playerId }),
     getCollection: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/collection${q({ chatId, playerId, saveId })}`),
     getPokedex: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/pokedex${q({ chatId, playerId, saveId })}`),
     getPokemonFicha: ({ chatId, playerId, saveId, collectionIndex }) =>
       request('GET', `/v1/pokemon/ficha${q({ chatId, playerId, saveId, collectionIndex })}`),
-    getActiveSave: ({ chatId, playerId }) =>
-      request('GET', `/v1/active-save${q({ chatId, playerId })}`),
+    getActiveSave: ({ chatId, playerId, view }) =>
+      request('GET', `/v1/active-save${q({ chatId, playerId, view })}`),
     listSaves: ({ chatId, playerId }) =>
       request('GET', `/v1/saves${q({ chatId, playerId })}`),
     getRecoveryAvailable: ({ chatId, playerId }) =>
@@ -299,14 +306,13 @@ function createClient(config = {}) {
       { 'X-Actor-Player-Id': body.playerId }),
     deleteTeam: (body) => mutateOnce('/v1/teams/delete', body,
       { 'X-Actor-Player-Id': body.playerId }),
-    selectLeague: (body) => mutateOnce('/v1/teams/league', body,
-      { 'X-Actor-Player-Id': body.playerId }),
     getFriendship: ({ chatId, playerId, saveId, collectionIndex }) =>
       request('GET', `/v1/profile/friendship${q({ chatId, playerId, saveId, collectionIndex })}`, undefined,
         { 'X-Actor-Player-Id': playerId }),
     getTitles: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/profile/titles${q({ chatId, playerId, saveId })}`, undefined,
         { 'X-Actor-Player-Id': playerId }),
+    selectTrainerCharacter: (body) => mutateOnce('/v1/profile/character', body, { 'X-Actor-Player-Id': body.playerId }),
     selectTitle: (body) => mutateOnce('/v1/profile/title', body, { 'X-Actor-Player-Id': body.playerId }),
     getProfessorCards: ({ chatId, playerId, saveId }) =>
       request('GET', `/v1/professor/cards${q({ chatId, playerId, saveId })}`, undefined,
@@ -403,6 +409,7 @@ function createClient(config = {}) {
     grantEgg: (body) => mutateOnce('/v1/adventure/eggs/grant', body),
     incubateEgg: (body) => mutateOnce('/v1/adventure/eggs/incubate', body),
     hatchEgg: (body) => mutateOnce('/v1/adventure/eggs/hatch', body),
+    getShopItem: (item) => request('GET', `/v1/shop/item${q({ item })}`),
     getShop: ({ chatId, playerId }) =>
       request('GET', `/v1/shop${q({ chatId, playerId })}`),
     getInventory: ({ chatId, playerId }) =>

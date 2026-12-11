@@ -11,6 +11,8 @@
             [zapbot.config :as config]
             [zapbot.desempenho :as desempenho]
             [zapbot.recursos :as recursos]
+            [zapbot.telemetria :as telemetria]
+            [zapbot.retrospectiva :as retrospectiva]
             [zapbot.whatsapp-saude :as saude]
             [zapbot.armazenamento :as armazenamento]
             [zapbot.historico :as historico]
@@ -18,7 +20,7 @@
             [zapbot.lembretes :as lembretes]
             [zapbot.admins :as admins]
             [zapbot.bugs :as bugs]
-            [zapbot.pokemon-http :as pokemon]
+            [zapbot.pokemon.whatsapp.adapter :as pokemon]
             [zapbot.bloqueio :as bloqueio]
             [zapbot.enquetes :as enquetes]
             [zapbot.quiz :as quiz]
@@ -47,8 +49,11 @@
             (let [opcoes-seguras (js/Object.assign
                                   #js {}
                                   (or opcoes #js {})
-                                  #js {:sendSeen false})]
-              (enviar-original chat-id conteudo opcoes-seguras))))
+                                  #js {:sendSeen false})
+                  texto (if (string? conteudo) (router/formatar-exemplos conteudo) conteudo)]
+              (when (string? (.-caption opcoes-seguras))
+                (set! (.-caption opcoes-seguras) (router/formatar-exemplos (.-caption opcoes-seguras))))
+              (telemetria/medir-resposta! #(enviar-original chat-id texto opcoes-seguras)))))
     client))
 
 (defn- on-qr [qr]
@@ -356,21 +361,24 @@
       (js/console.log "[bootstrap] Re-descobrir: POST http://127.0.0.1:3001/bootstrap/discover-groups")
       (descobrir-grupos! client {:reason "ready"}))
     (do
+      (telemetria/whatsapp-pronto!)
       (pokemon/iniciar! client)
       (lembretes/iniciar! client)
-      ;; READY é só gate operacional. Announcer exige intent confirmado + piloto + gates.
-      (when (and release-coordinator (.begin node-maintenance))
-        (-> (.onWhatsAppReady release-coordinator)
-            (p/then (fn [resultado]
-                      (when-not (#{"disabled" "no-release-intent" "already-completed"}
-                                  (some-> resultado .-status))
-                        (js/console.log "[release-announcer]" (or (some-> resultado .-status) "attempted")))
-                      nil))
-            (p/catch (fn [err]
-                       (js/console.warn "[release-announcer] isolated failure"
-                                        (or (.-code err) "announcement_error"))
-                       nil))
-            (p/finally #(.end node-maintenance)))))))))
+      ;; Depois do READY, confira também recibos gravados ao fim da janela.
+      (when release-coordinator
+        (let [tentar-anunciar
+              (fn []
+                (when (.begin node-maintenance)
+                  (-> (.onWhatsAppReady release-coordinator)
+                      (p/then (fn [resultado]
+                                (when (= "completed" (some-> resultado .-status))
+                                  (js/console.log "[release-announcer] completed"))))
+                      (p/catch (fn [err]
+                                 (js/console.warn "[release-announcer] isolated failure"
+                                                  (or (.-code err) "announcement_error"))))
+                      (p/finally #(.end node-maintenance)))))]
+          (tentar-anunciar)
+          (.startPolling release-coordinator tentar-anunciar))))))))
 
 (defn- chat-id [message]
   (if (.-fromMe message) (.-to message) (.-from message)))
@@ -414,7 +422,7 @@
   o comando aparentemente travado."
   [message resposta]
   (let [ctx         (desempenho/contexto-de message)
-        texto       (or (:texto resposta) "")
+        texto       (router/formatar-exemplos (or (:texto resposta) ""))
         mentions    (:mentions resposta)
         texto-longo? (> (count texto) limite-legenda-midia)
         legenda     (if texto-longo?
@@ -440,13 +448,14 @@
     (adedonha/capturar-resposta! message)
     ;; Aguarda a fila do histórico: assim !pk bug sempre encontra exatamente
     ;; a mensagem anterior, mesmo quando os eventos chegam muito próximos.
-    (-> (p/resolved (desempenho/medir! ctx "historico" #(historico/registrar! message)))
-        (p/then (fn [_] (desempenho/medir! ctx "processamento" #(router/processar message))))
+    (-> (p/resolved (telemetria/medir! "history" #(desempenho/medir! ctx "historico" (fn [] (historico/registrar! message)))))
+        (p/then (fn [_] (telemetria/medir! "dispatch" #(desempenho/medir! ctx "processamento" (fn [] (router/processar message))))))
         (p/then (fn [resposta]
                   (desempenho/medir! ctx "envio"
                     (fn []
                       (cond
                         (nil? resposta) nil
+                        (:respostas-texto resposta) (whatsapp-reply/responder-em-ordem! message (:respostas-texto resposta))
                         (:medias resposta) (let [medias (:medias resposta)
                                                  total  (count medias)
                                                  legenda-ultima (:legenda-ultima resposta)]
@@ -484,19 +493,24 @@
                         (string? resposta) (.reply message resposta)
                         :else (.reply message (:texto resposta) nil #js {:mentions (clj->js (:mentions resposta))}))))))
         (p/catch (fn [err]
+                   (telemetria/registrar-erro!)
                    (if (= "MAINTENANCE_ACTIVE" (some-> err .-code str/upper-case))
                      (.reply message "O Odisseu está em manutenção operacional. Tente novamente quando o serviço for retomado.")
                      (js/console.error "Erro ao processar mensagem:" (clj->js (err-diag err)))))))))
 
 (defn- on-message [message]
-  (let [despachar (fn [is-group?]
+  (telemetria/recebido! message)
+  (let [prefixado? (str/starts-with? (str/trim (router/texto-comando (or (.-body message) ""))) config/prefix)
+        despachar (fn [is-group?]
                     (when (permitido-pelo-ambiente? message is-group?)
+                      (when is-group? (retrospectiva/observar! message))
                       (let [executar #(if (and (desempenho/pokemon? (.-body message)))
                                        (desempenho/acompanhar-mensagem!
                                         message (fn [ctx] (processar-mensagem message ctx is-group?)))
                                        (processar-mensagem message nil is-group?))]
-                        (if (str/starts-with? (str/trim (or (.-body message) "")) config/prefix)
-                          (recursos/medir-comando! executar)
+                        (if prefixado?
+                          (do (telemetria/aceitar-comando! message)
+                              (recursos/medir-comando! executar))
                           (executar)))))
         executar #(let [tipo (tipo-grupo-do-chat message (chat-id message))]
                     (if (and tipo (fn? (.-then ^js tipo)))
@@ -506,7 +520,7 @@
         ;; somente rejeições já tratadas evita unhandledRejection no processo.
         executar-seguro #(if-not (.begin node-maintenance)
                            (when (and (not (.shuttingDown node-maintenance))
-                                      (str/starts-with? (str/trim (or (.-body message) "")) config/prefix))
+                                      prefixado?)
                              (-> (js/Promise.resolve
                                   (.reply message "O Odisseu está em manutenção operacional. Tente novamente quando o serviço for retomado."))
                                  (p/catch (fn [err]
@@ -518,6 +532,7 @@
                                (if (and resultado (fn? (.-then ^js resultado)))
                                  (-> (js/Promise.resolve resultado)
                                      (p/catch (fn [err]
+                                                (telemetria/registrar-erro!)
                                                 (js/console.error
                                                  "[dispatch] rejeição de comando isolada:"
                                                  (clj->js (err-diag err)))
@@ -525,12 +540,13 @@
                                      (p/finally (fn [] (.end node-maintenance))))
                                  (do (.end node-maintenance) resultado)))
                              (catch :default err
+                               (telemetria/registrar-erro!)
                                (.end node-maintenance)
                                (js/console.error
                                 "[dispatch] exceção de comando isolada:"
                                 (clj->js (err-diag err)))
                                nil))) ]
-    (executar-seguro)))
+    (telemetria/acompanhar! message prefixado? executar-seguro)))
 
 (defn opcoes-puppeteer []
   (cond-> {:protocolTimeout 300000
@@ -592,7 +608,9 @@
                          :stopAdmissionSources (or stop-sources (fn []
                                                                   (pokemon/parar!)
                                                                   (lembretes/parar!)))
-                         :stopResources (fn [] (recursos/parar!))
+                         :stopResources (fn []
+                                          (recursos/parar!)
+                                          (p/all [(telemetria/parar!) (retrospectiva/parar!)]))
                          :updateHealth (fn []
                                          (saude/atualizar! diagnostico "DISCONNECTED"
                                                            "Encerramento coordenado; sessão preservada."))
@@ -653,6 +671,7 @@
   []
   (js/console.log "[boot] WHATSAPP_TRANSPORT=disabled — sem QR, sem LocalAuth, sem Chromium.")
   (js/console.log "[boot] POKEMON_RAID_AUTO_TICK=" config/pokemon-raid-auto-tick?)
+  (telemetria/iniciar! nil)
   (let [diagnostico (saude/criar)
         _ (saude/atualizar! diagnostico "DISABLED"
                             "Transporte WhatsApp desativado (homolog HTTP-only).")
@@ -741,9 +760,17 @@
                      :intentPath config/release-announcement-intent-path
                      :controlPath config/release-announcement-control-path
                      :pilotChatId config/release-pilot-chat-id
+                     :allowGroupBatch (= "true" (aget (.-env js/process) "RELEASE_ANNOUNCEMENT_GROUP_BATCH"))
+                     :activeGroupIds (fn []
+                                       (if-let [page (.-pupPage client)]
+                                         (.evaluate page (.-activeAnnouncementGroupsInPage
+                                                          (js/require "../scripts/lib/release-group-membership.cjs")))
+                                         (p/resolved nil)))
                      ;; Allowlist própria — NÃO usa chat-autorizado?/ALLOW_ALL_GROUPS.
                      :isChatAuthorized (fn [chat-id]
                                          (boolean (config/release-chat-autorizado? chat-id)))
+                     :recipientAllowsAnnouncements (fn [chat-id]
+                                                       (not (bloqueio/anuncios-bloqueados? chat-id)))
                      :client client
                      :platform (platform/release-client)
                      :checkJvmHealth (fn []
@@ -773,7 +800,9 @@
       (configurar-envio-seguro! client)
       (saude/acompanhar! diagnostico client)
       (when-not config/staging-bootstrap-group?
-        (recursos/iniciar! client))
+        (recursos/iniciar! client)
+        (telemetria/iniciar! client)
+        (retrospectiva/iniciar!))
       (encerrar-com-sessao! recovery diagnostico server)
       (.on client "qr" (fn [qr] (when (.acceptingQR recovery) (on-qr qr))))
       (.on client "ready" (fn [] (when (.acceptingReady recovery) (on-ready client release-coordinator))))
@@ -786,6 +815,12 @@
       ;; Bootstrap: não processa mensagens nem eventos de admin.
       (when-not config/staging-bootstrap-group?
         (.on client "message_create" on-message)
+        (.on client "vote_update"
+             (fn [^js vote]
+               (when (and (aget vote "parentMessage") (.begin node-maintenance))
+                 (try (retrospectiva/observar-voto! vote)
+                      (catch :default _ nil)
+                      (finally (.end node-maintenance))))))
         (.on client "group_admin_changed" on-group-admin-changed))
       (-> (if config/staging-bootstrap-group?
             (p/resolved true)

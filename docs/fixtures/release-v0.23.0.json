@@ -1,0 +1,28 @@
+{
+  "chatId": "all-active-groups",
+  "release": {
+    "version": "0.23.0",
+    "odisseu": [
+      "O !ajuda agora separa Grupo, Utilidades, Jogos e Administração.",
+      "Admins podem usar `!bloquear anúncio` ou `!desbloquear anúncio` no próprio grupo. Os comandos do bot continuam funcionando."
+    ],
+    "highlights": [
+      "Kanto ganhou um guia da jornada e cards de vitória da Elite. Veja como chegar ao desafio do Campeão.",
+      "O cartão do treinador ganhou Ash, Brock e Misty. Insígnias, conquistas e títulos agora têm menus próprios.",
+      "Os surtos variam mais e dão espaço a Pokémon menos capturados. A loja ficou mais fácil de consultar."
+    ],
+    "fixes": [
+      "Melhoramos a identificação de admins e corrigimos falhas nas raids automáticas, golpes repetidos e consultas de itens evolutivos."
+    ],
+    "newCommands": [
+      "`!pk liga`",
+      "`!pk treinador personagem`",
+      "`!pk conquistas`",
+      "`!pk eventos`"
+    ],
+    "announcementPolicy": {
+      "enabled": true
+    },
+    "contentHash": "ef258b9d3a891893125656bca303a7596af83bc08683a4bcbde9694890a7ff20"
+  }
+}

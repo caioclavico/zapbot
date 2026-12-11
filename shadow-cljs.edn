@@ -13,7 +13,7 @@
                    :output-to "target/migrar-estado.js"
                    :compiler-options {:optimizations :simple}}
   :resetar-pokemon {:target :node-script
-                     :main zapbot.pokemon.resetar/-main
+                     :main zapbot.pokemon.legacy.resetar/-main
                      :output-to "target/resetar-pokemon.js"
                      :compiler-options {:optimizations :simple}}
   :benchmark {:target :node-library :output-to "target/benchmark.cjs"

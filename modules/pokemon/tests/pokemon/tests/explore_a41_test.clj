@@ -175,10 +175,14 @@
     (is (some? (:evento-atual com-surto)))
     (is (some? (:evento-atual sem-surto)))
     (is (true? (:surto? com-surto)))
-    (is (some? (:evento com-surto)))
+    (is (= (:evento-atual com-surto) (:evento com-surto)))
+    (is (= (:evento-atual com-surto) (:evento-atual sem-surto)))
+    (is (= 4 (count (get-in com-surto [:evento-atual :especies]))))
+    (is (not-any? #{"eevee"} (get-in com-surto [:evento-atual :especies])))
+    (is (seq (get-in com-surto [:evento-atual :emoji])))
     (is (false? (:surto? sem-surto)))
     (is (nil? (:evento sem-surto)))
-    (is (re-find #"Festival|Faíscas|Trilha|Floresta"
+    (is (re-find #"Festival|Faíscas|Trilha|Floresta|Ecos|Ventos"
                  (:nome (:evento-atual com-surto))))
     (is (re-find #"Clima agora" (:resumo-texto com-surto)))
     (is (re-find #"destaque" (hunt/texto-evento agora :prefix "!pk")))))

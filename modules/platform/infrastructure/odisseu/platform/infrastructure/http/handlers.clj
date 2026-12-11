@@ -5,6 +5,7 @@
             [odisseu.platform.domain.bloqueio :as bloqueio]
             [odisseu.platform.domain.enquetes :as enquetes]
             [odisseu.platform.domain.rank :as rank]
+            [odisseu.platform.domain.release-announcements :as release]
             [odisseu.platform.domain.lembretes :as lembretes]
             [odisseu.platform.domain.bugs :as bugs]
             [odisseu.platform.domain.participantes :as parts]
@@ -22,10 +23,6 @@
 (defn- require-op! [body]
   (require-str! (g body "operationId" :operationId) "operationId"))
 
-
-(defn- release-pilot? [chat]
-  (and (= (str chat) (or (System/getenv "RELEASE_PILOT_CHAT_ID") ""))
-       (not (str/blank? (System/getenv "RELEASE_PILOT_CHAT_ID")))))
 
 (defn- release-announcement->wire [a]
   (when a
@@ -434,14 +431,15 @@
         (when (not= "POST" method)
           (throw (err/error :method_not_allowed {:method method})))
         (let [chat (require-str! (g body "chatId" :chatId) "chatId")
-              _ (when-not (release-pilot? chat)
+              version (require-str! (g body "version" :version) "version")
+              content (require-str! (g body "contentHash" :contentHash) "contentHash")
+              key (require-str! (g body "idempotencyKey" :idempotencyKey) "idempotencyKey")
+              target {:chat-id chat :version version :content-hash content}
+              _ (when-not (release/allowed-target? (System/getenv "RELEASE_PILOT_CHAT_ID")
+                                                    (System/getenv "RELEASE_ANNOUNCEMENT_BATCH_SCOPE")
+                                                    target key)
                   (throw (err/error :operation_forbidden {:reason "release_group_not_authorized"})))
-              announcement {:type :release
-                            :release-version (require-str! (g body "version" :version) "version")
-                            :content-hash (require-str! (g body "contentHash" :contentHash) "contentHash")
-                            :chat-id chat
-                            :idempotency-key (require-str! (g body "idempotencyKey" :idempotencyKey) "idempotencyKey")
-                            :eligibility :eligible}]
+              announcement (release/event target)]
           {:status 200
            :data (release-result->wire (release-store/create-release-announcement! (:conn platform-store) announcement))}))
 
@@ -484,7 +482,7 @@
       (do
         (when (not= "POST" method) (throw (err/error :method_not_allowed {})))
         (let [mid (require-str! (g body "messageId" :messageId) "messageId")
-              ack (long (or (g body "ack" :ack) -1))
+              ack (g body "ack" :ack)
               who (require-str! (g body "claimant" :claimant) "claimant")
               fence (long (or (g body "fence" :fence) -1))]
           {:status 200 :data (release-result->wire (release-store/confirm-message! (:conn platform-store) mid ack who fence))}))
@@ -721,13 +719,12 @@
       (do
         (when (not= "GET" method)
           (throw (err/error :method_not_allowed {:method method})))
-        (let [cid (not-empty (g qs "chatId"))
-              st (ports/get-participant-state platform-store)]
+        (let [cid (not-empty (g qs "chatId"))]
           {:status 200
            :data (if cid
                    (parts/->wire-chat cid (ports/get-chat-participants platform-store cid))
                    {"chats"
-                    (->> st
+                    (->> (ports/get-participant-state platform-store)
                          (map (fn [[c names]] (parts/->wire-chat c names)))
                          (sort-by #(get % "chatId"))
                          vec)})}))

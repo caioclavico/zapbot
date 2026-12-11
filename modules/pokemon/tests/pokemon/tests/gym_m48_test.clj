@@ -137,6 +137,49 @@
       (is (= coins-antes (:coins (ports/get-save s chat player "a"))))
       (is (nil? (ports/active-battle s chat player))))))
 
+(deftest golpe-final-com-recuo-e-subida-de-nivel-grava-hp-uma-vez
+  (let [s (fresh-store! "g48-final-recoil")
+        chat "chat-final-recoil"
+        player "ash"]
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (collection/adicionar-pokemon!
+     s chat player
+     (-> (mon "A" 200 200)
+         (assoc :xp-desde-nivel 8)
+         (update :golpes #(mapv (fn [g] (assoc g :slug "head-charge" :nome-exibicao "Investida de Cabeça" :recuo 25 :poder 160)) %)))
+     200 nil)
+    (doseq [n ["B" "C"]]
+      (collection/adicionar-pokemon! s chat player (mon n 200 200) 200 nil))
+    (set-team! s chat player)
+    (gym-app/start-challenge!
+     s chat player {:operation-id "g48-final-recoil-start" :gym-id "pedra"
+                    :modo "insignia" :nome "Ash" :agora (System/currentTimeMillis)
+                    :dia "2026-10-17"
+                    :candidates [(npc "Geodude" 8) (npc "Sandshrew" 8) (npc "Onix" 8)]})
+    (let [attack! (fn [i]
+                    (let [b (ports/active-battle s chat player)]
+                      (battle-app/confirm-turn!
+                       s chat player
+                       {:operation-id (str "g48-final-recoil-turn-" i)
+                        :battle-id (:battle-id b) :expected-turn-index (:turn-index b)
+                        :action :attack :move-index 0 :rng hit-rng
+                        :agora (System/currentTimeMillis) :pedra-roll 0 :dia "2026-10-17"})))
+          _ (attack! 0)
+          _ (attack! 1)
+          antes (ports/list-collection s chat player "a")
+          resultado (attack! 2)
+          depois (ports/list-collection s chat player "a")
+          a (first antes)
+          b (first depois)]
+      (is (= :win (get-in resultado [:battle :outcome])))
+      (is (< (get-in resultado [:battle :hp :x]) (:hp-atual a)) "recuo alterou HP na jogada final")
+      (is (< (:nivel a) (:nivel b)) "XP do ginásio aplicado")
+      (is (= (+ (get-in resultado [:battle :hp :x]) (- (:hp b) (:hp a)))
+             (:hp-atual b))
+          "HP salvo inclui recuo e crescimento correto, sem gravar duas vezes")
+      (is (= (rest antes) (rest depois)) "reservas não recebem XP ou HP")
+      (is (= "2026-10-17" (get (:ginasios (ports/get-save s chat player "a")) "pedra"))))))
+
 (deftest derrota-sem-ocupacao
   (let [s (fresh-store! "g48-lose")
         chat "chat-lose"

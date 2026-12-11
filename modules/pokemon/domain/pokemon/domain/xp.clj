@@ -241,6 +241,9 @@
             {:id id
              :nome nome
              :requisito requisito
+             :categoria (name metric)
+             :progresso (get metricas metric 0)
+             :meta minimo
              :xp-recompensa (long xp-recompensa)
              :conquistada (>= (get metricas metric 0) (long minimo))})
           catalogo-insignias)))

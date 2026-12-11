@@ -9,6 +9,8 @@
 const sharp = require('sharp');
 const { createHash } = require('node:crypto');
 
+const { pokebola } = require('./pokemon-conquista-card.cjs');
+const { stateOf, summarizeEggInventory } = require('./egg-inventory-summary.cjs');
 const CARD_WIDTH = 640;
 const CARD_HEIGHT = 820;
 const MAX_PNG_BYTES = 180 * 1024;
@@ -133,7 +135,7 @@ function goalFor(category, explicit) {
 function normalizeEgg(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const category = String(pick(raw, 'category', 'categoria') || 'comum').toLowerCase();
-  const state = String(pick(raw, 'state', 'estado') || 'inventory').toLowerCase();
+  const state = stateOf(raw);
   const points = Number(pick(raw, 'points', 'pontos') || 0);
   const goal = goalFor(category, pick(raw, 'pointsGoal', 'points-goal', 'points_goal'));
   return {
@@ -184,7 +186,7 @@ function normalizeAdventure(data) {
     eggs,
     incubators,
     pendingEggGrants: Number.isFinite(pending) ? pending : 0,
-    inventarioCount: Number(pick(src, 'inventarioCount', 'inventario-count') || eggs.length),
+    inventarioCount: Number(pick(src, 'inventarioCount', 'inventario-count') ?? eggs.length),
     limiteInventario: Number(pick(src, 'limiteInventario', 'limite-inventario') || 9),
     piDaily: {
       points: Number(pick(pi, 'points', 'pontos') || 0),
@@ -265,33 +267,41 @@ function stateLabel(egg) {
 
 function eggsSvg(data) {
   const adv = normalizeAdventure(data);
-  // Spec: !pk ovos mostra só inventário (incubando fica em !pk incubadoras).
-  const list = adv.eggs.filter((e) => e.state === 'inventory').slice(0, 9);
-  const invTotal = Math.min(adv.inventarioCount, adv.limiteInventario);
-  let body = `<text x="560" y="105" text-anchor="end" fill="#8edbff" font-family="sans-serif" font-size="22">${invTotal}/${adv.limiteInventario}</text>`;
-  body += `<text x="42" y="158" fill="#93a8d5" font-family="sans-serif" font-size="15">${list.length} disponível(is) para incubar</text>`;
-  if (adv.pendingEggGrants > 0) {
-    body += `<text x="320" y="158" text-anchor="middle" fill="#fbbf24" font-family="sans-serif" font-size="14" font-weight="700">⏳ ${adv.pendingEggGrants} aguardando espaço</text>`;
+  const s = summarizeEggInventory(adv);
+  const list = [...s.available, ...s.other];
+  const cells = Math.min(s.capacity, 9);
+  const yOf = (index) => 222 + Math.floor(index / 3) * 175;
+  let body = `<text x="42" y="165" fill="#a7c0ea" font-family="sans-serif" font-size="16">Para incubar: ${s.available.length}  ·  Incubando: ${s.incubating}  ·  Prontos: ${s.ready}</text>`;
+  const extras = [
+    s.queued > 0 ? `Na fila (fora das vagas): ${s.queued}` : null,
+    s.deliveryPending > 0 ? `Nascimento pendente: ${s.deliveryPending}` : null,
+    s.withoutDetails > 0 ? `Sem detalhes: ${s.withoutDetails}` : null
+  ].filter(Boolean);
+  if (extras.length) {
+    body += `<text x="42" y="195" fill="#fbbf24" font-family="sans-serif" font-size="15">${esc(extras.join('  ·  '))}</text>`;
   }
-  if (adv.inventarioCount >= adv.limiteInventario) {
-    body += `<text x="560" y="158" text-anchor="end" fill="#f87171" font-family="sans-serif" font-size="13">cheio</text>`;
-  }
-  Array.from({ length: 9 }, (_, i) => list[i]).forEach((item, index) => {
+  Array.from({ length: cells }, (_, i) => list[i]).forEach((item, index) => {
     const x = 42 + (index % 3) * 188;
-    const y = 175 + Math.floor(index / 3) * 175;
-    const slot = index + 1;
-    body += `<rect x="${x}" y="${y}" width="164" height="154" rx="18" fill="#132653" stroke="#273d70"/>`;
-    body += `<text x="${x + 148}" y="${y + 24}" text-anchor="end" fill="#8edbff" font-family="sans-serif" font-size="18" font-weight="700">${slot}</text>`;
+    const y = yOf(index);
+    const available = index < s.available.length;
+    const occupied = index < s.occupied;
+    body += `<rect x="${x}" y="${y}" width="164" height="154" rx="18" fill="${available ? '#132653' : '#151f3b'}" stroke="#273d70"/>`;
     if (!item) {
-      body += `<text x="${x + 82}" y="${y + 88}" text-anchor="middle" fill="#52658e" font-family="sans-serif" font-size="15">vazio</text>`;
+      body += `<text x="${x + 82}" y="${y + 88}" text-anchor="middle" fill="#96a8cf" font-family="sans-serif" font-size="15">${occupied ? 'Ocupado' : 'Vaga livre'}</text>`;
       return;
     }
     const rarity = item.category;
-    body += egg(x + 82, y + 58, 42, rarity, 0.85);
-    body += `<text x="${x + 82}" y="${y + 128}" text-anchor="middle" fill="${rarityColor(rarity)}" font-family="sans-serif" font-size="15" font-weight="700">${esc(String(rarity).toUpperCase())}</text>`;
-    body += `<text x="${x + 82}" y="${y + 146}" text-anchor="middle" fill="#93a8d5" font-family="sans-serif" font-size="12">!pk incubar ${slot}</text>`;
+    const badge = item.state === 'incubating' ? 'Em incubação'
+      : item.state === 'ready-to-hatch' ? 'Pronto para chocar'
+      : item.state === 'delivery-pending' ? 'Nascimento pendente' : 'Ocupado';
+    if (available) {
+      body += `<text x="${x + 148}" y="${y + 24}" text-anchor="end" fill="#8edbff" font-family="sans-serif" font-size="18" font-weight="700">${index + 1}</text>`;
+    }
+    body += egg(x + 82, y + 59, 42, rarity, available ? 0.85 : 0.74);
+    body += `<text x="${x + 82}" y="${y + 125}" text-anchor="middle" fill="${rarityColor(rarity)}" font-family="sans-serif" font-size="15" font-weight="700">${esc(String(rarity).toUpperCase())}</text>`;
+    body += `<text x="${x + 82}" y="${y + 145}" text-anchor="middle" fill="${available ? '#aac5f0' : '#fbbf24'}" font-family="sans-serif" font-size="13">${available ? `!pk incubar ${index + 1}` : badge}</text>`;
   });
-  return base('Meus Ovos', 'Disponíveis para incubar', body);
+  return base('Meus Ovos', `Vagas ocupadas: ${s.occupied}/${s.capacity}`, body);
 }
 
 function kindTitle(kind) {
@@ -392,14 +402,17 @@ function hatchRevealSvg({ speciesName = 'Pokémon', shiny = false } = {}) {
   const name = esc(speciesName);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_WIDTH}" height="${CARD_HEIGHT}" viewBox="0 0 ${CARD_WIDTH} ${CARD_HEIGHT}">
   <defs>
-    <linearGradient id="hbg" x2="0" y2="1"><stop stop-color="#1a2a55"/><stop offset="1" stop-color="#0a142c"/></linearGradient>
+    <linearGradient id="hbg" x2="0" y2="1"><stop stop-color="#142949"/><stop offset="1" stop-color="#0a142c"/></linearGradient>
     <radialGradient id="glow" cx="50%" cy="42%" r="45%"><stop stop-color="#fff7c2" stop-opacity=".55"/><stop offset="1" stop-color="#fff7c2" stop-opacity="0"/></radialGradient>
   </defs>
   <rect width="640" height="820" rx="28" fill="url(#hbg)"/>
   <circle cx="320" cy="340" r="210" fill="url(#glow)"/>
-  <text x="42" y="55" fill="#8edbff" font-family="sans-serif" font-size="18" font-weight="700" letter-spacing="2">ODISSEU • POKÉMON</text>
-  <text x="320" y="120" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="36" font-weight="700">${esc(title)}</text>
-  <text x="320" y="158" text-anchor="middle" fill="#fbbf24" font-family="sans-serif" font-size="22" font-weight="700">${name}</text>
+  <rect x="20" y="20" width="600" height="780" rx="23" fill="none" stroke="#547192"/>
+  ${pokebola(194, 59, 0.19)}
+  <text x="221" y="67" fill="#fff7e3" font-family="sans-serif" font-size="24" font-weight="700">Pokémon Odisseu</text>
+  <rect x="104" y="101" width="432" height="48" rx="24" fill="#b8213b"/>
+  <text x="320" y="134" text-anchor="middle" fill="#fff7e3" font-family="sans-serif" font-size="25" font-weight="700">${esc(title)}</text>
+  <text x="320" y="207" text-anchor="middle" fill="#ffd454" font-family="sans-serif" font-size="37" font-weight="700">${name}</text>
   <ellipse cx="320" cy="537" rx="182" ry="49" fill="#c4d1df" stroke="#f7fafb" stroke-width="5"/>
   <!-- fragmentos -->
   <path d="M150 430 L190 400 L175 460 Z" fill="#f7fafb" stroke="#c5ced6"/>
@@ -461,6 +474,7 @@ module.exports = {
   hatchRevealSvg,
   rarityColor,
   normalizeAdventure,
+  eggsSvg,
   normalizeEgg,
   kindTitle,
   CARD_WIDTH,

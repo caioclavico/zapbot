@@ -2,7 +2,7 @@
 # Shadow-cljs exige Java 21 (o JDK da etapa final não é usado em runtime Node).
 FROM eclipse-temurin:21-jdk-jammy AS build
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && apt-get install -y --no-install-recommends curl ca-certificates git \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs=22.23.4-1nodesource1 \
     && test "$(node --version)" = "v22.23.4" \
@@ -12,6 +12,10 @@ WORKDIR /app
 COPY package*.json ./
 COPY scripts/patch-whatsapp-media.js ./scripts/patch-whatsapp-media.js
 RUN npm ci
+COPY assets/pokemon-silhouettes/index.json ./assets/pokemon-silhouettes/index.json
+COPY scripts/build-pokemon-local-art.cjs scripts/fetch-pokemon-local-art.sh ./scripts/
+COPY scripts/lib/pokemon-local-art.cjs scripts/lib/pokemon-silhouettes.cjs ./scripts/lib/
+RUN sh scripts/fetch-pokemon-local-art.sh /app/assets/pokemon-silhouettes/index.json /app/pokemon-local-art
 COPY shadow-cljs.edn ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
@@ -51,11 +55,16 @@ ENV NODE_ENV=production \
     CHROMIUM_DISABLE_GPU=true
 WORKDIR /app
 RUN test "$(node --version)" = "v22.23.4"
+COPY --from=build /app/pokemon-local-art /app/pokemon-local-art
+ENV ODISSEU_LOCAL_POKEMON_ART_DIR=/app/pokemon-local-art
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/target/main.js ./target/main.js
-COPY package*.json ./
+COPY package*.json CHANGELOG.md ./
 COPY assets ./assets
+COPY apps/odisseu-dashboard ./apps/odisseu-dashboard
 COPY scripts/lib ./scripts/lib
+COPY scripts/verify-pokemon-silhouettes.cjs ./scripts/verify-pokemon-silhouettes.cjs
+RUN node scripts/verify-pokemon-silhouettes.cjs ./assets/pokemon-silhouettes
 # O drain de produção tem de viajar com a imagem. Falha o build se sumir
 # ou se o bundle voltar a desligar o sandbox do Chromium.
 RUN node -e 'const fs=require("fs"); const files=["scripts/lib/a6-maintenance.cjs","scripts/lib/a6-shutdown.cjs"]; for (const f of files) { if (!fs.existsSync(f)) { console.error("missing "+f); process.exit(1); } } const js=fs.readFileSync("target/main.js","utf8"); const banned=["--no-"+"sandbox","--disable-"+"setuid-sandbox"]; for (const flag of banned) { if (js.indexOf(flag) !== -1) { console.error("sandbox flags reappeared in target/main.js"); process.exit(1); } }'

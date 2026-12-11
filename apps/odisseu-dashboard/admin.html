@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#b8213b">
+  <title>Central Odisseu · Admin</title>
+  <link rel="icon" type="image/svg+xml" href="/dashboard-assets/odisseu-marca.svg">
+  <link rel="stylesheet" href="/dashboard-assets/dashboard.css">
+  <script src="/dashboard-assets/dashboard.js" defer></script>
+</head>
+<body data-view="admin">
+<a class="skip" href="#conteudo">Pular para o painel</a>
+<header class="top"><div class="shell top-inner">
+  <a class="brand" href="/admin"><img class="admin-mark" src="/dashboard-assets/odisseu-marca.svg" width="54" height="54" alt="">
+    <span><strong>ODISSEU</strong><small>Central de operações</small></span></a>
+  <div class="admin-nav">
+    <span class="admin-tag">ACESSO ADMINISTRATIVO</span>
+    <nav aria-label="Painéis"><a href="/pokemometro">Pokemômetro <span aria-hidden="true">↗</span></a></nav>
+  </div>
+</div></header>
+<main class="shell" id="conteudo">
+  <section class="intro">
+    <div class="admin-heading"><p class="kicker"><span aria-hidden="true" class="signal"></span> POKÉDEX DE OPERAÇÕES</p><h1>Painel do Odisseu</h1><p class="intro-copy">Acompanhe a saúde do bot, o movimento da comunidade e os números do jogo.</p></div>
+    <aside class="status-box" aria-label="Estado da coleta">
+      <p id="status" role="status" class="badge">Carregando</p>
+      <p id="updated">Buscando o último retrato disponível…</p>
+      <button id="refresh" type="button" class="button">Atualizar dados</button>
+    </aside>
+  </section>
+  <form id="admin-login" class="login" autocomplete="off">
+    <p class="login-kicker">ÁREA PRIVADA</p>
+    <label for="admin-token">Token de acesso administrativo</label>
+    <div class="login-fields">
+      <input id="admin-token" type="password" autocomplete="off" required spellcheck="false">
+      <button class="button" type="submit">Acessar painel</button>
+    </div>
+  </form>
+  <section id="panel" aria-label="Indicadores" aria-busy="false" hidden>
+    <div class="toolbar"><label for="period">Período do histórico</label><select id="period"><option value="24h">Últimas 24 horas</option><option value="7d">Últimos 7 dias</option><option value="30d">Últimos 30 dias</option></select></div>
+    <div id="coverage" class="notice" hidden></div>
+    <div id="groups"></div>
+  </section>
+</main>
+<footer class="shell footer">Uso administrativo · Indicadores agregados</footer>
+</body>
+</html>

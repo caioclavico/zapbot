@@ -1,7 +1,9 @@
 (ns pokemon.tests.event-weight-sim-a6-test
   "Simulação ≥10k encontros — chance-surto=25 (RC Combat UX+Eventos)."
-  (:require [clojure.test :refer [deftest is]]
-            [pokemon.domain.hunt :as hunt]))
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is]]
+            [pokemon.domain.hunt :as hunt]
+            [pokemon.domain.outbreak :as outbreak]))
 
 (defn- simular
   [n chance]
@@ -24,7 +26,31 @@
     (is (< (:pct atual) (:pct legado)))
     (is (< 0.22 (:pct atual) 0.28))))
 
-(deftest eevee-ainda-nos-quatro-surtos
-  "Risco residual: Eevee em todos os pools — diversificação = GO futuro."
-  (is (every? #(some #{"eevee"} (:especies %)) hunt/surtos))
-  (is (= 4 (count hunt/surtos))))
+(deftest surtos-sem-presenca-fixa-nem-repeticoes-imediatas
+  (let [len (count outbreak/themes) n (* len 32)
+        rosters (mapv (fn [i] (outbreak/current (* i outbreak/duration-ms) {})) (range n))]
+    (is (= 6 len))
+    (is (every? #(= 4 (count (:especies %)) (count (set (:especies %)))) rosters))
+    (is (not-any? #(some #{"eevee"} (:especies %)) rosters))
+    (is (every? empty? (map (fn [a b] (set/intersection (set (:especies a)) (set (:especies b))))
+                           rosters (drop len rosters))))
+    (is (every? empty? (map (fn [a b] (set/intersection (set (:especies a)) (set (:especies b))))
+                           rosters (rest rosters))))
+    (is (every? (fn [r]
+                  (let [tiers (map outbreak/eligible-tier (:especies r))]
+                    (and (every? #{"comum" "incomum" "raro"} tiers)
+                         (<= (count (filter #{"raro"} tiers)) 1))))
+                rosters))
+    (is (= (outbreak/current 0 {}) (outbreak/current (dec outbreak/duration-ms) {})))))
+
+(deftest prioriza-pouco-capturados-na-mesma-faixa
+  (let [pool ["poliwag" "shellder" "psyduck" "horsea" "tentacool"
+              "magikarp" "seaking" "mew" "lugia" "ultra-necrozma" "totodile"]
+        counts (zipmap pool (repeat 100))
+        counts (assoc counts "psyduck" 2 "totodile" 1)
+        normal (outbreak/pick pool 17 2 counts)
+        especial (outbreak/pick pool 17 5 counts)]
+    (is (= "psyduck" (first normal)))
+    (is (some #{"seaking"} normal))
+    (is (not-any? #{"mew" "lugia" "ultra-necrozma" "totodile"} normal))
+    (is (= "totodile" (peek especial)))))

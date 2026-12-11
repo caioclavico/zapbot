@@ -2,7 +2,7 @@
   "Handlers reais !pk mt — identidade canônica, consumo e recuperação."
   (:require [cljs.test :refer-macros [async deftest is testing]]
             [promesa.core :as p]
-            [zapbot.pokemon-http :as http]
+            [zapbot.pokemon.whatsapp.adapter :as http]
             [zapbot.armazenamento :as armazenamento]))
 
 (defn- isolado! [executar]

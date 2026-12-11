@@ -3,6 +3,7 @@
   Bind forçado em loopback; Bearer obrigatório nas rotas de domínio;
   sem rotas administrativas nem endpoint genérico de mutação."
   (:require [clojure.string :as str]
+            [datomic.client.api :as d]
             [odisseu.platform.infrastructure.http.handlers :as platform-http]
             [odisseu.platform.domain.bloqueio :as bloqueio-platform]
             [odisseu.platform.application.ports :as ports-platform]
@@ -15,6 +16,8 @@
             [pokemon.application.recovery-catalog :as recovery-catalog]
             [pokemon.application.ports :as ports]
             [pokemon.infrastructure.http.maintenance-gate :as maintenance-gate]
+            [pokemon.infrastructure.datomic.pokemometro :as pokemometro]
+            [pokemon.infrastructure.datomic.retrospective :as retrospective]
             [pokemon.infrastructure.datomic.xp-reconciliation :as xp-reconciliation]
             [pokemon.domain.events :as events]
             [pokemon.domain.errors :as err]
@@ -226,7 +229,7 @@
      :must_keep_stab_move :no_move_offer :move_not_in_history
      :cannot_forget_last_move :pokemon_not_found
      :pvp_level_incompatible :pvp_no_challenge :not_pvp_battle
-     :invalid_title :professor_invalid_token :professor_expired :professor_no_cards
+     :invalid_title :invalid_trainer_character :professor_invalid_token :professor_expired :professor_no_cards
      :professor_busy :pokemon_favorite :pokemon_in_treatment :pokemon_max_level
      :recovery_catalog_unavailable :recovery_request_not_found
      :recovery_request_owner_mismatch :recovery_request_not_confirmed
@@ -234,8 +237,7 @@
      :recovery_save_not_found
      :invalid_trade :invalid_trade_transition :trade_expired) 400
     :recovery_import_unauthorized 401
-    (:invalid_team :invalid_destination :team_not_found :team_pokemon_missing :invalid_league
-     :league_not_selected :team_league_ineligible :team_pokemon_unhealthy) 400
+    (:invalid_team :invalid_destination :team_not_found :team_pokemon_missing :invalid_league) 400
     (:stale_writer_fence :writer_fence_conflict :tx_datoms_conflict :activate_conflict
      :receipt_payload_mismatch :reward_conflict :reward_save_mismatch
      :operation_forbidden :battle_pending :battle_already_active
@@ -491,7 +493,8 @@
    :platform-hooks mapa M8.7 (set-bot-blocked! / block-commands! / …)"
   [store token allow-test-rng? platform-store
    & [{:keys [credit-coins! score-point! platform-hooks recovery-catalog
-              raid-auto-tick-enabled? maintenance-gate maintenance-token gym-audit! gym-audit-run!]
+              raid-auto-tick-enabled? maintenance-gate maintenance-token gym-audit! gym-audit-run!
+              pokemometro-cache]
        :or {credit-coins! tx/credit-coins!
             platform-hooks {}
             raid-auto-tick-enabled? false}}]]
@@ -558,6 +561,8 @@
                                        (= "true" (some-> (System/getenv "POKEMON_BATTLE_LEAVE_ENABLED")
                                                          str/lower-case str/trim))
                                        (conj "battle-leave")
+                                       pokemometro-cache
+                                       (conj "pokemometro-snapshot")
                                        platform-store
                                        (into ["platform-blocks" "platform-admins"]))}))
 
@@ -587,6 +592,13 @@
                                                                      [:phase :active-writes :active-reads])}})
                 (try
                   (cond
+                (= path pokemometro/path)
+                (do (require-method! ex #{"GET"})
+                    (if-let [snapshot (when pokemometro-cache ((:read! pokemometro-cache)))]
+                      (ok! ex snapshot)
+                      (send-json! ex 503 {:ok false :error {:code "snapshot_unavailable"
+                                                            :message "Snapshot indisponível."}})))
+
                 (str/starts-with? path "/v1/platform")
                 (if-not platform-store
                   (send-json! ex 503
@@ -756,7 +768,7 @@
                       (when (or (str/blank? chat) (str/blank? player) (str/blank? save) (not= actor player)) (throw (err/error :invalid_query {})))
                       (ok! ex (ports/list-titles store chat player save))))
 
-                (contains? #{"/v1/profile/title" "/v1/professor/send" "/v1/professor/cancel"
+                (contains? #{"/v1/profile/title" "/v1/profile/character" "/v1/professor/send" "/v1/professor/cancel"
                              "/v1/professor/confirm" "/v1/professor/use"} path)
                 (do (require-method! ex #{"POST"})
                     (let [body (read-body ex) chat (g body "chatId") player (g body "playerId") save (g body "saveId")
@@ -766,6 +778,7 @@
                                         [i]))
                           req {:chat-id chat :player-id player :save-id save :fence-generation fence :operation-id op
                                :title-index (long-or-nil (g body "titleIndex"))
+                               :trainer-character (g body "trainerCharacter")
                                :collection-index (first indexes)
                                :collection-indexes indexes
                                :token (g body "token") :now (long (or (long-or-nil (g body "now")) (System/currentTimeMillis)))}]
@@ -773,6 +786,7 @@
                                 (nil? fence) (not= actor player)) (throw (err/error :invalid_query {})))
                       (ok! ex (with-operation! op #(case path
                         "/v1/profile/title" (ports/select-title! store req)
+                        "/v1/profile/character" (ports/select-trainer-character! store req)
                         "/v1/professor/send" (ports/professor-send! store req)
                         "/v1/professor/cancel" (ports/professor-cancel! store req)
                         "/v1/professor/confirm" (ports/professor-confirm! store req)
@@ -783,6 +797,14 @@
                     (let [chat (g qs "chatId") player (g qs "playerId") save (g qs "saveId") actor (header ex "X-Actor-Player-Id")]
                       (when (or (str/blank? chat) (str/blank? player) (str/blank? save) (not= actor player)) (throw (err/error :invalid_query {})))
                       (ok! ex (ports/professor-cards store chat player save))))
+
+                (= path "/v1/trainer/retrospective")
+                (do (require-method! ex #{"GET"})
+                    (let [chat (g qs "chatId") player (g qs "playerId")
+                          actor (header ex "X-Actor-Player-Id")]
+                      (when (or (str/blank? chat) (str/blank? player) (not= actor player))
+                        (throw (err/error :invalid_query {})))
+                      (ok! ex (retrospective/summarize (d/db (:conn store)) chat player (g qs "year")))))
 
                 (= path "/v1/trainer")
                 (do (require-method! ex #{"GET"})
@@ -862,23 +884,22 @@
                         (throw (err/error :invalid_query {})))
                       (ok! ex (reads/team-csv store chat player save))))
 
-                (contains? #{"/v1/teams/save" "/v1/teams/use" "/v1/teams/delete" "/v1/teams/league"} path)
+                (contains? #{"/v1/teams/save" "/v1/teams/use" "/v1/teams/delete"} path)
                 (do (require-method! ex #{"POST"})
                     (let [body (read-body ex) chat (g body "chatId") player (g body "playerId")
                           save (g body "saveId") fence (long-or-nil (g body "fenceGeneration"))
                           op (g body "operationId") name (g body "name") actor (header ex "X-Actor-Player-Id")
                           req {:chat-id chat :player-id player :save-id save :fence-generation fence
                                :operation-id op :name name :indices (or (g body "indices") [])
-                               :destination (g body "destination") :league-id (g body "leagueId")}]
+                               :destination (g body "destination")}]
                       (when (or (str/blank? chat) (str/blank? player) (str/blank? save)
                                 (nil? fence) (str/blank? op) (not= actor player)
-                                (and (not= path "/v1/teams/league") (str/blank? name)))
+                                (str/blank? name))
                         (throw (err/error :invalid_query {})))
                       (ok! ex
                            (case path
                              "/v1/teams/save" (tx/save-named-team! store req)
                              "/v1/teams/use" (tx/use-named-team! store req)
-                             "/v1/teams/league" (tx/select-league! store req)
                              (tx/delete-named-team! store req)))))
 
                 (= path "/v1/collection")
@@ -913,10 +934,14 @@
                 (= path "/v1/active-save")
                 (do (require-method! ex #{"GET"})
                     (let [chat-id (g qs "chatId")
-                          player-id (g qs "playerId")]
+                          player-id (g qs "playerId")
+                          view (g qs "view")]
                       (when (or (str/blank? chat-id) (str/blank? player-id))
                         (throw (err/error :invalid_query {:required ["chatId" "playerId"]})))
-                      (ok! ex (reads/active-save store chat-id player-id))))
+                      (case view
+                        nil (ok! ex (reads/active-save store chat-id player-id))
+                        "writer" (ok! ex (reads/active-writer store chat-id player-id))
+                        (throw (err/error :invalid_query {:field "view"})))))
 
                 (= path "/v1/saves")
                 (do (require-method! ex #{"GET"})
@@ -1459,18 +1484,21 @@
                         player-id (g body "playerId")
                         save-id (g body "saveId")
                         fence (long-or-nil (g body "fenceGeneration" "fence-generation"))
-                        indices (or (g body "indices") [])]
+                        indices (g body "indices")
+                        gym-id (g body "gymId" "gym-id")
+                        save-only? (true? (g body "saveOnly" "save-only"))]
                     (when (or (str/blank? chat-id) (str/blank? player-id)
                               (str/blank? save-id) (nil? fence))
                       (throw (err/error :invalid_query
-                                        {:required ["chatId" "playerId" "saveId"
-                                                    "fenceGeneration" "indices"]})))
+                                        {:required ["chatId" "playerId" "saveId" "fenceGeneration"]})))
                     (ok! ex (tx/set-gym-team!
                              store {:chat-id chat-id
                                     :player-id player-id
                                     :save-id save-id
                                     :fence-generation fence
-                                    :indices indices})))
+                                    :indices indices
+                                    :gym-id gym-id
+                                    :save-only? save-only?})))
 
                   :else
                   (throw (err/error :method_not_allowed {:method method})))
@@ -2295,6 +2323,13 @@
                                           hatch-id (assoc :hatch-id hatch-id)
                                           (some? agora) (assoc :agora-ms agora)))))))
 
+                (= path "/v1/shop/item")
+                (do (require-method! ex #{"GET"})
+                    (let [item-name (g qs "item")]
+                      (when (or (str/blank? item-name) (> (count item-name) 100))
+                        (throw (err/error :invalid_query {:required ["item"]})))
+                      (ok! ex (reads/shop-item item-name))))
+
                 (= path "/v1/shop")
                 (do (require-method! ex #{"GET"})
                     (let [chat-id (g qs "chatId")
@@ -2868,7 +2903,7 @@
   [{:keys [host port token store platform-store allow-test-rng allow-private-bind
            credit-coins! score-point! platform-hooks recovery-catalog
            raid-auto-tick-enabled? maintenance-dir maintenance-token gym-audit!
-           gym-audit-timeout-ms]
+           gym-audit-timeout-ms pokemometro-sample! pokemometro-cache-opts]
     :or {host "127.0.0.1" port 18090 allow-test-rng false allow-private-bind false
          raid-auto-tick-enabled? false}}]
   (let [allowed (cond-> loopback-hosts
@@ -2898,9 +2933,20 @@
                            (fn [gate audit-fn]
                              (bounded-gym-audit! gate audit-executor audit-slot
                                                  audit-fn audit-timeout)))
+          pokemometro-cache
+          (when pokemometro-sample!
+            (pokemometro/make-cache
+             (fn []
+               (when (or (nil? maintenance-gate) (maintenance-gate/acquire-read! maintenance-gate))
+                 (try (pokemometro-sample!)
+                      (finally
+                        (when maintenance-gate
+                          (maintenance-gate/release-read! maintenance-gate))))))
+             pokemometro-cache-opts))
           handler (make-handler store token (boolean allow-test-rng) platform-store
                                 (cond-> {:raid-auto-tick-enabled?
                                          (boolean raid-auto-tick-enabled?)}
+                                  pokemometro-cache (assoc :pokemometro-cache pokemometro-cache)
                                   maintenance-gate (assoc :maintenance-gate maintenance-gate)
                                   maintenance-token (assoc :maintenance-token maintenance-token)
                                   gym-audit! (assoc :gym-audit! gym-audit!)
@@ -2930,6 +2976,7 @@
          :idle-sweeper sweeper
          :maintenance-gate maintenance-gate
          :stop! (fn []
+                  (when pokemometro-cache ((:close! pokemometro-cache)))
                   (try (.shutdownNow sweeper) (catch Exception _))
                   (try (.awaitTermination sweeper 2 TimeUnit/SECONDS) (catch Exception _))
                   (.stop server 1)

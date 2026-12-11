@@ -5,6 +5,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {EventEmitter}=require('node:events');
 const {createReleaseBootstrap}=require('../scripts/lib/release-bootstrap.cjs');
+const {previewDigest, render}=require('../scripts/lib/release-announcer.cjs');
 const {makeControl}=require('../scripts/lib/release-announcer-control.cjs');
 
 function fixture(){
@@ -13,6 +14,7 @@ function fixture(){
   const controlPath=path.join(dir,'release-control.json');
   makeControl(controlPath).initializeOpen();
   const intent={status:'confirmed',deployedVersion:'12.8.31',confirmedVersion:'12.8.31',rollbackComplete:true,chatId:'pilot@g.us',release:{version:'12.8.31',contentHash:'synthetic',highlights:['Ajuda']}};
+  intent.approval={messageId:"synthetic-owner-approval",previewDigest:previewDigest(intent)};
   fs.writeFileSync(intentPath,JSON.stringify(intent));
   const rows=new Map(),calls=[];let sends=0;
   const platform={
@@ -26,8 +28,8 @@ function fixture(){
     async completeReleaseAnnouncement(key){calls.push('complete');rows.get(key).status='completed';return {completed:true};},
     async failReleaseAnnouncement(){calls.push('fail');}
   };
-  const client=new EventEmitter();client.sendMessage=async()=>{sends++;const message={id:{_serialized:'wam-bootstrap'}};client.emit('message_ack',message,1);return message;};
-  const options={enabled:true,intentPath,controlPath,pilotChatId:'pilot@g.us',isChatAuthorized:id=>id==='pilot@g.us',client,platform,checkJvmHealth:async()=>true,isWhatsAppReady:()=>true,isNodeHealthy:()=>true,workerId:'node-test'};
+  const client=new EventEmitter();client.sendMessage=async()=>{sends++;const message={id:{_serialized:sends===1?'wam-bootstrap':'wam-bootstrap-'+sends}};client.emit('message_ack',message,1);return message;};
+  const options={enabled:true,runningVersion:'12.8.31',intentPath,controlPath,pilotChatId:'pilot@g.us',isChatAuthorized:id=>id==='pilot@g.us',client,platform,checkJvmHealth:async()=>true,isWhatsAppReady:()=>true,isNodeHealthy:()=>true,workerId:'node-test'};
   return {dir,intentPath,controlPath,intent,platform,calls,client,options,get sends(){return sends;},rows};
 }
 
@@ -149,4 +151,137 @@ test('missing intent remains inert under an open control',async()=>{
   const result=await createReleaseBootstrap(f.options).onWhatsAppReady();
   assert.equal(result.status,'no-release-intent');
   assert.equal(f.sends,0);assert.deepEqual(f.calls,[]);
+});
+
+test('announces only the exact approved preview and only for the running version',async()=>{
+  const f=fixture(), seen=[];
+  const old=f.client.sendMessage;
+  f.client.sendMessage=async(id,body)=>{seen.push([id,body]);return old(id,body);};
+  const run=(opts={})=>createReleaseBootstrap({...f.options,...opts}).onWhatsAppReady();
+  assert.equal((await run({runningVersion:'12.8.30'})).status,'running-version-mismatch');
+  fs.writeFileSync(f.intentPath,JSON.stringify({...f.intent,approval:null}));
+  assert.equal((await run()).status,'approval-required');
+  fs.writeFileSync(f.intentPath,JSON.stringify({...f.intent,release:{...f.intent.release,fixes:['não aprovado']}}));
+  assert.equal((await run()).status,'approval-required');
+  assert.equal(f.sends,0);assert.deepEqual(f.calls,[]);
+  fs.writeFileSync(f.intentPath,JSON.stringify(f.intent));
+  assert.equal((await run()).status,'completed');
+  assert.equal((await run()).status,'already-completed');
+  assert.deepEqual(seen,[[f.intent.chatId,render(f.intent.release)]]);
+});
+
+test('group batches require opt-in, exclude removed groups and never use DMs',async()=>{
+  const f=fixture(), seen=[];
+  const old=f.client.sendMessage;
+  f.client.sendMessage=async(id,body)=>{seen.push(id);return old(id,body);};
+  const make=(chatId)=>{
+    const entry={...f.intent,chatId};
+    entry.approval={messageId:'synthetic-owner-approval',previewDigest:previewDigest(entry)};
+    return entry;
+  };
+  const intents=[make('11111@g.us'),make('22222@g.us'),make('33333@g.us')];
+  const run=(opts={})=>createReleaseBootstrap({...f.options,...opts}).onWhatsAppReady();
+  fs.writeFileSync(f.intentPath,JSON.stringify({intents:[...intents,make('33333@c.us')]}));
+  const live={allowGroupBatch:true,activeGroupIds:async()=>['11111@g.us','22222@g.us','33333@c.us','44444@g.us']};
+  assert.equal((await run(live)).status,'invalid-group-batch');
+  fs.writeFileSync(f.intentPath,JSON.stringify({intents}));
+  assert.equal((await run()).status,'invalid-group-batch');
+  assert.equal((await run({...live,activeGroupIds:async()=>null})).status,'group-membership-unavailable');
+  assert.deepEqual(seen,[]);
+  assert.equal((await run(live)).count,2);
+  assert.equal((await run(live)).count,0);
+  assert.deepEqual(seen,['11111@g.us','22222@g.us']);
+});
+
+test('post-deploy receipt queues the approved announcement and freezes active groups in WhatsApp',async t=>{
+  const {makePublisher,STEPS}=require('../scripts/lib/release-announcement-receipt.cjs');
+  const announcement=require('../docs/fixtures/release-events-gifts-v0.21.1.json');
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  fs.unlinkSync(f.intentPath);
+  const plan={windowId:'exact-window',imageSha:'a'.repeat(40),rollbackSha:'b'.repeat(40)};
+  for(const [i,k] of ['nodeDigest','jvmDigest','rollbackNodeDigest','rollbackJvmDigest'].entries())
+    plan[k]='sha256:'+String(i+1).repeat(64);
+  const official={deployComplete:true,hold:'true',blocked:[],next:null,datomicRestored:false,steps:STEPS.slice()};
+  const journal={binding:{...plan},windowId:plan.windowId,deployComplete:true,holdRestored:true,
+    blocked:[],pending:null,lastCompleted:'validate_game',steps:STEPS.slice()};
+  const live={...plan,version:'0.21.1',ready:true,whatsapp:'READY',maintenance:'open',
+    announcementEnabled:true,groupBatch:true};
+  const pub=makePublisher({plan,expectedPreview:previewDigest(announcement),announcement,
+    approvalMessageId:'test-owner-message',file:f.intentPath,deferMembership:true,
+    readJournal:async()=>journal,readHold:async()=>'true',observe:async()=>live,
+    verifyBackup:async()=>({windowId:plan.windowId,verified:true,isolatedRestore:true,rollbackReady:true,manifestSha256:'c'.repeat(64)})});
+  let active=['11111@g.us','22222@g.us','99999@c.us'];
+  const options={...f.options,allowGroupBatch:true,runningVersion:'0.21.1',activeGroupIds:async()=>active,
+    expectedWindow:plan.windowId,expectedImageSha:plan.imageSha};
+  const bot=createReleaseBootstrap(options);
+  assert.equal((await pub({...official,hold:'false'})).status,'official-receipt-not-confirmed');
+  assert.equal((await bot.onWhatsAppReady()).status,'no-release-intent');
+  assert.equal(f.sends,0);
+  assert.equal((await pub(official)).status,'announcement-queued');
+  const wrongRevision=createReleaseBootstrap({...options,expectedImageSha:'0'.repeat(40)});
+  assert.equal((await wrongRevision.onWhatsAppReady()).status,'invalid-group-scope');
+  assert.equal(f.sends,0);
+  assert.deepEqual(await bot.onWhatsAppReady(),{status:'completed',count:2});
+  assert.equal(f.sends,2);
+  assert.deepEqual([...f.rows.values()].map(row=>row.chatId).sort(),['11111@g.us','22222@g.us']);
+  active=['11111@g.us','33333@g.us'];
+  const restarted=createReleaseBootstrap(options);
+  assert.equal((await restarted.onWhatsAppReady()).count,0);
+  assert.equal(f.sends,2);
+});
+
+test('preferência do piloto bloqueia novos envios sem alterar aprovações ou criar recibos',async t=>{
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  let optedOut=true;
+  const bot=createReleaseBootstrap({...f.options,recipientAllowsAnnouncements:()=>!optedOut});
+  assert.equal((await bot.onWhatsAppReady()).status,'group-opted-out');
+  assert.equal(f.sends,0);
+  assert.deepEqual(f.calls,[]);
+  optedOut=false;
+  assert.equal((await bot.onWhatsAppReady()).status,'completed');
+  assert.equal(f.sends,1);
+});
+
+test('preferência por grupo vale no lote já aprovado e não afeta os demais',async t=>{
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  const active=['11111@g.us','22222@g.us'];
+  const intents=active.map(chatId=>{
+    const i={...f.intent,chatId};
+    i.approval={...i.approval,previewDigest:previewDigest(i)};
+    return i;
+  });
+  fs.writeFileSync(f.intentPath,JSON.stringify({intents}));
+  const bot=createReleaseBootstrap({...f.options,allowGroupBatch:true,activeGroupIds:async()=>active,
+    recipientAllowsAnnouncements:id=>id==='22222@g.us'});
+  assert.equal((await bot.onWhatsAppReady()).count,1);
+  assert.equal(f.sends,1);
+  assert.deepEqual([...f.rows.values()].map(r=>r.chatId),['22222@g.us']);
+});
+
+test('bloqueio gravado durante preparação é respeitado antes do envio real',async t=>{
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  let optedOut=false;
+  const original=f.platform.beginReleaseAnnouncementSend;
+  f.platform.beginReleaseAnnouncementSend=async (...args)=>{
+    const r=await original(...args);
+    optedOut=true;
+    return r;
+  };
+  const bot=createReleaseBootstrap({...f.options,recipientAllowsAnnouncements:()=>!optedOut});
+  assert.equal((await bot.onWhatsAppReady()).status,'group-opted-out');
+  assert.equal(f.sends,0);
+  assert.equal([...f.rows.values()][0].status,'uncertain');
+});
+
+test('preferência indisponível suspende só o destino sem tocar no recibo',async t=>{
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  const bot=createReleaseBootstrap({...f.options,recipientAllowsAnnouncements:()=>{throw Error('offline');}});
+  assert.equal((await bot.onWhatsAppReady()).status,'group-opted-out');
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.sends,0);
 });

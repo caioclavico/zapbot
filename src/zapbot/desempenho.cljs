@@ -2,7 +2,8 @@
   "Tempos por comando; contexto explícito e isolado, sem dados pessoais."
   (:require ["node:perf_hooks" :refer [performance]]
             [clojure.string :as str]
-            [zapbot.config :as config]))
+            [zapbot.config :as config]
+            [zapbot.telemetria :as telemetria]))
 
 (defonce ^:private contextos (when config/performance-metrics-enabled (js/WeakMap.)))
 (defn contexto-de [message]
@@ -36,7 +37,9 @@
 
 (defn registrar! [ctx etapa inicio]
   (when (and config/performance-metrics-enabled ctx)
-    (swap! (:etapas ctx) update etapa (fnil + 0) (js/Math.round (- (agora) inicio)))))
+    (let [ms (js/Math.round (- (agora) inicio))]
+      (swap! (:etapas ctx) update etapa (fnil + 0) ms)
+      (telemetria/aproveitar-etapa! etapa ms))))
 
 (defn medir! [ctx etapa executar]
   (if (and config/performance-metrics-enabled ctx)

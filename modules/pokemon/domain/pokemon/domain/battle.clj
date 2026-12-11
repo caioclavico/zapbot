@@ -245,6 +245,12 @@
       (edn/read-string (gunzip-b64 (subs s (count compact-edn-prefix))))
       (edn/read-string s))))
 
+(defn encode-gzip-edn
+  "Compacta preservando o valor EDN integral, sob o limite do Datomic Local."
+  [attr value]
+  (assert-edn-within-limit!
+   attr (str compact-edn-prefix (gzip-b64 (pr-str value)))))
+
 (defn encode-value-edn
   "EDN plain se couber; senão gzip+Base64 com prefixo, ainda sob o limite Local.
    Usado por batalha, ginásio e leitos Joy (:enfermaria-bed/pokemon-edn)."
@@ -1053,14 +1059,28 @@
     :campeao "!pk campeao atk"
     (if (= :gym (:kind battle)) "!pk gym atk" "!pk atacar")))
 
-(defn- slot-golpe-disponivel?
-  [battle marca golpe]
+(defn- motivo-bloqueio-golpe [battle marca golpe]
   (let [v (get-in battle [:volatil marca] {})
         slug (:slug golpe)]
-    (and (map? golpe)
-         (not (and (get-in v [:desabilitado :slug])
-                   (= slug (get-in v [:desabilitado :slug]))))
-         (not (and (:tormento? v) (= slug (:ultimo-slug v)))))))
+    (cond
+      (and (get-in v [:desabilitado :slug])
+           (= slug (get-in v [:desabilitado :slug]))) :disabled
+      (and (:tormento? v) (= slug (:ultimo-slug v))) :torment
+      :else nil)))
+
+(defn apresentar-golpes-ginasio
+  "Anota os golpes do Pokémon ativo sem alterar a batalha ou a ordem dos slots."
+  [battle marca golpes]
+  (if (= :gym (:kind battle))
+    (mapv (fn [golpe]
+            (if-let [motivo (and (map? golpe) (motivo-bloqueio-golpe battle marca golpe))]
+              (assoc golpe :indisponivel true :motivo-indisponivel motivo)
+              golpe))
+          golpes)
+    golpes))
+
+(defn- slot-golpe-disponivel? [battle marca golpe]
+  (and (map? golpe) (not (motivo-bloqueio-golpe battle marca golpe))))
 
 (defn- exigir-golpe
   "Resolve o slot 0-based. Não muta a batalha e não cai no golpe 1."
@@ -1096,18 +1116,17 @@
       :else
       (let [idx (long move-index)
             golpe (enriquecido (nth golpes idx))
-            v (get-in battle [:volatil marca] {})]
-        (cond
-          (and (get-in v [:desabilitado :slug])
-               (= (:slug golpe) (get-in v [:desabilitado :slug])))
+            motivo (motivo-bloqueio-golpe battle marca golpe)]
+        (case motivo
+          :disabled
           (recusar! (str "O golpe " (inc idx) " está desabilitado.")
                     :move_unavailable {:reason :disabled :idx idx :slug (:slug golpe)})
 
-          (and (:tormento? v) (= (:slug golpe) (:ultimo-slug v)))
+          :torment
           (recusar! (str "O tormento impede repetir o golpe " (inc idx) ".")
                     :move_unavailable {:reason :torment :idx idx :slug (:slug golpe)})
 
-          :else [idx golpe])))))
+          [idx golpe])))))
 
 (defn- trocar-voluntaria-gym
   "Troca estratégica no ginásio. Não consome a cota no desmaio automático
@@ -1161,6 +1180,7 @@
   (when-not (and (= :active (:phase battle)) (:active? battle))
     (throw (err/error :battle_not_active {:phase (:phase battle)})))
   (let [rng (or rng {})
+        battle (cond-> battle (= :gym (:kind battle)) (dissoc :last-switch))
         defending-before? (boolean (get-in battle [:defendendo :x]))]
     (case action
       :defend

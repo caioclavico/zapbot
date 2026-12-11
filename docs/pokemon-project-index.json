@@ -194,7 +194,7 @@
       "zapbot.adedonha",
       "zapbot.lembretes",
       "zapbot.admins",
-      "zapbot.pokemon.core",
+      "zapbot.pokemon.legacy.core",
       "zapbot.router"
     ],
     "functions": [
@@ -554,11 +554,11 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/ajuda.cljs",
-    "namespace": "zapbot.pokemon.ajuda",
+    "file": "src/zapbot/pokemon/legacy/ajuda.cljs",
+    "namespace": "zapbot.pokemon.legacy.ajuda",
     "requires": [
       "zapbot.config",
-      "zapbot.pokemon.treinador"
+      "zapbot.pokemon.legacy.treinador"
     ],
     "functions": [
       "comando",
@@ -569,8 +569,8 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/aventuras.cljs",
-    "namespace": "zapbot.pokemon.aventuras)",
+    "file": "src/zapbot/pokemon/legacy/aventuras.cljs",
+    "namespace": "zapbot.pokemon.legacy.aventuras)",
     "requires": [],
     "functions": [
       "obter-ginasio",
@@ -583,24 +583,24 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/core.cljs",
-    "namespace": "zapbot.pokemon.core",
+    "file": "src/zapbot/pokemon/legacy/core.cljs",
+    "namespace": "zapbot.pokemon.legacy.core",
     "requires": [
-      "zapbot.pokemon.golpes",
-      "zapbot.pokemon.aventuras",
-      "zapbot.pokemon.ginasios",
-      "zapbot.pokemon.mundo",
+      "zapbot.pokemon.legacy.golpes",
+      "zapbot.pokemon.legacy.aventuras",
+      "zapbot.pokemon.legacy.ginasios",
+      "zapbot.pokemon.legacy.mundo",
       "zapbot.bugs",
-      "zapbot.pokemon.shiny",
-      "zapbot.pokemon.raids",
+      "zapbot.pokemon.legacy.shiny",
+      "zapbot.pokemon.legacy.raids",
       "zapbot.config",
       "zapbot.desempenho",
       "zapbot.armazenamento",
       "zapbot.rank",
-      "zapbot.pokemon.loja",
-      "zapbot.pokemon.pokedex",
-      "zapbot.pokemon.ajuda",
-      "zapbot.pokemon.treinador"
+      "zapbot.pokemon.legacy.loja",
+      "zapbot.pokemon.legacy.pokedex",
+      "zapbot.pokemon.legacy.ajuda",
+      "zapbot.pokemon.legacy.treinador"
     ],
     "functions": [
       "combate-retomavel?",
@@ -909,13 +909,13 @@
     "timers": 2
   },
   {
-    "file": "src/zapbot/pokemon/ginasios.cljs",
-    "namespace": "zapbot.pokemon.ginasios",
+    "file": "src/zapbot/pokemon/legacy/ginasios.cljs",
+    "namespace": "zapbot.pokemon.legacy.ginasios",
     "requires": [
       "zapbot.armazenamento",
       "zapbot.config",
-      "zapbot.pokemon.treinador",
-      "zapbot.pokemon.loja"
+      "zapbot.pokemon.legacy.treinador",
+      "zapbot.pokemon.legacy.loja"
     ],
     "functions": [
       "salvar-ocupacoes!",
@@ -947,8 +947,8 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/golpes.cljs",
-    "namespace": "zapbot.pokemon.golpes",
+    "file": "src/zapbot/pokemon/legacy/golpes.cljs",
+    "namespace": "zapbot.pokemon.legacy.golpes",
     "requires": [],
     "functions": [
       "normalizar-nome",
@@ -962,12 +962,12 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/loja.cljs",
-    "namespace": "zapbot.pokemon.loja",
+    "file": "src/zapbot/pokemon/legacy/loja.cljs",
+    "namespace": "zapbot.pokemon.legacy.loja",
     "requires": [
-      "zapbot.pokemon.aventuras",
+      "zapbot.pokemon.legacy.aventuras",
       "zapbot.config",
-      "zapbot.pokemon.missoes",
+      "zapbot.pokemon.legacy.missoes",
       "zapbot.armazenamento"
     ],
     "functions": [
@@ -1040,8 +1040,8 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/missoes.cljs",
-    "namespace": "zapbot.pokemon.missoes",
+    "file": "src/zapbot/pokemon/legacy/missoes.cljs",
+    "namespace": "zapbot.pokemon.legacy.missoes",
     "requires": [
       "zapbot.config"
     ],
@@ -1064,8 +1064,8 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/mundo.cljs",
-    "namespace": "zapbot.pokemon.mundo",
+    "file": "src/zapbot/pokemon/legacy/mundo.cljs",
+    "namespace": "zapbot.pokemon.legacy.mundo",
     "requires": [
       "zapbot.config"
     ],
@@ -1086,12 +1086,12 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/pokedex.cljs",
-    "namespace": "zapbot.pokemon.pokedex",
+    "file": "src/zapbot/pokemon/legacy/pokedex.cljs",
+    "namespace": "zapbot.pokemon.legacy.pokedex",
     "requires": [
       "zapbot.config",
       "zapbot.armazenamento",
-      "zapbot.pokemon.aventuras",
+      "zapbot.pokemon.legacy.aventuras",
       "zapbot.traducao"
     ],
     "functions": [
@@ -1124,14 +1124,14 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/raids.cljs",
-    "namespace": "zapbot.pokemon.raids",
+    "file": "src/zapbot/pokemon/legacy/raids.cljs",
+    "namespace": "zapbot.pokemon.legacy.raids",
     "requires": [
       "zapbot.armazenamento",
       "zapbot.config",
-      "zapbot.pokemon.treinador",
-      "zapbot.pokemon.loja",
-      "zapbot.pokemon.missoes"
+      "zapbot.pokemon.legacy.treinador",
+      "zapbot.pokemon.legacy.loja",
+      "zapbot.pokemon.legacy.missoes"
     ],
     "functions": [
       "ativa?",
@@ -1153,8 +1153,8 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/resetar.cljs",
-    "namespace": "zapbot.pokemon.resetar",
+    "file": "src/zapbot/pokemon/legacy/resetar.cljs",
+    "namespace": "zapbot.pokemon.legacy.resetar",
     "requires": [
       "zapbot.armazenamento"
     ],
@@ -1165,8 +1165,8 @@
     "timers": 1
   },
   {
-    "file": "src/zapbot/pokemon/shiny.cljs",
-    "namespace": "zapbot.pokemon.shiny)",
+    "file": "src/zapbot/pokemon/legacy/shiny.cljs",
+    "namespace": "zapbot.pokemon.legacy.shiny)",
     "requires": [],
     "functions": [
       "sortear"
@@ -1175,11 +1175,11 @@
     "timers": 0
   },
   {
-    "file": "src/zapbot/pokemon/treinador.cljs",
-    "namespace": "zapbot.pokemon.treinador",
+    "file": "src/zapbot/pokemon/legacy/treinador.cljs",
+    "namespace": "zapbot.pokemon.legacy.treinador",
     "requires": [
-      "zapbot.pokemon.golpes",
-      "zapbot.pokemon.loja",
+      "zapbot.pokemon.legacy.golpes",
+      "zapbot.pokemon.legacy.loja",
       "zapbot.armazenamento"
     ],
     "functions": [
@@ -1426,9 +1426,9 @@
       "zapbot.status",
       "zapbot.quiz",
       "zapbot.bloqueio",
-      "zapbot.pokemon.core",
-      "zapbot.pokemon.pokedex",
-      "zapbot.pokemon.loja",
+      "zapbot.pokemon.legacy.core",
+      "zapbot.pokemon.legacy.pokedex",
+      "zapbot.pokemon.legacy.loja",
       "zapbot.rank"
     ],
     "functions": [

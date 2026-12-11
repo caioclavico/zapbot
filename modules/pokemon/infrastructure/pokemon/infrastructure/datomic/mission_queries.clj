@@ -9,6 +9,7 @@
             [pokemon.domain.model :as model]
             [pokemon.domain.mundo :as mundo]
             [pokemon.domain.xp :as xp]
+            [pokemon.infrastructure.datomic.thematic-event-progress :as thematic-progress]
             [pokemon.infrastructure.datomic.thematic-event-store :as thematic])
   (:import [java.time Instant]))
 
@@ -51,7 +52,7 @@
                (thematic/active-occurrences db chat agora))]
     (merge (catalog/snapshot (state save :save/missoes-diarias-edn)
                              (state save :save/missoes-semanais-edn)
-                             (state save :save/missoes-eventos-edn)
+                             (thematic-progress/read-state (:save/missoes-eventos-edn save))
                              (trainer-level save) instant timezone occs)
            {:chat-id chat :player-id player :save-id (:slot ctx)
             :progress-integration-enabled true

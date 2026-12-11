@@ -853,39 +853,40 @@
               (long (:hp s 0))))
           (party-slots-of part))))
 
+(defn- slot-pokemon-id [slot]
+  (or (get-in slot [:pokemon :id-pokemon])
+      (get-in slot [:pokemon "id-pokemon"])))
+
+(defn- hp-txs-for-party
+  [party pokemon-by-id pokemon-hp-status-tx]
+  (into []
+        (mapcat (fn [slot]
+                  (let [live (get pokemon-by-id (slot-pokemon-id slot))
+                        hp (long (:hp slot 0))]
+                    (when (and live (not= (long (or (:hp-atual live) 0)) hp))
+                      (pokemon-hp-status-tx live hp nil (:status live))))))
+        party))
+
 (defn raid-party-hp-txs
   "Espelha HP da party do snapshot → `:pokemon/hp-atual` (paridade wild/gym).
   Sem isso `!pk time` permanece no HP da inscrição."
   [db sk party query-collection pokemon-hp-status-tx]
   (when (and query-collection pokemon-hp-status-tx (seq party))
-    (let [colecao (query-collection db sk)
-          by-id (into {}
+    (let [by-id (into {}
                       (keep (fn [p]
                               (when-let [id (:id-pokemon p)]
-                                [id p]))
-                            colecao))]
-      (vec
-       (mapcat
-        (fn [slot]
-          (let [id (or (get-in slot [:pokemon :id-pokemon])
-                       (get-in slot [:pokemon "id-pokemon"]))
-                live (get by-id id)
-                hp (long (:hp slot 0))]
-            (when (and live (not= (long (or (:hp-atual live) 0)) hp))
-              (pokemon-hp-status-tx live hp nil (:status live)))))
-        party)))))
+                                [id p])))
+                      (query-collection db sk))]
+      (hp-txs-for-party party by-id pokemon-hp-status-tx))))
 
 (defn- raid-all-parties-hp-txs
-  "Sincroniza party de todos os participantes (ataque / fim de combate)."
-  [db raid' query-collection pokemon-hp-status-tx]
-  (when (and query-collection pokemon-hp-status-tx)
-    (vec
-     (mapcat
-      (fn [[pid p]]
-        (let [sk (id/save-key (:chat-id raid') pid (:save-id p))]
-          (raid-party-hp-txs db sk (party-slots-of p)
-                             query-collection pokemon-hp-status-tx)))
-      (:participantes raid')))))
+  "Sincroniza HP das equipes sem mudar o escopo da transação."
+  [db raid' party-hp-txs]
+  (into []
+        (mapcat (fn [[pid p]]
+                  (let [sk (id/save-key (:chat-id raid') pid (:save-id p))]
+                    (party-hp-txs db sk (party-slots-of p)))))
+        (:participantes raid')))
 
 (defn- reward-tx-for-participant
   "Liquida PE/XP/(moedas) para um elegível. `outcome` ∈ #{:vitoria :derrota}.
@@ -965,7 +966,7 @@
 (defn build-attack-tx
   [{:keys [db save writer-ctx request raid
            apply-pokemon-xp-tx save-entity query-collection
-           pokemon-hp-status-tx]}]
+           query-party-hp pokemon-hp-status-tx]}]
   (let [player-id (:player-id writer-ctx)
         part (get-in raid [:participantes player-id])
         _ (raid/assert-participant-fence! part writer-ctx)
@@ -1000,7 +1001,13 @@
                          :else nil)
         pay-rewards? (and reward-outcome (not (:rewards-paid? raid)))
         ;; HP da coleção antes das recompensas (XP não deve restaurar full HP).
-        hp-sync (raid-all-parties-hp-txs db raid' query-collection pokemon-hp-status-tx)
+        hp-sync (raid-all-parties-hp-txs
+                 db raid'
+                 (fn [db sk party]
+                   (let [ids (into #{} (keep slot-pokemon-id) party)]
+                     (when (seq ids)
+                       (hp-txs-for-party party (query-party-hp db sk ids)
+                                         pokemon-hp-status-tx)))))
         reward-bundles (when pay-rewards?
                          (mapv (fn [[pid p]]
                                  (reward-tx-for-participant
@@ -1125,7 +1132,10 @@
         item-tx (inventory-adjust-tx db sk item-id -1)
         reward-outcome (when (:derrota? outcome) :derrota)
         pay-rewards? (and reward-outcome (not (:rewards-paid? raid)))
-        hp-sync (raid-all-parties-hp-txs db raid' query-collection pokemon-hp-status-tx)
+        hp-sync (raid-all-parties-hp-txs
+                 db raid'
+                 (fn [db sk party]
+                   (raid-party-hp-txs db sk party query-collection pokemon-hp-status-tx)))
         reward-bundles (when pay-rewards?
                          (mapv (fn [[pid p]]
                                  (reward-tx-for-participant

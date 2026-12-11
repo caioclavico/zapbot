@@ -9,11 +9,18 @@
             [pokemon.application.raid :as raid-app]
             [pokemon.application.reward :as reward-app]
             [pokemon.application.trainer :as trainer]
+            [clojure.edn :as edn]
             [pokemon.domain.event-missions :as em]
+            [pokemon.domain.events :as events]
+            [pokemon.domain.growth :as growth]
+            [pokemon.domain.moves :as moves]
             [pokemon.domain.identities :as id]
             [pokemon.domain.raid :as raid]
             [pokemon.domain.xp :as xp]
             [pokemon.infrastructure.datomic.battle-idle-store :as idle-store]
+            [pokemon.infrastructure.datomic.mission-events :as mission-events]
+            [pokemon.infrastructure.datomic.thematic-event-progress :as thematic-progress]
+            [pokemon.infrastructure.datomic.thematic-event-store :as thematic-store]
             [pokemon.infrastructure.datomic.store :as store]))
 
 (def ^:private system "odisseu-raid-defeat-1283")
@@ -122,7 +129,7 @@
 
           :else
           (let [pid (:vez r)
-                req {:chat-id chat :player-id pid :save-id "a"
+                req {:chat-id chat :player-id pid :save-id "a" :raid-id rid
                      :fence-generation (fence s chat pid)
                      :operation-id (str "atk-" rid "-" n)
                      :expected-turn-index (:turn-index r)
@@ -233,14 +240,20 @@
       (is (= 0 (long (:coins misty 0)))))))
 
 (deftest vitoria-preserva-recompensas-anteriores
-  (let [{:keys [s]} (fresh! "win-reg")
+  (let [{:keys [s conn]} (fresh! "win-reg")
         chat "c-win" rid "raid-win"]
     (boot! s chat "ash" mon-vitoria)
     (boot! s chat "misty" mon-vitoria)
     (open! s chat rid chefe-fraco)
     (join-start! s chat rid ["ash" "misty"])
-    (let [{:keys [raid last-atk]} (fight-until! s chat rid #{"vitoria" "derrota"})
+    ;; Este teste cobre a recompensa, não o balanceamento do chefe: dois
+    ;; ataques iguais garantem participação dos dois treinadores.
+    (d/transact conn {:tx-data [[:db/add [:raid/id rid] :raid/hp-chefe 40]]})
+    (let [{:keys [raid last-atk]}
+          (with-redefs [raid/calcular-dano (fn [& _] {:dano 20 :multiplicador 1})]
+            (fight-until! s chat rid #{"vitoria" "derrota"}))
           ash (ports/get-save s chat "ash" "a")]
+      (is (= 2 (count (:rewards last-atk))))
       (is (= "vitoria" (:fase raid)))
       (is (true? (:venceu last-atk)))
       (is (every? #(and (= 50 (:moedas %)) (= 6 (:pe %)) (= 6 (:xp-pokemon %)))
@@ -475,3 +488,107 @@
       (is (= 3 (long (:pe-raids (ports/get-save s chat "ash" "a")))))
       (is (= col-r0 (count (ports/list-collection s chat "ash" "recovery-v1"))))
       (is (= pe-r0 (long (:pe-raids (ports/get-save s chat "ash" "recovery-v1") 0)))))))
+
+(deftest golpe-final-preserva-ofertas-acima-do-limite-de-edn
+  (let [{:keys [s conn]} (fresh! "win-offers-overflow")
+        chat "raid-overflow-chat" rid "raid-overflow" player "ash" save "a"
+        move (fn [i label]
+               (moves/golpe->registro
+                {:slug (str "fixture-" i) :nome-exibicao label
+                 :tipo "normal" :poder 80 :classe :fisico}))
+        bytes (fn [x] (alength (.getBytes ^String x "UTF-8")))
+        base-offers (mapv #(move % (str "Oferta " %)) (range 30))
+        offers (last (take-while #(<= (bytes (pr-str %)) 4050)
+                                 (map #(conj base-offers
+                                             (move 999 (apply str (repeat % "x"))))
+                                      (range 1800))))]
+    (is (= 4050 (bytes (pr-str offers))))
+    (boot! s chat player
+           (assoc mon-vitoria :golpes (mapv #(move (+ 100 %) "Ataque") (range 4))))
+    (open! s chat rid chefe-fraco)
+    (join-start! s chat rid [player])
+    (let [r (raid-app/get-raid s rid)
+          pk [:pokemon/id-pokemon (get-in r [:participantes player :pokemon :id-pokemon])]
+          total (dec (growth/total-xp-for-level :medium-fast 20))
+          residual (- total (growth/total-xp-for-level :medium-fast 19))
+          req {:chat-id chat :player-id player :save-id save
+               :operation-id "win-offers" :move-index 0 :agora-ms 10
+               :fence-generation (fence s chat player)
+               :expected-turn-index (:turn-index r)}
+          coins #(-> (ports/get-save s chat player save) :coins)]
+      (d/transact conn
+                  {:tx-data (into [[:db/add [:raid/id rid] :raid/hp-chefe 1]]
+                                  (map (fn [[k v]] [:db/add pk k v]))
+                                  {:pokemon/level 19 :pokemon/xp-total total
+                                   :pokemon/xp residual :pokemon/xp-desde-nivel residual
+                                   :pokemon/growth-rate "medium-fast"
+                                   :pokemon/xp-progress-version "growth-v1"
+                                   :pokemon/ofertas-golpes-edn (pr-str offers)})})
+      (is (= offers (:ofertas-golpes (first (ports/list-collection s chat player save)))))
+      (is (true? (:venceu (tx/raid-attack! s req))))
+      (is (= "vitoria" (:fase (raid-app/get-raid s rid))))
+      (let [saved (:pokemon/ofertas-golpes-edn
+                   (d/pull (d/db conn) [:pokemon/ofertas-golpes-edn] pk))
+            reread (:ofertas-golpes (first (ports/list-collection s chat player save)))]
+        (is (<= (bytes saved) 4000))
+        (is (= (inc (count offers)) (count reread)))
+        (is (= offers (pop reread))))
+      (is (= 50 (coins)))
+      (is (true? (:duplicate (tx/raid-attack! s req))))
+      (is (= 50 (coins))))))
+
+(deftest golpe-final-da-raid-preserva-historico-tematico-sem-duplicar-premio
+  (let [{:keys [s conn]} (fresh! "win-thematic-overflow")
+        chat "raid-thematic-chat" rid "raid-thematic" player "ash" save "a"
+        occurrence {:occurrence-id "festival-dragoes-atual" :catalog-id "festival-dragoes"
+                    :status "active" :inicio-ms 0 :fim-ms 2000000}
+        entries (fn [n]
+                  (into {} (map (fn [i] [(str "festival-dragoes-encerrado-" i)
+                                         {"progresso" {"cap-dragao" 3 "raid-dragao" 2}
+                                          "premiados" ["cap-dragao"] "candy-picks" {"cap-dragao" "dratini"}}])
+                                (range n))))
+        base {"thematic" (entries 21)}
+        history (assoc base "evento-legado"
+                       {"progresso" {"capturas" 1} "premiados" []
+                        "fixture" (apply str (repeat (- 4080 (count (pr-str base)) 70) "x"))})
+        key [:save/key (id/save-key chat player save)]
+        attr :save/missoes-eventos-edn]
+    (boot! s chat player mon-vitoria)
+    (open! s chat rid chefe-fraco)
+    (join-start! s chat rid [player])
+    (let [r (raid-app/get-raid s rid)
+          req {:chat-id chat :player-id player :save-id save :operation-id "win-thematic"
+               :move-index 0 :agora-ms 10 :fence-generation (fence s chat player)
+               :expected-turn-index (:turn-index r)}
+          player-save #(ports/get-save s chat player save)
+          read-state #(thematic-progress/read-state
+                       (get (d/pull (d/db conn) [attr] key) attr))]
+      (d/transact conn {:tx-data [[:db/add [:raid/id rid] :raid/hp-chefe 4]
+                                  [:db/add key attr (pr-str history)]]})
+      (is (= history (read-state)))
+      (with-redefs [events/thematic-events-enabled? (constantly true)
+                    thematic-store/active-occurrences
+                    (fn [& _] [occurrence])]
+        (binding [mission-events/*clock*
+                  (constantly (java.time.Instant/ofEpochMilli 1000))]
+          (is (true? (:venceu (tx/raid-attack! s req))))
+          (let [persisted (read-state)]
+            ;; O leitor antigo ainda recebe um mapa EDN legível e vê a ocorrência ativa.
+            (let [legacy (edn/read-string (get (d/pull (d/db conn) [attr] key) attr))]
+              (is (string? (get legacy "odisseu.thematic-archive/v1")))
+              (is (= 1 (get-in legacy ["thematic" (:occurrence-id occurrence)
+                                       "progresso" "raid-dragao"])))
+              (let [legacy-update (assoc-in legacy ["thematic" (:occurrence-id occurrence)
+                                                      "progresso" "raid-dragao"] 2)]
+                (is (= (assoc-in persisted ["thematic" (:occurrence-id occurrence)
+                                            "progresso" "raid-dragao"] 2)
+                       (thematic-progress/read-state (pr-str legacy-update))))))
+            (is (= history (update persisted "thematic" dissoc (:occurrence-id occurrence))))
+            (is (= 1 (get-in persisted ["thematic" (:occurrence-id occurrence)
+                                        "progresso" "raid-dragao"])))
+            (is (= 50 (:coins (player-save))))
+            (is (= 6 (:pe-raids (player-save))))
+            (is (true? (:duplicate (tx/raid-attack! s req))))
+            (is (= persisted (read-state)))
+            (is (= 50 (:coins (player-save))))
+            (is (= 6 (:pe-raids (player-save))))))))))

@@ -176,7 +176,7 @@ test('4–5) silhueta fallback sem xadrez; detector rejeita xadrez embutido', as
 test('6–7) cache frio/quente: spriteProporcional placeholder flag estável', async () => {
   const cold = await media.spriteProporcional({ imagem: 'http://127.0.0.1:9/nope.png' }, 64);
   assert.equal(cold.placeholder, true);
-  assert.equal(cold.source, 'silhouette_fallback');
+  assert.equal(cold.source, 'sprite_unavailable');
   await assertNoCheckerboard(cold.buffer, 'cold-fallback');
   const warm = await media.spriteProporcional({ imagem: 'http://127.0.0.1:9/nope.png' }, 64);
   assert.equal(warm.placeholder, true);
@@ -234,7 +234,7 @@ test('16) emojis de tipo e efetividade no 1º frame', () => {
   const text = present.formatRaidStart({ raid: raidCombatFixture() }, '!pk');
   assert.match(text, /💧/);
   assert.match(text, /🔥|😕|🚫/);
-  assert.match(text, /💥|🔮|📊/);
+  assert.match(text, /Jato d'Água[^\n]+🔥/); // O marcador de super eficaz aparece junto ao golpe.
 });
 
 test('17–18) raridade ambos + barras HP', () => {

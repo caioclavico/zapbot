@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [datomic.client.api :as d]
             [pokemon.application.league :as league]
+            [pokemon.application.hunt :as hunt-app]
             [pokemon.application.ports :as ports]
             [pokemon.domain.battle :as battle]
             [pokemon.domain.battle-idle :as battle-idle]
@@ -38,6 +39,7 @@
             [pokemon.application.mission-economy :as mission-economy-app]
             [pokemon.infrastructure.datomic.mission-queries :as mission-reads]
             [pokemon.infrastructure.datomic.mission-events :as mission-events]
+            [pokemon.infrastructure.datomic.outbreak-captures :as outbreak-captures]
             [pokemon.infrastructure.datomic.mission-economy :as mission-economy]
             [pokemon.infrastructure.datomic.account-provisioning :as provisioning]
             [pokemon.infrastructure.datomic.adventure-store :as adventure-store]
@@ -135,6 +137,7 @@
     {:chat-id (:player/chat-id e)
      :player-id (:player/player-id e)
      :player-key (:player/key e)
+     :trainer-character (:player/trainer-character e)
      :active-save-id (:player/active-save-id e)
      :fence-generation (:player/fence-generation e)
      :active-battle-id (:player/active-battle-id e)
@@ -326,8 +329,8 @@
       (:pokemon/imagem-shiny e) (assoc :imagem-shiny (:pokemon/imagem-shiny e))
       (:pokemon/ivs-edn e) (assoc :ivs (edn-read (:pokemon/ivs-edn e)))
       (:pokemon/ofertas-golpes-edn e)
-      (assoc :golpes-oferecidos (edn-read (:pokemon/ofertas-golpes-edn e))
-             :ofertas-golpes (edn-read (:pokemon/ofertas-golpes-edn e)))
+      (assoc :golpes-oferecidos (battle/decode-compact-edn (:pokemon/ofertas-golpes-edn e))
+             :ofertas-golpes (battle/decode-compact-edn (:pokemon/ofertas-golpes-edn e)))
       (some? (:pokemon/pronto-em e)) (assoc :pronto-em (:pokemon/pronto-em e))
       (:pokemon/item e) (assoc :item (:pokemon/item e))
       (some? (:pokemon/altura e)) (assoc :altura (:pokemon/altura e))
@@ -525,7 +528,7 @@
          oferta-tx (when (not= (or (:ofertas-golpes r) (:golpes-oferecidos r) [])
                                (or (:ofertas-golpes poke) (:golpes-oferecidos poke) []))
                      [[:db/add lookup :pokemon/ofertas-golpes-edn
-                       (pr-str (or (:ofertas-golpes r) (:golpes-oferecidos r) []))]])
+                       (battle/encode-value-edn :pokemon/ofertas-golpes-edn (or (:ofertas-golpes r) (:golpes-oferecidos r) []))]])
          golpes-tx (when (not= (or (:golpes r) []) (or (:golpes poke) []))
                      [[:db/add lookup :pokemon/golpes-edn (pr-str (or (:golpes r) []))]])
          evo-tx (when prepared (evolution-tx-fragments lookup poke r))]
@@ -587,15 +590,18 @@
           colecao)))
 
 (defn- gym-battle-hp-txs
-  [colecao battle]
-  (let [synced (sync-colecao-from-gym-battle colecao battle)]
-    (mapcat (fn [before after]
-              (when (or (not= (:hp-atual before) (:hp-atual after))
-                        (not= (:status before) (:status after)))
-                (pokemon-hp-status-tx after (:hp-atual after) (:status after)
-                                        (:status before))))
-            colecao
-            synced)))
+  ([colecao battle] (gym-battle-hp-txs colecao battle #{}))
+  ([colecao battle hp-gravado-pelo-xp]
+   (let [synced (sync-colecao-from-gym-battle colecao battle)]
+     (mapcat (fn [before after]
+               (when (or (not= (:hp-atual before) (:hp-atual after))
+                         (not= (:status before) (:status after)))
+                 (pokemon-hp-status-tx after (:hp-atual after) (:status after)
+                                       (:status before)
+                                       {:omit-hp-atual?
+                                        (contains? hp-gravado-pelo-xp (:id-pokemon after))})))
+             colecao
+             synced))))
 
 (defn- enrich-hp-base
   "Completa `:hp-base` pelo catálogo só quando ausente.
@@ -657,6 +663,23 @@
        (map (comp ->pokemon first))
        (sort-by :collection-index)
        vec))
+
+(defn- query-party-hp
+  "Lê somente os IDs e campos de HP/status da equipe. Confirma a posse no
+  mesmo snapshot e mantém o filtro de pertencimento à coleção do save."
+  [db sk ids]
+  (into {}
+        (keep (fn [id]
+                (let [p (d/pull db '[:pokemon/id-pokemon :pokemon/collection-index
+                                     :pokemon/hp-atual :pokemon/status
+                                     {:pokemon/save [:save/key]}]
+                                [:pokemon/id-pokemon id])]
+                  (when (and (= id (:pokemon/id-pokemon p))
+                             (= sk (get-in p [:pokemon/save :save/key]))
+                             (some? (:pokemon/collection-index p)))
+                    [id {:id-pokemon id :hp-atual (:pokemon/hp-atual p)
+                         :status (:pokemon/status p)}]))))
+        ids))
 
 (defn- ->pokedex-entry
   [e]
@@ -1809,11 +1832,18 @@
           (throw ex))))))
 
 (defrecord DatomicTrainerStore [conn]
+  hunt-app/OutbreakCaptures
+  (outbreak-capture-counts [_ window-start-ms]
+    (outbreak-captures/counts-for-window conn window-start-ms))
+
   mission-queries/MissionQueries
   (read-missions [_ chat-id player-id save-id options]
     (mission-reads/read-missions conn chat-id player-id save-id options))
   (prepare-missions! [_ writer options]
     (mission-reads/prepare! conn writer options))
+
+  ports/TrainerCharacterStore
+  (select-trainer-character! [_ request] (profile-store/select-character! conn request))
 
   ports/TrainerStore
 
@@ -2924,7 +2954,7 @@
                                   :operation-receipt/summary (pr-str summary)}]))
                            oferta?
                            (conj [:db/add lookup :pokemon/ofertas-golpes-edn
-                                  (pr-str (or (:ofertas-golpes atualizado)
+                                  (battle/encode-value-edn :pokemon/ofertas-golpes-edn (or (:ofertas-golpes atualizado)
                                               (:golpes-oferecidos atualizado) []))]))]
                  {:tx tx
                   :result {:operation-id operation-id
@@ -3140,7 +3170,7 @@
                          [:db/add lookup :pokemon/golpes-removidos-edn
                           (pr-str (or (:golpes-removidos atualizado) []))]
                          [:db/add lookup :pokemon/ofertas-golpes-edn
-                          (pr-str (or (:ofertas-golpes atualizado)
+                          (battle/encode-value-edn :pokemon/ofertas-golpes-edn (or (:ofertas-golpes atualizado)
                                       (:golpes-oferecidos atualizado) []))]
                          {:operation-receipt/id operation-id
                           :operation-receipt/kind "offer-move"
@@ -3188,7 +3218,7 @@
                      lookup [:pokemon/id-pokemon (:id-pokemon poke)]
                      tx [[:db/cas [:save/key sk] :save/revision rev (inc rev)]
                          [:db/add lookup :pokemon/ofertas-golpes-edn
-                          (pr-str (or (:ofertas-golpes atualizado) []))]
+                          (battle/encode-value-edn :pokemon/ofertas-golpes-edn (or (:ofertas-golpes atualizado) []))]
                          {:operation-receipt/id operation-id
                           :operation-receipt/kind "refuse-offer"
                           :operation-receipt/channel "gameplay"
@@ -3391,7 +3421,6 @@
                      pk (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
                      sk (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))
                      rev (long (:save/revision save 0))
-                     colecao (query-collection db sk)
                      gym? (= :gym (:kind next-state))
                      gym-finished? (and gym? (not (:active? next-state)))
                      idx (long (or (get-in next-state [:indices-ativos :x])
@@ -3400,7 +3429,17 @@
                      ;; divergir da posição no vetor ordenado (gaps/releases).
                      id-fighter (or (get-in next-state [:pokemons :x :id-pokemon])
                                     (get-in next-state [:pokemons :x "id-pokemon"]))
-                     poke (or (when id-fighter
+                     ;; Ataque comum só persiste HP/status do combatente. Vitória,
+                     ;; derrota, captura, ginásio e snapshots sem ID mantêm o fluxo anterior.
+                     poke-direto (when (and (= :attack action)
+                                            (= :wild (:kind next-state))
+                                            (:active? next-state)
+                                            (not (:aguardando-captura? next-state))
+                                            id-fighter)
+                                   (get (query-party-hp db sk [id-fighter]) id-fighter))
+                     colecao (when-not poke-direto (query-collection db sk))
+                     poke (or poke-direto
+                              (when id-fighter
                                 (some #(when (= (:id-pokemon %) id-fighter) %)
                                       colecao))
                               (when (and (seq colecao) (< idx (count colecao)))
@@ -3502,13 +3541,6 @@
                          [[:db/add [:save/key sk] :save/sequencia-capturas 0]
                           [:db/add [:save/key sk] :save/maior-sequencia-capturas
                            (max maior seq-atual)]]))
-                     ;; Writer canônico de :pokemon/hp-atual nesta TX de turno.
-                     hp-sync (if gym?
-                               (gym-battle-hp-txs colecao next-state)
-                               (pokemon-hp-status-tx
-                                poke battle-hp-x
-                                (get-in next-state [:status :x])
-                                (:status poke)))
                      clear-active (when (and (not (:active? next-state))
                                              (not (:aguardando-captura? next-state)))
                                     (into [[:db/retract [:player/key pk] :player/active-battle-id battle-id]]
@@ -3561,6 +3593,26 @@
                          :pokemon-entity-map pokemon-entity-map
                          :apply-pokemon-xp-tx apply-pokemon-xp-tx
                          :inventory-adjust-tx inventory-adjust-tx}))
+                     ;; No encerramento do ginásio, o XP já parte do HP pós-golpe
+                     ;; (colecao') e aplica a regra canônica de subida/evolução.
+                     ;; Para esses IDs, não repetir HP na sincronização, só status.
+                     hp-gravado-pelo-xp
+                     (into #{}
+                           (keep (fn [datom]
+                                   (when (vector? datom)
+                                     (let [[op lookup attr] datom]
+                                       (when (and (= :db/add op)
+                                                  (= :pokemon/hp-atual attr)
+                                                  (vector? lookup)
+                                                  (= :pokemon/id-pokemon (first lookup)))
+                                         (second lookup))))))
+                           (:tx resolve-part))
+                     hp-sync (if gym?
+                               (gym-battle-hp-txs colecao next-state hp-gravado-pelo-xp)
+                               (pokemon-hp-status-tx
+                                poke battle-hp-x
+                                (get-in next-state [:status :x])
+                                (:status poke)))
                      still-open? (or (:active? next-state) (:aguardando-captura? next-state))
                      idle-touch (when still-open?
                                   (battle-idle-store/touch-attrs agora))
@@ -3658,25 +3710,45 @@
                     (d/db conn) pk)]
       (mapv (fn [[e]] (gym-store/occupation->map e edn-read present?)) rows)))
 
-  (set-gym-team! [_ writer-ctx indices]
+  (set-gym-team! [_ writer-ctx selection]
     (transact-with-writer!
      conn writer-ctx
      (fn [db save]
-       (let [sk (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))
-             idxs (mapv long indices)
+       (let [{:keys [chat-id player-id save-id]} writer-ctx
+             sk (id/save-key chat-id player-id save-id)
+             pk (id/player-key chat-id player-id)
+             scoped? (map? selection)
+             gym-id (:gym-id selection)
+             supplied (if scoped? (:indices selection) selection)
+             reuse? (and gym-id (nil? supplied))
+             idxs (mapv long (or (if reuse? (edn-read (:save/time-ginasio-edn save)) supplied) []))
              _ (when-not (and (= 3 (count idxs)) (= 3 (count (set idxs))))
                  (throw (err/error :invalid_gym_team {:indices idxs})))
              colecao (query-collection db sk)
              _ (doseq [i idxs] (coll/validate-index! i (count colecao)))
              registros (mapv #(nth colecao %) idxs)
-             pk (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
-             rev (long (:save/revision save 0))]
+             g (when gym-id
+                 (or (gym/obter-ginasio gym-id)
+                     (throw (err/error :unknown_gym {:gym-id gym-id}))))
+             _ (when g (gym/validar-especializacao! g registros))
+             gk (when g (id/gym-occupation-key chat-id (:id g)))
+             slot (when gk (d/pull db '[*] [:gym-occupation/key gk]))
+             own? (and (= pk (:gym-occupation/player-key slot))
+                       (= save-id (:gym-occupation/save-id slot)))
+             _ (when (and own? (not= "snapshot" (:gym-occupation/custodia slot)))
+                 (throw (err/error :gym_legacy_defense {})))
+             rev (long (:save/revision save 0))
+             occ-rev (long (:gym-occupation/revision slot 0))]
          {:tx (concat
-               [[:db/add [:save/key sk] :save/time-ginasio-edn (pr-str idxs)]
-                [:db/cas [:save/key sk] :save/revision rev (inc rev)]]
-               (gym-store/snapshot-refresh-tx
-                db (:chat-id writer-ctx) pk (:save-id writer-ctx) registros))
-          :result {:time-ginasio idxs}}))))
+               [[:db/cas [:save/key sk] :save/revision rev (if reuse? rev (inc rev))]]
+               (when-not reuse?
+                 [[:db/add [:save/key sk] :save/time-ginasio-edn (pr-str idxs)]])
+               (cond
+                 own? [[:db/cas [:gym-occupation/key gk] :gym-occupation/revision occ-rev (inc occ-rev)]
+                       [:db/add [:gym-occupation/key gk] :gym-occupation/team-edn
+                        (battle/encode-gym-team-edn registros)]]
+                 (not scoped?) (gym-store/snapshot-refresh-tx db chat-id pk save-id registros)))
+          :result {:time-ginasio idxs :defense-updated (boolean own?)}}))))
 
   (list-named-teams [_ chat-id player-id save-id]
     (let [db (d/db conn)
@@ -3730,7 +3802,7 @@
               (or (resolve-receipt (receipt-entity (d/db conn) op) phash op) (throw ex)))))))
 
   (use-named-team! [_ writer-ctx request]
-    (let [op (:operation-id request) destination (keyword (str/lower-case (str (or (:destination request) "liga"))))
+    (let [op (:operation-id request) destination (keyword (str/lower-case (str (or (:destination request) "ginasio"))))
           payload (select-keys request [:name :destination]) phash (reward/payload-hash payload)
           existing (receipt-entity (d/db conn) op)]
       (or (resolve-receipt existing phash op)
@@ -3745,23 +3817,14 @@
                      idxs (mapv by-id ids)
                      _ (when-not (seq ids) (throw (err/error :team_not_found {:name name})))
                      _ (when-not (= 3 (count ids)) (throw (err/error :invalid_team {:name name})))
-                     attr (case destination :ginasio :save/time-ginasio-edn :liga :save/time-liga-edn
-                                  (throw (err/error :invalid_destination {:destination destination})))
+                     _ (when-not (= destination :ginasio)
+                         (throw (err/error :invalid_destination {:destination destination})))
                      _ (when (some nil? idxs) (throw (err/error :team_pokemon_missing {:name name})))
-                     league-id (:save/liga-id save)
-                     _ (when (and (= destination :liga) (str/blank? (str league-id)))
-                         (throw (err/error :league_not_selected {})))
-                     _ (when (and (= destination :liga)
-                                  (some #(not (raid-domain/pokemon-elegivel-liga? league-id %)) idxs))
-                         (throw (err/error :team_league_ineligible {:league-id league-id :name name})))
-                     _ (when (and (= destination :liga)
-                                  (some #(not (pos? (long (or (:hp-atual %) (:hp %) 0)))) idxs))
-                         (throw (err/error :team_pokemon_unhealthy {:name name})))
                      idxs (mapv :collection-index idxs)
                      rev (long (:save/revision save 0))
                      result {:operation-id op :duplicate false :name name :destination (clojure.core/name destination)
                              :pokemon-ids ids :indices idxs}]
-                 {:tx [[:db/add [:save/key (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))] attr (pr-str idxs)]
+                 {:tx [[:db/add [:save/key (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))] :save/time-ginasio-edn (pr-str idxs)]
                        [:db/cas [:save/key (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))] :save/revision rev (inc rev)]
                        {:operation-receipt/id op :operation-receipt/kind "named-team-use"
                         :operation-receipt/channel "gameplay" :operation-receipt/payload-hash phash
@@ -3792,27 +3855,6 @@
                         :operation-receipt/player-key (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
                         :operation-receipt/save-id (:save-id writer-ctx)
                         :operation-receipt/summary (pr-str result)}]
-                  :result result})))
-            (catch Exception ex
-              (or (resolve-receipt (receipt-entity (d/db conn) op) phash op) (throw ex)))))))
-
-  (select-league! [_ writer-ctx request]
-    (let [op (:operation-id request) league (str/lower-case (str/trim (str (:league-id request))))
-          phash (reward/payload-hash {:league-id league})
-          existing (receipt-entity (d/db conn) op)]
-      (or (resolve-receipt existing phash op)
-          (try
-            (transact-with-writer! conn writer-ctx
-             (fn [_db save]
-               (when-not (raid-domain/obter-liga league)
-                 (throw (err/error :invalid_league {:league-id league})))
-               (let [rev (long (:save/revision save 0))
-                     result {:operation-id op :duplicate false :league-id league}]
-                 {:tx [[:db/add [:save/key (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))] :save/liga-id league]
-                       [:db/cas [:save/key (id/save-key (:chat-id writer-ctx) (:player-id writer-ctx) (:save-id writer-ctx))] :save/revision rev (inc rev)]
-                       {:operation-receipt/id op :operation-receipt/kind "league-select" :operation-receipt/channel "gameplay"
-                        :operation-receipt/payload-hash phash :operation-receipt/player-key (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
-                        :operation-receipt/save-id (:save-id writer-ctx) :operation-receipt/summary (pr-str result)}]
                   :result result})))
             (catch Exception ex
               (or (resolve-receipt (receipt-entity (d/db conn) op) phash op) (throw ex)))))))
@@ -4287,7 +4329,19 @@
           due-blocked (vec (filter blocked? due-all))
           due (vec (remove blocked? due-all))
           deferred (mapv #(defer-due-for-admin-block! conn % agora) due-blocked)
-          spawned (mapv #(spawn-auto-for-chat! conn % agora) due)]
+          spawned (mapv (fn [chat]
+                          (try
+                            (spawn-auto-for-chat! conn chat agora)
+                            (catch clojure.lang.ExceptionInfo e
+                              (if (= :raid_boss_no_eligible (err/error-code e))
+                                (do
+                                  ;; A configuração desse grupo continua pendente. Um erro de
+                                  ;; seleção não deve impedir outros grupos de abrir lobbies.
+                                  (raid-auto-log/emit! :raid_auto_spawn_blocked
+                                                       {:result "raid_boss_no_eligible"})
+                                  {:acao :blocked-boss-selection :chat-id chat})
+                                (throw e)))))
+                        due)]
       {:enabled true
        :agora agora
        :fail-closed false
@@ -4537,6 +4591,7 @@
                    :apply-pokemon-xp-tx apply-pokemon-xp-tx
                    :save-entity save-entity
                    :query-collection query-collection
+                   :query-party-hp query-party-hp
                    :pokemon-hp-status-tx pokemon-hp-status-tx}))))
             (catch Exception ex
               (let [dup (receipt-entity (d/db conn) operation-id)]
@@ -5735,7 +5790,8 @@
                                    db0))
           fechar (fn [eid]
                    (let [e (d/pull (d/db conn) '[*] eid)
-                         estado (try (edn/read-string (:gym-season/state-edn e))
+                         estado (try (gym/ajustar-calendario-temporada
+                                      (edn/read-string (:gym-season/state-edn e)))
                                      (catch Exception _ nil))
                          fim (long (or (:fim-ms estado) Long/MAX_VALUE))
                          chat (:gym-season/chat-id e)
@@ -5882,7 +5938,7 @@
 
   (get-gym-season [_ chat-id agora-ms]
     (let [agora (long (or agora-ms (System/currentTimeMillis)))
-          semana (gym/semana-campo-grande agora)
+          semana (gym/semana-territorial agora)
           e (d/pull (d/db conn) '[*] [:gym-season/key (str chat-id "|" (:week semana))])]
       (or (gym-store/season->map e)
           {:chat-id chat-id

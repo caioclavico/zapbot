@@ -104,10 +104,6 @@
    {:id "ouro" :nome "Ouro" :min 41 :max 60}
    {:id "diamante" :nome "Diamante" :min 61 :max 100}])
 
-(defn obter-liga
-  [id]
-  (some #(when (= (str id) (:id %)) %) ligas))
-
 (defn liga-para-nivel
   "Primeira liga cuja faixa contém o nível (ginásio)."
   [nivel]
@@ -135,13 +131,6 @@
     (long (or (:recomendados raid)
               (:recomendados lobby)
               (min-da-raid raid)))))
-
-(defn pokemon-elegivel-liga?
-  "Legado: faixa de liga era gate de entrada. A partir do hotfix de ginásio,
-  qualquer nível pode entrar na raid — retorna true se há Pokémon.
-  A liga do ginásio permanece só como metadado/UX de dificuldade do chefe."
-  [_liga-id pokemon]
-  (boolean pokemon))
 
 (defn inscricoes-abertas?
   [raid agora]

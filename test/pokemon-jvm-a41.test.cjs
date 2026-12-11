@@ -26,20 +26,22 @@ test('formatWorldInfo usa resumoTexto da JVM (paridade master)', () => {
   assert.match(texto, /!pk cacar/);
 });
 
-test('formatEventInfo espelha ver-evento', () => {
+test('formatEventInfo separa surto e evento temático', () => {
   const fim = Date.now() + 90 * 60 * 1000;
   const text = present.formatEventInfo({
     eventoAtual: {
       nome: 'Festival das Águas',
-      especies: ['poliwag', 'shellder', 'staryu', 'eevee'],
+      especies: ['poliwag', 'shellder', 'staryu', 'psyduck'],
       fim,
-      chance: 50
-    }
+      chance: 25
+    },
+    eventosTematicos: [{nome: "Maré Misteriosa", emoji: "🌊"}]
   }, '!pk');
   assert.match(text, /Festival das Águas/);
-  assert.match(text, /poliwag/);
-  assert.match(text, /50% das caçadas/);
-  assert.match(text, /6 horas/);
+  assert.match(text, /Poliwag/);
+  assert.match(text, /Evento temático ativo[\s\S]*Maré Misteriosa[\s\S]*Surto de caça/);
+  assert.match(text, /25% das caçadas/);
+  assert.match(text, /Surto de caça · 6h/);
   assert.match(text, /!pk cacar/);
 });
 

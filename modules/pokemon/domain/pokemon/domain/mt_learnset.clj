@@ -98,7 +98,7 @@
         _ (when (empty? entries)
             (throw (err/error :mt_learnset_unavailable
                               {:species species :catalog-version catalog-version})))
-        conhecidos (set (map moves/chave (map moves/registro->golpe (or (:golpes registro) []))))
+        conhecidos (set (map moves/identidade (or (:golpes registro) [])))
         tipos (or (:tipos registro) [])
         golpes (mapv moves/registro->golpe (or (:golpes registro) []))
         slot* (when (some? slot) (long slot))]

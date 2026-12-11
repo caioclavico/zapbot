@@ -63,6 +63,40 @@
                 (recur (inc n))
                 (throw (err/error :writer_fence_conflict {:cause (ex-message (:error attempt))})))))))))))
 
+(defn select-character!
+  "Cosmético por treinador/grupo, independente do save. Não avança PE nem altera o save."
+  [conn {:keys [chat-id player-id save-id fence-generation operation-id trainer-character]}]
+  (when-not (contains? #{"ash" "brock" "misty"} trainer-character)
+    (throw (err/error :invalid_trainer_character {})))
+  (let [pk (id/player-key chat-id player-id)
+        ref [:player/key pk]
+        ph (reward/payload-hash {:action :trainer-character :player-key pk
+                                 :save-id save-id :trainer-character trainer-character})
+        summary {:trainer-character trainer-character}]
+    (loop [retries 0]
+      (let [db (d/db conn)]
+        (if-let [r (receipt db operation-id)]
+          (do (reward/assert-receipt-payload! (:operation-receipt/payload-hash r) ph operation-id)
+              (assoc (result operation-id (read-edn (:operation-receipt/summary r))) :duplicate true))
+          (let [p (player db chat-id player-id)]
+            (when-not (present? p) (throw (err/error :player_not_found {})))
+            (when (or (nil? fence-generation) (nil? save-id)
+                      (not= save-id (:player/active-save-id p))
+                      (not= fence-generation (:player/fence-generation p)))
+              (throw (err/error :stale_writer_fence {})))
+            (let [tx [[:db/cas ref :player/fence-generation fence-generation fence-generation]
+                      [:db/cas ref :player/active-save-id save-id save-id]
+                      [:db/cas ref :player/trainer-character (:player/trainer-character p) trainer-character]
+                      {:operation-receipt/id operation-id :operation-receipt/kind "trainer-character"
+                       :operation-receipt/channel "gameplay" :operation-receipt/payload-hash ph
+                       :operation-receipt/player-key pk :operation-receipt/save-id save-id
+                       :operation-receipt/summary (pr-str summary)}]
+                  failure (try (d/transact conn {:tx-data tx}) nil (catch Exception e e))]
+              (cond
+                (nil? failure) (result operation-id summary)
+                (< retries 4) (recur (inc retries))
+                :else (throw (err/error :writer_fence_conflict {}))))))))))
+
 (defn friendship [conn chat player slot idx]
   (let [db (d/db conn) sk (save-key chat player slot) s (save db chat player slot) p (pokemon-at db sk idx)]
     (when-not (present? s) (throw (err/error :save_not_found {:save-id slot})))
@@ -73,9 +107,12 @@
 (defn titles [conn chat player slot]
   (let [s (save (d/db conn) chat player slot)]
     (when-not (present? s) (throw (err/error :save_not_found {:save-id slot})))
-    {:selected (:save/title s) :titles (profile/available-titles
-      {:doacoes (:save/doacoes-pokemon s 0) :vitorias-treinador (:save/vitorias-treinador s 0)
-       :maior-sequencia-capturas (:save/maior-sequencia-capturas s 0)})}))
+    (let [metrics {:doacoes-pokemon (:save/doacoes-pokemon s 0)
+                   :vitorias-treinador (:save/vitorias-treinador s 0)
+                   :maior-sequencia-capturas (:save/maior-sequencia-capturas s 0)}]
+      {:selected (:save/title s)
+       :titles (profile/available-titles (assoc metrics :doacoes (:doacoes-pokemon metrics)))
+       :conquistas (xp/insignias-treinador metrics)})))
 
 (defn select-title! [conn ctx index]
   (let [payload {:action :select-title :index index}

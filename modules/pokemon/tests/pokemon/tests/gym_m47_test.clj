@@ -11,7 +11,8 @@
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.errors :as err]
             [pokemon.domain.gym :as gym]
-            [pokemon.infrastructure.datomic.store :as store]))
+            [pokemon.infrastructure.datomic.store :as store]
+            [pokemon.infrastructure.http.json :as json]))
 
 (def ^:private system "odisseu-m47-tests")
 (def ^:private storage-rel ".datomic-local/m47-tests")
@@ -46,7 +47,13 @@
         chat "chat-ov"
         player "ash"]
     (boot! s chat player)
-    (let [ov (reads/gyms-overview s chat player {})]
+    (let [agora (.toEpochMilli (java.time.Instant/parse "2026-12-09T04:00:00Z"))
+          fim (.toEpochMilli (java.time.Instant/parse "2026-12-14T03:00:00Z"))
+          ov (reads/gyms-overview s chat player {:agora-ms agora})
+          temporada (:temporada (reads/league-status s chat player {:agora-ms agora}))]
+      (is (= {:week "2026-12-07" :fim-ms fim} (:temporada ov)))
+      (is (= fim (:fim-ms temporada)))
+      (is (re-find (re-pattern (str "\"fimMs\":" fim)) (json/write-str ov)))
       ;; M4.8 habilitou o desafio; M4.7 cobria leituras/time/heal.
       (is (true? (:desafio-habilitado ov)))
       (is (= 8 (count (:gyms ov))))

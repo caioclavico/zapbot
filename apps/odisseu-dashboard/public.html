@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Pokemômetro · Odisseu</title>
+  <link rel="stylesheet" href="/dashboard-assets/dashboard.css">
+  <script src="/dashboard-assets/dashboard.js" defer></script>
+</head>
+<body data-view="public">
+<a class="skip" href="#conteudo">Pular para as estatísticas</a>
+<header class="top"><div class="shell top-inner">
+  <a class="brand" href="/pokemometro"><span class="mark" aria-hidden="true">O</span> Odisseu <span class="brand-label">/ Pokémon</span></a>
+</div></header>
+<main class="shell" id="conteudo">
+  <section class="intro">
+    <div><p class="kicker">ESTATÍSTICAS DA COMUNIDADE</p><h1>Pokemômetro</h1><p class="intro-copy">Veja o que a comunidade conquistou no jogo Pokémon do Odisseu. Os números são somados sem identificar jogadores ou grupos.</p></div>
+    <aside class="status-box" aria-label="Estado da coleta">
+      <p id="status" role="status" class="badge">Carregando</p>
+      <p id="updated">Buscando o último retrato disponível…</p>
+      <button id="refresh" type="button" class="button">Atualizar dados</button>
+    </aside>
+  </section>
+  <section id="panel" aria-label="Estatísticas Pokémon" aria-busy="true">
+    <div id="coverage" class="notice" hidden></div>
+    <div id="groups"></div>
+  </section>
+</main>
+<footer class="shell footer">Estatísticas agregadas do jogo Pokémon do Odisseu.</footer>
+</body>
+</html>

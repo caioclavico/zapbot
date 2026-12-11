@@ -97,7 +97,7 @@ test('integração: inexistente e falha de rede', async (t) => {
 
   global.fetch = async () => { throw new Error('ECONNRESET'); };
   species._resetCacheForTests();
-  const fail = await species.lookup('pikachu', 'Odisseu');
+  const fail = await species.lookup('incerto-fora-do-catalogo', 'Odisseu');
   assert.equal(fail.pokemon, null);
   assert.match(fail.text, /PokeAPI fora do ar/);
 });
