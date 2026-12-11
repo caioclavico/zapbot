@@ -13,6 +13,9 @@ MODULE = "scripts/lib/a6-link-announcement-scope.cjs"
 MEMBERSHIP = "scripts/lib/release-group-membership.cjs"
 ANCHOR = '(def ^:private release-bootstrap (js/require "../scripts/lib/release-bootstrap.cjs"))'
 DEP = '(def ^:private link-announcement-scope (js/require "../scripts/lib/a6-link-announcement-scope.cjs"))'
+MEMBER_DEP = '(def ^:private release-membership (js/require "../scripts/lib/release-group-membership.cjs"))'
+MEMBER_NAMESPACE = "(def ^:private release-membership "
+
 HOOK_START = "          announcement-scope-reader\n"
 HOOK_END = "          server (saude/servir!"
 LIVE_MEMBER = "activeAnnouncementGroupsInPage"
@@ -27,6 +30,29 @@ def require(ok, msg):
         raise ValueError(msg)
 
 
+def transplant_scope(review_core, live_core):
+    """Transfer the callback and all of its module dependencies, no fallback."""
+    require(review_core.count(HOOK_START)==1 and review_core.count(DEP)==1
+            and review_core.count(MEMBER_DEP)==1 and live_core.count(ANCHOR)==1
+            and live_core.count(HOOK_END)==1 and "announcement-scope-reader" not in live_core
+            and LIVE_MEMBER in live_core, "scope-hook-drift")
+    require(live_core.count(MEMBER_NAMESPACE)==live_core.count(MEMBER_DEP)<=1,
+            "scope-membership-binding-drift")
+    start=review_core.index(HOOK_START)
+    hook=review_core[start:review_core.index(HOOK_END,start)]
+    require(".startFromEnv link-announcement-scope" in hook and LIVE_MEMBER in hook
+            and "release-membership" in hook and ":getGroups" in hook
+            and "staging-bootstrap-group?" in hook, "scope-hook-invalid")
+    inserted=ANCHOR+"\n"+DEP
+    if MEMBER_DEP not in live_core:
+        inserted+="\n"+MEMBER_DEP
+    patched=live_core.replace(ANCHOR,inserted).replace(HOOK_END,hook+HOOK_END)
+    require(patched.count(MEMBER_DEP)==1 and patched.count(MEMBER_NAMESPACE)==1
+            and patched.replace(inserted,ANCHOR).replace(hook,"")==live_core,
+            "overlay-alters-non-scope-code")
+    return patched
+
+
 def overlay(review, live, *, ec0c73e=False):
     require(review!=live and git(live,"rev-parse","HEAD")==BASE, "wrong-live-node-base")
     require(not git(live,"status","--porcelain","--untracked-files=all"),"live-checkout-not-clean")
@@ -34,19 +60,10 @@ def overlay(review, live, *, ec0c73e=False):
     current = (live/CORE).read_text()
     member = (live/MEMBERSHIP).read_bytes()
     require(member == (review/MEMBERSHIP).read_bytes(),"official-membership-implementation-differs")
-    require(candidate.count(HOOK_START)==1 and candidate.count(DEP)==1 and
-            current.count(ANCHOR)==1 and current.count(HOOK_END)==1 and
-            "announcement-scope-reader" not in current and LIVE_MEMBER in current,"scope-hook-drift")
-    hook_start = candidate.index(HOOK_START)
-    hook = candidate[hook_start:candidate.index(HOOK_END,hook_start)]
-    require(".startFromEnv link-announcement-scope" in hook and LIVE_MEMBER in hook and
-            ":getGroups" in hook and "staging-bootstrap-group?" in hook,"scope-hook-invalid")
     selected_module = ("scripts/lib/a6-link-announcement-scope-ec0c73e.cjs" if ec0c73e else MODULE)
     module=(review/selected_module).read_bytes()
     require(module and not (live/MODULE).exists(),"scope-module-already-exists")
-    patched=current.replace(ANCHOR,ANCHOR+"\n"+DEP).replace(HOOK_END,hook+HOOK_END)
-    require(patched.replace(ANCHOR+"\n"+DEP,ANCHOR).replace(hook,"")==current,
-            "overlay-alters-non-scope-code")
+    patched=transplant_scope(candidate,current)
     (live/CORE).write_text(patched)
     (live/MODULE).write_bytes(module)
     tracked=git(live,"diff","--name-only").splitlines()

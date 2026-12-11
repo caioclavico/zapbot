@@ -52,3 +52,21 @@ test('authenticated provider failure produces only bounded local enums',async()=
  }
 });
 
+
+test('compiled hook style uses the enrolled membership export; no alternate provider',async()=>{
+ const vm=require('node:vm');
+ const active=require('../lib/release-group-membership.cjs').activeAnnouncementGroupsInPage;
+ const w={require:name=>name==='WAWebCollections'?{Chat:{getModelsArray:()=>[
+  {id:{_serialized:'12345@g.us'},isReadOnly:false},
+  {id:{_serialized:'54321@g.us'},groupMetadata:{isMember:true}},
+  {id:{_serialized:'98765@g.us'},isReadOnly:true},
+ ]}}:undefined};
+ const page={evaluate:fn=>vm.runInNewContext('('+fn.toString()+')()',{window:w})};
+ const buildHook=ns=>()=>page.evaluate(ns.release_membership.activeAnnouncementGroupsInPage);
+ assert.throws(buildHook({}),TypeError);
+ await isolated({getGroups:buildHook({release_membership:{activeAnnouncementGroupsInPage:active}})},async(s,diag)=>{
+  const a=await read(s,'a'.repeat(48)),b=await read(s,'b'.repeat(48));
+  assert(a.ok&&b.ok);assert.deepEqual(a.groups,['12345@g.us','54321@g.us']);
+  assert.deepEqual(a.groups,b.groups);assert.deepEqual(diag,[]);
+ });
+});
