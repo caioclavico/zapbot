@@ -327,7 +327,7 @@
       (throw (err/error :unauthorized {})))))
 
 (defn- maintenance-control!
-  [^HttpExchange ex method path qs gate token gym-audit! gym-audit-run! conn]
+  [^HttpExchange ex method path qs gate token gym-audit! gym-audit-run! conn before-resume!]
   (maintenance-auth! ex token)
   (cond
     (= path "/ops/maintenance/status")
@@ -427,7 +427,7 @@
 
     (= path "/ops/maintenance/resume")
     (do (require-method! ex #{"POST"})
-        (ok! ex (maintenance-gate/resume! gate)))
+        (ok! ex (maintenance-gate/resume! gate before-resume!)))
 
     :else
     (send-json! ex 404 {:ok false :error {:code "not_found" :message "Rota inexistente."}})))
@@ -493,7 +493,7 @@
    :platform-hooks mapa M8.7 (set-bot-blocked! / block-commands! / …)"
   [store token allow-test-rng? platform-store
    & [{:keys [credit-coins! score-point! platform-hooks recovery-catalog
-              raid-auto-tick-enabled? maintenance-gate maintenance-token gym-audit! gym-audit-run!
+              raid-auto-tick-enabled? maintenance-gate maintenance-token gym-audit! gym-audit-run! before-resume!
               pokemometro-cache]
        :or {credit-coins! tx/credit-coins!
             platform-hooks {}
@@ -577,7 +577,7 @@
             (str/starts-with? path "/ops/maintenance/")
             (if (and maintenance-gate maintenance-token)
               (maintenance-control! ex method path qs maintenance-gate maintenance-token
-                                    gym-audit! gym-audit-run! (:conn store))
+                                    gym-audit! gym-audit-run! (:conn store) before-resume!)
               (send-json! ex 404 {:ok false :error {:code "not_found" :message "Rota inexistente."}}))
 
             :else
@@ -2902,7 +2902,7 @@
   `:allow-test-rng true` só para smoke/dev — nunca no caminho WhatsApp."
   [{:keys [host port token store platform-store allow-test-rng allow-private-bind
            credit-coins! score-point! platform-hooks recovery-catalog
-           raid-auto-tick-enabled? maintenance-dir maintenance-token gym-audit!
+           raid-auto-tick-enabled? maintenance-dir maintenance-token gym-audit! before-resume!
            gym-audit-timeout-ms pokemometro-sample! pokemometro-cache-opts]
     :or {host "127.0.0.1" port 18090 allow-test-rng false allow-private-bind false
          raid-auto-tick-enabled? false}}]
@@ -2949,6 +2949,7 @@
                                   pokemometro-cache (assoc :pokemometro-cache pokemometro-cache)
                                   maintenance-gate (assoc :maintenance-gate maintenance-gate)
                                   maintenance-token (assoc :maintenance-token maintenance-token)
+                                  before-resume! (assoc :before-resume! before-resume!)
                                   gym-audit! (assoc :gym-audit! gym-audit!)
                                   gym-audit-run! (assoc :gym-audit-run! gym-audit-run!)
                                   credit-coins! (assoc :credit-coins! credit-coins!)
