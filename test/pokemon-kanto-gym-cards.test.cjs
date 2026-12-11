@@ -198,3 +198,40 @@ test('perfil retém conquistas pessoais e álbum agrupa apenas as oito insígnia
   assert.match(formatBadgeAlbum({insignias:oito, eliteCompleta:true}), /!pk campeao/);
   assert.doesNotMatch(formatBadgeAlbum({insignias:oito}), /Faltam conquistar/);
 });
+
+test('visão geral mostra os oito líderes sem liberar ginásios ou confundir NPC e território', () => {
+  const gyms = KANTO_BADGES.map(({id,label},i) => ({
+    id, nome:label, desbloqueado:i===0,
+    ...(id==='pedra' ? {liderNpc:'Brock'} : {}),
+    ...(id==='agua' ? {ocupacao:{nome:'Treinadora de teste',playerId:'private-example'}} : {})
+  }));
+  const card = formatGymsOverview({gyms});
+  const lines = card.split('\n');
+  assert.deepEqual(lines.filter(line=>line.includes('Líder NPC:')).map(line=>line.split('Líder NPC: ')[1]),
+    ['Brock','Misty','Lt. Surge','Erika','Koga','Sabrina','Blaine','Giovanni']);
+  assert.match(card, /🔓 [^\n]+Líder NPC: Brock/);
+  assert.match(card, /🔒 [^\n]+Líder NPC: Misty\n +🏰 Território ocupado: Treinadora de teste/);
+  assert.equal(lines.filter(line=>line.startsWith('🔒')).length,7);
+  assert.match(card, /`!pk gym npc pedra`/);
+  assert.doesNotMatch(card, /`!pk gym npc agua`|🏰 Brock|private-example/);
+  assert.doesNotMatch(formatGymsOverview({gyms,desafioHabilitado:false}), /!pk gym npc/);
+});
+
+test('o nome do ocupante é opcional e o território não substitui o líder NPC', () => {
+  const card = formatGymsOverview({gyms:[{id:'pedra',nome:'Pedra',ocupacao:{playerId:'private-example'}}]});
+  assert.match(card,/🔒 Pedra · Líder NPC: Brock\n +🏰 Território ocupado\n/);
+  assert.doesNotMatch(card,/private-example|🏰 Brock|undefined/);
+  assert.doesNotMatch(formatGymsOverview({gyms:[{id:'pedra',nome:'Pedra',ocupacao:null}]}),/Território ocupado/);
+});
+
+test('card completo com os líderes entrega a imagem e preserva todo o texto se a legenda ficar longa', async () => {
+  const gyms = KANTO_BADGES.map(({id,label},i) => ({
+    id, nome:label, desbloqueado:i===0,
+    ...(i===1 ? {ocupacao:{nome:'Treinadora de teste'}} : {}),
+  }));
+  const text = formatGymsOverview({gyms,liga:{}});
+  const result = gymCardEnvelope('pedido', text, 'overview', null, await renderGymCard('overview'));
+  assert.equal(result.messages[0].type,'image');
+  assert.equal(result.messages.at(-1).text,text);
+  assert.match(result.messages.at(-1).text,/Líder NPC: Giovanni/);
+});

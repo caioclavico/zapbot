@@ -3015,10 +3015,16 @@ function formatGymsOverview(data, prefix = '!pk') {
     formatGymSeasonDeadline(data.temporada),
     `🎖️ Insígnias: *${badges}/8*  ·  🏰 Territórios: *${terr > 2 ? `${terr} ocupados (limite 2)` : `${terr}/2`}*`,
     '',
-    ...gyms.map(g => {
+    ...gyms.flatMap(g => {
       const flag = g.insignia ? '✅' : (g.desbloqueado ? '🔓' : '🔒');
-      const lider = g.ocupacao?.nome || g.liderNpc;
-      return `${flag} ${g.nome}${lider && (g.insignia || g.desbloqueado) ? ` · 🏰 ${lider}` : ''}`;
+      const npc = g.liderNpc || GYM_CATALOG.find(gym => gym.id === g.id)?.lider;
+      const nomeOcupante = g.ocupacao?.nome;
+      return [
+        `${flag} ${g.nome}${npc ? ` · Líder NPC: ${npc}` : ''}`,
+        ...(g.ocupacao ? [nomeOcupante
+          ? `    🏰 Território ocupado: ${nomeOcupante}`
+          : '    🏰 Território ocupado'] : [])
+      ];
     }),
     '',
     ...caminho,
