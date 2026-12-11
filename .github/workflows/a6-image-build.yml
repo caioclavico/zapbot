@@ -3,6 +3,8 @@ name: Build isolado das imagens A6
 on:
   pull_request:
     branches: [master]
+  push:
+    branches: [master]
 
 permissions:
   contents: read
@@ -24,13 +26,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Construir e verificar imagens locais
         shell: bash
         env:
-          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SERVICE: ${{ matrix.service }}
           DOCKERFILE: ${{ matrix.dockerfile }}
         run: |
@@ -72,13 +74,42 @@ jobs:
       - name: Publicar artefato imutável, sem registry ou deploy
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: a6-${{ matrix.service }}-${{ github.event.pull_request.head.sha }}
+          name: a6-${{ matrix.service }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: image-artifacts/*
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  homologation:
+    name: Homologar par A6 e kit administrativo sem deploy
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Baixar e verificar somente o par deste run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir image-artifacts
+          for service in node jvm; do
+            artifact="a6-${service}-$SOURCE_SHA"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=30" \
+              --jq "[.artifacts[] | select(.name == \"$artifact\" and .expired == false and .size_in_bytes > 0)] | length" \
+              | grep -qx 1
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir image-artifacts
+          done
+          python3 scripts/test-a6-ci-load-jvm-artifact.py
+          python3 scripts/a6_ci_load_jvm_artifact.py image-artifacts "$SOURCE_SHA"
       - name: Homologar helper root e rollback XP v3 em Datomic descartável
-        if: matrix.service == 'jvm'
         shell: bash
         run: |
           set -euo pipefail
@@ -104,12 +135,6 @@ jobs:
             echo "Revisão candidata: $SOURCE_SHA / ID local: $candidate_id"
             echo "Revisão de rollback: $ROLLBACK_SHA / ID local: $rollback_id"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          for attempt in $(seq 1 60); do
-            if gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-                --name "a6-node-$SOURCE_SHA" --dir image-artifacts; then break; fi
-            if [[ "$attempt" == 60 ]]; then exit 1; fi
-            sleep 10
-          done
           sudo -A env GITHUB_ACTIONS=true A6_IMAGE_PREPARATION_TEST=yes SOURCE_SHA="$SOURCE_SHA" \
             ROLLBACK_SHA="$ROLLBACK_SHA" A6_POST_V3_ROLLBACK_IMAGE="$rollback_id" \
             A6_IMAGE_ARTIFACTS="$PWD/image-artifacts" \
@@ -119,13 +144,12 @@ jobs:
           sha256sum admin-kit/* | tee -a "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           ROLLBACK_SHA: ddc47b0d0dedefd47f4cd83c58f370ffb42d4aa0
       - name: Publicar kit administrativo verificado, sem instalar na VM
-        if: matrix.service == 'jvm'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: a6-admin-${{ github.event.pull_request.head.sha }}
+          name: a6-admin-${{ github.event.pull_request.head.sha || github.sha }}
           path: admin-kit/*
           if-no-files-found: error
           retention-days: 14
