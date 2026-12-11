@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/a6-node-scope-ec0c73e.yml'
       - 'scripts/lib/a6-link-announcement-scope-ec0c73e.cjs'
+      - 'scripts/a6_node_scope_build_overlay.py'
+      - 'scripts/test-a6-node-scope-build-overlay.py'
+      - 'scripts/test/a6-scope-diagnostics.test.cjs'
 permissions:
   contents: read
 jobs:
@@ -39,7 +42,9 @@ jobs:
           test -z "${DOCKER_HOST-}${DOCKER_CONTEXT-}"
           test -z "$(docker ps -aq)"
           test "$(git -C review rev-parse HEAD)" = "$OVERLAY_SHA"
+          python3 -B review/scripts/test-a6-node-scope-build-overlay.py
           python3 -B review/scripts/test-a6-link-announcement-scope-ec0c73e.py
+          node --test review/scripts/test/a6-scope-diagnostics.test.cjs
           docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$OVERLAY_SHA" \
             --label "io.odisseu.node.base-revision=$(git -C live-node rev-parse HEAD)" \
             --label "io.odisseu.artifact.scope=node-preparation-only" \
@@ -50,9 +55,12 @@ jobs:
             --entrypoint node odisseu-node-scope-preparation:isolated -e '
               const fs=require("node:fs"), m=require("./scripts/lib/a6-link-announcement-scope.cjs");
               const member=require("./scripts/lib/release-group-membership.cjs");
+              const main=fs.readFileSync("/app/target/main.js","utf8");
+              const binding=/zapbot\.core\.release_membership\s*=\s*require\(\s*"\.\.\/scripts\/lib\/release-group-membership\.cjs"\s*\)/;
               if(typeof member.activeAnnouncementGroupsInPage!=="function" ||
                  m.startFromEnv({env:{},getGroups(){throw Error("unexpected-read");}})!==null ||
-                 !fs.readFileSync("/app/target/main.js","utf8").includes("a6-link-announcement-scope.cjs"))
+                 !main.includes("a6-link-announcement-scope.cjs") ||
+                 !binding.test(main) || !main.includes("release_membership.activeAnnouncementGroupsInPage"))
                 process.exit(1);
             '
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
