@@ -4,6 +4,9 @@ on:
     paths:
       - .github/workflows/a6-link-host-composition-lab.yml
       - scripts/a6_post_v3_plan.py
+      - scripts/a6_link_enrolled_registration.py
+      - scripts/test-a6-link-enrolled-registration.py
+      - scripts/a6_node_authorization_trust_ec0c73e.py
       - scripts/a6_link_retained_provision_lab.py
       - scripts/test-a6-link-official-registration.py
       - scripts/test-a6-link-host-composition.py
@@ -22,10 +25,16 @@ jobs:
         run: python3 -B scripts/test-a6-link-official-registration.py
       - name: Validate host, named AF_UNIX and immutable A6 registration
         run: python3 -B scripts/test-a6-link-host-composition.py
+      - name: Compose enrolled registration and authenticated named AF_UNIX
+        env:
+          A6_ENROLLED_NAMED_LAB: "1"
+        run: python3 -B scripts/test-a6-link-enrolled-registration.py
       - name: Verify synthetic stage bytes for the private v59 replay
         run: |
           python3 -B scripts/test-a6-link-host-composition.py --stage-fixture > "$RUNNER_TEMP/isolated-host-stage.json"
-          sha256sum "$RUNNER_TEMP/isolated-host-stage.json"
+          python3 -B scripts/test-a6-link-enrolled-registration.py --stage-fixture > "$RUNNER_TEMP/enrolled-stage.json"
+          cmp "$RUNNER_TEMP/isolated-host-stage.json" "$RUNNER_TEMP/enrolled-stage.json"
+          sha256sum "$RUNNER_TEMP/enrolled-stage.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: isolated-host-stage

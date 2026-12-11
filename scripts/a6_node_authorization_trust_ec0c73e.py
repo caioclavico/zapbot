@@ -44,6 +44,12 @@ def _read_enrolled_key(path, digest):
 
 
 def _sigstore(raw, bundle, *, workflow, sourceRef, workflowCommit, subjectSha256, now):
+    return _sigstore_with_gh(raw, bundle, workflow=workflow, sourceRef=sourceRef,
+                             workflowCommit=workflowCommit, subjectSha256=subjectSha256, now=now,
+                             gh_path=GH)
+
+
+def _sigstore_with_gh(raw, bundle, *, workflow, sourceRef, workflowCommit, subjectSha256, now, gh_path):
     if (workflow != contract.WORKFLOW or sourceRef != contract.REF
             or workflowCommit != HEALTH_WORKFLOW_COMMIT or _sha(raw) != subjectSha256
             or type(bundle) is not bytes or not 0 < len(bundle) <= 262144):
@@ -54,7 +60,7 @@ def _sigstore(raw, bundle, *, workflow, sourceRef, workflowCommit, subjectSha256
             receipt, proof = (Path(folder) / name for name in ("receipt.json", "bundle.json"))
             receipt.write_bytes(raw)
             proof.write_bytes(bundle)
-            gh = registry._trusted(GH, 0o755, stat.S_ISREG)
+            gh = registry._trusted(gh_path, 0o755, stat.S_ISREG)
             evidence = health.verified(receipt, proof, HEALTH_WORKFLOW_COMMIT, now=now,
                                        gh_executable=gh)
         return evidence == json.loads(raw)
