@@ -1,5 +1,6 @@
 """Only temporary lab records. No live installer, network, signatures or Docker."""
 from copy import deepcopy
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -8,6 +9,9 @@ import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from a6_link_retained_provision_lab import provision
+from a6_link_retained_socket_fixture import readings
 
 import a6_link_backup_registry as bind
 import a6_post_v3_backup as post
@@ -29,33 +33,22 @@ class Registration(unittest.TestCase):
         seeded.unlink()
         self.before = self.case.before()
         self.assertNotIn(self.dest.name, self.before)
+        self.locked = True
+        self.capacity = True
 
     def record(self, request, proposed, *, verified_request):
-        # Explicit lab-only two-phase model: resolve the existing guarded
-        # source and reconcile the two signed transition records before
-        # accepting a proposed document into the temporary official format.
-        if verified_request != request or request != self.case.req:
-            raise ValueError("lab-request-identity")
+        @contextmanager
+        def held():
+            yield lambda:self.locked
         c = self.case
-        source, source_hash, chain, seal_pin = c.reader._source()
-        if c.reader.read_images(request["sha"]) != bind.corrected._images():
-            raise ValueError("lab-candidate-images")
-        expected = {"protocol":"POST_V3_UPGRADE","windowId":self.window,"imageSha":request["sha"],
-                    "rollbackSha":source["imageSha"],"rollbackNodeDigest":source["nodeDigest"],
-                    "rollbackJvmDigest":source["jvmDigest"],
-                    **{role+"Digest":c.images[role]["dockerId"] for role in ("node","jvm")},
-                    **{key:source[key] for key in ("auditCodeSha256","database","system")}}
-        if proposed != expected or c.reader._source() != (source,source_hash,chain,seal_pin):
-            raise ValueError("lab-backup-record-diverged")
-        # This is the real immutable A6 record writer with local fixture
-        # permission/readback, NOT production --post-v3-provision-plan.
-        def local_permissions(path, mode=None):
-            if (path != self.dest or not path.is_file() or path.is_symlink()
-                    or path.stat().st_mode & 0o777 != mode):
-                raise ValueError("lab-destination")
-        with patch.object(post,"_private",side_effect=local_permissions):
-            post._write(self.dest,expected)
-        return c.reader.preparation(request)
+        def audit(document):
+            with patch.object(post,"CODE_ROOT",c.audit_root), \
+                 patch.object(official,"_private",side_effect=lambda path: self.assertEqual(path.parent,c.audit_root)):
+                official._verify_audit_code(document)
+            return True
+        return provision(directory=c.plan_root, registry=c.reader, envelope=object(),
+                         request=request, proposed=proposed, verify_request=lambda _:verified_request,
+                         verify_audit_code=audit, verify_capacity=lambda:self.capacity, official_lock=held)
 
     def candidate(self):
         return {**self.case.candidate,"windowId":self.window}
@@ -100,9 +93,9 @@ class Registration(unittest.TestCase):
     def test_refuses_inversion_wrong_record_image_signature_and_identity_before_write(self):
         c=self.case
         cases=(
-            (dict(self.candidate(),rollbackNodeDigest=bind.corrected.IMAGE),"lab-backup-record",None),
-            (dict(self.candidate(),system="foreign"),"lab-backup-record",None),
-            (self.candidate(),"lab-candidate-images",lambda:c.images["node"].update(dockerId=bind.HOTFIX)),
+            (dict(self.candidate(),rollbackNodeDigest=bind.corrected.IMAGE),"lab-provision-record",None),
+            (dict(self.candidate(),system="foreign"),"lab-provision-record",None),
+            (self.candidate(),"lab-provision-images",lambda:c.images["node"].update(dockerId=bind.HOTFIX)),
             (self.candidate(),"signature-invalid",lambda:c.chain["record"].update(signature="0"*128)),
             (self.candidate(),"roles-diverged",lambda:c.chain["observed"]["node"].update(image=bind.HOTFIX)),
         )
@@ -115,9 +108,45 @@ class Registration(unittest.TestCase):
                     self.record(c.req,doc,verified_request=c.req)
                 self.assertEqual(c.before(),self.before)
                 c.images,c.chain=snap
-        with self.assertRaisesRegex(ValueError,"lab-request-identity"):
+        with self.assertRaisesRegex(ValueError,"lab-provision-identity"):
             self.record(c.req,self.candidate(),verified_request={**c.req,"ticket":"e"*48})
         self.assertEqual(c.before(),self.before)
+
+    def test_response_lost_after_durable_write_reuses_the_same_inode(self):
+        c=self.case
+        with patch.object(c.reader,"preparation",side_effect=TimeoutError("fixture-response-lost")):
+            with self.assertRaises(TimeoutError):
+                self.record(c.req,self.candidate(),verified_request=c.req)
+        after=c.before()
+        self.assertIn(self.dest.name,after)
+        self.assertEqual({k:after[k] for k in self.before},self.before)
+        doc,pin=self.record(c.req,self.candidate(),verified_request=c.req)
+        self.assertEqual(pin,post.digest(doc))
+        self.assertEqual(c.before(),after)
+
+    def test_lock_capacity_and_conflicting_registration_fail_without_write(self):
+        c=self.case
+        self.locked=False
+        with self.assertRaisesRegex(ValueError,"lab-provision-lock"):
+            self.record(c.req,self.candidate(),verified_request=c.req)
+        self.locked=True
+        self.capacity=False
+        with self.assertRaisesRegex(ValueError,"lab-provision-capacity"):
+            self.record(c.req,self.candidate(),verified_request=c.req)
+        self.assertEqual(c.before(),self.before)
+        self.capacity=True
+        c.write_fixture(dict(self.candidate(),rollbackNodeDigest=bind.corrected.IMAGE))
+        conflict=c.before()
+        with self.assertRaisesRegex(ValueError,"target-diverged"):
+            self.record(c.req,self.candidate(),verified_request=c.req)
+        self.assertEqual(c.before(),conflict)
+
+    def test_real_unix_data_path_rejects_wrong_key_and_scope_drift(self):
+        self.assertTrue(readings(self.case))
+        self.assertFalse(readings(self.case, ("same","alternate")))
+        with self.assertRaisesRegex(ValueError,"scope-provider-unavailable"):
+            readings(self.case,bad_key=True)
+        self.assertEqual(self.case.before(),self.before)
 
 
 if __name__=="__main__":
@@ -126,6 +155,8 @@ if __name__=="__main__":
         try:
             fixture.setUp()
             c=fixture.case
+            if not readings(c):
+                raise ValueError("fixture-scope-drift")
             fixture.record(c.req,fixture.candidate(),verified_request=c.req)
             print(c.consumer.prepare(object(),c.req))
         finally:
