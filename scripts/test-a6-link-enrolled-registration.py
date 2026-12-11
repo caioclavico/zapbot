@@ -174,6 +174,51 @@ class Enrolled(unittest.TestCase):
                 self.run_entry()
         self.assertEqual(c.before(),before)
 
+    def test_registration_contract_compartment_and_canonical_form(self):
+        # These are in-memory fixtures; the verifier is never a signer.
+        identity = entry.DOMAIN + self.raw
+        self.assertNotIn(b"@g.us", identity)
+        with self.enrolled(), patch.object(entry.trust,"_operator_signature",
+                side_effect=lambda data, sig: data==identity and sig==MARKER) as verify:
+            self.assertEqual(entry._authorize(self.raw, MARKER, self.health), self.req)
+            verify.assert_called_once_with(identity, MARKER)
+            verify.reset_mock()
+            for raw in (b" " + self.raw, self.raw + b"\n",
+                        b'{"version":"duplicate",' + self.raw[1:]):
+                with self.subTest(form=raw[:1]):
+                    with self.assertRaisesRegex(ValueError,"registration-contract"):
+                        entry._authorize(raw, MARKER, self.health)
+            verify.assert_not_called()
+            verify.side_effect=lambda data, sig: data==b"fixture-other-domain\n"+self.raw
+            with self.assertRaisesRegex(ValueError,"registration-operator"):
+                entry._authorize(self.raw, MARKER, self.health)
+
+    def test_registration_contract_pins_candidate_manifest_health_and_lineage(self):
+        cases = (dict(self.req,sha="8"*40), dict(self.req,version="0.22.0"),
+                 dict(self.req,manifestSha256="9"*64), dict(self.req,healthSha256="9"*64),
+                 dict(self.req,priorTransaction=self.req["transaction"]),
+                 dict(self.req,sourcePlanHash="invalid"), dict(self.req,extra=True),
+                 {k:v for k,v in self.req.items() if k!="ticket"})
+        with self.enrolled(), patch.object(entry.trust,"_operator_signature") as verify:
+            for specimen in cases:
+                with self.subTest(fields=sorted(specimen)):
+                    with self.assertRaisesRegex(ValueError,"registration-contract"):
+                        entry._authorize(entry.reg._bytes(specimen),MARKER,self.health)
+            verify.assert_not_called()
+
+    def test_registration_contract_exact_time_edges_before_verifier(self):
+        now=self.case.now
+        valid=dict(self.req,issuedAt=now,expiresAt=now+120)
+        with self.enrolled(), patch.object(entry.trust,"_operator_signature",return_value=True) as verify:
+            self.assertEqual(entry._authorize(entry.reg._bytes(valid),MARKER,self.health),valid)
+            verify.reset_mock()
+            for issued,end in ((now,now+121),(now+1,now+120),(now-10,now),(True,now+10)):
+                with self.subTest(issued=issued,end=end):
+                    with self.assertRaisesRegex(ValueError,"registration-expired"):
+                        entry._authorize(entry.reg._bytes(dict(self.req,issuedAt=issued,expiresAt=end)),
+                                         MARKER,self.health)
+            verify.assert_not_called()
+
     def test_scope_drift_refused(self):
         before=self.case.before()
         with self.enrolled(drift=True), patch.object(entry.backup,"_write",side_effect=AssertionError("unexpected write")):
