@@ -5,6 +5,7 @@
 - `!bloquear` atualiza a verificação de admin no próprio grupo, sem exigir lista manual no `.env`.
 - `!pk liga` mostra os oito líderes e separa os territórios ocupados; Liga e Insígnias têm atalhos no rodapé.
 - `!pk ranking` nomeia os ginásios e evita mensagens repetidas quando não há defesas.
+- Na loja, cada produto à venda mostra seu comando de compra copiável logo abaixo do preço.
 - A retomada da atualização aplica a migração da escolha entre Ash, Brock e Misty sem alterar os saves.
 
 ## 0.23.0 — publicada

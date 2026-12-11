@@ -4564,13 +4564,27 @@ function formatShop(data, prefix = '!loja') {
     '🏪 *Loja Pokémon*',
     `💰 Saldo: ${d.coins ?? 0} moedas`,
     '',
-    ...((d.itens || []).map(it => `${it.emoji || '•'} *${it.nome}* · ${it.preco} moedas`)),
+    ...((d.itens || []).flatMap(it => {
+      const id = it.itemId ?? it['item-id'];
+      const purchasable = it.preco != null;
+      const item = `${it.emoji || '•'} *${it.nome}*${purchasable ? ` · ${it.preco} moedas` : ''}`;
+      return purchasable && typeof id === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)
+        ? [item, `\`${prefix} comprar ${id}\``]
+        : [item];
+    })),
     ...pokemonFooter([
       `\`${prefix} detalhes faixa-foco\` — ver o efeito de um item`,
-      `\`${prefix} comprar restos\` — exemplo de compra`,
       '\`!mochila\` — ver seus itens'
     ])
   ].join('\n');
+}
+
+function formatShopEnvelope(requestId, data, image, prefix = '!loja') {
+  const text = formatShop(data, prefix);
+  return envelope(requestId, text, {
+    image,
+    caption: text.length > 900 ? '🏪 *Loja Pokémon*' : text
+  });
 }
 
 function formatShopBuy(data) {
@@ -6866,6 +6880,7 @@ module.exports = {
   resolveEggIndex,
   resolveHatchEggIndex,
   formatShop,
+  formatShopEnvelope,
   formatShopBuy,
   formatShopDetails,
   formatInventory,
