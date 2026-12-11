@@ -43,6 +43,7 @@ class Engine:
         self.pair = None
         self.protected = None
         self.rw = set()
+        self.initial_phase = None
 
     def docker(self, *args):
         r = run([DOCKER, *args])
@@ -96,8 +97,26 @@ class Engine:
 
     def drain(self, ident):
         need(self.inspect(ident)["Name"] == LIVE, "drain-name-drift")
-        self.ops.enter_node(run, [DOCKER])
+        if self.initial_phase == 'quiescent':
+            self.assert_quiescent()
+        else:
+            self.ops.enter_node(run, [DOCKER])
         self.protect_jvm()
+
+    def assert_quiescent(self):
+        observed = self.ops.node_status(run, [DOCKER])
+        need(observed['phase'] == 'quiescent' and observed['activeOperations'] == 0,
+             'node-not-quiescent')
+        marker = self.ops.marker_command([DOCKER], self.ops.NODE, self.ops.NODE_MARKER)
+        result = run(marker)
+        need(result.returncode == 0 and self.ops.node_marker_phase(result.stdout) == 'quiescent',
+             'node-marker-drift')
+
+    def restore_phase(self, ident):
+        if self.initial_phase == 'quiescent':
+            self.assert_quiescent()
+        else:
+            self.open(ident)
 
     def stop(self, ident):
         need(ident in self.pair, "stop-identity")
@@ -164,7 +183,10 @@ def main(apply=False):
             current = json.loads(STATE.read_bytes())
             need(current.get("windowId") == HOTFIX_WIN and current.get("deployComplete") is True,
                  "official-window-not-complete")
-            need(ops.node_status(run, [DOCKER])["phase"] == "open", "node-not-open")
+            engine.initial_phase = ops.node_status(run, [DOCKER])["phase"]
+            need(engine.initial_phase in {"open", "quiescent"}, "node-phase-indeterminate")
+            if engine.initial_phase == "quiescent":
+                engine.assert_quiescent()
             need(ops.jvm_status(run, [DOCKER])["phase"] == "open", "jvm-not-open")
             source = backup.plan(HOTFIX_WIN)
             proof = backup.status(admin, HOTFIX_WIN)
