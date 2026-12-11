@@ -84,9 +84,10 @@ def _object(pairs):
 
 
 def _reader(*, read_plan, socket_path, key_path, health_raw, health_bundle,
-            coordinator_uid, clock, attest):
+            coordinator_uid, clock, attest, coordinator_pid=None):
     """Create a reader for the registered source; each call is a new signed read."""
-    if type(coordinator_uid) is not int or coordinator_uid < 0:
+    if (type(coordinator_uid) is not int or coordinator_uid < 0
+            or coordinator_pid is not None and (type(coordinator_pid) is not int or coordinator_pid < 1)):
         raise fail()
 
     def query():
@@ -130,8 +131,8 @@ def _reader(*, read_plan, socket_path, key_path, health_raw, health_bundle,
                 client.connect(str(p))
                 if not hasattr(socket, "SO_PEERCRED"):
                     raise fail()
-                _, peer_uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                if peer_uid != coordinator_uid:
+                peer_pid, peer_uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                if peer_uid != coordinator_uid or coordinator_pid is not None and peer_pid != coordinator_pid:
                     raise fail()
                 client.sendall(json.dumps(body, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n")
                 with client.makefile("rb") as f:
