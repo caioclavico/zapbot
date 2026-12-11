@@ -1,0 +1,15 @@
+# Evidências de recuperação antes da janela da v0.23.0
+
+Conferência somente leitura, 11/12/2026. Não é uma ordem de remoção, um plano inscrito ou um recibo para ativação.
+
+- As duas imagens exatas da candidata `ec0c73ed3d3ca0045322d37bc89b7b05160ea2da` já estão disponíveis na VM: Node `sha256:56001eb33e3f71bfc97981b45b9464d018daed836a70e537386e92e691960793`, JVM `sha256:10689586c4e35f772f57d794709c70443992a76c8b14dc83601b09007767dffd`. Nada foi importado.
+- O leitor oficial de backup aceitou a prova física da janela `odisseu-hotfix-13dc135-20261209`. O manifesto coincide com o do restore já auditado e o par de rollback da janela é `0359b658…`. Isso é evidência histórica, não um backup fresco do Datomic atual. A janela antiga da própria v0.22.0 não devolveu prova válida nessa leitura (`post_v3_record_invalid`); não usar como substituto.
+- No inventário do volume Datomic, o resolvedor classificou a JVM parada da v0.22.0 como `required_for_rollback` contra o plano vigente. Portanto ela **não** é resíduo removível. Um rename não elimina seu vínculo ao volume. O hotfix Node `2a840595…` também está retido em contêiner próprio; não é o Node ativo de preparação.
+- O modo separado de registro só distingue os papéis na inscrição; não torna o runner legado apto a executar uma origem mista. Na execução ele ainda exige o digest ativo do Node igual ao digest Node do rollback e rejeita holders extras. Assinar a inscrição, sozinho, não resolve o cutover.
+- Passaram 40 testes locais de resolução, runner, plano e autorização. O teste de restore real não rodou por falta de Clojure no ambiente; os testes integrados root/Docker e o teste de integração do socket não foram exercitados nessa passada. A prova histórica lida não substitui um novo ensaio.
+
+## Decisão operacional pendente
+
+Antes de mudar qualquer contêiner, homologar como recriar o rollback da JVM antiga em ambiente isolado sem tocar no volume live. Só desvincular ou remover um contêiner protegido se existir um procedimento suportado, com autorização específica, prova de recuperação e preservação de imagem, configuração e dados. Não reclassificar o objeto por conveniência.
+
+Separadamente, homologar o retorno oficial do Node de preparação ao hotfix saudável antes de usar o registrador legado, ou homologar de ponta a ponta um runner compatível com origem mista. Em ambos os casos, confirmar as imagens e o plano exato da nova janela, fazer T0 e restore isolado pela rotina oficial antes de trocar os serviços. Nenhum deploy, merge, remoção ou alteração de HOLD nesta verificação.
