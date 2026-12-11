@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const sharp = require('sharp');
 const { renderGymCard, gymCardEnvelope } = require('../scripts/lib/pokemon-kanto-gym-cards.cjs');
 const { KANTO_BADGES } = require('../scripts/lib/pokemon-kanto-badges.cjs');
-const { formatGymsOverview, formatGymDetail, formatHelp, resolveHelpRequest } = require('../scripts/lib/pokemon-jvm-present.cjs');
+const { formatGymsOverview, formatGymRanking, formatGymRankings, formatGymDetail, formatHelp, resolveHelpRequest } = require('../scripts/lib/pokemon-jvm-present.cjs');
 
 test('a Liga e os oito ginásios produzem PNGs locais distintos', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('rede inesperada'); });
@@ -197,4 +197,91 @@ test('perfil retém conquistas pessoais e álbum agrupa apenas as oito insígnia
   assert.match(formatBadgeAlbum({insignias:oito}), /!pk elite/);
   assert.match(formatBadgeAlbum({insignias:oito, eliteCompleta:true}), /!pk campeao/);
   assert.doesNotMatch(formatBadgeAlbum({insignias:oito}), /Faltam conquistar/);
+});
+
+test('visão geral mostra os oito líderes sem liberar ginásios ou confundir NPC e território', () => {
+  const gyms = KANTO_BADGES.map(({id,label},i) => ({
+    id, nome:label, desbloqueado:i===0,
+    ...(id==='pedra' ? {liderNpc:'Brock'} : {}),
+    ...(id==='agua' ? {ocupacao:{nome:'Treinadora de teste',playerId:'private-example'}} : {})
+  }));
+  const card = formatGymsOverview({gyms});
+  const lines = card.split('\n');
+  assert.deepEqual(lines.filter(line=>line.includes('Líder NPC:')).map(line=>line.split('Líder NPC: ')[1]),
+    ['Brock','Misty','Lt. Surge','Erika','Koga','Sabrina','Blaine','Giovanni']);
+  assert.match(card, /🔓 [^\n]+Líder NPC: Brock/);
+  assert.match(card, /🔒 [^\n]+Líder NPC: Misty\n +🏰 Território ocupado: Treinadora de teste/);
+  assert.equal(lines.filter(line=>line.startsWith('🔒')).length,7);
+  assert.match(card, /`!pk gym npc pedra`/);
+  assert.doesNotMatch(card, /`!pk gym npc agua`|🏰 Brock|private-example/);
+  assert.doesNotMatch(formatGymsOverview({gyms,desafioHabilitado:false}), /!pk gym npc/);
+});
+
+test('o nome do ocupante é opcional e o território não substitui o líder NPC', () => {
+  const card = formatGymsOverview({gyms:[{id:'pedra',nome:'Pedra',ocupacao:{playerId:'private-example'}}]});
+  assert.match(card,/🔒 Pedra · Líder NPC: Brock\n +🏰 Território ocupado\n/);
+  assert.doesNotMatch(card,/private-example|🏰 Brock|undefined/);
+  assert.doesNotMatch(formatGymsOverview({gyms:[{id:'pedra',nome:'Pedra',ocupacao:null}]}),/Território ocupado/);
+});
+
+test('card completo com os líderes entrega a imagem e preserva todo o texto se a legenda ficar longa', async () => {
+  const gyms = KANTO_BADGES.map(({id,label},i) => ({
+    id, nome:label, desbloqueado:i===0,
+    ...(i===1 ? {ocupacao:{nome:'Treinadora de teste'}} : {}),
+  }));
+  const text = formatGymsOverview({gyms,liga:{}});
+  const result = gymCardEnvelope('pedido', text, 'overview', null, await renderGymCard('overview'));
+  assert.equal(result.messages[0].type,'image');
+  assert.equal(result.messages.at(-1).text,text);
+  assert.match(result.messages.at(-1).text,/Líder NPC: Giovanni/);
+});
+
+test('ranking geral vazio mostra um único aviso com rodapé copiável', () => {
+  const gyms = KANTO_BADGES.map(({id})=>({gymId:id,rankingDefesas:[],rankingTempo:[]}));
+  const text = formatGymRankings(gyms);
+  assert.equal(text.match(/Nenhum ginásio tem defesas registradas ainda\./g).length,1);
+  assert.doesNotMatch(text,/neste ginásio|Ranking —/);
+  for (const cmd of ['!pk gym ranking pedra','!pk temporada','!pk liga'])
+    assert.ok(text.includes('`'+cmd+'`'));
+  assert.equal(text.match(/Próximos comandos/g).length,1);
+});
+
+test('ranking geral misto mantém os nomes e o ranking só de permanência; vazios ficam numa linha', () => {
+  const text = formatGymRankings([
+    {gymId:'pedra',rankingDefesas:[{nome:'Treinador A',defesas:2}]},
+    {gymId:'agua',rankingDefesas:[],rankingTempo:[{nome:'Treinador B',tempoMs:65000}]},
+    {gymId:'eletrico',rankingDefesas:[],rankingTempo:[]},
+    {gymId:'terrestre',ranking:[]},
+  ]);
+  assert.match(text,/Ranking — Pedra[\s\S]*Treinador A — 2 defesa/);
+  assert.match(text,/Ranking — Água\*\n⏱️ Permanência acumulada\n1\. Treinador B — 1 min 5 s/);
+  assert.match(text,/Sem defesas registradas: Elétrico, Terrestre\./);
+  assert.doesNotMatch(text,/Ranking — Elétrico|Ranking — Terrestre|neste ginásio/);
+  assert.equal(text.match(/Próximos comandos/g).length,1);
+});
+
+test('ranking individual vazio mantém o nome e oferece o caminho de volta', () => {
+  const text = formatGymRanking({ranking:[]},'/pk','psiquico');
+  assert.match(text,/Ranking — Psíquico\*\nAinda não há defesas registradas neste ginásio\./);
+  for (const cmd of ['/pk gym psiquico','/pk gym ranking','/pk liga'])
+    assert.ok(text.includes('`'+cmd+'`'));
+  assert.doesNotMatch(text,/undefined|\/pk gym npc/);
+});
+
+test('rodapés da liga e das insígnias têm atalhos copiáveis com o prefixo configurado', () => {
+  const {formatLeagueInvite, formatBadgeAlbum, resolveScopedCommand, formatHelp} = require('../scripts/lib/pokemon-jvm-present.cjs');
+  const footer = text => text.split('📌 *Próximos comandos*\n')[1] || '';
+  for (const data of [{}, {semTreinador: true}, {desafioHabilitado: false}]) {
+    const invite = footer(formatLeagueInvite(data, '.pk'));
+    assert.match(invite, /`\.pk insígnias`/);
+    assert.match(invite, /`\.pk ranking`/);
+  }
+  const album = footer(formatBadgeAlbum({}, '.pk'));
+  assert.match(album, /`\.pk liga`/);
+  assert.match(album, /`\.pk ranking`/);
+  assert.equal(resolveScopedCommand(['insígnias']).cmd, 'insignias');
+  assert.equal(resolveScopedCommand(['liga']).cmd, 'liga');
+  assert.equal(resolveScopedCommand(['ranking']).cmd, resolveScopedCommand(['temporada']).cmd);
+  assert.equal(resolveScopedCommand(['ranking']).cmd, 'temporada');
+  assert.match(formatHelp('temporada'), /`!pk ranking`/);
 });
