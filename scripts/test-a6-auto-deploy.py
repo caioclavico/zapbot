@@ -674,6 +674,9 @@ class AutoDeployTests(unittest.TestCase):
         self.assertIn("github.actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR", workflow)
         self.assertIn("github.triggering_actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR", workflow)
         self.assertIn("github.run_attempt == 1", workflow)
+        self.assertIn("request_id:", workflow)
+        self.assertIn("${{ inputs.request_id }}", workflow)
+        self.assertIn('[[ "$REQUEST_ID" =~ ^[0-9a-f]{8}', workflow)
         self.assertLess(workflow.index('test "$APPROVED_SHA" = "$GITHUB_SHA"'),
                         workflow.index("run: python3 scripts/a6_auto_deploy.py --read-hold"))
         self.assertIn("test \"$(git rev-parse HEAD)\" = \"$APPROVED_SHA\"", workflow)

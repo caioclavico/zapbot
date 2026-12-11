@@ -1,5 +1,5 @@
 name: Deploy Odisseu pelo painel
-run-name: Deploy Odisseu · ${{ inputs.approved_sha }}
+run-name: Deploy Odisseu · ${{ inputs.approved_sha }} · ${{ inputs.request_id }}
 
 # Um merge continua disparando CI, mas não inicia este workflow.
 on:
@@ -7,6 +7,10 @@ on:
     inputs:
       approved_sha:
         description: SHA completo confirmado no painel para produção
+        required: true
+        type: string
+      request_id:
+        description: Identificador único da decisão confirmada no painel
         required: true
         type: string
 
@@ -44,9 +48,11 @@ jobs:
       - name: Confirmar a revisão exata aprovada
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          REQUEST_ID: ${{ inputs.request_id }}
         run: |
           set -euo pipefail
           [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
           test "$APPROVED_SHA" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
       - name: Validar o fluxo em memória
