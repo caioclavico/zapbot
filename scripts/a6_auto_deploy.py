@@ -386,7 +386,11 @@ def official_starter(spec, hold, env, state):
     profiles = {
         "node": (env["A6_NODE_SECCOMP_PATH"], env["A6_NODE_SECCOMP_SHA256"]),
     }
-    materializer = Materializer(_prefix(direct), profiles=profiles)
+    approved = spec.get("panelAnnouncement")
+    materializer = Materializer(_prefix(direct), profiles=profiles,
+                               announcement_window=spec["windowId"] if approved else None,
+                               announcement_sha=spec["sha"] if approved else None,
+                               announcement_batch_scope=approved["batchScope"] if approved else None)
 
     def confirm(_prompt):
         return CONFIRM
@@ -788,6 +792,28 @@ def _refresh_live():
     return hold, head
 
 
+def _vm_plan_input(raw):
+    from a6_plan_oidc import LIMIT, TOKEN
+    if not isinstance(raw,str) or len(raw)>LIMIT+160:
+        raise DeployError("post_v3_auto_proof_invalid")
+    if len(raw)<=LIMIT and TOKEN.fullmatch(raw):
+        return raw,""
+    try:
+        if not raw.startswith("{"):
+            raise ValueError()
+        pairs=json.loads(raw,object_pairs_hook=list)
+        if (type(pairs) is not list or len(pairs)!=2 or {p[0] for p in pairs}!={"proof","announcementPreview"}):
+            raise ValueError()
+        value=dict(pairs)
+        proof,preview=value["proof"],value["announcementPreview"]
+        if (type(proof) is not str or len(proof)>LIMIT or not TOKEN.fullmatch(proof)
+            or type(preview) is not str or not re.fullmatch(r"[a-f0-9]{64}",preview)):
+            raise ValueError()
+        return proof,preview
+    except (ValueError,TypeError,IndexError,KeyError) as exc:
+        raise DeployError("post_v3_auto_proof_invalid") from exc
+
+
 def _on_vm_cli():
     import subprocess
 
@@ -811,13 +837,18 @@ def _on_vm_cli():
         planner, head = None, lambda: spec["sha"]
         if os.environ.get("A6_AUTO_DEPLOY") == AUTO_PLAN_MODE:
             from a6_admin_backup_client import automatic_plan
-            from a6_plan_oidc import LIMIT, TOKEN, master_head
+            from a6_plan_oidc import LIMIT, master_head
+            from a6_release_announcement import approved_panel
             head = master_head
             from a6_production_backup import ProductionBackupError
 
-            proof = sys.stdin.read(LIMIT + 1)
-            if len(proof) > LIMIT or not TOKEN.fullmatch(proof):
-                raise DeployError("post_v3_auto_proof_invalid")
+            proof, preview = _vm_plan_input(sys.stdin.read(LIMIT + 161))
+            if preview:
+                try:
+                    spec["panelAnnouncement"] = approved_panel(spec["windowId"],spec["sha"],preview)
+                except (OSError,ValueError,KeyError,TypeError) as exc:
+                    raise DeployError("announcement_approval_unavailable") from exc
+                spec["announcementPreview"] = preview
 
             def planner(item):
                 destination = "/var/backups/odisseu-a6/" + item["windowId"] + "/data"
@@ -829,10 +860,27 @@ def _on_vm_cli():
                         or not re.fullmatch(r"[0-9a-f]{64}", str(report.get("planSha256") or ""))):
                     raise DeployError("post_v3_auto_not_installed")
 
+        hold = github_hold()
+        last = {}
+        def start(item, protection, env, directory):
+            final = official_starter(item, protection, env, directory)
+            last.update(report=final, env=env)
+            return final
+
         decision = on_vm(
-            spec, github_hold(), state, head,
-            lambda item: prepare_for_window(item, runner), official_starter, planner=planner,
+            spec, hold, state, head,
+            lambda item: prepare_for_window(item, runner), start, planner=planner,
         )
+        if spec.get("panelAnnouncement") and (decision.get("live") or {}).get("deployComplete") is True:
+            from a6_production_deploy import _prefix
+            from a6_release_announcement import post_confirmed
+            try:
+                prefix = _prefix(runner(["docker", "info"]).returncode == 0)
+                result = post_confirmed(last["report"], last["env"], state, prefix, hold,
+                                        panel_approval=spec["panelAnnouncement"])
+            except (DeployError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+                result = "announcement-verification-pending"
+            decision["live"]["announcement"] = result
     except (DeployError, KeyError, OSError) as exc:
         print(str(exc) or type(exc).__name__, file=sys.stderr)
         return 2
@@ -1112,6 +1160,11 @@ def cli(argv):
                     _emit(decision)
                     return _exit(decision)
             auto_plan = os.environ.get("A6_AUTOMATIC_PLAN") == "github-oidc"
+            preview = os.environ.get("A6_ANNOUNCEMENT_PREVIEW", "")
+            if preview and (not auto_plan or not re.fullmatch(r"[a-f0-9]{64}", preview)):
+                _emit(dict(decision, action="block", reason="announcement_approval_unavailable",
+                           productionChanged=False))
+                return 2
             proof_input = {}
             if auto_plan:
                 from a6_plan_oidc import binding, mint
@@ -1123,10 +1176,12 @@ def cli(argv):
                                productionChanged=False))
                     return 2
                 try:
-                    proof_input["input"] = mint(
-                        os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", ""),
-                        os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", ""),
-                        binding(window_id, decision["sha"], decision["jvmDigest"], decision["nodeDigest"]))
+                    args = (window_id, decision["sha"], decision["jvmDigest"], decision["nodeDigest"])
+                    audience = binding(*args, announcement_preview=preview) if preview else binding(*args)
+                    proof = mint(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", ""),
+                                 os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", ""), audience)
+                    proof_input["input"] = (json.dumps({"proof":proof, "announcementPreview":preview},
+                                                       separators=(",",":")) if preview else proof)
                 except DeployError as exc:
                     _emit(dict(decision, action="block", reason=str(exc), productionChanged=False))
                     return 2

@@ -1,11 +1,12 @@
 import contextlib
 import copy
+import hashlib
 import json
 import subprocess
 import unittest
 from unittest.mock import patch
 from a6_post_v3_backup import digest
-from a6_release_announcement import STEPS, post_confirmed
+from a6_release_announcement import STEPS, approved_panel, post_confirmed
 
 class ReceiptTests(unittest.TestCase):
     def setUp(self):
@@ -82,3 +83,28 @@ class ReceiptTests(unittest.TestCase):
         self.assertFalse(any(args[1:3]==['exec','-i'] for args,_ in self.calls))
 
 if __name__=='__main__':unittest.main()
+
+class PanelAnnouncementTests(unittest.TestCase):
+    def test_requires_exact_preview_revision_and_unique_enrolled_groups(self):
+        sha, window = 'a'*40, 'gha-123'
+        text = '🚀 *Odisseu 0.23.1*\nTexto aprovado e combinado.'
+        version = '0.23.1'
+        content = hashlib.sha256(text.encode()).hexdigest()
+        raw = json.dumps(['all-active-groups',version,content,text],ensure_ascii=False,separators=(',',':'))
+        preview = hashlib.sha256(raw.encode()).hexdigest()
+        conf = {'imageSha':sha,'expectedPreview':preview,'approvalMessageId':'fixture-approved',
+                'announcement':{'chatId':'all-active-groups','release':{
+                    'version':version,'approvedText':text,'contentHash':content}},
+                'groups':['12345@g.us','23456@g.us']}
+        with patch('a6_release_announcement._trusted_config', return_value=conf):
+            approved = approved_panel(window,sha,preview)
+            self.assertEqual(approved['windowId'],window)
+            self.assertEqual(approved['groups'],conf['groups'])
+            self.assertEqual(approved['batchScope'],version+'|'+content+'|'+','.join(conf['groups']))
+            for other in [('gha-0',sha,preview),(window,'d'*40,preview),(window,sha,'d'*64)]:
+                with self.assertRaises(ValueError): approved_panel(*other)
+            conf['groups'] = ['12345@g.us','12345@g.us']
+            with self.assertRaises(ValueError): approved_panel(window,sha,preview)
+            conf['groups'] = ['12345@g.us']
+            conf['announcement']['release']['approvedText'] += '!'
+            with self.assertRaises(ValueError): approved_panel(window,sha,preview)

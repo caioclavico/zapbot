@@ -285,3 +285,25 @@ test('preferência indisponível suspende só o destino sem tocar no recibo',asy
   assert.deepEqual(f.calls,[]);
   assert.equal(f.sends,0);
 });
+
+test('anúncio combinado não sai para grupos ativos fora do escopo, inativos ou com bloqueio',async t=>{
+ const f=fixture();
+ t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+ const text='🚀 *Texto combinado aprovado*';
+ const hash=require('node:crypto').createHash('sha256').update(text).digest('hex');
+ const release={version:f.intent.release.version, approvedText:text,contentHash:hash};
+ const confirmation={...f.intent,chatId:'all-active-groups',release};
+ confirmation.approval={...confirmation.approval,previewDigest:previewDigest(confirmation)};
+ const scope={mode:'resolve-active-groups-v1',windowId:'gha-12',imageSha:'a'.repeat(40),
+    fingerprint:'c'.repeat(64),confirmation,approvedGroupIds:['11111@g.us','22222@g.us','33333@g.us']};
+ fs.writeFileSync(f.intentPath,JSON.stringify(scope),{mode:0o600});
+ fs.chmodSync(f.intentPath,0o600);
+ const bot=createReleaseBootstrap({...f.options,allowGroupBatch:true,expectedWindow:scope.windowId,
+   expectedImageSha:scope.imageSha,activeGroupIds:async()=>['11111@g.us','22222@g.us','44444@g.us'],
+   recipientAllowsAnnouncements:id=>id!=='22222@g.us'});
+ assert.equal((await bot.onWhatsAppReady()).count,1);
+ assert.equal(f.sends,1);
+ assert.deepEqual([...f.rows.values()].map(r=>r.chatId),['11111@g.us']);
+ await bot.onWhatsAppReady();
+ assert.equal(f.sends,1);
+});
