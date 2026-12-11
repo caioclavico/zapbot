@@ -108,9 +108,13 @@ class NamedTransport(unittest.TestCase):
 
     def test_unenrolled_name_and_client_path_refused(self):
         other = self.root / "different.sock"
-        result = subprocess.run(self.command(other,"stable"),stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
-        self.assertNotEqual(result.returncode,0)
+        with subprocess.Popen(self.command(other,"stable"),stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as refused:
+            try:
+                self.assertNotEqual(refused.wait(timeout=5),0)
+            finally:
+                if refused.poll() is None:
+                    refused.kill()
         self.assertFalse(other.exists())
         with self.serve() as pid:
             with self.assertRaisesRegex(ValueError,"unenrolled-path"):
