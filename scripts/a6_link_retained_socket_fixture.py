@@ -1,6 +1,7 @@
 """Fixture for the real AF_UNIX data path, without a named listener."""
 import os
 from pathlib import Path
+import select
 import socket
 import stat
 import subprocess
@@ -22,6 +23,7 @@ const server=createAnnouncementScopeServer({
 const connection=new net.Socket({fd:+fd,readable:true,writable:true});
 server.emit('connection',connection);
 connection.resume();
+process.stdout.write("fixture-ready\\n");
 """
 
 def readings(case, variants=("same","same"), *, bad_key=False):
@@ -54,7 +56,7 @@ def readings(case, variants=("same","same"), *, bad_key=False):
         with client, peer:
             fd = peer.fileno()
             command = ["node","-e",SERVER,str(mod),str(fd),window,pin,str(now),variant]
-            with subprocess.Popen(command,pass_fds=(fd,),stdout=subprocess.DEVNULL,
+            with subprocess.Popen(command,pass_fds=(fd,),stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL) as server:
                 peer.close()
                 class ConnectedFixture:
@@ -63,6 +65,8 @@ def readings(case, variants=("same","same"), *, bad_key=False):
                     def connect(self,_): pass  # The kernel pair is already connected.
                     def __getattr__(self,name): return getattr(client,name)
                 try:
+                    if not select.select([server.stdout],[],[],10)[0] or server.stdout.readline()!=b"fixture-ready\n":
+                        raise RuntimeError("fixture-peer-not-ready")
                     with patch.object(scope,"Path",FixturePath), \
                          patch.object(scope,"_read_key",return_value=b"b"*32 if bad_key else b"a"*32), \
                          patch.object(scope.socket,"socket",return_value=ConnectedFixture()):
