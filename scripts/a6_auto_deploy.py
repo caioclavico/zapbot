@@ -29,6 +29,7 @@ BROAD_SERVICE_ACCOUNT = "320125207473-compute@developer.gserviceaccount.com"
 INSTALLED = "/usr/local/lib/odisseu-a6/current/a6_auto_deploy.py"
 DELEGATED = "sudo -n -u caioclavico /usr/bin/python3 " + INSTALLED + " --on-vm"
 IMAGE_ROOT = "/var/tmp/odisseu-a6-incoming"
+AUTO_PLAN_MODE = "official-plan-oidc"
 PLAN_ENV = (
     "A6_AUTO_DEPLOY", "A6_HOLD_STORE", "A6_IMAGE_SHA", "A6_JVM_DIGEST",
     "A6_NODE_DIGEST", "A6_WINDOW_ID", "A6_STATE_DIR", "A6_IMAGE_DIR",
@@ -290,13 +291,13 @@ def image_dir(window_id):
     return IMAGE_ROOT + "/" + window_id
 
 
-def remote_command(sha, jvm_digest, node_digest, window_id):
+def remote_command(sha, jvm_digest, node_digest, window_id, *, auto_plan=False):
     if (not SHA.fullmatch(sha) or not WINDOW.fullmatch(window_id)
             or not DIGEST.fullmatch(jvm_digest) or not DIGEST.fullmatch(node_digest)):
         raise DeployError("candidate_invalid")
     assignments = {
         "PATH": "/usr/bin:/bin",
-        "A6_AUTO_DEPLOY": "official",
+        "A6_AUTO_DEPLOY": AUTO_PLAN_MODE if auto_plan else "official",
         "A6_HOLD_STORE": "github",
         "A6_IMAGE_SHA": sha,
         "A6_JVM_DIGEST": jvm_digest,
@@ -439,7 +440,7 @@ def bound_post_v3_plan(spec):
     return value
 
 
-def on_vm(spec, hold, lock_dir, head, prepare_images, starter):
+def on_vm(spec, hold, lock_dir, head, prepare_images, starter, *, planner=None):
     """Uma janela. A segunda execução concorrente não cancela a primeira."""
     decision = _base(spec.get("sha"), spec.get("windowId"), None, {})
     decision["nodeDigest"] = spec.get("nodeDigest")
@@ -477,6 +478,8 @@ def on_vm(spec, hold, lock_dir, head, prepare_images, starter):
         if hold.read() != "true":
             raise DeployError("hold_restore_unconfirmed")
         try:
+            if planner is not None:
+                planner(spec)
             bound_post_v3_plan(spec)
         except DeployError as exc:
             decision.update(action="block", reason=str(exc), hold=hold.read(), productionChanged=False)
@@ -805,9 +808,30 @@ def _on_vm_cli():
         }
         state = os.path.expanduser(os.environ.get("A6_STATE_DIR") or "~/.odisseu-a6-window")
         Path(state).mkdir(mode=0o700, exist_ok=True)
+        planner, head = None, lambda: spec["sha"]
+        if os.environ.get("A6_AUTO_DEPLOY") == AUTO_PLAN_MODE:
+            from a6_admin_backup_client import automatic_plan
+            from a6_plan_oidc import LIMIT, TOKEN, master_head
+            head = master_head
+            from a6_production_backup import ProductionBackupError
+
+            proof = sys.stdin.read(LIMIT + 1)
+            if len(proof) > LIMIT or not TOKEN.fullmatch(proof):
+                raise DeployError("post_v3_auto_proof_invalid")
+
+            def planner(item):
+                destination = "/var/backups/odisseu-a6/" + item["windowId"] + "/data"
+                try:
+                    report = automatic_plan(destination, item, proof)
+                except ProductionBackupError as exc:
+                    raise DeployError(str(exc)) from exc
+                if (report.get("installed") is not True or report.get("windowId") != item["windowId"]
+                        or not re.fullmatch(r"[0-9a-f]{64}", str(report.get("planSha256") or ""))):
+                    raise DeployError("post_v3_auto_not_installed")
+
         decision = on_vm(
-            spec, github_hold(), state, lambda: spec["sha"],
-            lambda item: prepare_for_window(item, runner), official_starter,
+            spec, github_hold(), state, head,
+            lambda item: prepare_for_window(item, runner), official_starter, planner=planner,
         )
     except (DeployError, KeyError, OSError) as exc:
         print(str(exc) or type(exc).__name__, file=sys.stderr)
@@ -974,7 +998,7 @@ def cli(argv):
     on_vm_requested = argv == ["--on-vm"]
     if on_vm_requested and (os.environ.get("GITHUB_ACTIONS") == "true"
                             or os.environ.get("GITHUB_EVENT_NAME") == "push"
-                            or os.environ.get("A6_AUTO_DEPLOY") != "official"):
+                            or os.environ.get("A6_AUTO_DEPLOY") not in ("official", AUTO_PLAN_MODE)):
         print("push_not_authorized", file=sys.stderr)
         return 2
     if argv == ["--read-hold"]:
@@ -1087,9 +1111,28 @@ def cli(argv):
                     decision = failed(opened)
                     _emit(decision)
                     return _exit(decision)
+            auto_plan = os.environ.get("A6_AUTOMATIC_PLAN") == "github-oidc"
+            proof_input = {}
+            if auto_plan:
+                from a6_plan_oidc import binding, mint
+
+                # Check again after transfer, immediately before minting the short-lived proof.
+                protection, live_head = _refresh_live()
+                if protection.get("value") == "true" or live_head != decision["sha"]:
+                    _emit(dict(decision, action="block", reason="post_v3_auto_ref_or_hold_changed",
+                               productionChanged=False))
+                    return 2
+                try:
+                    proof_input["input"] = mint(
+                        os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", ""),
+                        os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", ""),
+                        binding(window_id, decision["sha"], decision["jvmDigest"], decision["nodeDigest"]))
+                except DeployError as exc:
+                    _emit(dict(decision, action="block", reason=str(exc), productionChanged=False))
+                    return 2
             completed = subprocess.run(ssh_argv(remote_command(
-                decision["sha"], decision["jvmDigest"], decision["nodeDigest"], window_id)),
-                check=False, capture_output=True, text=True)
+                decision["sha"], decision["jvmDigest"], decision["nodeDigest"], window_id,
+                auto_plan=auto_plan)), check=False, capture_output=True, text=True, **proof_input)
             if completed.stdout:
                 sys.stdout.write(completed.stdout)
             if completed.stderr:

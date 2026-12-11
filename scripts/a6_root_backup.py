@@ -324,7 +324,8 @@ def ensure(window):
 def cli(argv=None):
     args = sys.argv[1:] if argv is None else argv
     post_ops = ('--post-v3-preflight', '--post-v3-backup', '--post-v3-audit', '--post-v3-status',
-                '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan')
+                '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan',
+                '--post-v3-auto-plan', '--post-v3-auto-plan-check')
     if len(args) != 2 or args[0] not in ('--backup', '--ensure', '--preflight', '--status', *post_ops):
         print('uso: a6-root-backup --preflight|--backup|--ensure|--status WINDOW_ID', file=sys.stderr)
         return 2
@@ -338,6 +339,10 @@ def cli(argv=None):
                 if action == "provision_plan":
                     import a6_post_v3_plan
                     result = a6_post_v3_plan.install(args[1])
+                elif action in ("auto_plan", "auto_plan_check"):
+                    import a6_post_v3_plan
+                    result = a6_post_v3_plan.automatic(args[1], sys.stdin.buffer.read(16384 + 513),
+                                                       check=action == "auto_plan_check")
                 else:
                     import a6_post_v3_backup as post
                     result = post.preflight(args[1]) if action == 'preflight' else (
