@@ -139,6 +139,7 @@ jobs:
           A6_JVM_DIGEST: ${{ steps.bind.outputs.jvm_digest }}
           A6_IMAGE_DIR: ${{ runner.temp }}/a6-images
           A6_AUTO_DEPLOY_TRANSPORT: execute
+          A6_AUTOMATIC_PLAN: ${{ vars.ODISSEU_A6_AUTOMATIC_PLAN_ENABLED == 'true' && 'github-oidc' || '' }}
           ODISSEU_GCP_PROJECT: ${{ vars.ODISSEU_GCP_PROJECT }}
           ODISSEU_GCP_ZONE: ${{ vars.ODISSEU_GCP_ZONE }}
           ODISSEU_GCP_INSTANCE: ${{ vars.ODISSEU_GCP_INSTANCE }}
