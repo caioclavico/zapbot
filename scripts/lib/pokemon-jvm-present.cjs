@@ -2959,7 +2959,8 @@ function formatBadgeAlbum(status = {}, prefix = '!pk') {
         : complete ? `\`${prefix} elite\` — suas oito insígnias liberaram a Elite`
         : next && status.desafioHabilitado !== false ? `\`${prefix} gym npc ${next.id}\` — dispute a insígnia de ${next.label}`
         : `\`${prefix} gym\` — confira os ginásios e o próximo desafio`,
-      `\`${prefix} liga\` — veja a jornada de Kanto`
+      `\`${prefix} liga\` — veja a jornada de Kanto`,
+      `\`${prefix} ranking\` — veja a classificação semanal dos territórios`
     ])
   ].join('\n');
 }
@@ -2988,7 +2989,11 @@ function formatLeagueInvite(data = {}, prefix = '!pk') {
     champ ? `👑 Campeão do grupo: *${champ}*` : null,
     '',
     '📌 *Seu próximo passo*',
-    next
+    next,
+    ...pokemonFooter([
+      `\`${prefix} insígnias\` — abra seu álbum de Kanto`,
+      `\`${prefix} ranking\` — veja a classificação semanal dos territórios`
+    ])
   ].filter(line => line != null).filter((line, i, lines) => line !== '' || lines[i - 1] !== '').join('\n');
 }
 
@@ -5552,7 +5557,7 @@ const HELP_TOPICS = {
     corpo: (p) => [
       'Cada ginásio tem uma insígnia. Ela é sua e não muda quando o território muda de mãos.',
       '',
-      `\`${p} insignias\` — álbum com as oito`,
+      `\`${p} insígnias\` — álbum com as oito`,
       `\`${p} gym npc <tipo>\` — desafiar o líder NPC`,
       '',
       'Com as oito, a Elite abre: \`' + p + ' elite\`.'
@@ -5567,7 +5572,7 @@ const HELP_TOPICS = {
       'Conquista 25, defesa 10, derrota com participação 3, permanência 2 pontos por hora (até 8 horas).',
       'Desafio de insígnia não pontua. O mesmo par não farmar dentro de 12 horas.',
       '',
-      `\`${p} temporada\` — ranking`,
+      `\`${p} temporada\` ou \`${p} ranking\` — classificação semanal dos territórios`,
       'No fechamento os territórios voltam aos NPCs. Insígnias, Pokémon, moedas e o campeão ficam.'
     ].join('\n')
   },
@@ -6130,7 +6135,7 @@ const ALIASES = {
   insignias: 'insignias', 'insígnias': 'insignias', insignia: 'insignias',
   elite: 'elite',
   campeao: 'campeao', campeão: 'campeao',
-  temporada: 'temporada', temporadas: 'temporada',
+  temporada: 'temporada', temporadas: 'temporada', ranking: 'temporada',
   raid: 'raid', raide: 'raid', raides: 'raid', raids: 'raid',
   joy: 'joy', enfermeira: 'joy', enfermaria: 'joy', hospital: 'joy',
   ovos: 'ovos', ovo: 'ovos',
