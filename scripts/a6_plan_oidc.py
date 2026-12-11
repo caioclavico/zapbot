@@ -49,7 +49,7 @@ def _decode(value):
     return raw
 
 
-def binding(window, sha, jvm, node, announcement_preview=""):
+def binding(window, sha, jvm, node, announcement_preview="", *, check_only=False):
     if not (WINDOW.fullmatch(window) and SHA.fullmatch(sha) and DIGEST.fullmatch(jvm)
             and DIGEST.fullmatch(node) and jvm != node):
         raise DeployError("post_v3_auto_binding_invalid")
@@ -60,6 +60,10 @@ def binding(window, sha, jvm, node, announcement_preview=""):
             raise DeployError("post_v3_auto_binding_invalid")
         fields.append(announcement_preview)
         domain = "urn:odisseu:a6:plan-with-announcement:v1:"
+    if check_only is True:
+        domain = domain[:-1] + ":check-only:"
+    elif check_only is not False:
+        raise DeployError("post_v3_auto_binding_invalid")
     body = json.dumps(fields, separators=(",", ":")).encode()
     return domain + hashlib.sha256(body).hexdigest()
 
@@ -145,7 +149,7 @@ def _verify_rsa(key, message, signature):
             input=message, capture_output=True, check=False, timeout=10).returncode == 0
 
 
-def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", now=time.time, fetch=_fetch,
+def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", check_only=False, now=time.time, fetch=_fetch,
            signature_check=_verify_rsa):
     try:
         if not isinstance(token, str) or len(token) > LIMIT or not TOKEN.fullmatch(token):
@@ -156,7 +160,7 @@ def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", no
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(header.get("kid", "")))):
             raise ValueError()
         expected = {
-            "iss": ISSUER, "aud": binding(window, sha, jvm, node, announcement_preview),
+            "iss": ISSUER, "aud": binding(window, sha, jvm, node, announcement_preview, check_only=check_only),
             "repository": REPO, "repository_id": policy["repositoryId"],
             "ref": REF, "sha": sha, "workflow_ref": WORKFLOW, "workflow_sha": sha,
             "event_name": "workflow_dispatch", "run_id": WINDOW.fullmatch(window)[1],

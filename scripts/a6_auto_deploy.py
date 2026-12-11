@@ -30,6 +30,7 @@ INSTALLED = "/usr/local/lib/odisseu-a6/current/a6_auto_deploy.py"
 DELEGATED = "sudo -n -u caioclavico /usr/bin/python3 " + INSTALLED + " --on-vm"
 IMAGE_ROOT = "/var/tmp/odisseu-a6-incoming"
 AUTO_PLAN_MODE = "official-plan-oidc"
+CHECK_PLAN_MODE = "check-plan-oidc"
 PLAN_ENV = (
     "A6_AUTO_DEPLOY", "A6_HOLD_STORE", "A6_IMAGE_SHA", "A6_JVM_DIGEST",
     "A6_NODE_DIGEST", "A6_WINDOW_ID", "A6_STATE_DIR", "A6_IMAGE_DIR",
@@ -291,13 +292,15 @@ def image_dir(window_id):
     return IMAGE_ROOT + "/" + window_id
 
 
-def remote_command(sha, jvm_digest, node_digest, window_id, *, auto_plan=False):
+def remote_command(sha, jvm_digest, node_digest, window_id, *, auto_plan=False, check_only=False):
     if (not SHA.fullmatch(sha) or not WINDOW.fullmatch(window_id)
             or not DIGEST.fullmatch(jvm_digest) or not DIGEST.fullmatch(node_digest)):
         raise DeployError("candidate_invalid")
+    if check_only and not auto_plan:
+        raise DeployError("post_v3_auto_check_invalid")
     assignments = {
         "PATH": "/usr/bin:/bin",
-        "A6_AUTO_DEPLOY": AUTO_PLAN_MODE if auto_plan else "official",
+        "A6_AUTO_DEPLOY": CHECK_PLAN_MODE if check_only else AUTO_PLAN_MODE if auto_plan else "official",
         "A6_HOLD_STORE": "github",
         "A6_IMAGE_SHA": sha,
         "A6_JVM_DIGEST": jvm_digest,
@@ -814,6 +817,81 @@ def _vm_plan_input(raw):
         raise DeployError("post_v3_auto_proof_invalid") from exc
 
 
+def _on_vm_check_plan(env, stdin):
+    # This is a distinct branch before any state directory or executor is reached.
+    from a6_admin_backup_client import automatic_plan_check
+    from a6_plan_oidc import LIMIT
+    from a6_production_backup import ProductionBackupError
+
+    try:
+        sha, jvm, node, window = (env[k] for k in
+            ("A6_IMAGE_SHA", "A6_JVM_DIGEST", "A6_NODE_DIGEST", "A6_WINDOW_ID"))
+        if not (SHA.fullmatch(sha) and DIGEST.fullmatch(jvm) and DIGEST.fullmatch(node)
+                and jvm != node and WINDOW.fullmatch(window)):
+            raise DeployError("post_v3_auto_check_invalid")
+        proof, preview = _vm_plan_input(stdin.read(LIMIT + 161))
+        spec = {"sha": sha, "jvmDigest": jvm, "nodeDigest": node}
+        if preview:
+            spec["announcementPreview"] = preview
+        report = automatic_plan_check("/var/backups/odisseu-a6/" + window + "/data", spec, proof)
+        # Explicit allowlist: the signed proof and destinations never leave stdin/root.
+        safe = {k: report[k] for k in ("valid", "mode", "sha", "jvmDigest", "nodeDigest",
+                                      "windowId", "candidatePlanSha256", "holdProtected")}
+        print(json.dumps(safe, separators=(",", ":")))
+        return 0
+    except (DeployError, ProductionBackupError, KeyError, OSError) as exc:
+        reason = str(exc)
+        print(reason if re.fullmatch(r"[a-z][a-z0-9_]{1,100}", reason) else "post_v3_auto_check_failed",
+              file=sys.stderr)
+        return 2
+
+
+def _runner_check_plan(env, execute=None):
+    import subprocess
+    from a6_plan_oidc import binding, master_head, mint
+
+    execute = execute or subprocess.run
+    try:
+        if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+                or env.get("GITHUB_REF") != "refs/heads/master" or env.get("GITHUB_REPOSITORY") != REPO
+                or env.get("GITHUB_RUN_ATTEMPT") != "1" or env.get("A6_PLAN_VALIDATION_ENABLED") != "true"
+                or env.get(HOLD) != "true"):
+            raise DeployError("post_v3_auto_check_not_authorized")
+        sha, jvm, node = (env[k] for k in ("GITHUB_SHA", "A6_JVM_DIGEST", "A6_NODE_DIGEST"))
+        if env.get("APPROVED_SHA") != sha or master_head() != sha or not assess_provisioning(env)["ok"]:
+            raise DeployError("post_v3_auto_check_target_changed")
+        checked = json.loads(Path(env["A6_CHECKS_PATH"]).read_text(encoding="utf-8"))
+        if not assess_checks(sha, checked.get("run"), checked.get("jobs"))["ok"]:
+            raise DeployError("post_v3_auto_check_ci_not_green")
+        window = "gha-" + env["GITHUB_RUN_ID"]
+        preview = env.get("A6_ANNOUNCEMENT_PREVIEW", "")
+        audience = binding(window, sha, jvm, node, preview, check_only=True)
+        token = mint(env["ACTIONS_ID_TOKEN_REQUEST_URL"], env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"], audience)
+        payload = json.dumps({"proof":token,"announcementPreview":preview}) if preview else token
+        result = execute(ssh_argv(remote_command(sha,jvm,node,window,auto_plan=True,check_only=True)),
+                         input=payload, capture_output=True, check=False, text=True, timeout=300)
+        if result.returncode:
+            reason = (result.stderr or "").strip()
+            raise DeployError(reason if re.fullmatch(r"[a-z][a-z0-9_]{1,100}", reason)
+                              else "post_v3_auto_check_remote_refused")
+        receipt = json.loads(result.stdout)
+        expected = {"valid": True, "mode": "check-only", "sha": sha, "jvmDigest": jvm,
+                    "nodeDigest": node, "windowId": window, "holdProtected": True}
+        if (not isinstance(receipt, dict) or set(receipt) != set(expected) | {"candidatePlanSha256"}
+                or receipt.get("valid") is not True or receipt.get("holdProtected") is not True
+                or any(receipt.get(k) != v for k,v in expected.items())
+                or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("candidatePlanSha256") or ""))
+                or master_head() != sha):
+            raise DeployError("post_v3_auto_check_invalid")
+        print(json.dumps(receipt, separators=(",", ":")))
+        return 0
+    except (DeployError, KeyError, ValueError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as exc:
+        reason = str(exc)
+        print(reason if re.fullmatch(r"[a-z][a-z0-9_]{1,100}", reason) else "post_v3_auto_check_failed",
+              file=sys.stderr)
+        return 2
+
+
 def _on_vm_cli():
     import subprocess
 
@@ -1046,9 +1124,13 @@ def cli(argv):
     on_vm_requested = argv == ["--on-vm"]
     if on_vm_requested and (os.environ.get("GITHUB_ACTIONS") == "true"
                             or os.environ.get("GITHUB_EVENT_NAME") == "push"
-                            or os.environ.get("A6_AUTO_DEPLOY") not in ("official", AUTO_PLAN_MODE)):
+                            or os.environ.get("A6_AUTO_DEPLOY") not in ("official", AUTO_PLAN_MODE, CHECK_PLAN_MODE)):
         print("push_not_authorized", file=sys.stderr)
         return 2
+    if on_vm_requested and os.environ.get("A6_AUTO_DEPLOY") == CHECK_PLAN_MODE:
+        return _on_vm_check_plan(os.environ, sys.stdin)
+    if argv == ["--check-plan"]:
+        return _runner_check_plan(os.environ)
     if argv == ["--read-hold"]:
         decision = admission_hold(os.environ.get(HOLD, ""))
         if os.environ.get("GITHUB_OUTPUT"):

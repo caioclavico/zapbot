@@ -690,7 +690,17 @@ class AutoDeployTests(unittest.TestCase):
         self.assertNotIn("tmux", workflow)
         cutover = workflow.split("jobs:", 1)[1].split("cutover:", 1)[1]
         self.assertLess(cutover.index("needs.gates.outputs.proceed == 'true'"), cutover.index("google-github-actions/auth@"))
-        self.assertNotIn("google-github-actions/auth@", workflow.split("cutover:", 1)[0])
+        gates = workflow.split("  gates:", 1)[1].split("  plan-validation:", 1)[0]
+        validation = workflow.split("  plan-validation:", 1)[1].split("  cutover:", 1)[0]
+        self.assertIn("!inputs.validate_plan", gates)
+        self.assertIn("inputs.validation_node_digest == ''", gates)
+        self.assertIn("inputs.validation_jvm_digest == ''", gates)
+        self.assertNotIn("google-github-actions/auth@", gates)
+        self.assertIn("inputs.validate_plan &&", validation)
+        self.assertIn("ODISSEU_PRODUCTION_DEPLOY_HOLD == 'true'", validation)
+        self.assertIn("python3 scripts/a6_auto_deploy.py --check-plan", validation)
+        self.assertNotIn("--cutover", validation)
+        self.assertNotIn("a6_bind_auto_images.py", validation)
         summary = render_summary(gate_decision(SHA, SHA, "true", checks(), "gha-7"))
         self.assertIn("hold_active", summary)
         self.assertIn("Cancelou janela em andamento: não", summary)
@@ -1040,6 +1050,56 @@ class AnnouncementInputTests(unittest.TestCase):
                     json.dumps([['proof',token],['announcementPreview',preview]]),
                     '{"proof":"abc.def.ghi","proof":"abc.def.ghi"}']:
             with self.assertRaises(Exception): _vm_plan_input(bad)
+
+
+class PlanCheckTransportTests(unittest.TestCase):
+    def test_check_vm_branch_never_enters_deploy_or_state_directory(self):
+        import io
+        import a6_auto_deploy as auto
+        env = {"A6_AUTO_DEPLOY": auto.CHECK_PLAN_MODE, "A6_IMAGE_SHA": SHA,
+               "A6_JVM_DIGEST": "sha256:"+"2"*64, "A6_NODE_DIGEST": "sha256:"+"1"*64,
+               "A6_WINDOW_ID": "gha-7"}
+        receipt = {"valid": True, "holdProtected": True, "mode": "check-only", "sha": SHA,
+                   "jvmDigest": env["A6_JVM_DIGEST"], "nodeDigest": env["A6_NODE_DIGEST"],
+                   "windowId": "gha-7", "candidatePlanSha256": "c"*64, "extra": "not-public"}
+        with (patch.dict(os.environ, env, clear=True), patch.object(sys, "stdin", io.StringIO("a.b.c")),
+              patch.object(auto, "_on_vm_cli", side_effect=AssertionError("deploy")),
+              patch.object(Path, "mkdir", side_effect=AssertionError("state write")),
+              patch("a6_admin_backup_client.automatic_plan_check", return_value=receipt) as helper,
+              patch("builtins.print") as sent):
+            self.assertEqual(auto.cli(["--on-vm"]), 0)
+            self.assertEqual(helper.call_args.args[2], "a.b.c")
+            self.assertNotIn("extra", json.loads(sent.call_args.args[0]))
+
+    def test_runner_uses_only_check_transport_with_safe_receipt_and_live_master(self):
+        import a6_auto_deploy as auto
+        env = {"GITHUB_ACTIONS":"true","GITHUB_EVENT_NAME":"workflow_dispatch",
+               "GITHUB_REF":"refs/heads/master","GITHUB_REPOSITORY":auto.REPO,"GITHUB_RUN_ATTEMPT":"1",
+               "GITHUB_RUN_ID":"7","GITHUB_SHA":SHA,"APPROVED_SHA":SHA,"A6_PLAN_VALIDATION_ENABLED":"true",
+               auto.HOLD:"true","A6_CHECKS_PATH":"/fake/checks",
+               "A6_JVM_DIGEST":"sha256:"+"2"*64,"A6_NODE_DIGEST":"sha256:"+"1"*64,
+               "ACTIONS_ID_TOKEN_REQUEST_URL":"fake","ACTIONS_ID_TOKEN_REQUEST_TOKEN":"fake"}
+        receipt = {"valid":True,"holdProtected":True,"mode":"check-only","sha":SHA,
+                   "jvmDigest":env["A6_JVM_DIGEST"],"nodeDigest":env["A6_NODE_DIGEST"],
+                   "windowId":"gha-7","candidatePlanSha256":"c"*64}
+        calls = []
+        def remote(command, **kwargs):
+            calls.append((command,kwargs))
+            return subprocess.CompletedProcess(command,0,json.dumps(receipt),"")
+        with (patch("a6_plan_oidc.master_head",return_value=SHA),
+              patch("a6_plan_oidc.mint",return_value="a.b.c") as mint,
+              patch.object(auto,"assess_checks",return_value={"ok":True}),
+              patch.object(auto,"assess_provisioning",return_value={"ok":True}),
+              patch.object(Path,"read_text",return_value='{"run":{},"jobs":[]}'),
+              patch("builtins.print")):
+            self.assertEqual(auto._runner_check_plan(env,remote),0)
+            self.assertEqual(len(calls),1)
+            self.assertIn("A6_AUTO_DEPLOY=check-plan-oidc", calls[0][0][-1])
+            self.assertEqual(calls[0][1]["input"],"a.b.c")
+            self.assertIn(":check-only:",mint.call_args.args[2])
+            for changed in ({auto.HOLD:"false"}, {"GITHUB_REF":"refs/heads/dev"}, {"APPROVED_SHA":"0"*40}):
+                self.assertEqual(auto._runner_check_plan({**env,**changed},remote),2)
+            self.assertEqual(len(calls),1)
 
 
 if __name__ == "__main__":

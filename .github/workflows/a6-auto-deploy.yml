@@ -1,5 +1,5 @@
 name: Deploy Odisseu pelo painel
-run-name: Deploy Odisseu · ${{ inputs.approved_sha }} · ${{ inputs.request_id }}
+run-name: ${{ inputs.validate_plan && 'Validar plano Odisseu' || 'Deploy Odisseu' }} · ${{ inputs.approved_sha }} · ${{ inputs.request_id }}
 
 # Um merge continua disparando CI, mas não inicia este workflow.
 on:
@@ -19,12 +19,28 @@ on:
         type: string
         default: ""
 
+      validate_plan:
+        description: Somente validar o plano na VM, mantendo o HOLD e sem iniciar a troca
+        type: boolean
+        default: false
+      validation_node_digest:
+        description: Image ID exato do Node já homologado e disponível na VM
+        type: string
+        default: ""
+      validation_jvm_digest:
+        description: Image ID exato da JVM já homologada e disponível na VM
+        type: string
+        default: ""
+
 permissions:
   contents: read
 
 jobs:
   gates:
     if: >-
+      !inputs.validate_plan &&
+      inputs.validation_node_digest == '' &&
+      inputs.validation_jvm_digest == '' &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/master' &&
       github.repository == 'caioclavico/zapbot' &&
@@ -86,6 +102,82 @@ jobs:
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json
         run: python3 scripts/a6_auto_deploy.py --gate
+
+  plan-validation:
+    name: Validar somente o plano na VM
+    if: >-
+      inputs.validate_plan &&
+      vars.ODISSEU_A6_PLAN_VALIDATION_ENABLED == 'true' &&
+      vars.ODISSEU_PRODUCTION_DEPLOY_HOLD == 'true' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/master' &&
+      github.repository == 'caioclavico/zapbot' &&
+      vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR != '' &&
+      github.actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR &&
+      github.triggering_actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Conferir o SHA e as imagens exatas da sondagem
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          NODE: ${{ inputs.validation_node_digest }}
+          JVM: ${{ inputs.validation_jvm_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$REQUEST_ID" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
+          [[ "$NODE" =~ ^sha256:[a-f0-9]{64}$ && "$JVM" =~ ^sha256:[a-f0-9]{64}$ && "$NODE" != "$JVM" ]]
+          test "$APPROVED_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+      - name: Conferir CI/CD do SHA exato
+        env:
+          GH_TOKEN: ${{ github.token }}
+          A6_CHECKS_PATH: ${{ runner.temp }}/a6-validation-checks.json
+          A6_CHECKS_TIMEOUT_SECONDS: "900"
+        run: python3 scripts/a6_auto_deploy.py --wait-checks
+      - name: Autenticar a sondagem com a identidade já inscrita
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ vars.ODISSEU_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+          token_format: access_token
+          cleanup_credentials: true
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - name: Sondar a VM sem abrir janela nem tocar nos contêineres
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          A6_NODE_DIGEST: ${{ inputs.validation_node_digest }}
+          A6_JVM_DIGEST: ${{ inputs.validation_jvm_digest }}
+          A6_ANNOUNCEMENT_PREVIEW: ${{ inputs.announcement_preview }}
+          A6_PLAN_VALIDATION_ENABLED: ${{ vars.ODISSEU_A6_PLAN_VALIDATION_ENABLED }}
+          ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
+          ODISSEU_GCP_PROJECT: ${{ vars.ODISSEU_GCP_PROJECT }}
+          ODISSEU_GCP_ZONE: ${{ vars.ODISSEU_GCP_ZONE }}
+          ODISSEU_GCP_INSTANCE: ${{ vars.ODISSEU_GCP_INSTANCE }}
+          ODISSEU_GCP_WIF_PROVIDER: ${{ vars.ODISSEU_GCP_WIF_PROVIDER }}
+          ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: python3 scripts/a6_auto_deploy.py --check-plan > "$RUNNER_TEMP/a6-plan-validation.json"
+      - name: Publicar somente o recibo da validação
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-plan-validation-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/a6-plan-validation.json
+          if-no-files-found: error
+          retention-days: 1
 
   cutover:
     name: Fixar imagens e abrir a única janela
