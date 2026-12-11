@@ -30,6 +30,7 @@ async function main() {
       fs.lstatSync(dir).uid!==process.getuid()) throw Error('invalid_release_directory');
   const queue=makePublisher({plan:inb.plan,expectedPreview:inb.expectedPreview,
     approvalMessageId:inb.approvalMessageId,announcement:inb.announcement,file,deferMembership:true,
+    approvedGroupIds:inb.approvedGroupIds,
     readJournal:async()=>inb.journal,readHold:async()=>inb.observedHold, observe:async()=>inb.live,
     verifyBackup:async()=>inb.backup});
   const control=makeControl(controlPath);

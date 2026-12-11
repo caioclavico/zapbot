@@ -13,6 +13,11 @@ on:
         description: Identificador único da decisão confirmada no painel
         required: true
         type: string
+      announcement_preview:
+        description: Digest exato do anúncio aprovado; vazio não autoriza anúncio
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -49,10 +54,16 @@ jobs:
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
           REQUEST_ID: ${{ inputs.request_id }}
+          ANNOUNCEMENT_PREVIEW: ${{ inputs.announcement_preview }}
+          AUTOMATIC_PLAN: ${{ vars.ODISSEU_A6_AUTOMATIC_PLAN_ENABLED }}
         run: |
           set -euo pipefail
           [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          if [[ -n "$ANNOUNCEMENT_PREVIEW" ]]; then
+            [[ "$ANNOUNCEMENT_PREVIEW" =~ ^[0-9a-f]{64}$ ]]
+            test "$AUTOMATIC_PLAN" = true
+          fi
           test "$APPROVED_SHA" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
       - name: Validar o fluxo em memória
@@ -139,6 +150,7 @@ jobs:
           A6_JVM_DIGEST: ${{ steps.bind.outputs.jvm_digest }}
           A6_IMAGE_DIR: ${{ runner.temp }}/a6-images
           A6_AUTO_DEPLOY_TRANSPORT: execute
+          A6_ANNOUNCEMENT_PREVIEW: ${{ inputs.announcement_preview }}
           A6_AUTOMATIC_PLAN: ${{ vars.ODISSEU_A6_AUTOMATIC_PLAN_ENABLED == 'true' && 'github-oidc' || '' }}
           ODISSEU_GCP_PROJECT: ${{ vars.ODISSEU_GCP_PROJECT }}
           ODISSEU_GCP_ZONE: ${{ vars.ODISSEU_GCP_ZONE }}

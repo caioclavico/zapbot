@@ -16,7 +16,14 @@ const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const blocked = code => Object.assign(new Error(code), {code});
 
 function makePublisher({ plan, expectedPreview, announcement, approvalMessageId, file, observe, readJournal,
-  readHold, verifyBackup, getActiveGroupIds, deferMembership = false }) {
+  readHold, verifyBackup, getActiveGroupIds, deferMembership = false, approvedGroupIds }) {
+  const explicitText = announcement?.release && Object.hasOwn(announcement.release,'approvedText');
+  if ((explicitText || approvedGroupIds !== undefined) &&
+      (!deferMembership || !Array.isArray(approvedGroupIds) || !approvedGroupIds.length || approvedGroupIds.length > 300 ||
+       new Set(approvedGroupIds).size !== approvedGroupIds.length ||
+       !approvedGroupIds.every(id=>typeof id==='string' && /^\d{5,24}(?:-\d{5,24})?@g\.us$/.test(id))))
+    throw blocked('announcement_scope_invalid');
+  const approvedGroups = approvedGroupIds === undefined ? null : [...approvedGroupIds].sort();
   if (!plan?.windowId || !REV.test(plan.imageSha) || !REV.test(plan.rollbackSha) ||
       !['nodeDigest','jvmDigest','rollbackNodeDigest','rollbackJvmDigest'].every(k => IMAGE.test(plan[k])) ||
       !HEX.test(expectedPreview) || announcement?.chatId !== 'all-active-groups' ||
@@ -47,13 +54,16 @@ function makePublisher({ plan, expectedPreview, announcement, approvalMessageId,
     const backup = await verifyBackup();
     if (backup?.windowId !== fixed.windowId || backup.verified !== true || backup.isolatedRestore !== true ||
         backup.rollbackReady !== true || !HEX.test(backup.manifestSha256)) return {status:'rollback-not-confirmed'};
-    const fingerprint = createHash('sha256').update(JSON.stringify([fixed.windowId,fixed.imageSha,expectedPreview])).digest('hex');
+    const fingerprintInput = [fixed.windowId,fixed.imageSha,expectedPreview];
+    if (approvedGroups) fingerprintInput.push(approvedGroups);
+    const fingerprint = createHash('sha256').update(JSON.stringify(fingerprintInput)).digest('hex');
     const approvedPlan = {...fixed,...approved,approval:{messageId:approvalMessageId,previewDigest:expectedPreview}};
     let intent;
     if (deferMembership) {
       // The WhatsApp runtime resolves the audience in its own authenticated
       // session; no group addresses leave the bot to produce this envelope.
-      intent = {mode:'resolve-active-groups-v1', windowId:fixed.windowId, imageSha:fixed.imageSha, confirmation: {
+      intent = {mode:'resolve-active-groups-v1', windowId:fixed.windowId, imageSha:fixed.imageSha,
+        ...(approvedGroups ? {approvedGroupIds:approvedGroups} : {}), confirmation: {
         status:'confirmed',deployedVersion:live.version,confirmedVersion:live.version,
         rollbackComplete:true,chatId:'all-active-groups',release:approved.release,
         approval:approvedPlan.approval

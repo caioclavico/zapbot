@@ -271,11 +271,14 @@ def automatic(window, payload, *, check=False, runner=subprocess.run):
     if len(payload) > LIMIT + 512:
         raise DeployError("post_v3_auto_request_invalid")
     value = json.loads(payload, object_pairs_hook=_unique_pairs)
-    if (type(value) is not dict or set(value) != {"sha", "jvmDigest", "nodeDigest", "proof"}
-            or any(type(v) is not str for v in value.values())):
+    required = {"sha", "jvmDigest", "nodeDigest", "proof"}
+    if (type(value) is not dict or set(value) not in (required, required | {"announcementPreview"})
+            or any(type(v) is not str for v in value.values())
+            or ("announcementPreview" in value and not re.fullmatch(r"[a-f0-9]{64}", value["announcementPreview"]))):
         raise DeployError("post_v3_auto_request_invalid")
     policy = _auto_policy()
-    expires = verify(value["proof"], window, value["sha"], value["jvmDigest"], value["nodeDigest"], policy)
+    options = {"announcement_preview": value["announcementPreview"]} if "announcementPreview" in value else {}
+    expires = verify(value["proof"], window, value["sha"], value["jvmDigest"], value["nodeDigest"], policy, **options)
     hold = github_hold()
     if master_head() != value["sha"]:
         raise DeployError("post_v3_auto_master_changed")

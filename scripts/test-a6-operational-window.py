@@ -361,7 +361,7 @@ class OperationalWindowTests(unittest.TestCase):
         self.assertIn("--body true", joined)
 
 
-from a6_release_announcement_test import ReceiptTests
+from a6_release_announcement_test import PanelAnnouncementTests, ReceiptTests
 
 
 if __name__ == "__main__":
