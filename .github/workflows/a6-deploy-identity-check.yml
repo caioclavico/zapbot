@@ -1,0 +1,49 @@
+name: Verificar identidade do botão Odisseu
+run-name: Verificar identidade Odisseu · ${{ inputs.approved_sha }}
+
+# Sem acesso ao GCP, ambientes de deploy, fila ou VM.
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: SHA exato da master para o ensaio de identidade
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  panel-app-identity-check:
+    name: Verificar somente identidade
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/master' &&
+      github.repository == 'caioclavico/zapbot' &&
+      vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR != '' &&
+      github.actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR &&
+      github.triggering_actor == vars.ODISSEU_A6_PANEL_DISPATCH_ACTOR &&
+      github.actor_id == '367771298' &&
+      github.run_attempt == 1 &&
+      vars.ODISSEU_A6_IDENTITY_CHECK_ENABLED == 'true' &&
+      vars.ODISSEU_PRODUCTION_DEPLOY_HOLD == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Conferir SHA e prova exclusiva de identidade
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$APPROVED_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+          python3 scripts/a6_deploy_identity_check.py --runner \
+            --run-id "$GITHUB_RUN_ID" --sha "$APPROVED_SHA" \
+            --repository-id '1317446134' --actor-id '367771298'
