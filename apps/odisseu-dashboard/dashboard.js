@@ -194,6 +194,11 @@
       (users.totalObserved === 0 && (groups.active30d > 0 || t.commandsValid > 0));
     metricSet('Usuários e grupos', [
       ...['24h', '7d', '30d'].map(activeUsers),
+      ['Média diária · 30d', users.averageDaily,
+        n => isNumber(n) ? new Intl.NumberFormat('pt-BR', {maximumFractionDigits:1}).format(n) : null,
+        users.daysMeasured > 0 ? 'Dias com cobertura completa: ' + count(users.daysMeasured) : 'Aguardando dias com cobertura completa.'],
+      ['Recorde de usuários em 24h', users.peak24h, count,
+        time(users.peak24hAt) ? 'Meta a superar · observado em ' + dateFormat.format(time(users.peak24hAt)) : 'Aguardando uma janela de 24h com cobertura completa.'],
       ['Usuários observados', historicalPartial && users.totalObserved === 0 ? 'Contagem parcial' : users.totalObserved,
         historicalPartial && users.totalObserved === 0 ? String : count,
         historicalPartial ? 'Total apenas das identidades reconhecidas desde o início da coleta.' : undefined],

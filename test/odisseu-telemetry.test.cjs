@@ -330,3 +330,36 @@ test('verified LID counts once with its phone; foreign mappings remain partial',
   assert.equal(result.coverage.usersPartialByWindow['24h'], true);
   assert.doesNotMatch(JSON.stringify(result), /@lid|@c\.us/);
 });
+
+test('30d average excludes incomplete days and the all-time record survives reload and expiration', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'odisseu-active-history-'));
+  const file = path.join(dir,'telemetry.json');
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const start = Date.UTC(2026,11,1,4); // midnight MS
+  let now=start, x=await using(t,{now:()=>now,file});
+  assert.equal(x.refresh().usage.users.averageDaily,null);
+  assert.equal(x.snapshot().usage.users.peak24h,null);
+  now=start+DAY-1000; command(x,uid(1),gid(1));
+  now=start+DAY; assert.equal(x.refresh().usage.users.averageDaily,1);
+  now=start+2*DAY-1000;
+  for(let i=1;i<=2;i++) command(x,uid(i),gid(1));
+  now=start+2*DAY; const day2=x.refresh().usage.users;
+  assert.equal(day2.averageDaily,1.5);
+  assert.equal(day2.daysMeasured,2);
+  assert.equal(day2.peak24h,2);
+  now=start+3*DAY;
+  command(x,'980000001@lid',gid(1));
+  assert.equal(x.refresh().usage.users.daysMeasured,2);
+  await x.stop();
+  x=await using(t,{now:()=>now,file});
+  assert.equal(x.refresh().usage.users.averageDaily,1.5);
+  assert.equal(x.snapshot().usage.users.peak24h,2);
+  now=start+33*DAY;
+  x.setWhatsAppRunning(false);
+  assert.equal(x.refresh().usage.users.averageDaily,null);
+  assert.equal(x.snapshot().usage.users.peak24h,2);
+  x.setWhatsAppRunning(true);
+  now+=DAY+1000;
+  for(let i=1;i<=3;i++) command(x,uid(i),gid(1));
+  assert.equal(x.refresh().usage.users.peak24h,3);
+});
