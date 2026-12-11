@@ -77,3 +77,91 @@ t('o bot precisa do cargo para remoção e a lista explícita de operadores é p
   a.equal(configured.actor,'admin');
   a.equal(configured.bot,'not-admin');
 });
+
+t('normaliza Wid estruturado no autor, grupo e participante sem recorrer ao .env', async () => {
+  const m=mock([{id:{user:'51001',server:'c.us'},isAdmin:true,isSuperAdmin:false}],
+    {actor:{user:'51001',server:'c.us'}});
+  m.from={user:'12345-98765',server:'g.us'};
+  a.equal((await inspectGroupAdmin(m)).actor,'admin');
+});
+
+t('atualiza só o grupo do comando quando a lista comum não reconhece o admin', async () => {
+  const m=mock([member('51003@c.us',true)]);
+  let refreshes=0;
+  m.client.pupPage={evaluate:async (_reader,group)=>{
+    a.equal(group,gid);
+    refreshes++;
+    return {id:group,participants:[member(phone,true)]};
+  }};
+  a.equal((await inspectGroupAdmin(m)).actor,'admin');
+  a.equal(refreshes,1);
+  m.client.pupPage.evaluate=async (_reader,group)=>({id:group,participants:[member(phone,false)]});
+  a.equal((await inspectGroupAdmin(m)).actor,'not-admin');
+});
+
+t('não reabre cargo negado ou contraditório via uma leitura alternativa', async () => {
+  const cases=[
+    [member(phone,false)],
+    [member(phone,true),member(phone,false)],
+  ];
+  for (const participants of cases) {
+    const m=mock(participants);
+    m.client.pupPage={evaluate:()=>a.fail('do not override denial or inconsistent roles')};
+    a.equal((await inspectGroupAdmin(m)).actor, participants.length===1?'not-admin':'unavailable');
+  }
+});
+
+t('metadados de outro grupo ou indisponíveis não concedem permissão', async () => {
+  const m=mock([member('51003@c.us',true)]);
+  m.client.pupPage={evaluate:async()=>({id:'55555-66666@g.us',participants:[member(phone,true)]})};
+  a.equal((await inspectGroupAdmin(m)).actor,'unavailable');
+});
+
+t('o adaptador consulta o cargo no metadado atualizado, mesmo quando a primeira leitura não o tem', async () => {
+  const m=mock([member('51003@c.us',true)]);
+  const previous=global.window;
+  let refreshed=false;
+  const snapshot=()=>({
+    id:{_serialized:gid},
+    ...(refreshed ? {
+      groupMetadata:{participants:{serialize:()=>
+        [{id:{user:'51001',server:'c.us'},isAdmin:true,isSuperAdmin:false}]}}
+    } : {}),
+  });
+  global.window={
+    WWebJS:{getChat:async(id,options)=>{
+      a.equal(id,gid);
+      a.deepEqual(options,{getAsModel:false});
+      return snapshot();
+    }},
+    require:name=>{
+      a.equal(name,'WAWebGroupQueryJob');
+      return {queryAndUpdateGroupMetadataById:async({id})=>{a.equal(id,gid);refreshed=true;}};
+    },
+  };
+  try {
+    m.client.pupPage={evaluate:async(fn,group)=>fn(group)};
+    a.equal((await inspectGroupAdmin(m)).actor,'admin');
+    a.equal(refreshed,true);
+  } finally {
+    if(previous===undefined) delete global.window;
+    else global.window=previous;
+  }
+});
+
+t('consultas simultâneas podem dividir só a leitura em andamento, sem preservar cargo antigo', async () => {
+  const m=mock([member('51003@c.us',true)]);
+  let calls=0;
+  let role=true;
+  m.client.pupPage={evaluate:async(_fn,id)=>{
+    calls++;
+    await new Promise(resolve=>setTimeout(resolve,10));
+    return {id,participants:[member(phone,role)]};
+  }};
+  const first=await Promise.all([inspectGroupAdmin(m),inspectGroupAdmin(m)]);
+  a.deepEqual(first.map(r=>r.actor),['admin','admin']);
+  a.equal(calls,1);
+  role=false;
+  a.equal((await inspectGroupAdmin(m)).actor,'not-admin');
+  a.equal(calls,2);
+});

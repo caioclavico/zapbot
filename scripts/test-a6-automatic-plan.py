@@ -86,6 +86,15 @@ class OidcTests(unittest.TestCase):
             with self.assertRaisesRegex(DeployError, "post_v3_auto_proof_invalid"):
                 self.verify(first + "." + second + "." + enc(raw), fetch=verify_keys)
 
+    def test_announcement_audience_cannot_be_replayed_without_or_with_another_preview(self):
+        preview='c'*64
+        self.claims["aud"] = proof.binding(WINDOW,SHA,JVM,NODE,preview)
+        signer = lambda _key, _message, sig: sig == b"signature"
+        self.verify(signature_check=signer, announcement_preview=preview)
+        for changed in ('', 'e'*64):
+            with self.assertRaisesRegex(DeployError,"post_v3_auto_proof_invalid"):
+                self.verify(signature_check=signer, announcement_preview=changed)
+
     def test_master_ref_requires_exact_branch_and_object(self):
         selected = {"ref": proof.REF, "object": {"sha": SHA, "type": "commit"}}
         self.assertEqual(proof.master_head(lambda *_: selected), SHA)

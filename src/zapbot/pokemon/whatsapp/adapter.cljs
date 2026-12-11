@@ -2618,7 +2618,7 @@
                                                         #(fetch gym-id))]
                           (envelope-ginasio! ctx pedido
                                              (if (= "ranking" sub)
-                                               (.formatGymRanking jvm-present data)
+                                               (.formatGymRanking jvm-present data (str config/prefix "pk") gym-id)
                                                (.formatGymHistory jvm-present data))
                                              tela gym-id))
                         (p/let [overview (desempenho/medir! ctx "pokemon_jvm_gyms"
@@ -2630,11 +2630,9 @@
                                                                           (fn [] (fetch (:id row)))))
                                                     rows))]
                           (envelope-ginasio! ctx pedido
-                                             (str/join "\n\n"
-                                                       (map #(if (= "ranking" sub)
-                                                               (.formatGymRanking jvm-present %)
-                                                               (.formatGymHistory jvm-present %))
-                                                            results))
+                                             (if (= "ranking" sub)
+                                               (.formatGymRankings jvm-present (into-array results) (str config/prefix "pk"))
+                                               (str/join "\n\n" (map #(.formatGymHistory jvm-present %) results)))
                                              tela))))
 
                     (contains? #{"abrir" "entrar" "iniciar" "cancelar" "atacar" "capturar"} sub)
@@ -3273,11 +3271,10 @@
                     (or (str/blank? sub) (= "ver" sub) (= "catalogo" sub) (= "catálogo" sub))
                     (p/let [data (desempenho/medir! ctx "pokemon_jvm_shop"
                                      #(.getShop jvm #js {:chatId chat-id :playerId player-id}))
-                            texto (.formatShop jvm-present data "!loja")
                             img (render-seguro! ctx "pokemon_jvm_media_loja"
                                   #(.renderStaticAsset jvm-media "loja"
                                                        #js {:filename "loja-pokemon.png"}))]
-                      (envelope-jvm pedido texto img))
+                      (.formatShopEnvelope jvm-present (:requestId pedido) data img "!loja"))
 
                     (contains? #{"detalhes" "detalhe" "info"} sub)
                     (p/let [d (when (seq item-raw) (.getShopItem jvm item-raw))]

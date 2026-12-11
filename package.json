@@ -1,6 +1,6 @@
 {
   "name": "zapbot",
-  "version": "0.23.0",
+  "version": "0.23.1",
   "private": true,
   "description": "Bot para WhatsApp escrito em ClojureScript (piadas, notícias, cotações, previsão do tempo, horóscopo, moderação de grupo).",
   "engines": {
@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "shadow-cljs watch app",
     "build": "npm run verify:media-patch && shadow-cljs release app",
-    "test": "npm run verify:media-patch && npm run test:ai && npm run test:resources && npm run test:release-announcer && npm run test:dashboard && npm run test:game-info && npm run test:pokemon-catalog && npm run test:event-command && npm run test:gym-cards && shadow-cljs compile test && node target/test.js",
+    "test": "npm run verify:media-patch && npm run test:ai && npm run test:resources && npm run test:group-admin && npm run test:release-announcer && npm run test:dashboard && npm run test:game-info && npm run test:pokemon-catalog && npm run test:event-command && npm run test:gym-cards && shadow-cljs compile test && node target/test.js",
     "test:gym-cards": "node --test test/pokemon-kanto-gym-cards.test.cjs test/pokemon-kanto-badges.test.cjs test/pokemon-kanto-champion-card.test.cjs",
     "test:event-command": "node --test test/pokemon-event-command.test.cjs test/pokemon-thematic-finale.test.cjs",
     "test:pokemon-catalog": "node --test test/pokemon-catalog-local.test.cjs test/pokemon-read-cache.test.cjs test/pokemon-move-library.test.cjs test/pokemon-dex-library.test.cjs",
@@ -24,6 +24,7 @@
     "postinstall": "node scripts/patch-whatsapp-media.js",
     "verify:media-patch": "node scripts/patch-whatsapp-media.js --check",
     "test:ai": "node --test test/ai-client.test.cjs test/ai-content-generator.test.cjs test/ai-content-history-file.test.cjs",
+    "test:group-admin": "node --test test/odisseu-group-admin.test.cjs",
     "test:release-announcer": "node --test test/release-announcement-receipt.test.cjs test/release-confirmed-intent.test.cjs test/release-announcer.test.cjs test/release-announcer-control.test.cjs test/release-bootstrap.test.cjs test/release-runtime.test.cjs test/whatsapp-release-transport.test.cjs",
     "test:multigroup-a6": "node --test test/pokemon-multigroup-unification.test.cjs"
   },

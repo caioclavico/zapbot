@@ -84,7 +84,10 @@ def post_v3(destination, operation):
 
 
 def automatic_plan(destination, spec, proof):
-    payload = json.dumps({key: spec[key] for key in ("sha", "jvmDigest", "nodeDigest")} | {"proof": proof})
+    value = {key: spec[key] for key in ("sha", "jvmDigest", "nodeDigest")} | {"proof": proof}
+    if "announcementPreview" in spec:
+        value["announcementPreview"] = spec["announcementPreview"]
+    payload = json.dumps(value)
     try:
         return _call(["--post-v3-auto-plan", _window(destination)], payload)
     except (subprocess.TimeoutExpired, OSError) as exc:

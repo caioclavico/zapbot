@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from a6_auto_deploy import (
     admission_hold,
+    _vm_plan_input,
     load_released_images,
     measure_datomic,
     scp_argv,
@@ -1027,6 +1028,18 @@ class AutoDeployTests(unittest.TestCase):
         self.assertEqual(resumed["steps"], ["authorization"])
         self.assertNotIn("checkpoint_incompatible", resumed.get("blocked") or [])
         self.assertEqual(load(directory)["binding"]["nodeDigest"], NODE)
+
+
+class AnnouncementInputTests(unittest.TestCase):
+    def test_vm_transport_preserves_preview_and_rejects_malformed_envelopes(self):
+        token = 'abc.def.ghi'
+        preview = 'f'*64
+        self.assertEqual(_vm_plan_input(token),(token,''))
+        self.assertEqual(_vm_plan_input(json.dumps({'proof':token,'announcementPreview':preview})),(token,preview))
+        for bad in [json.dumps({'proof':token}), json.dumps({'proof':token,'announcementPreview':'not-a-digest'}),
+                    json.dumps([['proof',token],['announcementPreview',preview]]),
+                    '{"proof":"abc.def.ghi","proof":"abc.def.ghi"}']:
+            with self.assertRaises(Exception): _vm_plan_input(bad)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@
             [pokemon.application.recovery-catalog :as recovery-catalog]
             [pokemon.application.trainer :as trainer]
             [pokemon.infrastructure.datomic.store :as store]
+            [pokemon.infrastructure.datomic.schema :as pokemon-schema]
             [pokemon.infrastructure.datomic.gym-audit :as gym-audit]
             [pokemon.infrastructure.datomic.pokemometro :as pokemometro]
             [pokemon.infrastructure.http.bridge :as bridge])
@@ -190,6 +191,7 @@
                              :recovery-catalog recovery-cat
                              :maintenance-dir maintenance-dir
                              :maintenance-token maintenance-token
+                             :before-resume! #(pokemon-schema/ensure-trainer-character! conn)
                              ;; Audit read-only through the already-open writer connection.
                              ;; The route is maintenance-token protected and never creates a client.
                              :gym-audit! #(gym-audit/summarize (d/db conn)

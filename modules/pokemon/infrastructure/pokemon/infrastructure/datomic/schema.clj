@@ -4,6 +4,8 @@
             [datomic.client.api :as d]
             [odisseu.persistence.datomic :as persistence]))
 
+(def ^:private trainer-character-migration "migrations/pokemon/043-trainer-character.edn")
+
 (def migration-files
   ["migrations/pokemon/001-trainer-saves.edn"
    "migrations/pokemon/002-collection-hp-xp.edn"
@@ -47,7 +49,7 @@
    "migrations/pokemon/040-gym-league.edn"
    "migrations/pokemon/041-kanto-league.edn"
    "migrations/pokemon/042-gym-snapshot.edn"
-   "migrations/pokemon/043-trainer-character.edn"])
+   trainer-character-migration])
 
 (def schema-meta-attr
   {:db/ident       :odisseu.schema/migration-id
@@ -67,17 +69,37 @@
     (when-not (d/pull db '[:db/ident] :odisseu.schema/migration-id)
       (d/transact conn {:tx-data [schema-meta-attr]}))))
 
+(defn- install-one! [conn path]
+  (let [migration-id (-> path
+                         (str/replace #"^migrations/" "")
+                         (str/replace #"\.edn$" ""))]
+    (when-not (applied? (d/db conn) migration-id)
+      (let [tx (persistence/read-edn-resource path)]
+        (d/transact conn {:tx-data (conj (vec tx)
+                                         {:odisseu.schema/migration-id migration-id})})))))
+
 (defn install!
   "Aplica migrations pendentes em ordem. Idempotente."
   [conn]
   (ensure-meta! conn)
   (doseq [path migration-files]
-    (let [migration-id (-> path
-                           (str/replace #"^migrations/" "")
-                           (str/replace #"\.edn$" ""))
-          db (d/db conn)]
-      (when-not (applied? db migration-id)
-        (let [tx (persistence/read-edn-resource path)]
-          (d/transact conn {:tx-data (conj (vec tx)
-                                           {:odisseu.schema/migration-id migration-id})})))))
+    (install-one! conn path))
   conn)
+
+(defn ensure-trainer-character!
+  "Instala somente a preferência cosmética pela conexão da bridge, antes de retomar."
+  [conn]
+  (let [id "pokemon/043-trainer-character"
+        db (d/db conn)]
+    (when-not (applied? db id)
+      (when-not (applied? db "pokemon/042-gym-snapshot")
+        (throw (ex-info "trainer_character_schema_prerequisite_missing" {})))
+      (install-one! conn trainer-character-migration))
+    (let [db (d/db conn)
+          attr (d/pull db '[:db/ident {:db/valueType [:db/ident]} {:db/cardinality [:db/ident]}]
+                       :player/trainer-character)]
+      (when-not (and (applied? db id)
+                     (= :player/trainer-character (:db/ident attr))
+                     (= :db.type/string (get-in attr [:db/valueType :db/ident]))
+                     (= :db.cardinality/one (get-in attr [:db/cardinality :db/ident])))
+        (throw (ex-info "trainer_character_schema_unconfirmed" {}))))))

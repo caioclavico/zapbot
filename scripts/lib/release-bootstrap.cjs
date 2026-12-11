@@ -30,7 +30,13 @@ function freezeBatch(file, scope, groups) {
   if (!/^[a-f0-9]{64}$/.test(f)) return null;
   const cache=path.join(path.dirname(file),'.announcement-groups-'+f+'.json');
   const confirmation=scope.confirmation;
-  const ids=[...new Set(groups)].filter(isGroup).sort();
+  const hasExactText=confirmation?.release && Object.hasOwn(confirmation.release,'approvedText');
+  const allowed=scope.approvedGroupIds;
+  if ((hasExactText || allowed!==undefined) &&
+      (!Array.isArray(allowed) || !allowed.length || allowed.length>300 ||
+       new Set(allowed).size!==allowed.length || !allowed.every(isGroup))) return null;
+  const allow=allowed && new Set(allowed);
+  const ids=[...new Set(groups)].filter(id=>isGroup(id) && (!allow || allow.has(id))).sort();
   if (!ids.length || ids.length>300) return null;
   const intents=ids.map(chatId=>{
     const i={...confirmation,chatId};
@@ -42,7 +48,8 @@ function freezeBatch(file, scope, groups) {
   const stored=readSealedScope(cache);
   return stored?.fingerprint===f && Array.isArray(stored.intents) && stored.intents.every(i=>
     i.approval?.messageId===confirmation.approval.messageId &&
-    JSON.stringify(i.release)===JSON.stringify(confirmation.release)) ? stored : null;
+    JSON.stringify(i.release)===JSON.stringify(confirmation.release) &&
+    (!allow || allow.has(i.chatId))) ? stored : null;
 }
 
 function validIntent(intent) {
@@ -50,7 +57,8 @@ function validIntent(intent) {
   return intent?.status === 'confirmed' && intent.rollbackComplete === true &&
     Boolean(release && typeof release.version === 'string' && release.version.trim() &&
       typeof release.contentHash === 'string' && release.contentHash.trim() &&
-      Array.isArray(release.highlights) && release.highlights.every(x => typeof x === 'string')) &&
+      (Object.hasOwn(release,'approvedText') ||
+        (Array.isArray(release.highlights) && release.highlights.every(x => typeof x === 'string')))) &&
     intent.deployedVersion === release.version && intent.confirmedVersion === release.version;
 }
 

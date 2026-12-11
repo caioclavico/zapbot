@@ -293,15 +293,18 @@
         (merge next (accounting gate))))))
 
 (defn resume!
-  "Reopen only from quiescent or frozen with zero in-flight writes."
-  [gate]
-  (locking (:lock gate)
-    (let [phase (:phase @(:state gate))
-          active @(:active-writes gate)]
-      (when-not (and (contains? #{:quiescent :frozen} phase) (zero? active))
-        (throw (ex-info "maintenance_resume_requires_quiescence"
-                        {:phase phase :active-requests active :active-writes active})))
-      (let [next (persist! (:dir gate)
-                           {:phase :open :resumed-at (now-iso)})]
-        (reset! (:state gate) next)
-        next))))
+  "Reopen only from quiescent or frozen with zero in-flight writes.
+   An optional trusted in-process check runs under the gate lock before opening."
+  ([gate] (resume! gate nil))
+  ([gate before-resume!]
+   (locking (:lock gate)
+     (let [phase (:phase @(:state gate))
+           active @(:active-writes gate)]
+       (when-not (and (contains? #{:quiescent :frozen} phase) (zero? active))
+         (throw (ex-info "maintenance_resume_requires_quiescence"
+                         {:phase phase :active-requests active :active-writes active})))
+       (when before-resume! (before-resume!))
+       (let [next (persist! (:dir gate)
+                            {:phase :open :resumed-at (now-iso)})]
+         (reset! (:state gate) next)
+         next)))))
