@@ -1,0 +1,61 @@
+name: Ensaio isolado de autenticação A6
+on:
+  push:
+    branches: [test/a6-oidc-isolado-20261211]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  oidc:
+    if: github.ref == 'refs/heads/test/a6-oidc-isolado-20261211' && github.event_name == 'push' && github.repository == 'caioclavico/zapbot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validar emissor, limites da prova e recusa no contrato de produção
+        env:
+          PYTHONPATH: scripts
+        run: |
+          python3 - <<'PY'
+          import os, time
+          from a6_plan_oidc import ISSUER, binding, mint, master_head, verify, _decode, _fetch, _json, _verify_rsa
+          from a6_production_deploy import DeployError
+          assert os.environ["GITHUB_REF"] == "refs/heads/test/a6-oidc-isolado-20261211"
+          revision = os.environ["GITHUB_SHA"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          window = "gha-" + run_id
+          jvm, node = "sha256:" + "1"*64, "sha256:" + "2"*64
+          audience = binding(window, revision, jvm, node)
+          compact = mint(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"], os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"], audience)
+          first, second, last = compact.split(".")
+          header, claims = _json(_decode(first)), _json(_decode(second))
+          assert header["alg"] == "RS256" and not (set(header) - {"alg","kid","typ","x5t"})
+          public = _fetch(ISSUER + "/.well-known/jwks", {}, 65536)["keys"]
+          key, = (k for k in public if k["kid"] == header["kid"] and k["kty"] == "RSA")
+          message = (first + "." + second).encode()
+          signature = _decode(last)
+          assert _verify_rsa(key, message, signature)
+          assert not _verify_rsa(key, message+b"!", signature)
+          assert claims["iss"] == ISSUER and claims["aud"] == audience
+          assert claims["sha"] == revision and claims["run_id"] == run_id
+          assert claims["repository"] == "caioclavico/zapbot"
+          assert claims["event_name"] == "push" and claims["ref"] == os.environ["GITHUB_REF"]
+          assert claims["runner_environment"] == "github-hosted"
+          assert claims["nbf"] <= time.time() < claims["exp"] <= claims["iat"] + 600
+          assert binding(window, revision, node, jvm) != claims["aud"]
+          assert master_head() == "1b123d58043685c7a448a9007897985814340912"
+          try:
+              verify(compact, window, revision, jvm, node,
+                     {"repositoryId": claims["repository_id"], "actorId": claims["actor_id"]})
+          except DeployError as exc:
+              assert str(exc) == "post_v3_auto_proof_invalid"
+          else:
+              raise AssertionError("lab proof was accepted by the production contract")
+          print("OIDC_ISOLATED_OK: real issuer, RSA, audience, expiry, master read and production refusal")
+          PY
+      - name: Testar o planejador sem VM, Docker ou escrita em produção
+        run: |
+          python3 scripts/test-a6-automatic-plan.py
+          python3 scripts/test-a6-auto-deploy.py
