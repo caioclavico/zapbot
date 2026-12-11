@@ -26,8 +26,9 @@ def _window(destination):
     return name
 
 
-def _call(arguments):
-    completed = subprocess.run(["sudo", "-n", HELPER, *arguments], capture_output=True, text=True, check=False)
+def _call(arguments, payload=None):
+    completed = subprocess.run(["sudo", "-n", HELPER, *arguments], capture_output=True, text=True,
+                               check=False, **({"input": payload, "timeout": 250} if payload is not None else {}))
     if completed.returncode:
         reason = re.fullmatch(r"backup_admin_blocked ([a-z0-9_]+)\s*", completed.stderr or "")
         if reason:
@@ -79,3 +80,12 @@ def post_v3(destination, operation):
     if operation not in ("preflight", "backup", "audit", "status", "live-gate", "gate-status"):
         raise ProductionBackupError("post_v3_operation_invalid")
     return _call(["--post-v3-" + operation, _window(destination)])
+
+
+
+def automatic_plan(destination, spec, proof):
+    payload = json.dumps({key: spec[key] for key in ("sha", "jvmDigest", "nodeDigest")} | {"proof": proof})
+    try:
+        return _call(["--post-v3-auto-plan", _window(destination)], payload)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ProductionBackupError("post_v3_auto_unavailable") from exc

@@ -31,3 +31,45 @@ as consultas existentes, Contents: read e Variables: read. Não ampliar a
 permissão do App da VM que administra o HOLD. Antes de ativar, confirmar o ator
 do GitHub em uma sondagem somente de leitura; não presumir o login do ator a
 partir do nome visível do App. Nenhum token pessoal é necessário no painel.
+
+## Plano por execução (opt-in)
+
+O modo automático não aceita planos enviados pelo painel. O workflow já existente
+obtém OIDC de curta duração depois de transferir o build e reler a `master`. A
+prova tem uma audiência vinculada à janela `gha-<run ID>`, ao SHA e aos dois
+Image IDs em ordem. Ela chega pelo stdin, nunca por arquivo, linha de comando
+ou logs. O modo usa a variável já preservada pelo sudo, sem alterar a
+delegação OS Login. A VM compara a referência pública da `master` antes da importação,
+e o helper protegido relê a referência antes da validação e antes de gravar.
+
+O helper valida a assinatura contra as chaves públicas do emissor oficial e
+exige repositório e ator inscritos, workflow exato, execução iniciada pelo
+botão, primeira tentativa e runner hospedado. Sob HOLD protegido, o helper
+escolhe o rollback apenas se os dois contêineres ativos e saudáveis corresponderem
+a um par do registro protegido, com a mesma configuração Datomic e a mesma
+auditoria da referência inscrita. Valida as imagens, auditoria e capacidade pela
+via já existente. Cria um plano `0600` de forma atômica, reutiliza o idêntico
+e não sobrescreve divergências. O executor ainda relê esse plano pelo preflight
+oficial; a preparação não abre diário nem altera o fluxo de backup ou rollback.
+
+### Habilitação em duas etapas
+
+1. Publicar a geração administrativa pelo instalador existente, depois das
+   revisões e do CI. Inscrever `/etc/odisseu-a6/automatic-plan.json` como
+   arquivo regular root-owned `0600`, com exatamente `repositoryId` (ID
+   numérico do repositório em texto), `actorId` (ID GitHub numérico, em texto,
+   **do usuário bot**, não o ID do App) e `bootstrapWindow` (janela existente
+   no registro protegido que identifica o sistema/banco e a auditoria atuais).
+   Não colocar chaves, tokens, IDs de grupos ou dados no arquivo ou no Git.
+2. Com o HOLD intacto, homologar o helper `--post-v3-auto-plan-check` num
+   ambiente que tenha as imagens e a prova legítima da revisão exata. Esse
+   modo não grava o plano nem roda a troca. Só então ativar a variável
+   `ODISSEU_A6_AUTOMATIC_PLAN_ENABLED=true` mediante o processo operacional.
+   Ausência da variável mantém o caminho legado; ausência ou divergência da
+   política/prova no modo novo bloqueia antes do starter. Não abrir uma
+   janela real somente para homologar este pré-requisito.
+
+O endpoint de referência da GitHub API precisa continuar público e disponível
+na VM; limite de requisições, indisponibilidade ou mudança para repositório
+privado bloqueiam o modo novo com segurança. A prova não concede autorização
+de deploy e não modifica HOLD, fila, anúncios ou flags do painel.

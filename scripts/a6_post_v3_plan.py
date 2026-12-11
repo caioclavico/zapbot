@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 import a6_post_v3_backup as post
 from a6_production_contract import DATOMIC_SOURCE
@@ -77,13 +78,17 @@ def _read_source(window, source_root=INPUT_ROOT):
     return value
 
 
-def _verify_audit_code(value):
+def _audit_digest():
     hashes = {}
     for name in post.CODE_FILES:
         path = post.CODE_ROOT / name
         _private(path)
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if post.digest(hashes) != value["auditCodeSha256"]:
+    return post.digest(hashes)
+
+
+def _verify_audit_code(value):
+    if _audit_digest() != value["auditCodeSha256"]:
         raise DeployError("post_v3_audit_code_mismatch")
 
 
@@ -123,6 +128,10 @@ def _validate(window, source_root, plan_root, runner):
     post.verify_images(value)
     sources = _source_containers(value, runner)
     capacity = _capacity()
+    return _validate_target(window, value, plan_root, sources, capacity)
+
+
+def _validate_target(window, value, plan_root, sources, capacity):
     target_root = Path(plan_root)
     _private(target_root, 0o700)
     target = target_root / (window + ".json")
@@ -152,7 +161,11 @@ def install(window, source_root=INPUT_ROOT, plan_root=PLAN_ROOT, runner=subproce
     value, target, sources, capacity, already_installed = _validate(
         window, source_root, plan_root, runner,
     )
-    target_root = target.parent
+    return _write_validated(value, target, sources, capacity, already_installed)
+
+
+def _write_validated(value, target, sources, capacity, already_installed):
+    window, target_root = value["windowId"], target.parent
     if already_installed:
         return {
             "installed": True,
@@ -192,6 +205,106 @@ def install(window, source_root=INPUT_ROOT, plan_root=PLAN_ROOT, runner=subproce
         "sourceImages": sources,
         "capacity": capacity,
     }
+
+
+AUTO_POLICY = Path("/etc/odisseu-a6/automatic-plan.json")
+
+
+def _auto_policy():
+    _private(AUTO_POLICY, 0o600)
+    if (not AUTO_POLICY.is_file() or AUTO_POLICY.stat().st_size > 4096):
+        raise DeployError("post_v3_auto_policy_invalid")
+    value = json.loads(AUTO_POLICY.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+    if (type(value) is not dict
+            or set(value) != {"repositoryId", "actorId", "bootstrapWindow"}
+            or any(not re.fullmatch(r"[0-9]{1,20}", str(value[key])) or type(value[key]) is not str
+                   for key in ("repositoryId", "actorId"))
+            or not isinstance(value["bootstrapWindow"], str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value["bootstrapWindow"])):
+        raise DeployError("post_v3_auto_policy_invalid")
+    return value
+
+
+def _rollback_from_registry(bootstrap, runner):
+    observed = runner(["docker", "inspect", "--format",
+                       "{{.Image}}\t{{.State.Running}}\t{{.State.Health.Status}}",
+                       "odisseu-a6-jvm", "odisseu-a6-node"],
+                      capture_output=True, text=True, check=False, timeout=20)
+    rows = [row.split("\t") for row in observed.stdout.splitlines()]
+    if (observed.returncode or len(rows) != 2
+            or any(len(row) != 3 or row[1:] != ["true", "healthy"]
+                   or not re.fullmatch(r"sha256:[0-9a-f]{64}", row[0]) for row in rows)):
+        raise DeployError("post_v3_auto_baseline_invalid")
+    jvm, node = (row[0] for row in rows)
+    anchor = post.plan(bootstrap)
+    revisions = set()
+    candidates = [anchor]
+    for i, path in enumerate(PLAN_ROOT.iterdir()):
+        if i >= 2048:
+            raise DeployError("post_v3_auto_registry_limit")
+        if not re.fullmatch(r"gha-[0-9]{1,20}\.json", path.name):
+            continue
+        # The registry is root-only. Do not trust input, tags or arbitrary files as rollback.
+        try:
+            entry = post.plan(path.stem)
+        except post.ProductionBackupError:
+            continue
+        if all(entry[k] == anchor[k] for k in ("system", "database", "auditCodeSha256")):
+            candidates.append(entry)
+    for entry in candidates:
+        if (entry["jvmDigest"], entry["nodeDigest"]) == (jvm, node):
+            revisions.add(entry["imageSha"])
+    if (anchor["rollbackJvmDigest"], anchor["rollbackNodeDigest"]) == (jvm, node):
+        revisions.add(anchor["rollbackSha"])
+    if len(revisions) != 1:
+        raise DeployError("post_v3_auto_baseline_unknown")
+    return revisions.pop(), jvm, node, anchor
+
+
+def automatic(window, payload, *, check=False, runner=subprocess.run):
+    """Restricted helper; check-only performs the same validations without writing."""
+    from a6_operational_window import github_hold
+    from a6_plan_oidc import LIMIT, master_head, verify
+
+    if os.geteuid() != 0:
+        raise DeployError("backup_root_required")
+    if len(payload) > LIMIT + 512:
+        raise DeployError("post_v3_auto_request_invalid")
+    value = json.loads(payload, object_pairs_hook=_unique_pairs)
+    if (type(value) is not dict or set(value) != {"sha", "jvmDigest", "nodeDigest", "proof"}
+            or any(type(v) is not str for v in value.values())):
+        raise DeployError("post_v3_auto_request_invalid")
+    policy = _auto_policy()
+    expires = verify(value["proof"], window, value["sha"], value["jvmDigest"], value["nodeDigest"], policy)
+    hold = github_hold()
+    if master_head() != value["sha"]:
+        raise DeployError("post_v3_auto_master_changed")
+    if hold.read() != "true":
+        raise DeployError("hold_not_protected")
+    _private(PLAN_ROOT, 0o700)
+    rollback, jvm, node, anchor = _rollback_from_registry(policy["bootstrapWindow"], runner)
+    if value["sha"] == rollback or jvm == value["jvmDigest"] or node == value["nodeDigest"]:
+        raise DeployError("post_v3_auto_candidate_already_live")
+    candidate = {
+        "protocol": "POST_V3_UPGRADE", "windowId": window, "imageSha": value["sha"],
+        "jvmDigest": value["jvmDigest"], "nodeDigest": value["nodeDigest"],
+        "rollbackSha": rollback, "rollbackJvmDigest": jvm, "rollbackNodeDigest": node,
+        **{k: anchor[k] for k in ("system", "database", "auditCodeSha256")},
+    }
+    _verify_audit_code(candidate)
+    post.verify_images(candidate)
+    sources, capacity = _source_containers(candidate, runner), _capacity()
+    validated = _validate_target(window, candidate, PLAN_ROOT, sources, capacity)
+    if master_head() != value["sha"]:
+        raise DeployError("post_v3_auto_master_changed")
+    if hold.read() != "true":
+        raise DeployError("hold_not_protected")
+    if time.time() >= expires:
+        raise DeployError("post_v3_auto_proof_expired")
+    if check:
+        return {"valid": True, "mode": "check-only", "windowId": window,
+                "candidatePlanSha256": post.digest(candidate), "alreadyInstalled": validated[-1]}
+    return _write_validated(*validated)
 
 
 if __name__ == "__main__":

@@ -716,6 +716,46 @@ class AutoDeployTests(unittest.TestCase):
         self.assertEqual(started, [])
         self.assertFalse((directory / JOURNAL).exists())
 
+    def test_auto_plan_uses_existing_sudo_allowlisted_environment(self):
+        command = remote_command(SHA, JVM, NODE, "gha-42", auto_plan=True)
+        self.assertIn(" A6_AUTO_DEPLOY=official-plan-oidc ", command)
+        self.assertNotIn("A6_AUTOMATIC_PLAN", command)
+        self.assertTrue(command.endswith(DELEGATED))
+
+    def test_automatic_plan_runs_with_protected_hold_before_starter(self):
+        events = []
+        hold = MemoryHold("false")
+        def planner(item):
+            self.assertEqual(hold.read(), "true")
+            self.assertEqual(item, spec())
+            events.append("planner")
+        def bound(item):
+            self.assertEqual(item, spec())
+            events.append("verify")
+        def starter(*_args):
+            events.append("starter")
+            return {"deployComplete": True}
+        with tempfile.TemporaryDirectory() as directory, patch(
+                "a6_auto_deploy.bound_post_v3_plan", side_effect=bound):
+            result = on_vm(spec(), hold, directory, lambda: SHA,
+                           lambda _item: True, starter, planner=planner)
+        self.assertEqual(events, ["planner", "verify", "starter"])
+        self.assertEqual(result["reason"], "deployed")
+
+    def test_automatic_plan_refusal_never_starts_or_touches_journal(self):
+        hold = MemoryHold("false")
+        def rejected(_item):
+            raise DeployError("post_v3_auto_proof_invalid")
+        with tempfile.TemporaryDirectory() as directory, patch(
+                "a6_auto_deploy.bound_post_v3_plan") as legacy:
+            result = on_vm(spec(), hold, directory, lambda: SHA, lambda _item: True,
+                           lambda *_args: self.fail("starter was called"), planner=rejected)
+            legacy.assert_not_called()
+            self.assertFalse((Path(directory) / JOURNAL).exists())
+        self.assertEqual(result["reason"], "post_v3_auto_proof_invalid")
+        self.assertFalse(result["productionChanged"])
+        self.assertEqual(hold.read(), "true")
+
     def test_matching_plan_starts_the_window_and_keeps_proof_validation(self):
         from a6_post_v3_backup import validate_audit
         from a6_production_backup import ProductionBackupError
