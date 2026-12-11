@@ -39,7 +39,7 @@ def replacement_config(current, image, before):
     return _replacement_config(current, image, before, overlay_revision=OVERLAY)
 
 
-def _replacement_config(current, image, before, *, overlay_revision):
+def _replacement_config(current, image, before, *, overlay_revision, enrolled_scope=False):
     """Clone the exact existing runtime and permit only the two scope additions."""
     cfg, host = deepcopy(current["Config"]), deepcopy(current["HostConfig"])
     need(host.get("AutoRemove") is False and cfg.get("User") == "1000:1000"
@@ -56,16 +56,26 @@ def _replacement_config(current, image, before, *, overlay_revision):
     env = {**SCOPE_ENV, "ODISSEU_LINK_SCOPE_SOURCE_WINDOW":before["sourceWindow"],
            "ODISSEU_LINK_SCOPE_SOURCE_PLAN_HASH":before["sourcePlanHash"]}
     existing = cfg.get("Env") or []
-    need(not set(env)&{s.split("=",1)[0] for s in existing}, "node-transition-scope-config-already-present")
-    cfg["Env"] = existing+[k+"="+v for k,v in env.items()]
-
-    expected = _mount_map([*current["Mounts"],*SCOPE_MOUNTS])
+    if enrolled_scope:
+        current_scope = [x for x in existing if x.startswith("ODISSEU_LINK_SCOPE_")]
+        need(sorted(current_scope)==sorted(k+"="+v for k,v in env.items()),
+             "node-transition-enrolled-scope-config-drift")
+        expected = _mount_map(current["Mounts"])
+        need(all(expected.get(m["Destination"])==m for m in SCOPE_MOUNTS),
+             "node-transition-enrolled-scope-mount-drift")
+    else:
+        need(not set(env)&{s.split("=",1)[0] for s in existing}, "node-transition-scope-config-already-present")
+        cfg["Env"] = existing+[k+"="+v for k,v in env.items()]
+        expected = _mount_map([*current["Mounts"],*SCOPE_MOUNTS])
     bound = {s.split(":")[1] for s in host.get("Binds") or [] if len(s.split(":")) >= 2}
     bound.update(m["Target"] for m in host.get("Mounts") or [])
     bind = list(host.get("Binds") or [])
+    if enrolled_scope:
+        need(all(m["Destination"] in bound for m in SCOPE_MOUNTS),
+             "node-transition-enrolled-scope-host-bind-missing")
     for destination,m in expected.items():
         if destination in bound:
-            need(destination not in {s["Destination"] for s in SCOPE_MOUNTS}, "node-transition-scope-bind-conflict")
+            need(enrolled_scope or destination not in {s["Destination"] for s in SCOPE_MOUNTS}, "node-transition-scope-bind-conflict")
             continue
         source = m["Name"] if m["Type"] == "volume" else m["Source"]
         need(":" not in source and ":" not in destination, "node-transition-unsupported-node-mount")
@@ -88,6 +98,7 @@ def _replacement_config(current, image, before, *, overlay_revision):
 class NodeDockerDriver:
     """Executor-only driver. The old live Node is retained stopped under a transaction name."""
     overlay_revision = OVERLAY
+    enrolled_scope = False
 
     def __init__(self, engine, *, transaction, assert_authorized):
         need(bool(re.fullmatch(r"[0-9a-f]{48}",transaction)), "node-transition-invalid-transaction")
@@ -114,8 +125,14 @@ class NodeDockerDriver:
             else:
                 need(st.st_nlink==1 and st.st_size==32, "node-transition-scope-key-invalid")
 
-    def check_origin(self, before):
+    def _before_replacement(self):
         self._scope_storage()
+
+    def _after_old_stopped(self):
+        pass
+
+    def check_origin(self, before):
+        self._before_replacement()
         old=self.engine.inspect(LIVE)
         taken={name.lstrip("/") for row in self.engine.containers() for name in row.get("Names",[])}
         if not (old["Id"]==before["node"]["id"] and old["Image"]==before["node"]["image"]
@@ -145,13 +162,14 @@ class NodeDockerDriver:
         need(self.before is not None and CONTAINER_ID.fullmatch(old_id)
              and old_id==self.before["node"]["id"] and mounts==SCOPE_MOUNTS,
              "node-transition-driver-preflight-missing")
-        self._scope_storage()
+        self._before_replacement()
         current=self.engine.inspect(LIVE)
         need(current["Id"]==old_id and current["Image"]==self.before["node"]["image"]
              and current["State"]["Running"] is True, "node-transition-live-node-drift")
         image=self.engine.image(image_id)
         need(image["Id"]==image_id,"node-transition-imported-id-mismatch")
-        cfg, expected=_replacement_config(current,image,self.before,overlay_revision=self.overlay_revision)
+        cfg, expected=_replacement_config(current,image,self.before,overlay_revision=self.overlay_revision,
+                                           enrolled_scope=self.enrolled_scope)
         self.guard()
         new=self.engine.create(self.staged,cfg)
         need(CONTAINER_ID.fullmatch(new) and new!=old_id, "node-transition-created-id-invalid")
@@ -174,6 +192,7 @@ class NodeDockerDriver:
         need(self.engine.inspect(LIVE)["Id"]==old_id,"node-transition-live-node-drift")
         self.engine.stop(old_id,60)
         need(self.engine.inspect(old_id)["State"]["Status"]=="exited","node-transition-live-node-not-stopped")
+        self._after_old_stopped()
         self.engine.rename(old_id,self.saved)
         self.engine.rename(new,LIVE)
         self.engine.start(new)

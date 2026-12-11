@@ -50,7 +50,7 @@ def _send(raw, headers, bearer):
 
 
 def _publish(*, transaction, health_raw, health_bundle, sign, clock, nonce,
-             read, authenticate, verify_health, deliver, require_origin=False):
+             read, authenticate, verify_health, deliver, require_origin=False, corrected_origin=False):
     if (type(health_raw) is not bytes or not 0 < len(health_raw) <= 4096
             or type(health_bundle) is not bytes or not 0 < len(health_bundle) <= 65536):
         raise ValueError("readiness-health-bytes-invalid")
@@ -66,10 +66,23 @@ def _publish(*, transaction, health_raw, health_bundle, sign, clock, nonce,
         raise ValueError("readiness-observation-invalid")
     body = dict(body)
     origin = body.pop("origin", None)
+    if corrected_origin and not require_origin:
+        raise ValueError("readiness-corrected-origin-required")
     if require_origin:
         fields={"purpose","sourceWindow","sourcePlanHash","checkpointHash","recordSha256",
                 "hold","nodeRevision","nodeDigest","jvmRevision","jvmDigest"}
-        if (type(origin) is not dict or set(origin)!=fields or origin["purpose"]!=ORIGIN_PURPOSE
+        origin_purpose=ORIGIN_PURPOSE
+        if corrected_origin:
+            import a6_preparation_corrected_transition as corrected
+            fields.add("predecessorRecordSha256")
+            origin_purpose=corrected.ORIGIN_PURPOSE
+            if (type(origin) is not dict or origin.get("nodeRevision")!=corrected.OVERLAY
+                    or origin.get("nodeDigest")!=corrected.IMAGE
+                    or type(origin.get("predecessorRecordSha256")) is not str
+                    or not re.fullmatch(r"[a-f0-9]{64}",origin["predecessorRecordSha256"])
+                    or origin["predecessorRecordSha256"]==origin.get("recordSha256")):
+                raise ValueError("readiness-corrected-origin-invalid")
+        if (type(origin) is not dict or set(origin)!=fields or origin["purpose"]!=origin_purpose
                 or origin["hold"] is not True
                 or any(origin[k]!=body.get(k) for k in ("sourceWindow","sourcePlanHash"))
                 or any(not isinstance(origin[k],str) or not re.fullmatch(pattern,origin[k])

@@ -1,4 +1,4 @@
-"""Second Node-only preparation transition: detached verification and inert rehearsal.
+"""Second Node-only preparation transition: shared verification and inert rehearsal.
 
 No host entry point, Docker, key access, transport, CLI or publishing permission.
 The first-install executor and its provider remain unchanged.
@@ -31,6 +31,7 @@ ACTION = "replace-registered-preparation-node-only"
 RESERVATION = "odisseu-preparation-corrected-attempt-v1"
 RECORD = "odisseu-preparation-corrected-observation-v1"
 NO_ACTION = post.NO_ACTION
+ORIGIN_PURPOSE = "odisseu-node-only-source-v2"
 HEX48 = re.compile("[a-f0-9]{48}")
 HEX64 = re.compile("[a-f0-9]{64}")
 MAX_AGE = 120
@@ -100,7 +101,16 @@ def _after(before, observed, retained):
 
 def rehearse(*, lab_root, authorization, signature, snapshot, old_lineage, held, holders, clock,
              read_artifact, inspect_image, health_raw, health_bundle, attest, verify_operator, simulate):
-    """Append a new reservation and observation only inside an isolated test ledger."""
+    """Append through the real controller, injecting only an inert replacement."""
+    return _execute(attempts=Path(lab_root)/"new-attempts", records=Path(lab_root)/"new-records",
+        authorization=authorization, signature=signature, snapshot=snapshot, old_lineage=old_lineage,
+        held=held, holders=holders, clock=clock, read_artifact=read_artifact, inspect_image=inspect_image,
+        health_raw=health_raw, health_bundle=health_bundle, attest=attest, verify_operator=verify_operator,
+        replace=lambda before, image, guard: simulate(before,image))
+
+
+def _execute(*, attempts, records, authorization, signature, snapshot, old_lineage, held, holders,
+             clock, read_artifact, inspect_image, health_raw, health_bundle, attest, verify_operator, replace):
     need(type(authorization) is dict and authorization.get("purpose")==PURPOSE
          and authorization.get("action")==ACTION and type(signature) is bytes and len(signature)==64,
          "corrected-node-authorization-required")
@@ -130,16 +140,17 @@ def rehearse(*, lab_root, authorization, signature, snapshot, old_lineage, held,
         return reserved
 
     _cached(inspect_image(IMAGE))
-    attempts, records=Path(lab_root)/"new-attempts", Path(lab_root)/"new-records"
     need(attempts.is_dir() and records.is_dir() and attempts.resolve()!=records.resolve(),
          "corrected-node-fixture-storage-missing")
     reserved={"purpose":RESERVATION,"authorization":expected,"priorNode":before["node"],
               "reservedAt":current(),**NO_ACTION}
     target=reg._put_new(attempts,reserved)
+    def guard():
+        current()
+        need((attempts/target).read_bytes()==reg._bytes(reserved)+b"\n", "corrected-node-reservation-drift")
     _cached(inspect_image(IMAGE))
-    current()
-    need((attempts/target).read_bytes()==reg._bytes(reserved)+b"\n", "corrected-node-reservation-drift")
-    observed,retained=simulate(deepcopy(before),IMAGE)
+    guard()
+    observed,retained=replace(deepcopy(before),IMAGE,guard)
     _after(before,observed,retained)
     need(held() is True and holders() is True and old_lineage()==(first_attempt,first_record,original_hotfix),
          "corrected-node-origin-drift")
@@ -190,7 +201,9 @@ def unsigned_body(*, read_plan, read_images, read_backup, read_scope, read_chain
              "corrected-node-plan-drift")
         out=reconcile(**data,clock=clock,verify_operator=verify_operator)
         need(read_chain()==data, "corrected-node-lineage-drift")
-        observations.append(post._origin_summary(data["record"],state))
+        origin=post._origin_summary(data["record"],state)
+        origin.update(purpose=ORIGIN_PURPOSE,predecessorRecordSha256=checksum(data["old_lineage"][1]))
+        observations.append(origin)
         return out
     host=CanonicalEc0c73eHostAdapter(read_plan=read_plan,official_preflight=baseline,read_images=read_images,
                                      read_backup=read_backup,read_active_groups=read_scope)
