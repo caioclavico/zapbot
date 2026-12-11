@@ -1,0 +1,26 @@
+name: A6 isolated host registration
+on:
+  pull_request:
+    paths: [scripts/test-a6-link-host-composition.py]
+permissions:
+  contents: read
+jobs:
+  isolated-host:
+    if: github.event.pull_request.number == 217 && github.head_ref == 'fix/odisseu-link-preflight-safe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate host, named AF_UNIX and immutable A6 registration
+        run: python3 -B scripts/test-a6-link-host-composition.py
+      - name: Verify synthetic stage bytes for the private v59 replay
+        run: |
+          python3 -B scripts/test-a6-link-host-composition.py --stage-fixture > "$RUNNER_TEMP/isolated-host-stage.json"
+          sha256sum "$RUNNER_TEMP/isolated-host-stage.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-host-stage
+          path: ${{ runner.temp }}/isolated-host-stage.json
+          retention-days: 3
