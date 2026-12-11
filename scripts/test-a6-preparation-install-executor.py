@@ -5,7 +5,6 @@ from copy import deepcopy
 from pathlib import Path
 import runpy
 from threading import Barrier
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
@@ -25,6 +24,7 @@ class MemoryEngine:
         self.live = old["id"]
         self.barrier = barrier
         self.start_calls = []
+        self.image_calls = []
         self.nodes = {old["id"]: {"Id": old["id"], "Image": old["image"],
             "Config": {"User": "1000:1000", "Env": [], "Labels": {}},
             "HostConfig": {"AutoRemove": False, "NetworkMode": "host", "Binds": ["/app/data:/app/data:rw"]},
@@ -40,8 +40,9 @@ class MemoryEngine:
             self.barrier.wait(timeout=3)
         return [{"Names": ["/" + docker.LIVE]}]
 
-    def image(self, _):
-        return {"Id":runner.BUILD,"Config":{"User":"1000:1000","Labels":{
+    def image(self, identity):
+        self.image_calls.append(identity)
+        return {"Id":runner.BUILD,"Os":"linux","Architecture":"amd64","Config":{"User":"1000:1000","Labels":{
             docker.LABEL:OVERLAY,"io.odisseu.artifact.scope":"node-preparation-only",
             "io.odisseu.node.base-revision":BASE}}}
 
@@ -94,12 +95,8 @@ class PreparationExecutor(unittest.TestCase):
         self.scope = patch.object(runner.NodeDockerDriver,"_scope_storage",return_value=None)
         self.scope.start()
         self.addCleanup(self.scope.stop)
-        def fake_load(cmd, **kwargs):
-            self.assertEqual(cmd, ["/usr/bin/docker","load"])
-            self.assertEqual(kwargs["stdin"].read(),b"inert test archive, never sent to Docker")
-            self.assertEqual(len(list(self.fixture.ledger.glob("*.json"))),1)
-            return SimpleNamespace(returncode=0)
-        self.proc = patch.object(docker.subprocess,"run",side_effect=fake_load)
+        self.proc = patch.object(docker.subprocess, "run",
+                                side_effect=AssertionError("no Docker load/pull in cache-only path"))
         self.load = self.proc.start()
         self.addCleanup(self.proc.stop)
 
@@ -122,10 +119,12 @@ class PreparationExecutor(unittest.TestCase):
         self.assertEqual(record["purpose"],"odisseu-preparation-install-observation-v1")
         self.assertFalse(any(record[k] for k in ("linkAuthorized","deployAuthorized","announcementAuthorized")))
         self.assertEqual(self.engine.start_calls,["9"*64])
+        self.assertEqual(self.engine.image_calls,[runner.BUILD]*3)
+        self.load.assert_not_called()
         for k in registry.PROTECTED:
             self.assertEqual(self.engine.snapshot()[k],self.fixture.origin[k])
 
-    def test_legacy_profile_and_each_new_hash_mismatch_block_before_load(self):
+    def test_legacy_profile_and_each_new_hash_mismatch_block_before_replace(self):
         old = self.fixture.fixture.evidence
         cases=[old]
         for k in ("archiveSha256","archiveTarSha256","imageId","configDigest","overlayRevision","candidateSha"):
@@ -148,33 +147,121 @@ class PreparationExecutor(unittest.TestCase):
                    {"authorization":{**f.auth,"action":"replace-jvm"}},
                    {"read_artifact":lambda _:{**f.evidence,"imageId":"sha256:"+"b"*64}},
                    {"holders":lambda:False}):
-            with self.subTest(kw=kw.keys()),self.assertRaises(ValueError):
-                self.execute(**kw)
+            with self.subTest(kw=kw.keys()),patch.object(runner.NodeDockerDriver,"replace_node") as replace:
+                with self.assertRaises(ValueError):
+                    self.execute(**kw)
+                replace.assert_not_called()
         self.load.assert_not_called()
 
     def test_driver_failure_burns_attempt_before_replay(self):
-        self.load.side_effect=None
-        self.load.return_value=SimpleNamespace(returncode=1)
-        with self.assertRaisesRegex(ValueError,"docker-load-failed"):
+        self.engine.create = Mock(side_effect=ValueError("synthetic-create-failed"))
+        with self.assertRaisesRegex(ValueError,"synthetic-create-failed"):
             self.execute()
         with self.assertRaisesRegex(ValueError,"already-used"):
             self.execute()
-        self.load.assert_called_once()
+        self.engine.create.assert_called_once()
+        self.load.assert_not_called()
         self.persist.assert_not_called()
 
-    def test_concurrent_attempts_allow_only_one_to_reach_driver_load(self):
+    def test_concurrent_attempts_allow_only_one_to_replace(self):
         barrier=Barrier(2)
-        results=[]
-        def begin(_):
+        engines=[MemoryEngine(self.fixture.origin,barrier) for _ in range(2)]
+        def begin(index):
             try:
-                return self.execute(MemoryEngine(self.fixture.origin,barrier))["purpose"]
+                return self.execute(engines[index])["purpose"]
             except ValueError as ex:
                 return str(ex)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results.extend(pool.map(begin, range(2)))
+            results=list(pool.map(begin, range(2)))
         self.assertCountEqual(results,["odisseu-preparation-install-observation-v1",
                                        "node-transition-authorization-already-used"])
-        self.load.assert_called_once()
+        self.assertEqual(sum(len(e.start_calls) for e in engines),1)
+        self.load.assert_not_called()
+
+    def test_cache_absent_wrong_image_platform_metadata_or_drift_stops_before_replace(self):
+        original=self.engine.image(runner.BUILD)
+        cases=[None,{**original,"Id":"sha256:"+"b"*64},{**original,"Architecture":"arm64"},
+               {**original,"Os":"windows"},{**original,"Config":{"User":"1000:1000","Labels":{}}}]
+        for entry in cases:
+            with self.subTest(image=entry),patch.object(self.engine,"image",return_value=entry), \
+                 patch.object(runner.NodeDockerDriver,"replace_node") as replace:
+                with self.assertRaisesRegex(ValueError,"cached-image-mismatch"):
+                    self.execute()
+                replace.assert_not_called()
+        self.assertFalse(list(self.fixture.ledger.glob("*.json")))
+        with patch.object(self.engine,"image",side_effect=[original,None]), \
+             patch.object(runner.NodeDockerDriver,"replace_node") as replace:
+            with self.assertRaisesRegex(ValueError,"cached-image-mismatch"):
+                self.execute()
+            replace.assert_not_called()
+        self.assertTrue(list(self.fixture.ledger.glob("*.json")))  # spent reservation remains
+        self.load.assert_not_called()
+        self.persist.assert_not_called()
+
+    def test_missing_or_corrupt_reservation_cannot_change_container(self):
+        write=registry._put_new
+        for corrupt in (False,True):
+            def broken(root,attempt):
+                if corrupt:
+                    write(root,{**attempt,"preflightHash":"0"*64})
+            with self.subTest(corrupt=corrupt),patch.object(registry,"_put_new",side_effect=broken), \
+                 patch.object(runner.NodeDockerDriver,"replace_node") as replace:
+                with self.assertRaisesRegex(ValueError,"attempt-(unreadable|invalid)"):
+                    self.execute()
+                replace.assert_not_called()
+        self.load.assert_not_called()
+
+    def test_cached_rehearsal_reaches_replace_within_120s_and_preserves_old_attempt(self):
+        f=self.fixture
+        f.auth["issuedAt"]=f.now
+        f.auth["expiresAt"]=f.now+120
+        old_reservation=f.ledger/("a"*48+".json")
+        old_reservation.write_bytes(b"archived inert attempt\n")
+        started=f.now
+        elapsed=[0]
+        inspect=self.engine.image
+        def time_for_inspect(identity):
+            elapsed[0]+=35
+            return inspect(identity)
+        reached=[]
+        replace=runner.NodeDockerDriver.replace_node
+        def track(driver,*args):
+            reached.append(elapsed[0])
+            return replace(driver,*args)
+        with patch.object(self.engine,"image",side_effect=time_for_inspect), \
+             patch.object(runner.NodeDockerDriver,"replace_node",track):
+            self.execute(clock=lambda:started+elapsed[0])
+        self.assertEqual(reached,[70])
+        self.assertEqual(old_reservation.read_bytes(),b"archived inert attempt\n")
+        self.load.assert_not_called()
+
+    def test_exact_expiry_before_replace_still_refused_after_reservation(self):
+        f=self.fixture
+        f.auth["issuedAt"]=f.now
+        f.auth["expiresAt"]=f.now+120
+        elapsed=[0]
+        inspect=self.engine.image
+        def skip_past_deadline(identity):
+            elapsed[0]+=60
+            return inspect(identity)
+        with patch.object(self.engine,"image",side_effect=skip_past_deadline), \
+             patch.object(runner.NodeDockerDriver,"replace_node") as replace:
+            with self.assertRaisesRegex(ValueError,"preparation-install-expired"):
+                self.execute(clock=lambda:f.now+elapsed[0])
+            replace.assert_not_called()
+        self.assertTrue(list(f.ledger.glob("*.json")))
+        self.load.assert_not_called()
+
+    def test_drift_in_protected_inventory_or_seal_blocks_before_replace(self):
+        for k in ("jvm","datomic","rollbackNode","rollbackJvm","sourcePlanHash","checkpointHash","hold"):
+            orig=deepcopy(self.fixture.origin)
+            orig[k]= ("0"*64 if k in ("sourcePlanHash","checkpointHash") else False if k=="hold"
+                      else {**orig[k],**({"observationHash":"0"*64} if k=="datomic" else {"image":"sha256:"+"0"*64})})
+            with self.subTest(field=k),patch.object(runner.NodeDockerDriver,"replace_node") as replace:
+                with self.assertRaises(ValueError):
+                    self.execute(snapshot=lambda:orig)
+                replace.assert_not_called()
+        self.load.assert_not_called()
 
     def test_entrypoint_requires_root_and_does_not_open_storage(self):
         with patch.object(runner.os,"geteuid",return_value=1000), patch.object(registry,"_trusted") as trusted:

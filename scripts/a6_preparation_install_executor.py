@@ -20,6 +20,36 @@ RECORDS = Path("/etc/odisseu-a6/node-only-install-registrations")
 class _PreparationEc0c73eDriver(NodeDockerDriver):
     overlay_revision = profile.OVERLAY
 
+    def check_cached_image(self):
+        """Inspect by immutable ID. Never resolve a mutable tag, load or pull."""
+        image = self.engine.image(BUILD)
+        need(isinstance(image, dict) and image.get("Id") == BUILD
+             and image.get("Os") == "linux" and image.get("Architecture") == "amd64",
+             "preparation-install-cached-image-mismatch")
+        cfg = image.get("Config") or {}
+        labels = cfg.get("Labels") or {}
+        need(cfg.get("User") == "1000:1000"
+             and labels.get("org.opencontainers.image.revision") == profile.OVERLAY
+             and labels.get("io.odisseu.artifact.scope") == "node-preparation-only"
+             and labels.get("io.odisseu.node.base-revision") == profile.BASE,
+             "preparation-install-cached-image-mismatch")
+
+
+def _check_attempt(root, attempt):
+    """Require the exact write-once reservation before touching any container."""
+    target = root / (attempt["authorization"]["transaction"] + ".json")
+    expected = registry._bytes(attempt) + b"\n"
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            need(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
+                 and stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1
+                 and st.st_size == len(expected) and f.read(len(expected) + 1) == expected,
+                 "preparation-install-attempt-invalid")
+    except OSError as exc:
+        raise ValueError("preparation-install-attempt-unreadable") from exc
+
 
 def _execute(*, archive, ledger, persist, authorization, signature, health_raw, health_bundle,
              snapshot, lock, holders, report_source, backup_source, read_artifact,
@@ -52,11 +82,13 @@ def _execute(*, archive, ledger, persist, authorization, signature, health_raw, 
         def guard():
             need(reserved, "preparation-install-attempt-not-reserved")
             unchanged_locked()
+            _check_attempt(ledger, attempt)
 
         unchanged_locked()
         driver = _PreparationEc0c73eDriver(make_engine(), transaction=auth["transaction"],
                                   assert_authorized=guard)
         need(driver.check_origin(before) is True, "preparation-install-driver-preflight-refused")
+        driver.check_cached_image()
         unchanged_locked()
         reserved_at = clock()
         need(type(reserved_at) is int and auth["issuedAt"] <= reserved_at < auth["expiresAt"],
@@ -68,7 +100,7 @@ def _execute(*, archive, ledger, persist, authorization, signature, health_raw, 
         registry._put_new(ledger, attempt)
         reserved = True
         guard()
-        need(driver.import_node(archive, BUILD) == BUILD, "preparation-install-imported-id-mismatch")
+        driver.check_cached_image()
         guard()
         driver.replace_node(before["node"]["id"], BUILD, deepcopy(registry.SCOPE_MOUNTS))
         observed = deepcopy(snapshot())
@@ -92,7 +124,9 @@ def _trusted_engine():
 def execute_install_on_host(*, archive, authorization, signature, health_raw, health_bundle):
     """Narrow host entrypoint. No CLI, scheduler, web route or automatic invocation.
 
-    Installation uses Sigstore and the enrolled operator. The executor-readiness
+    Installation requires the exact image already in the Docker cache, its
+    pinned archive, Sigstore and the enrolled operator. There is no import
+    or pull fallback. The executor-readiness
     signature is verified in the separate link flow only after installation;
     requiring it here would recreate the circular dependency. Neither this
     authorization nor its saved observation can replace that receipt.
