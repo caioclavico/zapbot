@@ -78,6 +78,42 @@ function createReleaseBootstrap({
   let inFlight = null;
   let polling = null;
 
+  async function readEligibleGroups() {
+    const current = await activeGroupIds();
+    if (!Array.isArray(current) || current.length > 1500) return null;
+    const active = [...new Set(current.filter(isGroup))].sort();
+    return { active, eligible: active.filter(recipientPermits) };
+  }
+
+  // An operator's preview never reads/writes intents, queues or receipts,
+  // and returns no identifiers. A drift or timeout is not an empty scope.
+  let previewInFlight = null;
+  function previewScope() {
+    if (previewInFlight) return previewInFlight;
+    const reading = (async () => {
+      if (!enabled || !allowGroupBatch) return { status: 'disabled' };
+      if (!isWhatsAppReady() || !isNodeHealthy()) return { status: 'not-ready' };
+      const first = await readEligibleGroups();
+      const second = await readEligibleGroups();
+      if (!first || !second || !isWhatsAppReady() || !isNodeHealthy())
+        return { status: 'group-membership-unavailable' };
+      if (JSON.stringify(first) !== JSON.stringify(second)) return { status: 'scope-drift' };
+      if (second.eligible.length > 300) return { status: 'scope-too-large' };
+      return { status: 'preview-only', version: runningVersion,
+               active: second.active.length, eligible: second.eligible.length };
+    })().catch(() => ({ status: 'group-membership-unavailable' }));
+    previewInFlight = reading;
+    reading.finally(() => { previewInFlight = null; });
+    let timer;
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(() => resolve({ status: 'group-membership-unavailable' }), 5000);
+      timer.unref();
+    });
+    const bounded = Promise.race([reading, timeout]).finally(() => clearTimeout(timer));
+    previewInFlight = bounded;
+    return bounded;
+  }
+
   async function onWhatsAppReady() {
     if (!enabled) return { status: 'disabled' };
     if (inFlight) return inFlight;
@@ -104,8 +140,9 @@ function createReleaseBootstrap({
           return {status:'running-version-mismatch'};
         if (!isWhatsAppReady() || !isNodeHealthy() || !(await checkJvmHealth()))
           return {status:'not-ready'};
-        groups=await activeGroupIds();
-        if (!Array.isArray(groups)) return {status:'group-membership-unavailable'};
+        const scope = await readEligibleGroups();
+        if (!scope) return {status:'group-membership-unavailable'};
+        groups = scope.eligible;
         envelope=freezeBatch(intentPath,envelope,groups);
         if (!envelope) return {status:'group-membership-unavailable'};
       }
@@ -202,7 +239,7 @@ function createReleaseBootstrap({
     polling.unref();
   }
 
-  return { onWhatsAppReady, startPolling, transport, publicationControl };
+  return { onWhatsAppReady, previewScope, startPolling, transport, publicationControl };
 }
 
 module.exports = { createReleaseBootstrap, readIntent, validIntent };

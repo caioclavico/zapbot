@@ -285,3 +285,42 @@ test('preferência indisponível suspende só o destino sem tocar no recibo',asy
   assert.deepEqual(f.calls,[]);
   assert.equal(f.sends,0);
 });
+
+test('scope preview shares live membership and opt-out checks, with no send and no identifiers', async t => {
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  let reads=0;
+  const bot=createReleaseBootstrap({...f.options,allowGroupBatch:true,
+    activeGroupIds:async()=>{reads++;return ['11111@g.us','22222@g.us','22222@g.us','33333@c.us'];},
+    recipientAllowsAnnouncements:id=>id==='11111@g.us'});
+  const before=fs.readFileSync(f.intentPath);
+  assert.deepEqual(await bot.previewScope(),{status:'preview-only',version:'12.8.31',active:2,eligible:1});
+  assert.equal(reads,2);
+  assert.deepEqual(fs.readFileSync(f.intentPath),before);
+  assert.equal(fs.readdirSync(f.dir).some(x=>x.startsWith('.announcement-groups-')),false);
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.sends,0);
+});
+
+test('scope preview fails closed on membership drift or missing membership', async t => {
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  let reads=0;
+  assert.deepEqual(await createReleaseBootstrap({...f.options,allowGroupBatch:true,
+    activeGroupIds:async()=>++reads===1?['11111@g.us']:['22222@g.us']}).previewScope(),{status:'scope-drift'});
+  assert.deepEqual(await createReleaseBootstrap({...f.options,allowGroupBatch:true,
+    activeGroupIds:async()=>null}).previewScope(),{status:'group-membership-unavailable'});
+  assert.equal(f.sends,0);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('scope preview with no WhatsApp or group enrolment never queries membership', async t => {
+  const f=fixture();
+  t.after(()=>fs.rmSync(f.dir,{recursive:true,force:true}));
+  let reads=0;
+  const source=async()=>{reads++;return [];};
+  assert.deepEqual(await createReleaseBootstrap({...f.options,activeGroupIds:source}).previewScope(),{status:'disabled'});
+  assert.deepEqual(await createReleaseBootstrap({...f.options,allowGroupBatch:true,
+    activeGroupIds:source,isWhatsAppReady:()=>false}).previewScope(),{status:'not-ready'});
+  assert.equal(reads,0);
+});
