@@ -1,6 +1,13 @@
 # Versões do Odisseu
 
-## 0.23.0 — candidata, ainda não publicada
+## 0.23.1 — candidata, ainda não publicada
+
+- `!bloquear` atualiza a verificação de admin no próprio grupo, sem exigir lista manual no `.env`.
+- `!pk liga` mostra os oito líderes e separa os territórios ocupados; Liga e Insígnias têm atalhos no rodapé.
+- `!pk ranking` nomeia os ginásios e evita mensagens repetidas quando não há defesas.
+- A retomada da atualização aplica a migração da escolha entre Ash, Brock e Misty sem alterar os saves.
+
+## 0.23.0 — publicada
 
 - O `!ajuda` geral separa Grupo, Utilidades, Jogos e Administração.
 - Admins podem escolher se o grupo recebe avisos do Odisseu com `!bloquear anúncio` e `!desbloquear anúncio`.
