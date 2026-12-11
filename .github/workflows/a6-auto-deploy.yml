@@ -39,6 +39,8 @@ jobs:
   gates:
     if: >-
       !inputs.validate_plan &&
+      inputs.validation_node_digest == '' &&
+      inputs.validation_jvm_digest == '' &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/master' &&
       github.repository == 'caioclavico/zapbot' &&

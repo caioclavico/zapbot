@@ -693,6 +693,8 @@ class AutoDeployTests(unittest.TestCase):
         gates = workflow.split("  gates:", 1)[1].split("  plan-validation:", 1)[0]
         validation = workflow.split("  plan-validation:", 1)[1].split("  cutover:", 1)[0]
         self.assertIn("!inputs.validate_plan", gates)
+        self.assertIn("inputs.validation_node_digest == ''", gates)
+        self.assertIn("inputs.validation_jvm_digest == ''", gates)
         self.assertNotIn("google-github-actions/auth@", gates)
         self.assertIn("inputs.validate_plan &&", validation)
         self.assertIn("ODISSEU_PRODUCTION_DEPLOY_HOLD == 'true'", validation)
