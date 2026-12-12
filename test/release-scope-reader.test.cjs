@@ -107,7 +107,7 @@ with patch.object(scope.os, "geteuid", return_value=0):
         if expect!="reject": raise
     else:
         if expect!="ok" or len(result)!=1: raise RuntimeError("unexpected scope")
-`,name,keyPath,String(pid),String(uid),expect,...Object.values(policy)]);
+`,name,keyPath,String(pid),String(uid),expect,...Object.values(policy)], {cwd:path.resolve(__dirname,"..")});
  await run(process.pid,process.getuid(),'ok');
  assert.equal(reads,2);
  await run(process.pid+1,process.getuid(),'reject');
