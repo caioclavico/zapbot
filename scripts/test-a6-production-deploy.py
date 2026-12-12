@@ -453,7 +453,18 @@ class ProductionDeployTests(unittest.TestCase):
         self.assertFalse(json.loads(refused.stdout)["executeAllowed"])
         workflow = (ROOT / ".github/workflows/a6-pr-validation.yml").read_text(encoding="utf-8")
         self.assertNotIn("--execute", workflow)
-        self.assertNotIn("- master", workflow.split("pull_request:")[0])
+        # Pushes to master may validate the exact release, but must not deploy it.
+        validation_events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("      - master", validation_events.split("pull_request:", 1)[0])
+        self.assertIn("\npermissions:\n  contents: read\n", workflow)
+        self.assertNotIn("id-token: write", workflow)
+        self.assertNotIn("${{ secrets.", workflow)
+        deploy_workflow = (ROOT / ".github/workflows/a6-auto-deploy.yml").read_text(encoding="utf-8")
+        deploy_events = deploy_workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(
+            [line.strip() for line in deploy_events.splitlines() if line.startswith("  ") and not line.startswith("   ")],
+            ["workflow_dispatch:"],
+        )
         destroyed = subprocess.run(["bash", str(script), "volume rm odisseu-a6-cutover-datomic"], check=False, capture_output=True, text=True)
         self.assertEqual(destroyed.returncode, 2)
         if shutil.which("docker") is None:

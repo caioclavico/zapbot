@@ -95,6 +95,18 @@ class OidcTests(unittest.TestCase):
             with self.assertRaisesRegex(DeployError,"post_v3_auto_proof_invalid"):
                 self.verify(signature_check=signer, announcement_preview=changed)
 
+    def test_read_only_audience_cannot_open_a_deploy_plan(self):
+        signer = lambda _key, _message, sig: sig == b"signature"
+        for preview in ("", "c" * 64):
+            with self.subTest(preview=bool(preview)):
+                self.claims["aud"] = proof.binding(WINDOW, SHA, JVM, NODE, preview, check_only=True)
+                self.verify(signature_check=signer, announcement_preview=preview, check_only=True)
+                with self.assertRaisesRegex(DeployError, "post_v3_auto_proof_invalid"):
+                    self.verify(signature_check=signer, announcement_preview=preview)
+                self.claims["aud"] = proof.binding(WINDOW, SHA, JVM, NODE, preview)
+                with self.assertRaisesRegex(DeployError, "post_v3_auto_proof_invalid"):
+                    self.verify(signature_check=signer, announcement_preview=preview, check_only=True)
+
     def test_master_ref_requires_exact_branch_and_object(self):
         selected = {"ref": proof.REF, "object": {"sha": SHA, "type": "commit"}}
         self.assertEqual(proof.master_head(lambda *_: selected), SHA)
@@ -137,6 +149,12 @@ class PlannerTests(unittest.TestCase):
     def test_check_read_only_then_write_replay_without_legacy_input(self):
         checked = self.run_plan(True)
         self.assertFalse(self.installed.exists())
+        self.assertEqual(checked["sha"], SHA)
+        self.assertEqual(checked["nodeDigest"], NODE)
+        self.assertEqual(checked["jvmDigest"], JVM)
+        self.assertTrue(checked["holdProtected"])
+        proof.verify.assert_called_once()
+        self.assertIs(proof.verify.call_args.kwargs["check_only"], True)
         first = self.run_plan()
         self.assertEqual(first["planSha256"], checked["candidatePlanSha256"])
         self.assertFalse(first["reused"])
@@ -146,6 +164,17 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(self.installed.stat().st_mode & 0o777, 0o600)
         self.assertTrue(self.run_plan()["reused"])
         self.assertEqual(list(self.path.iterdir()), [self.installed])
+
+    def test_read_only_validates_requested_announcement_before_returning(self):
+        payload = json.dumps({**json.loads(PAYLOAD), "announcementPreview": "c" * 64})
+        runner = lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, self.rows, "")
+        with patch("a6_release_announcement.approved_panel", side_effect=ValueError("wrong approval")):
+            with self.assertRaisesRegex(DeployError, "announcement_approval_unavailable"):
+                planner.automatic(WINDOW, payload, check=True, runner=runner)
+        with patch("a6_release_announcement.approved_panel") as approved:
+            self.assertTrue(planner.automatic(WINDOW, payload, check=True, runner=runner)["valid"])
+            approved.assert_called_once_with(WINDOW, SHA, "c" * 64)
+        self.assertFalse(self.installed.exists())
 
     def test_conflict_cannot_overwrite(self):
         self.run_plan()
@@ -171,6 +200,23 @@ class PlannerTests(unittest.TestCase):
         with self.assertRaisesRegex(DeployError, "post_v3_auto_baseline_unknown"):
             self.run_plan()
         self.assertFalse(self.installed.exists())
+
+
+class CheckTransportTests(unittest.TestCase):
+    def test_never_calls_install_and_rejects_wrong_image(self):
+        import a6_admin_backup_client as client
+
+        source = "/var/backups/odisseu-a6/" + WINDOW + "/data"
+        spec = {"sha": SHA, "nodeDigest": NODE, "jvmDigest": JVM}
+        receipt = {"mode": "check-only", "valid": True, "holdProtected": True,
+                   "windowId": WINDOW, "candidatePlanSha256": "f" * 64, **spec}
+        with patch.object(client, "_call", return_value=receipt) as read:
+            self.assertEqual(client.automatic_plan_check(source, spec, "dry-proof"), receipt)
+            self.assertEqual(read.call_args.args[0], ["--post-v3-auto-plan-check", WINDOW])
+            self.assertEqual(json.loads(read.call_args.args[1])["proof"], "dry-proof")
+        with patch.object(client, "_call", return_value={**receipt, "nodeDigest": OLD_NODE}):
+            with self.assertRaisesRegex(client.ProductionBackupError, "post_v3_auto_check_invalid"):
+                client.automatic_plan_check(source, spec, "dry-proof")
 
 
 if __name__ == "__main__":

@@ -320,7 +320,10 @@ class OperationalWindowTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "a6-pr-validation.yml").read_text(encoding="utf-8")
         self.assertNotIn(CONFIRM, workflow)
         self.assertNotIn("A6_HOLD_STORE", workflow)
-        self.assertNotIn("- master", workflow.split("pull_request:")[0])
+        # Validation on master is allowed, but it must not acquire production credentials.
+        self.assertIn("\npermissions:\n  contents: read\n", workflow)
+        self.assertNotIn("id-token: write", workflow)
+        self.assertNotIn("${{ secrets.", workflow)
         dry = (ROOT / "scripts" / "a6-supervised-deploy.sh").read_text(encoding="utf-8")
         self.assertIn("apply_requires_live_recheck", dry)
         self.assertNotIn("a6_operational_window", dry)

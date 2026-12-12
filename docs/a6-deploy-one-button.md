@@ -73,3 +73,36 @@ O endpoint de referência da GitHub API precisa continuar público e disponível
 na VM; limite de requisições, indisponibilidade ou mudança para repositório
 privado bloqueiam o modo novo com segurança. A prova não concede autorização
 de deploy e não modifica HOLD, fila, anúncios ou flags do painel.
+
+
+## Recibo de validação separado da troca
+
+A sondagem chama apenas `--post-v3-auto-plan-check`. O token da sondagem tem
+audiência `check-only`; o helper de gravação recusa esse token, mesmo para
+o mesmo SHA, janela, imagens e prévia. A sondagem também recusa tokens de
+deploy. O recibo identifica a revisão, os dois digests, a janela e o hash do
+plano que foi validado sem gravar; se foi pedida uma prévia de anúncio, a
+aprovação privada é validada antes de devolver sucesso. HOLD é exigido e
+permanece intacto.
+
+A interface da sondagem não inicia o executor, não abre janela, não importa
+imagens nem autoriza envio. Ela falha fechada até que as imagens exatas
+estejam disponíveis no host. Ainda é necessário conectar o gatilho
+automático a essa sondagem, preparar os artefatos pela entrada oficial e
+publicar ao painel apenas o recibo vinculado à revisão atual. Um recibo
+de check-only nunca substitui a nova prova da janela real ao clicar em
+Fazer deploy.
+
+
+O transportador da sondagem já usa o mesmo workflow federado, mas roda
+somente o job `plan-validation`. Esse modo tem flag própria, é recusado
+com HOLD aberto, exige CI/CD da master e envio de dois Image IDs exatos
+já disponíveis na VM. O job de deploy não roda em `validate_plan`;
+não há SCP, importação de imagens, chamada ao starter ou emissão de
+anúncio por esse caminho. O único artefato é o recibo restrito.
+
+Antes de habilitar a flag: instalar o pacote correspondente, preparar
+as imagens pelo fluxo oficial e verificar o escopo privado do anúncio.
+O painel ainda precisa enviar `validate_plan=true` e vincular a leitura
+do recibo à revisão solicitada e ao ID da execução. Não usar envio
+automático de deploy como substituto para a sondagem.
