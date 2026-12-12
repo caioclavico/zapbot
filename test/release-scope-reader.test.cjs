@@ -76,7 +76,7 @@ test('does not replace a non-socket path',async t=>{
 });
 
 test('Linux host client checks the actual peer and compares two independent reads',
-     {skip:process.platform!=='linux'},async t=>{
+     {skip:process.platform!=='linux'||process.env.SCOPE_IMAGE_SMOKE==='1'},async t=>{
  const {execFile}=require('node:child_process');
  const {promisify}=require('node:util');
  const dir=fs.mkdtempSync('/tmp/release-scope-');

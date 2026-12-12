@@ -1,0 +1,142 @@
+name: Homologação isolada da manutenção do leitor Node
+on:
+  pull_request:
+    branches: [dev, master]
+    paths:
+      - '.github/workflows/a6-node-scope-maintenance-lab.yml'
+      - 'scripts/lib/release-scope-reader.cjs'
+      - 'scripts/a6_release_scope_reader.py'
+      - 'src/zapbot/core.cljs'
+      - 'test/release-scope-reader.test.cjs'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  node-scope-maintenance-lab:
+    if: github.event.pull_request.number == 240 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/a6-private-release-scope-reader'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LIVE_SHA: ec0c73ed3d3ca0045322d37bc89b7b05160ea2da
+      REVIEW_BASE: 028745d96c06dacf9088a1481a69c4cd099d43e0
+      REVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+      LIVE_IMAGE: sha256:56001eb33e3f71bfc97981b45b9464d018daed836a70e537386e92e691960793
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          path: review
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ec0c73ed3d3ca0045322d37bc89b7b05160ea2da
+          persist-credentials: false
+          path: live
+      - name: Aplicar somente o leitor à base da 0.23.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C review rev-parse HEAD)" = "$REVIEW_SHA"
+          test "$(git -C live rev-parse HEAD)" = "$LIVE_SHA"
+          git -C review diff --binary "$REVIEW_BASE" "$REVIEW_SHA" -- src/zapbot/core.cljs scripts/lib/release-scope-reader.cjs > "$RUNNER_TEMP/scope.patch"
+          test -s "$RUNNER_TEMP/scope.patch"
+          git -C live apply --index "$RUNNER_TEMP/scope.patch"
+          git -C live diff --cached --check
+          test "$(git -C live diff --cached --name-only)" = "$(printf '%s\n' scripts/lib/release-scope-reader.cjs src/zapbot/core.cljs)"
+          node --test review/test/release-scope-reader.test.cjs
+          python3 -m py_compile review/scripts/a6_release_scope_reader.py
+      - name: Ativar recuperação OCI no Docker descartável e verificar origem
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_HOST-}${DOCKER_CONTEXT-}"
+          test -z "$(docker ps -aq)"
+          sudo install -d -m 0755 /etc/docker
+          if sudo test -f /etc/docker/daemon.json; then sudo cat /etc/docker/daemon.json; else echo '{}'; fi |
+            jq '.features["containerd-snapshotter"]=true' > "$RUNNER_TEMP/lab-daemon.json"
+          sudo install -m 0644 "$RUNNER_TEMP/lab-daemon.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
+          test -z "$(docker ps -aq)"
+          docker info --format '{{json .DriverStatus}}' | grep io.containerd.snapshotter
+          gh api repos/caioclavico/zapbot/actions/artifacts/16460265527/zip > "$RUNNER_TEMP/rollback.zip"
+          echo "3bdc6e87bb0e61a05ff57570d339084d20310bef8e0d05e462201b7abeb48436  $RUNNER_TEMP/rollback.zip" | sha256sum -c
+          unzip -p "$RUNNER_TEMP/rollback.zip" node.tar.gz | docker image load
+          test "$(docker image inspect --format '{{.Id}}' odisseu-node:a6-ec0c73ed3d3c)" = "$LIVE_IMAGE"
+      - name: Construir Node-only e testar o binário no isolamento
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="odisseu-node:a6-${REVIEW_SHA:0:12}"
+          built=false
+          for attempt in 1 2 3; do
+            if docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$REVIEW_SHA" \
+              --label "io.odisseu.node.base-revision=$LIVE_SHA" --label io.odisseu.artifact.scope=node-reader-maintenance-lab \
+              -t "$image" -f live/Dockerfile live; then built=true; break; fi
+            sleep 15
+          done
+          test "$built" = true
+          test "$(docker image inspect --format '{{.Architecture}}|{{.Config.User}}' "$image")" = 'amd64|1000:1000'
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint node "$image" -e 'const m=require("./scripts/lib/release-scope-reader.cjs"); const fs=require("node:fs"); if(!fs.readFileSync("./target/main.js","utf8").includes("release-scope-reader.cjs") || m.startFromEnv({env:{}})!==null || require("./package.json").version!=="0.23.0") process.exit(1)'
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 -e SCOPE_IMAGE_SMOKE=1 \
+            -v "$PWD/review/test/release-scope-reader.test.cjs:/app/test/release-scope-reader.test.cjs:ro" \
+            --entrypoint node "$image" --test /app/test/release-scope-reader.test.cjs
+          echo "MAINTENANCE_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Ensaiar recuperação da imagem anterior sem sessão, rede ou Datomic
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "$(docker ps -aq)"
+          vol="scope-recovery-lab-$GITHUB_RUN_ID"
+          name="scope-node-lab-$GITHUB_RUN_ID"
+          old=odisseu-node:a6-ec0c73ed3d3c
+          test "$(docker image inspect --format '{{.Id}}' "$old")" = "$LIVE_IMAGE"
+          docker volume create "$vol"
+          cleanup(){ docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$vol" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          opts=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777
+               -e WHATSAPP_TRANSPORT=disabled -e RELEASE_ANNOUNCER_ENABLED=false
+               -v "$vol:/app/data")
+          docker run --rm "${opts[@]}" --entrypoint node "$old" -e 'require("node:fs").writeFileSync("/app/data/recovery-lab","synthetic-session-marker",{flag:"wx"})'
+          health(){
+            for i in {1..25}; do
+              if docker exec "$name" node -e 'fetch("http://127.0.0.1:3001/health").then(async r=>{if(!r.ok||(await r.json()).status!=="ok") process.exit(1)}).catch(()=>process.exit(1))'; then return 0; fi
+              sleep 2
+            done
+            return 1
+          }
+          docker run -d --name "$name" "${opts[@]}" "$MAINTENANCE_IMAGE"
+          health
+          docker stop "$name"
+          docker rm "$name"
+          # Deliberate failed start of a disposable candidate; recover with the exact old image.
+          docker run --name "$name" "${opts[@]}" --entrypoint node "$MAINTENANCE_IMAGE" -e 'process.exit(73)' && exit 1
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$name")" = 73
+          docker rm "$name"
+          docker run -d --name "$name" "${opts[@]}" "$old"
+          health
+          test "$(docker inspect --format '{{.Image}}' "$name")" = "$LIVE_IMAGE"
+          docker exec "$name" node -e 'if(require("node:fs").readFileSync("/app/data/recovery-lab","utf8")!=="synthetic-session-marker")process.exit(1)'
+          echo 'Node anterior saudável; marcador sintético preservado. Sem WhatsApp, sessão real, JVM, Datomic ou fila.'
+      - name: Exportar evidência imutável do ensaio, sem publicar ou fazer deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 evidence
+          python3 live/scripts/a6_image_transfer.py export --directory "$PWD/evidence" --service node --sha "$REVIEW_SHA" --ref "$MAINTENANCE_IMAGE"
+          sha256sum "$RUNNER_TEMP/scope.patch" | cut -d' ' -f1 > evidence/scope-patch.sha256
+          printf '%s\n' "$LIVE_SHA" > evidence/source-revision.txt
+          (cd evidence && sha256sum node.json node.tar.gz scope-patch.sha256 source-revision.txt | tee SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-node-scope-maintenance-lab-${{ github.event.pull_request.head.sha }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
