@@ -19,6 +19,15 @@ on:
         type: string
         default: ""
 
+      approved_node_digest:
+        description: Image ID do Node no recibo de validação confirmado no painel
+        type: string
+        default: ""
+      approved_jvm_digest:
+        description: Image ID da JVM no recibo de validação confirmado no painel
+        type: string
+        default: ""
+
       validate_plan:
         description: Somente validar o plano na VM, mantendo o HOLD e sem iniciar a troca
         type: boolean
@@ -72,10 +81,14 @@ jobs:
           REQUEST_ID: ${{ inputs.request_id }}
           ANNOUNCEMENT_PREVIEW: ${{ inputs.announcement_preview }}
           AUTOMATIC_PLAN: ${{ vars.ODISSEU_A6_AUTOMATIC_PLAN_ENABLED }}
+          A6_APPROVED_NODE: ${{ inputs.approved_node_digest }}
+          A6_APPROVED_JVM: ${{ inputs.approved_jvm_digest }}
         run: |
           set -euo pipefail
           [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          [[ "$A6_APPROVED_NODE" =~ ^sha256:[a-f0-9]{64}$ && "$A6_APPROVED_JVM" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$A6_APPROVED_NODE" != "$A6_APPROVED_JVM"
           if [[ -n "$ANNOUNCEMENT_PREVIEW" ]]; then
             [[ "$ANNOUNCEMENT_PREVIEW" =~ ^[0-9a-f]{64}$ ]]
             test "$AUTOMATIC_PLAN" = true
@@ -187,6 +200,7 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: read
+      actions: read
       id-token: write
     concurrency:
       group: odisseu-a6-production-window
@@ -211,6 +225,18 @@ jobs:
           ODISSEU_GCP_WIF_PROVIDER: ${{ vars.ODISSEU_GCP_WIF_PROVIDER }}
           ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT }}
         run: python3 scripts/a6_auto_deploy.py --cutover
+      - name: Obter somente as imagens homologadas e confirmadas no painel
+        id: bind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.sha }}
+          A6_APPROVED_NODE: ${{ inputs.approved_node_digest }}
+          A6_APPROVED_JVM: ${{ inputs.approved_jvm_digest }}
+          A6_IMAGE_DIR: ${{ runner.temp }}/a6-images
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 scripts/a6_fetch_homologated_images.py
       - name: Autenticar com identidade efêmera
         if: vars.ODISSEU_GCP_WIF_PROVIDER != '' && vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT != ''
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -223,15 +249,6 @@ jobs:
       - name: Instalar o gcloud sem chave JSON
         if: vars.ODISSEU_GCP_WIF_PROVIDER != '' && vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT != ''
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-      - name: Construir e exportar as imagens deste SHA
-        id: bind
-        env:
-          SOURCE_SHA: ${{ github.sha }}
-          A6_IMAGE_DIR: ${{ runner.temp }}/a6-images
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          python3 scripts/a6_bind_auto_images.py
       - name: Reler o hold imediatamente antes do cutover
         env:
           GH_TOKEN: ${{ github.token }}
