@@ -1003,7 +1003,10 @@ class SupervisedWindowTests(unittest.TestCase):
         self.assertNotIn("--window", workflow)
         self.assertNotIn("executar-janela-a6", workflow)
         self.assertNotIn("A6_SUPERVISED_RUNNER", workflow)
-        self.assertNotIn("- master", workflow.split("pull_request:")[0])
+        # Validation on master is allowed, but it must not acquire production credentials.
+        self.assertIn("\npermissions:\n  contents: read\n", workflow)
+        self.assertNotIn("id-token: write", workflow)
+        self.assertNotIn("${{ secrets.", workflow)
 
 
 class ImageTransferTests(unittest.TestCase):
