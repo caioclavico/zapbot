@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import a6_post_v3_backup as post
+import a6_post_v3_node_origin as node_origin
 from a6_production_contract import DATOMIC_SOURCE
 from a6_production_deploy import DeployError
 
@@ -237,6 +238,8 @@ def _rollback_from_registry(bootstrap, runner):
         raise DeployError("post_v3_auto_baseline_invalid")
     jvm, node = (row[0] for row in rows)
     anchor = post.plan(bootstrap)
+    if node_origin.BINDING & anchor.keys():
+        raise DeployError("post_v3_auto_baseline_unknown")
     revisions = set()
     candidates = [anchor]
     for i, path in enumerate(PLAN_ROOT.iterdir()):
@@ -256,9 +259,20 @@ def _rollback_from_registry(bootstrap, runner):
             revisions.add(entry["imageSha"])
     if (anchor["rollbackJvmDigest"], anchor["rollbackNodeDigest"]) == (jvm, node):
         revisions.add(anchor["rollbackSha"])
-    if len(revisions) != 1:
+    if len(revisions) == 1:
+        return revisions.pop(), jvm, node, anchor
+    if revisions:
         raise DeployError("post_v3_auto_baseline_unknown")
-    return revisions.pop(), jvm, node, anchor
+    try:
+        observed_origin, proof = node_origin.read_origin(node, post.legacy_plan)
+        if (observed_origin["jvmDigest"] != jvm
+                or any(observed_origin[k] != anchor[k] for k in ("system", "database", "auditCodeSha256"))):
+            raise ValueError()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise DeployError("post_v3_auto_baseline_unknown") from exc
+    return observed_origin["baseRevision"], jvm, node, {
+        **anchor, "rollbackNodeSha": observed_origin["nodeRevision"], "rollbackOriginProof": proof,
+    }
 
 
 def automatic(window, payload, *, check=False, runner=subprocess.run):
@@ -302,6 +316,7 @@ def automatic(window, payload, *, check=False, runner=subprocess.run):
         "rollbackSha": rollback, "rollbackJvmDigest": jvm, "rollbackNodeDigest": node,
         **{k: anchor[k] for k in ("system", "database", "auditCodeSha256")},
     }
+    candidate.update({key: anchor[key] for key in node_origin.BINDING if key in anchor})
     _verify_audit_code(candidate)
     post.verify_images(candidate)
     sources, capacity = _source_containers(candidate, runner), _capacity()
