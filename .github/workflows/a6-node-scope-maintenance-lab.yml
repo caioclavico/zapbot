@@ -44,7 +44,7 @@ jobs:
           git -C live apply --index "$RUNNER_TEMP/scope.patch"
           git -C live diff --cached --check
           test "$(git -C live diff --cached --name-only)" = "$(printf '%s\n' scripts/lib/release-scope-reader.cjs src/zapbot/core.cljs)"
-          node --test review/test/release-scope-reader.test.cjs
+          (cd review && node --test test/release-scope-reader.test.cjs)
           python3 -m py_compile review/scripts/a6_release_scope_reader.py
       - name: Ativar recuperação OCI no Docker descartável e verificar origem
         env:
