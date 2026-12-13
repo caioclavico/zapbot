@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      IMAGE_RUN: '49180326033'
-      IMAGE_SHA: 6cea8985864d9a9f0c36c2470836d276bffd5287
+      IMAGE_RUN: '49180704096'
+      IMAGE_SHA: d8918c8d76f08435fde0709275d69f169ceb1433
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
