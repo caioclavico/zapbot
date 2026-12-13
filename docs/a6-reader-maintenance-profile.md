@@ -36,3 +36,14 @@ Para produção, o adaptador oficial ainda precisa fornecer a medição real,
 reservar atomicamente a transação antes de qualquer ação e inscrever a
 observação após a troca. O teste e a cópia da imagem não substituem a
 autorização operacional do operador.
+
+## Encadeamento com o executor
+
+O adaptador chama a admissão antes de reservar a tentativa e de novo antes
+da troca. O diário reservado é durável e não pode ser sobrescrito. Uma
+resposta perdida pode recuperar o desfecho da mesma autorização, sem repetir
+a troca. Uma tentativa de resultado incerto continua bloqueada. O driver
+é responsável por observar ou recuperar só o Node autorizado, sob a trava,
+e nunca iniciar o Node novo sem a verificação final. Os testes desta etapa
+usam um driver isolado, além do ensaio Docker das montagens; não foi ligado
+um ponto de entrada root em produção.

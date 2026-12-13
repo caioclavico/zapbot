@@ -53,5 +53,6 @@ jobs:
           set -euo pipefail
           python3 -B profile/scripts/test-a6-node-reader-maintenance-profile.py
           python3 -B profile/scripts/test-a6-node-reader-maintenance-admission.py
+          python3 -B profile/scripts/test-a6-node-reader-maintenance-executor.py
           sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_RUN_ID="$GITHUB_RUN_ID" ODISSEU_DISPOSABLE_DOCKER_LAB=1 \
             /usr/bin/python3 -B profile/scripts/test-a6-node-reader-runtime-lab.py reader
