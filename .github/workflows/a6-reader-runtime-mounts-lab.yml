@@ -54,5 +54,20 @@ jobs:
           python3 -B profile/scripts/test-a6-node-reader-maintenance-profile.py
           python3 -B profile/scripts/test-a6-node-reader-maintenance-admission.py
           python3 -B profile/scripts/test-a6-node-reader-maintenance-executor.py
+          python3 -B profile/scripts/test-a6-node-reader-maintenance-official.py
           sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_RUN_ID="$GITHUB_RUN_ID" ODISSEU_DISPOSABLE_DOCKER_LAB=1 \
             /usr/bin/python3 -B profile/scripts/test-a6-node-reader-runtime-lab.py reader
+
+      - name: Produzir kit de leitura oficial para revisão, sem instalar
+        working-directory: profile
+        run: |
+          set -euo pipefail
+          mkdir -m 700 admin-kit
+          python3 -B scripts/a6_build_admin_bundle.py --directory "$PWD/admin-kit" --sha "$(git rev-parse HEAD)"
+          sha256sum admin-kit/* | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-reader-preflight-admin-kit-${{ github.event.pull_request.head.sha }}
+          path: profile/admin-kit/*
+          if-no-files-found: error
+          retention-days: 7
