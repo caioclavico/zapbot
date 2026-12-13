@@ -13,7 +13,7 @@ import a6_node_reader_maintenance_profile as p
 
 ORIGIN = dict(hold=True,datomicExclusive=True,sourceWindow="gha-42",
     **{k:"a"*64 for k in ("sourcePlanSha256","checkpointSha256","runtimeConfigSha256",
-                         "backupManifestSha256","scopeKeyFingerprint")},
+                         "backupManifestSha256","scopeKeyFingerprint", "scopeSpecSha256")},
     containers={k:dict(id=str(i+1)*64,image=v[0],state=v[1],autoRemove=False,health="healthy")
                 for i,(k,v) in enumerate(p.EXPECTED.items())},
     nodeMounts=(("bind","/protected/session","/app/.wwebjs_auth_a6_cutover",True),

@@ -146,6 +146,7 @@ jobs:
           python3 scripts/test-a6-node-reader-maintenance-profile.py
           python3 scripts/test-a6-node-reader-maintenance-admission.py
           python3 scripts/test-a6-node-reader-maintenance-executor.py
+          python3 scripts/test-a6-node-reader-maintenance-docker.py
           python3 scripts/test-a6-node-reader-maintenance-official.py
           python3 scripts/test-a6-container-residues.py
           python3 scripts/test-a6-v3-recovery.py

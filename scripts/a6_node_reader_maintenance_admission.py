@@ -90,7 +90,7 @@ def verify_operator(message, signature):
 def bind_origin(snapshot):
     required={"hold","containers","nodeMounts","plannedMounts","datomicExclusive",
               "sourceWindow","sourcePlanSha256","checkpointSha256","runtimeConfigSha256",
-              "backupManifestSha256","scopeKeyFingerprint"}
+              "backupManifestSha256","scopeKeyFingerprint", "scopeSpecSha256"}
     require(type(snapshot) is dict and set(snapshot)==required,"reader-maintenance-source-invalid")
     profile.check_topology(hold=snapshot["hold"], containers=snapshot["containers"],
                            node_mounts=snapshot["nodeMounts"], declared_mounts=snapshot["plannedMounts"],
@@ -98,7 +98,7 @@ def bind_origin(snapshot):
     require(valid(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", snapshot["sourceWindow"])
             and all(valid(HEX,snapshot[k]) for k in (
               "sourcePlanSha256","checkpointSha256","runtimeConfigSha256","backupManifestSha256",
-              "scopeKeyFingerprint")), "reader-maintenance-source-invalid")
+              "scopeKeyFingerprint", "scopeSpecSha256")), "reader-maintenance-source-invalid")
     return sha(snapshot)
 
 
