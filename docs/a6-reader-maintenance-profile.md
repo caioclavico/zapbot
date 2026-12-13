@@ -20,3 +20,19 @@ homologar a admissão no executor com o perfil exato (incluindo retomada),
 verificar as duas montagens reais e preparar a autorização operacional
 separada no procedimento oficial. Não reetiquetar a imagem para fazê-la
 passar na regra antiga.
+
+## Admissão da transação
+
+O verificador novo é separado da autorização histórica e só retorna uma
+decisão ao executor. A assinatura Ed25519 cobre a imagem, arquivo, origem,
+backup, montagens e configuração, com validade máxima de 120 segundos.
+Com a trava oficial mantida, exige duas medições iguais da origem e
+recusa reuso conhecido, outra finalidade, troca de identidade e prova
+vencida, mesmo se o artefato for o original. Não guarda chave privada.
+Os testes do Linux usam uma chave descartável.
+
+A interface não mede o host sozinha e não instala ou ativa a configuração.
+Para produção, o adaptador oficial ainda precisa fornecer a medição real,
+reservar atomicamente a transação antes de qualquer ação e inscrever a
+observação após a troca. O teste e a cópia da imagem não substituem a
+autorização operacional do operador.

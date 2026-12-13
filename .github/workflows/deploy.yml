@@ -91,6 +91,7 @@ jobs:
           python3 scripts/test-ci-ssh.py
           python3 scripts/test-production-deploy-hold.py
           python3 scripts/test-a6-node-reader-maintenance-profile.py
+          python3 scripts/test-a6-node-reader-maintenance-admission.py
           python3 scripts/test-a6-delivery.py
           python3 scripts/test-a6-datomic-writers.py
           python3 scripts/test-resolve-gce-instance.py
