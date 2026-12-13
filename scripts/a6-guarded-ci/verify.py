@@ -1,4 +1,4 @@
-import fcntl,json,os,re,subprocess,sys
+import fcntl,json,os,re,shutil,subprocess,sys
 from pathlib import Path
 P=Path
 ref=sys.argv[1];top=P(ref+"-image").resolve();root=top/"root"
@@ -64,10 +64,12 @@ main().then(x=>console.log(JSON.stringify(x))).catch(e=>{
  console.error(JSON.stringify({code:e.code||e.message})); process.exitCode=1;
 });
 """)
+chroot=shutil.which("chroot",path="/usr/sbin:/usr/bin:/sbin:/bin")
+assert chroot is not None,"runner missing chroot"
 def run(args,extra=None,body=None):
     opts=["/usr/bin/unshare","-Urn","--","/bin/sh","-ec",
-          'test "$(grep -c : /proc/net/dev)" = 1 && grep -q "lo:" /proc/net/dev || exit 70; exec /usr/sbin/chroot "$@"',
-          "isolation",str(root)]
+          'test "$(grep -c : /proc/net/dev)" = 1 && grep -q "lo:" /proc/net/dev || exit 70; exec "$@"',
+          "isolation",chroot,str(root)]
     # Drop namespace capabilities before running application code where available.
     if (root/"usr/bin/setpriv").is_file():
         opts+=["/usr/bin/setpriv","--no-new-privs","--inh-caps=-all","--ambient-caps=-all","--bounding-set=-all","--"]
