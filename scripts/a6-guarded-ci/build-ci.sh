@@ -57,12 +57,12 @@ PY
 sudo umoci unpack --image "$base/oci:verified" "$base/unpacked"
 ln -s unpacked/rootfs "$base/root"
 lib="$base/root/app/scripts/lib"
-cmp "$scripts/release-announcer-guard.cjs" "$lib/release-announcer-guard.cjs"
-cmp "$scripts/release-announcer-control.cjs" "$lib/release-announcer-control.cjs"
-cmp "$scripts/$short-ingress.cjs" "$lib/release-intent-ingress.cjs"
+sudo cmp "$scripts/release-announcer-guard.cjs" "$lib/release-announcer-guard.cjs"
+sudo cmp "$scripts/release-announcer-control.cjs" "$lib/release-announcer-control.cjs"
+sudo cmp "$scripts/$short-ingress.cjs" "$lib/release-intent-ingress.cjs"
 if [[ "$ROLE" == scope-reader ]]; then
-  test -f "$lib/release-scope-reader.cjs"
-  grep -Fq release-scope-reader.cjs "$base/root/app/target/main.js"
+  sudo test -f "$lib/release-scope-reader.cjs"
+  sudo grep -Fq release-scope-reader.cjs "$base/root/app/target/main.js"
 fi
 host_guard="$(mktemp -d "$RUNNER_TEMP/a6-durable.XXXXXX")"
 case "$(stat -f -c %T "$host_guard")" in tmpfs|ramfs) exit 1;; esac
@@ -76,5 +76,5 @@ trap 'sudo umount "$node_guard"' EXIT
  cd "$RUNNER_TEMP"
  sudo env A6_CI_HOST_GUARD="$host_guard" python3 -B "$scripts/verify.py" "$short"
 ) | tee evidence/routes.log
-cmp -s /dev/null evidence/routes.log && exit 1
+sudo cmp -s /dev/null evidence/routes.log && exit 1
 (cd evidence && sha256sum node.oci.tar identity.json routes.log > SHA256SUMS)
