@@ -1,0 +1,47 @@
+name: Homologar perfil A6 e trava compartilhada
+on:
+  push:
+    branches: [ci/a6-guarded-profile-20261213]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      IMAGE_RUN: '49180082784'
+      IMAGE_SHA: 76431d4861a4ff28d5143217a52d236f0c479b89
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validar quatro runtimes contra um único inode de trava e marcador
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/a6-guarded-coupled/verify-coupled.sh
+      - name: Publicar apenas código de verificação do host e evidência
+        id: host
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-host-guard-coupled-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Vincular ao perfil check-only e provar recusa antes de ação
+        shell: bash
+        env:
+          HOST_ARTIFACT: ${{ steps.host.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/a6-guarded-coupled/assemble_profile.py "$RUNNER_TEMP/coupled-root" \
+            scripts/a6-guarded-coupled/profile_check.py binding "$IMAGE_SHA" "$IMAGE_RUN" \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$HOST_ARTIFACT"
+          (cd binding && sha256sum profile_check.py pinned-profile.json > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-guarded-pinned-profile-${{ github.sha }}
+          path: binding/
+          if-no-files-found: error
+          retention-days: 14
