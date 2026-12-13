@@ -1,7 +1,7 @@
 import fcntl,json,os,re,shutil,subprocess,sys
 from pathlib import Path
 P=Path
-ref=sys.argv[1];top=P(ref+"-image").resolve();root=top/"root"
+ref=sys.argv[1];top=P(ref+"-image").resolve();root=(top/"root").resolve(strict=True)
 idx=json.loads((top/"oci/index.json").read_bytes())
 manifest=idx["manifests"][0]["digest"]
 node="/usr/local/bin/node"
@@ -9,13 +9,14 @@ controlbin="/app/scripts/lib/release-announcer-control.cjs"
 ingress="/app/scripts/lib/release-intent-ingress.cjs"
 app_version=json.loads((root/"app/package.json").read_bytes())["version"]
 data=root/"app/data"; data.mkdir(exist_ok=True)
+os.chown(data,1000,1000)
 assert not data.is_symlink()
 if (data/"fixture-probe.cjs").is_file():
     assert {f.name for f in data.iterdir()}=={"fixture-probe.cjs","validated-release"}
     assert not any((data/"validated-release").iterdir())
     (data/"fixture-probe.cjs").unlink();(data/"validated-release").rmdir()
 assert not any(data.iterdir())
-cdir=data/"validated-release"; cdir.mkdir(mode=0o700)
+cdir=data/"validated-release"; cdir.mkdir(mode=0o700); os.chown(cdir,1000,1000)
 control=cdir/"control.json"; lease=cdir/"control.json.publication-inflight"
 queue=data/"fixture-queue.log"; sends=data/"fixture-send.log"
 runtime_guard=root/"run/odisseu-announcer-guard"
@@ -64,18 +65,21 @@ main().then(x=>console.log(JSON.stringify(x))).catch(e=>{
  console.error(JSON.stringify({code:e.code||e.message})); process.exitCode=1;
 });
 """)
-chroot=shutil.which("chroot",path="/usr/sbin:/usr/bin:/sbin:/bin")
-assert chroot is not None,"runner missing chroot"
+sandbox = """
+import os,sys,ctypes
+with open("/proc/net/dev",encoding="ascii") as f:
+    devices=[x.split(":")[0].strip() for x in f if ":" in x]
+assert devices==["lo"],devices
+assert ctypes.CDLL(None,use_errno=True).prctl(38,1,0,0,0)==0
+os.chroot(sys.argv[1]);os.chdir("/")
+os.setgroups([]);os.setgid(1000);os.setuid(1000)
+assert os.getuid()==1000 and os.getgid()==1000
+os.execv(sys.argv[2],sys.argv[2:])
+"""
 def run(args,extra=None,body=None):
-    opts=["/usr/bin/unshare","-Urn","--","/bin/sh","-ec",
-          'test "$(grep -c : /proc/net/dev)" = 1 && grep -q "lo:" /proc/net/dev || exit 70; exec "$@"',
-          "isolation",chroot,str(root)]
-    # Drop namespace capabilities before running application code where available.
-    if (root/"usr/bin/setpriv").is_file():
-        opts+=["/usr/bin/setpriv","--no-new-privs","--inh-caps=-all","--ambient-caps=-all","--bounding-set=-all","--"]
-    p=subprocess.run(opts+[node,*args],env={"PATH":"/usr/local/bin:/usr/bin:/bin",**(extra or {})},
+    opts=["/usr/bin/unshare","--net","--",sys.executable,"-I","-c",sandbox,str(root)]
+    return subprocess.run(opts+[node,*args],env={"PATH":"/usr/local/bin:/usr/bin:/bin",**(extra or {})},
                   input=body,text=True,capture_output=True,timeout=12)
-    return p
 p=run(["--version"])
 assert p.returncode==0 and re.fullmatch(r"v[0-9.]+",p.stdout.strip()),p.stderr
 print(ref,manifest,"Node",p.stdout.strip(),"app",app_version,"network=loopback-only",flush=True)
@@ -90,7 +94,7 @@ def reset(state):
     ready.touch(mode=0o644)
     if state!="absent":
         control.write_text(json.dumps(dict(version=1,state=state,updatedAt="fixture",reason="lab")))
-        control.chmod(0o600)
+        control.chmod(0o600); os.chown(control,1000,1000)
 def result_state():
     return json.loads(control.read_bytes())["state"] if control.exists() else "absent"
 blocked_profiles=[
@@ -119,7 +123,7 @@ for condition,route,before,expected in cases:
                 else: raise RuntimeError("fixture not exclusive")
         elif condition=="recovery-pending": pending.touch(mode=0o600)
         elif condition=="guard-not-ready": ready.unlink()
-        elif condition=="publication-inflight": lease.touch(mode=0o600)
+        elif condition=="publication-inflight": lease.touch(mode=0o600); os.chown(lease,1000,1000)
         if route in ("resume","initialize-open"):
             out=run([controlbin,route,env["RELEASE_ANNOUNCEMENT_CONTROL_PATH"]])
         else:
@@ -152,7 +156,7 @@ def after_uncertain():
         control.unlink(missing_ok=True)
         if start!="absent":
             control.write_text(json.dumps(dict(version=1,state=start,updatedAt="fixture",reason="lab")))
-            control.chmod(0o600)
+            control.chmod(0o600); os.chown(control,1000,1000)
         before=control.read_bytes() if control.exists() else None
         if cmd=="publisher":
             p=run(["/app/data/fixture-probe.cjs",cmd],env,body)
