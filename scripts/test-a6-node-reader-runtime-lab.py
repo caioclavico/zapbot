@@ -64,6 +64,17 @@ def run_test(review):
     old = "odisseu-node:a6-ec0c73ed3d3c"
     assert docker("image", "inspect", "--format", "{{.Id}}", old) == p.EXPECTED["node"][0]
     name = "odisseu-reader-mount-lab-" + os.environ["GITHUB_RUN_ID"]
+    retained = name + "-retained"
+    def health():
+        for _ in range(30):
+            result = subprocess.run(["/usr/bin/docker", "exec", name, "node", "-e",
+                'fetch("http://127.0.0.1:3001/health").then(async r=>{if(!r.ok||(await r.json()).status!=="ok")process.exit(1)}).catch(()=>process.exit(1))'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=6)
+            if result.returncode == 0:
+                return
+            time.sleep(1)
+        raise AssertionError("old_image_unhealthy")
     with tempfile.TemporaryDirectory(prefix="reader-docker-lab-") as root:
         root=Path(root)
         channel, key, state = root/"scope", root/"key", root/"data"
@@ -88,6 +99,12 @@ def run_test(review):
         for k,v in env.items():
             flat+=["-e",f"ODISSEU_RELEASE_SCOPE_{k}={v}"]
         try:
+            old_id=docker("run","-d","--name",name,*LINUX,*OFF,"--mount",mount_data,old)
+            assert inspect(name,"{{.Id}}")==old_id
+            health()
+            docker("stop","-t","10",old_id)
+            docker("rename",old_id,retained)
+            assert inspect(retained,"{{.Id}}|{{.State.Running}}|{{.HostConfig.AutoRemove}}")==old_id+"|false|false"
             new=docker("run","-d","--name",name,*LINUX,*OFF,"--mount",mount_data,
                        "--mount",mount_scope,"--mount",mount_key,*flat,"--entrypoint","node",p.REF,"-e",NODE)
             assert re.fullmatch(r"[a-f0-9]{64}",new)
@@ -118,23 +135,17 @@ def run_test(review):
             docker("stop","-t","10",name)
             assert inspect(name,"{{.State.ExitCode}}")=="73"
             docker("rm",name)
-            docker("run","-d","--name",name,*LINUX,*OFF,"--mount",mount_data,old)
-            for _ in range(30):
-                result=subprocess.run(["/usr/bin/docker","exec",name,"node","-e",
-                    'fetch("http://127.0.0.1:3001/health").then(async r=>{if(!r.ok||(await r.json()).status!=="ok")process.exit(1)}).catch(()=>process.exit(1))'],
-                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=6)
-                if result.returncode==0:
-                    break
-                time.sleep(1)
-            else:
-                raise AssertionError("old_image_unhealthy")
-            assert inspect(name,"{{.Image}}")==p.EXPECTED["node"][0]
+            docker("rename",retained,name)
+            docker("start",old_id)
+            health()
+            assert inspect(name,"{{.Id}}|{{.Image}}")==old_id+"|"+p.EXPECTED["node"][0]
             assert hashlib.sha256(marker.read_bytes()).hexdigest()==old_digest
             print("Verified rollback image healthy; synthetic state kept. No live session, network, JVM or queue.")
         finally:
             # Name constrained to this disposable runner and checked empty at entry.
-            try: docker("rm","-f",name)
-            except (subprocess.CalledProcessError,subprocess.TimeoutExpired): pass
+            for n in (name,retained):
+                try: docker("rm","-f",n)
+                except (subprocess.CalledProcessError,subprocess.TimeoutExpired): pass
 
 
 if __name__=="__main__":
