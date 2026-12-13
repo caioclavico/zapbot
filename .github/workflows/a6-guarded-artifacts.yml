@@ -70,6 +70,7 @@ jobs:
           mkdir evidence
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -B scripts/a6-guarded-ci/fixture-host/test-a6-node-reader-maintenance-admission.py
+          python3 -B scripts/a6-guarded-ci/test_profile_check.py
           tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf evidence/host-guarded-ci.tar \
             -C scripts/a6-guarded-ci fixture-host recovery_probe.py
           (cd evidence && sha256sum host-guarded-ci.tar > SHA256SUMS)
