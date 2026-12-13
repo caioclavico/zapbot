@@ -1,0 +1,81 @@
+name: Artefatos A6 com trava comum (somente CI)
+on:
+  push:
+    branches: [ci/a6-guarded-artifacts-20261213]
+permissions:
+  contents: read
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: candidate
+            revision: e9403a04715ca3ba6e7c67be638d805b262a6c6a
+            base: e9403a04715ca3ba6e7c67be638d805b262a6c6a
+          - role: active-replacement
+            revision: ec0c73ed3d3ca0045322d37bc89b7b05160ea2da
+            base: ec0c73ed3d3ca0045322d37bc89b7b05160ea2da
+          - role: rollback-variant
+            revision: 13dc135ad76feba54673ad77c4dd57b08cc653c6
+            base: 13dc135ad76feba54673ad77c4dd57b08cc653c6
+          - role: scope-reader
+            revision: 1a9b9094e002ad2c2f59769bbe8cbd3545157184
+            base: ec0c73ed3d3ca0045322d37bc89b7b05160ea2da
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: ci
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.base }}
+          persist-credentials: false
+          path: source
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: matrix.role == 'scope-reader'
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          fetch-depth: 0
+          path: reader
+      - name: Compilar do código e ensaiar sem rede ou dados reais
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ matrix.base }}
+          SOURCE_REV: ${{ matrix.revision }}
+          ROLE: ${{ matrix.role }}
+        run: bash ci/scripts/a6-guarded-ci/build-ci.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-guarded-${{ matrix.role }}-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Empacotar somente a entrada de ensaio do host
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT:$GITHUB_EVENT_NAME:$GITHUB_REF" = github-hosted:push:refs/heads/ci/a6-guarded-artifacts-20261213
+          mkdir evidence
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B scripts/a6-guarded-ci/fixture-host/test-a6-node-reader-maintenance-admission.py
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf evidence/host-guarded-ci.tar \
+            -C scripts/a6-guarded-ci fixture-host recovery_probe.py
+          (cd evidence && sha256sum host-guarded-ci.tar > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-guarded-host-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
