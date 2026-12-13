@@ -53,7 +53,8 @@ def run(root,route,state,condition):
          "RELEASE_ANNOUNCEMENT_GROUP_BATCH":"true","RELEASE_ANNOUNCEMENT_WINDOW_ID":"lab-guard-01",
          "RELEASE_ANNOUNCEMENT_IMAGE_SHA":"a"*40,"RELEASE_ANNOUNCEMENT_CONTROL_PATH":addr+"control.json",
          "RELEASE_ANNOUNCEMENT_INTENT_PATH":addr+"lab-guard-01.intent.json"}
-    c=subprocess.run(["unshare","--net","--","/usr/sbin/chroot","--userspec=1000:1000",str(root),
+    as_node = "import os,sys;os.chroot(sys.argv[1]);os.chdir('/');os.setgroups([]);os.setgid(1000);os.setuid(1000);os.execv(sys.argv[2],sys.argv[2:])"
+    c=subprocess.run(["unshare","--net","--",sys.executable,"-I","-c",as_node,str(root),
                       "/usr/local/bin/node","/app/data/guard-fixture.cjs",route,state,condition],
                       env=env,check=True,capture_output=True,text=True,timeout=20)
     return json.loads(c.stdout)
