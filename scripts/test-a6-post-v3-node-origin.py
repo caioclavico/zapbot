@@ -60,6 +60,29 @@ class TestOrigins(unittest.TestCase):
         raw = create(ORIGIN)
         self.assertEqual(self.verify(raw), (ORIGIN, hashlib.sha256(raw).hexdigest()))
 
+    @unittest.skipUnless(__import__("sys").platform == "linux", "openssl Linux da VM")
+    def test_real_ed25519_verifier_with_disposable_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            secret, public, body, sig = (d / n for n in ("private", "public", "body", "sig"))
+            def openssl(*args):
+                subprocess.run(["/usr/bin/openssl", *map(str, args)], check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            openssl("genpkey", "-algorithm", "ED25519", "-out", secret)
+            openssl("pkey", "-in", secret, "-pubout", "-outform", "DER", "-out", public)
+            body.write_bytes(origin.DOMAIN + origin.canonical(ORIGIN))
+            openssl("pkeyutl", "-sign", "-rawin", "-inkey", secret, "-in", body, "-out", sig)
+            with patch.object(origin, "_read_private", return_value=public.read_bytes()):
+                signed = record(ORIGIN, sig.read_bytes())
+                self.assertEqual(self.verify(signed, sig=origin._verify_operator)[0], ORIGIN)
+                with self.assertRaisesRegex(ValueError, "unverified"):
+                    self.verify(record({**ORIGIN,"observationSha256":"1"*64}, sig.read_bytes()),
+                                sig=origin._verify_operator)
+                openssl("genpkey", "-algorithm", "ED25519", "-out", secret)
+                openssl("pkeyutl", "-sign", "-rawin", "-inkey", secret, "-in", body, "-out", sig)
+                with self.assertRaisesRegex(ValueError, "unverified"):
+                    self.verify(record(ORIGIN, sig.read_bytes()),sig=origin._verify_operator)
+
     def test_wrong_signer_tampering_different_base_and_noncanonical(self):
         raw = create(ORIGIN)
         for data in (record(ORIGIN, b"X"*64),

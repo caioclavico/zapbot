@@ -1,0 +1,43 @@
+name: Kit administrativo da origem Node-only (ensaio)
+on:
+  pull_request:
+    branches: [dev, master]
+    paths:
+      - '.github/workflows/a6-node-origin-admin-lab.yml'
+      - 'scripts/a6_post_v3_node_origin.py'
+      - 'scripts/a6_post_v3_plan.py'
+      - 'scripts/a6_post_v3_backup.py'
+      - 'scripts/test-a6-post-v3-node-origin.py'
+permissions:
+  contents: read
+jobs:
+  kit:
+    if: github.event.pull_request.number == 241 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/a6-enrolled-mixed-origin'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      REVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verificar prova do operador, planejamento e regressões do rollback
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
+          for t in post-v3-node-origin automatic-plan post-v3-plan post-v3-runner container-residues admin-bundle-validation; do
+            python3 -B "scripts/test-a6-$t.py"
+          done
+      - name: Construir kit verificável, sem VM nem credenciais de produção
+        run: |
+          set -euo pipefail
+          mkdir -m 700 admin-kit
+          python3 -B scripts/a6_build_admin_bundle.py --directory "$PWD/admin-kit" --sha "$REVIEW_SHA"
+          sha256sum admin-kit/* | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-node-origin-admin-lab-${{ github.event.pull_request.head.sha }}
+          path: admin-kit/*
+          if-no-files-found: error
+          retention-days: 7
