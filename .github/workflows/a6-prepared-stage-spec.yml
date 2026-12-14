@@ -1,0 +1,12 @@
+name: A6 production-shaped stopped staging specification
+on:
+  push:
+    branches: [ci/a6-prepared-stage-spec-20261214]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B scripts/a6-enrollment-kit/test_create_stopped_spec.py
