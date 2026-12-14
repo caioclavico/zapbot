@@ -1,0 +1,35 @@
+name: A6 official GCE identity and reversible opener registration
+on:
+  push:
+    branches: [ci/a6-gce-install-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  registration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: kit-installed-supervisor-not-production
+          run-id: 49225770362
+          github-token: ${{ github.token }}
+          path: tested-base
+      - name: Use the real visudo and systemd without starting the unit
+        run: |
+          set -euo pipefail
+          base="$PWD/tested-base/odisseu-a6-guarded-enrollment-candidate.tar"
+          echo "544c0b38e8b5e8a9ee6067c8715f56c64398d465703db045a476f3a64a8fe299  $base" | sha256sum -c -
+          target="$PWD/scripts/a6-gce-install"
+          /usr/sbin/visudo -V | head -n1
+          python3 -B "$target/test_identity.py" -v
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_REPOSITORY python3 -B "$target/test_unit.py" "$base"
+          python3 -B "$target/assemble.py" "$base" out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a6-gce-identity-validated-candidate
+          path: out/
