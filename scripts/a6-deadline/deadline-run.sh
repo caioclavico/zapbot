@@ -22,7 +22,7 @@ sudo umoci repack --image "$B/new:verified" "$B/fs"
 sudo umoci gc --layout "$B/new"
 phase() {
   local dir=$1 tag=$2
-  jq --arg t "$tag" '.manifests[0].annotations={"io.containerd.image.name":("docker.io/library/"+$t+":exact"),"org.opencontainers.image.ref.name":"exact"}' "$dir/index.json" > "$B/index.tmp"
+  sudo jq --arg t "$tag" '.manifests[0].annotations={"io.containerd.image.name":("docker.io/library/"+$t+":exact"),"org.opencontainers.image.ref.name":"exact"}' "$dir/index.json" > "$B/index.tmp"
   sudo mv "$B/index.tmp" "$dir/index.json"
 }
 phase "$B/old" a6-deadline-old
@@ -36,8 +36,8 @@ for x in old new; do
  sudo tar -C "$B/$x" -cf "$B/$x-export.tar" oci-layout index.json blobs
  sudo ctr --namespace moby images import --base-name "docker.io/library/a6-deadline-$x" "$B/$x-export.tar"
 done
-old=$(jq -r '.manifests[0].digest' "$B/old/index.json")
-new=$(jq -r '.manifests[0].digest' "$B/new/index.json")
+old=$(sudo jq -r '.manifests[0].digest' "$B/old/index.json")
+new=$(sudo jq -r '.manifests[0].digest' "$B/new/index.json")
 test "$old" != "$new"
 sudo ctr --namespace moby images list | grep -F "docker.io/library/a6-deadline-old:exact" | grep -F "$old"
 sudo ctr --namespace moby images list | grep -F "docker.io/library/a6-deadline-new:exact" | grep -F "$new"
