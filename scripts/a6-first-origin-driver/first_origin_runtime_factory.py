@@ -25,7 +25,7 @@ SCOPE_CONTEXT=Path("/etc/odisseu-a6/first-origin-scope-context.json")
 JVM="sha256:310d507bd1b1cfe8d5a7f086824e77ea2517ba2246bd1d42617d59624c70a583"
 WINDOW="odisseu-v0230-ec0c73e-20261211"
 CID=r"[0-9a-f]{64}"
-NAME=r"(?:odisseu-a6-node|odisseu-a6-node-previous|odisseu-a6-guarded-reader-source|odisseu-a6-guarded-reader-staged|odisseu-a6-guarded-rollback-staged|"+CID+r")"
+NAME=r"(?:odisseu-a6-jvm|odisseu-a6-jvm-previous|odisseu-a6-node|odisseu-a6-node-previous|odisseu-a6-guarded-reader-source|odisseu-a6-guarded-reader-staged|odisseu-a6-guarded-rollback-staged|"+CID+r")"
 
 def need(condition,code):
     if not condition:raise ValueError(code)
@@ -43,7 +43,7 @@ class DockerReadAndRestrictedDriver:
         sock=Path("/run/docker.sock").lstat()
         need(stat.S_ISSOCK(sock.st_mode) and sock.st_uid==0 and not sock.st_mode&0o002,
              "native-factory-docker-socket-untrusted")
-        need((method=="GET" and re.fullmatch(r"/containers/"+NAME+r"/json",path)) or
+        need((method=="GET" and (path=="/containers/json?all=0" or re.fullmatch(r"/containers/"+NAME+r"/json",path))) or
              (method=="POST" and path.split("/")[2] in self.bound_ids and
               re.fullmatch(r"/containers/"+CID+r"/(?:start|stop\?t=10|rename\?name="+NAME+r")",path)),
              "native-factory-docker-operation-refused")
@@ -58,6 +58,23 @@ class DockerReadAndRestrictedDriver:
                  r.status==(200 if method=="GET" else 204),"native-factory-docker-indeterminate")
             return json.loads(body,object_pairs_hook=paired) if method=="GET" else True
         finally:c.close()
+
+def verify_jvm_base(api):
+    active=api.request("GET","/containers/odisseu-a6-jvm/json")
+    retained=api.request("GET","/containers/odisseu-a6-jvm-previous/json")
+    need(active["Image"]=="sha256:10689586c4e35f772f57d794709c70443992a76c8b14dc83601b09007767dffd"
+         and active["State"]["Running"] is True and active["State"]["Health"]["Status"]=="healthy"
+         and retained["Image"]=="sha256:80c8c4155210badd4abe0d8cc81e547c0e2649d1812de8173eff7a74f3ef7c9b"
+         and retained["State"]["Running"] is False and retained["HostConfig"].get("AutoRemove") is False,
+         "native-factory-jvm-baseline")
+    rows=api.request("GET","/containers/json?all=0")
+    need(type(rows) is list,"native-factory-live-container-observation")
+    writers=[]
+    for d in rows:
+        for m in d["Mounts"]:
+            if m.get("Name")=="odisseu-a6-cutover-datomic" or m.get("Source")=="/var/lib/docker/volumes/odisseu-a6-cutover-datomic/_data":
+                if m.get("RW") is True:writers.append(d["Id"])
+    need(writers==[active["Id"]],"native-factory-datomic-writer-drift")
 
 def _archive(name,pin):
     path=ARTIFACTS/name
@@ -96,7 +113,9 @@ def load_factory():
     mutating_ids={source["Id"],roles["reader"].container_id,roles["rollback"].container_id}
     need(len(mutating_ids)==3 and retained["Id"] not in mutating_ids,"native-factory-role-alias")
     api=DockerReadAndRestrictedDriver(mutating_ids)
+    verify_jvm_base(readonly)
     report=preview(api=readonly,hold=official_hold,profile=pinned)
+    verify_jvm_base(readonly)
     need(report["sourceContainer"]==source["Id"] and report["legacyRollbackContainer"]==retained["Id"],
          "native-factory-source-drift")
     context=json.loads(protected_bytes(SCOPE_CONTEXT,4096,0o600),object_pairs_hook=paired)
@@ -108,7 +127,7 @@ def load_factory():
     identity=tuple(context[k] for k in ("window","origin","releaseSha","nodeDigest","jvmDigest","preview"))
     def scope_attest(cid,peers):
         need(cid==roles["reader"].container_id,"native-factory-scope-role-denied")
-        value=read_stable_scope(path=SCOPE+"/announcement-scope.sock",key_path=KEY,peer=peers,context=lambda:identity)
+        value=read_stable_scope(path=SCOPE+"/announcement-scope.sock",key_path=KEY,peers=peers,context=lambda:identity)
         return type(value) is tuple and len(value)>0
     def mounts(r):
         rows=r.get("Mounts",[])
