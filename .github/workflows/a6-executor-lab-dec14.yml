@@ -25,6 +25,8 @@ jobs:
           # Reutiliza o ensaio OCI verificado, mudando apenas o destino autorizado do runner CI.
           sed 's@refs/heads/ci/a6-guarded-profile-20261213@refs/heads/ci/a6-executor-lab-20261214@g' \
             scripts/a6-guarded-coupled/verify-coupled.sh > "$RUNNER_TEMP/fixtures.sh"
+          sed -i 's@sudo python3 -B "$s/host_crossproof.py" "$base" "$RUNNER_TEMP"@sudo env PYTHONPATH="$s" python3 -B "$PWD/scripts/a6-executor-dec14/crossproof_exec.py" "$base" /var/tmp@' "$RUNNER_TEMP/fixtures.sh"
+          grep -Fq crossproof_exec.py "$RUNNER_TEMP/fixtures.sh"
           bash "$RUNNER_TEMP/fixtures.sh"
           bash scripts/a6-executor-dec14/setup-exec-ci.sh
       - name: Publicar kit, manifesto, resultado de reversão e prova dos inodes
