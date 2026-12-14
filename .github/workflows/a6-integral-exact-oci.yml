@@ -1,7 +1,7 @@
-name: A6 ensaio integral com OCIs exatos (sem produção)
+name: A6 ensaio integral com healthcheck real (sem produção)
 on:
   push:
-    branches: [ci/a6-integral-exact-oci-20261214]
+    branches: [ci/a6-integral-real-health-20261214]
 permissions:
   contents: read
   actions: read
@@ -18,7 +18,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT:$GITHUB_EVENT_NAME:$GITHUB_REF" = github-hosted:push:refs/heads/ci/a6-integral-exact-oci-20261214
+          test "$RUNNER_ENVIRONMENT:$GITHUB_EVENT_NAME:$GITHUB_REF" = github-hosted:push:refs/heads/ci/a6-integral-real-health-20261214
           test "$GITHUB_REPOSITORY" = caioclavico/zapbot
           test -z "${DOCKER_HOST-}${DOCKER_CONTEXT-}"
           test -z "$(sudo docker ps -aq)"
@@ -36,6 +36,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: a6-integral-exact-oci-not-admitted
+          name: a6-integral-real-health-not-admitted
           path: evidence/
           if-no-files-found: ignore

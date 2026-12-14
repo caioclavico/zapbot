@@ -73,4 +73,4 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
     if os.environ.get("A6_CI_INTEGRATION")=="github-hosted-isolated":
         from lab_runtime import main
         main(Path(temp),roles)
-        Path("evidence/integral-result.json").write_text(json.dumps({"productionAdmitted":False,"integralRunPerformed":True,"scenarios":["healthy","health-fail","uncertain"],"roles":rows})+"\n")
+        Path("evidence/integral-result.json").write_text(json.dumps({"productionAdmitted":False,"integralRunPerformed":True,"scenarios":["healthy","health-fail","uncertain","missing-health-refused-before-start"],"readerHealth":"real-docker-probe", "roles":rows})+"\n")

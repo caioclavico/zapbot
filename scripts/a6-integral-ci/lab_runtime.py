@@ -1,8 +1,8 @@
 """CI-only rehearsal: real OCI/runtime, real handoff/SCM creds, disposable state.
-Synthetic WhatsApp group provider and health failure injection are explicit.
+Synthetic WhatsApp scope and network isolation are explicit; Docker runs the real probe.
 No production secrets, endpoints, scope, SSH, or authorization.
 """
-import hashlib,json,os,re,shutil,subprocess,tarfile,time
+import hashlib,http.client,json,os,re,shutil,socket,subprocess,tarfile,time
 from pathlib import Path
 import first_origin_backend as backend
 from first_origin_driver import FirstOriginDriver,LIVE,READER_PARK,ROLLBACK_PARK,SOURCE_PARK,Intent
@@ -87,9 +87,65 @@ def wait_for(pred,name,sec=18):
         time.sleep(.1)
     raise AssertionError(name)
 
+SPEC=json.loads(Path('scripts/a6-integral-ci/reader-definition.json').read_text())
+HC=SPEC['healthcheck']
+assert hashlib.sha256(json.dumps(HC,sort_keys=True,separators=(',',':')).encode()).hexdigest()=="8a5a7cc402ec88a5d1a19e29b80de591c2c69be06f6134c31606ebe0b097a3d2"
+
+def create_reader(ref,name,paths,env,attach_health=True):
+    """Use the real Docker API so Test remains CMD, not a shell probe."""
+    class Docker(http.client.HTTPConnection):
+        def connect(self):
+            self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            self.sock.settimeout(20)
+            self.sock.connect('/run/docker.sock')
+    fixed={x:'' for x in SPEC['environmentNames']}
+    fixed.update(env)
+    b=dict(Image=ref, Entrypoint=SPEC['entrypoint'],Cmd=SPEC['cmd'],User=SPEC['user'],
+        WorkingDir=SPEC['workdir'],StopTimeout=SPEC['stopTimeout'],
+        Labels={k:'isolated-example' for k in SPEC['labels']},
+        Env=[k+'='+v for k,v in sorted(fixed.items())],
+        HostConfig=dict(NetworkMode='none',Privileged=False,AutoRemove=False,
+                        RestartPolicy=SPEC['restart'],CapDrop=['ALL'],
+                        SecurityOpt=['no-new-privileges:true'],Mounts=paths))
+    if attach_health:b['Healthcheck']=HC
+    conn=Docker('localhost',timeout=20)
+    try:
+        conn.request('POST','/containers/create?name='+name,json.dumps(b),
+                     headers={'Content-Type':'application/json'})
+        resp=conn.getresponse()
+        assert resp.status==201,'isolated-reader-create-refused'
+        return json.loads(resp.read(65536))['Id']
+    finally:conn.close()
+
+def reader_definition(row):
+    c=row['Config'];h=row['HostConfig']
+    return (c.get('Healthcheck')==HC and c['Entrypoint']==SPEC['entrypoint']
+        and (c.get('Cmd') or None)==SPEC['cmd'] and c['WorkingDir']==SPEC['workdir']
+        and c['User']==SPEC['user'] and c.get('StopTimeout')==SPEC['stopTimeout']
+        and h['RestartPolicy']==SPEC['restart'] and h['NetworkMode']=='none'
+        and sorted(c['Labels'])==SPEC['labels']
+        and sorted(a.split('=',1)[0] for a in c['Env'] if a.split('=',1)[0] not in
+          {'NODE_OPTIONS','WHATSAPP_TRANSPORT'})==SPEC['environmentNames']
+        and sorted((a['Destination'],a['RW'],a['Type']) for a in row['Mounts']
+          if a['Destination']!='/run/a6-ci-provider.cjs')==sorted(map(tuple,SPEC['mounts'])))
+
 def start_inert(ref,name,flags):
     return dock("create","--name",name.lstrip("/"),"--network","none","--user","1000:1000",
                 *flags,"--entrypoint","/bin/sh",ref,"-c","exec sleep 3600")
+
+def start_real_node(ref,name,flags,session):
+    return dock("create","--name",name.lstrip("/"),"--network","none","--user","1000:1000",
+               "--mount",f"type=bind,source={session},target=/app/.wwebjs_auth_a6_cutover",
+               "--env","WHATSAPP_TRANSPORT=disabled","--env","HEALTH_BIND_HOST=127.0.0.1",
+               "--env","RELEASE_ANNOUNCEMENT_CONTROL_PATH=/app/data/validated-release/control.json",
+               *flags,ref)
+def real_ready(cid,timeout=75):
+    s=wait_for(lambda:(x if (x:=state(cid).get("Health",{})).get("Status")=="healthy" else None),
+               "docker-node-health-not-confirmed",sec=timeout)
+    assert s['Log'] and s['Log'][-1]['ExitCode']==0
+    parsed=json.loads(s['Log'][-1]['Output'])
+    assert parsed["whatsapp"]=="DISABLED" and parsed["status"]=="ok"
+    return "ready"
 def clear_fence(d,p):
     for q in (p,d):
         f=os.open(q,os.O_RDONLY|os.O_NOFOLLOW)
@@ -107,46 +163,63 @@ def run(case,refs,base):
     modefile(cj,b'{"version":1,"state":"open","reason":"ci-fixture","updatedAt":"2026-12-14T00:00:00Z"}\n',owner=1000)
     key=d/"key";modefile(key,bytes(range(32)),0o400,1000)
     fixture=d/"fixture.cjs"
-    modefile(fixture,b"""const M=require('module');
-const handler=M._extensions['.js'];
-M._extensions['.js']=function(mod,name) {
- if (name!==process.argv[1]) return handler(mod,name);
- if(name!=='/app/target/main.js') throw Error('unexpected fixture target');
- const s=require('/app/scripts/lib/release-scope-reader.cjs').startFromEnv({
-  env:process.env,isReady:()=>true,getGroups:async()=>[String(12345)+'@g.us']
- });
- if(!s)throw Error('missing exact-reader service');
- console.log('ci-scope-provider-ready');
- setInterval(()=>{},1000);
-};
+    modefile(fixture,b"""if (process.argv[1] && process.argv[1].endsWith('/target/main.js')) {
+const s=require('/app/scripts/lib/release-scope-reader.cjs').startFromEnv({
+ env:process.env,isReady:()=>true,getGroups:async()=>[String(12345)+'@g.us']
+});
+if(!s)throw Error('missing exact-reader service');
+console.log('ci-scope-provider-ready');
+// Do not replace /app/target/main.js; let the real HTTP-only application run.
+}
 """,0o444)
     assert not HOST.exists()
     HOST.mkdir(mode=0o700);os.chown(HOST,1000,1000)
     common=["--cap-drop","ALL","--security-opt","no-new-privileges:true"]
     common+=["--mount",f"type=bind,source={dat},target=/app/data"]
     common+=["--mount",f"type=bind,source={g},target=/run/odisseu-announcer-guard,readonly"]
-    opts=common+["--mount",f"type=bind,source={HOST},target=/run/odisseu-release-scope-reader,readonly",
-        "--mount",f"type=bind,source={key},target=/run/secrets/odisseu-release-scope-reader.key,readonly",
-        "--mount",f"type=bind,source={fixture},target=/run/a6-ci-provider.cjs,readonly"]
-    for k,v in zip(("SOURCE_WINDOW","SOURCE_PLAN_HASH","TARGET_SHA","TARGET_NODE","TARGET_JVM","PREVIEW"),context):
-        opts+=["--env",f"ODISSEU_RELEASE_SCOPE_{k}={v}"]
-    opts+=["--env","ODISSEU_RELEASE_SCOPE_SOCKET=/run/odisseu-release-scope-reader/announcement-scope.sock",
-           "--env","ODISSEU_RELEASE_SCOPE_FD=3","--env","ODISSEU_RELEASE_SCOPE_KEY_FILE=/run/secrets/odisseu-release-scope-reader.key",
-           "--env","NODE_OPTIONS=--require=/run/a6-ci-provider.cjs"]
+    def mount(src,dst,ro=False,kind='bind'):
+        return dict(Type=kind,Source=str(src),Target=dst,ReadOnly=ro)
+    session=d/'session';session.mkdir();os.chown(session,1000,1000)
+    vname='a6-exact-health-'+case
+    dock('volume','create',vname)
+    paths=[mount(vname,'/app/data',kind='volume'),
+           mount(session,'/app/.wwebjs_auth_a6_cutover'),mount(g,'/run/odisseu-announcer-guard',True),
+           mount(HOST,'/run/odisseu-release-scope-reader',True),
+           mount(key,'/run/secrets/odisseu-release-scope-reader.key',True),
+           mount(fixture,'/run/a6-ci-provider.cjs',True)]
+    # Share the exact same data/control files between origin, reader, and rollback,
+    # without ever mounting a production volume.
+    volume=Path(json.loads(dock('volume','inspect',vname))[0]['Mountpoint'])
+    for x in dat.iterdir():shutil.move(str(x),volume)
+    os.chown(volume,1000,1000)
+    dat=volume;control=dat/'validated-release';cj=control/'control.json'
+    common=["--cap-drop","ALL","--security-opt","no-new-privileges:true",
+            "--mount",f"type=volume,source={vname},target=/app/data",
+            "--mount",f"type=bind,source={g},target=/run/odisseu-announcer-guard,readonly"]
+    scope={'ODISSEU_RELEASE_SCOPE_'+k:v for k,v in zip(
+       ('SOURCE_WINDOW','SOURCE_PLAN_HASH','TARGET_SHA','TARGET_NODE','TARGET_JVM','PREVIEW'),context)}
+    scope.update({'ODISSEU_RELEASE_SCOPE_SOCKET':'/run/odisseu-release-scope-reader/announcement-scope.sock',
+         'ODISSEU_RELEASE_SCOPE_FD':'3','ODISSEU_RELEASE_SCOPE_KEY_FILE':'/run/secrets/odisseu-release-scope-reader.key',
+         'NODE_OPTIONS':'--require=/run/a6-ci-provider.cjs','WHATSAPP_TRANSPORT':'disabled',
+         'PATH':'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+         'HEALTH_BIND_HOST':'127.0.0.2' if case=='health-fail' else '127.0.0.1'})
     c={}
     s=None;events={}
     try:
-        c["source"]=start_inert(refs["original-node"],LIVE,common+["--env","RELEASE_ANNOUNCEMENT_CONTROL_PATH=/app/data/validated-release/control.json"])
+        c["source"]=start_real_node(refs["original-node"],LIVE,common,session)
         c["jvm"]=start_inert(refs["jvm"],JVM,[])
         c["retained"]=start_inert(refs["retained-node"],LEGACY_RB,[])
-        c["rollback"]=start_inert(refs["rollback-variant"],ROLLBACK_PARK,common)
-        c["reader"]=dock("create","--name",READER_PARK.lstrip("/"),"--network","none","--user","1000:1000",
-            *opts,refs["reader"])
+        c["rollback"]=start_real_node(refs["rollback-variant"],ROLLBACK_PARK,common,session)
+        c["reader"]=create_reader(refs["reader"],READER_PARK.lstrip("/"),paths,scope)
+        c["missing"]=create_reader(refs["reader"],"a6-ci-reader-missing-health",paths,scope,False)
+        assert not reader_definition(inspect(c["missing"])) and state(c["missing"])["Status"]=="created"
+        assert reader_definition(inspect(c["reader"])),"reader-definition-compare-before-start"
         for role,n in c.items():
             r=inspect(n)
             assert r["HostConfig"]["NetworkMode"]=="none" and not r["HostConfig"]["Privileged"],"isolation-mismatch"
         assert inspect(c["source"])["Image"]==ORIGIN and inspect(c["retained"])["Image"]==LEGACY_DIGEST,"docker-export-runtime-index-drift"
         dock("start",c["source"]);dock("start",c["jvm"])
+        assert real_ready(c["source"])=="ready"
         jvm_before=ident(inspect(c["jvm"]));original_before=inspect(c["source"])
         original_started=original_before["State"]["StartedAt"]
         cd=control.stat();cf=cj.stat()
@@ -178,7 +251,7 @@ M._extensions['.js']=function(mod,name) {
                 return True
             def health(role,cid):
                 if role=="rollback":
-                    return "ready" if state(cid)["Running"] else "unknown"
+                    return real_ready(cid)
                 s.server=TimedServer(s.server,events)
                 s.attach_started_reader(cid)
                 peer=s.peers()
@@ -197,7 +270,17 @@ M._extensions['.js']=function(mod,name) {
                                           peers=lambda:wrong,context=lambda:context)
                     except ValueError:continue
                     raise AssertionError("wrong-scope-role-accepted")
-                return {"healthy":"ready","health-fail":"known-unhealthy","uncertain":"unknown"}[case]
+                wanted={"healthy":"healthy","health-fail":"unhealthy","uncertain":"starting"}[case]
+                real=wait_for(lambda: (x if (x:=state(cid).get('Health',{})).get('Status')==wanted else None),
+                              "real-docker-reader-health-"+wanted,sec=425 if case=='health-fail' else 40)
+                if wanted!='starting':
+                    assert real.get('Log') and real['Log'][-1]['ExitCode']==(0 if wanted=='healthy' else 1)
+                if wanted=='healthy':
+                    response=json.loads(real['Log'][-1]['Output'])
+                    assert response['status']=='ok' and response['whatsapp']=='DISABLED'
+                assert reader_definition(inspect(cid))
+                events['realHealth']=wanted
+                return {'healthy':'ready','unhealthy':'known-unhealthy','starting':'unknown'}[wanted]
             def topo(role,row):
                 assert row["Config"]["User"]=="1000:1000" and row["HostConfig"]["NetworkMode"]=="none"
                 mounts={v["Destination"]:v["RW"] for v in row["Mounts"]}
@@ -231,7 +314,7 @@ M._extensions['.js']=function(mod,name) {
             dock("rename",c["source"],LIVE.lstrip("/"))
             assert protected()["announcer"]=="suspended"
             dock("start",c["source"])
-            assert state(c["source"])["Running"] and inspect(LIVE.lstrip("/"))["Id"]==c["source"]
+            assert real_ready(c["source"])=="ready" and inspect(LIVE.lstrip("/"))["Id"]==c["source"]
             assert ident(inspect(c["jvm"]))==jvm_before
             os.rename(g/"recovery-pending",d/"archived-marker")
             assert not b.pending()
@@ -243,12 +326,13 @@ M._extensions['.js']=function(mod,name) {
             for x in (s.server,s.listener):
                 if x is not None:x.close()
         cmd("systemctl","stop",UNIT)
+        clear_fence(control,cj)
         for cid in c.values():
             subprocess.run(["docker","rm","-f",cid],check=False,capture_output=True,timeout=30)
-        clear_fence(control,cj)
         for endpoint in ("announcement-scope.sock","opener-claim.sock","handoff.sock"):
             (HOST/endpoint).unlink(missing_ok=True)
         HOST.rmdir()
+        dock('volume','rm',vname)
 
 def flags_on(path):
     n=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
