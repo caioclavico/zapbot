@@ -10,8 +10,8 @@ import sys
 CTL_HASH="886181fd5b6dc4633384120bdc2999cbf02d5ec02cbfde02b0d98f0431f8306f"
 BOOT_HASH=""   # exact original OCI boot code remains enrolled by Docker config ID
 ROOT=Path("/usr/local/lib/odisseu-a6/current")
-EXPECTED="aa5f79b7c80f4d9086839f13cd5bf37e0dc851fea36937186ceb1bc6a6a535f4"
-TOOL=Path("/var/lib/odisseu-a6/first-origin-recovery-tool")
+EXPECTED="2a6c31b86a7040b75688fa02b757180e17cca526057981ed44b2ac824e1b61ae"
+TOOL=Path("/var/lib/odisseu-a6/first-origin-recovery-0605bf23")
 CONTROL="/app/data/validated-release/control.json"
 def need(ok,code):
     if not ok:raise ValueError(code)
@@ -77,7 +77,7 @@ def preflight(docker):
 def main():
     need(os.geteuid()==0 and ROOT.resolve(strict=True).name==EXPECTED and
          Path(__file__).resolve(strict=True).parent==TOOL and
-         sys.argv[1:]==["--resume-after-restore-1066265a"],"reopen-not-enrolled-entry")
+         sys.argv[1:]==["--resume-after-restore-0605bf23"],"reopen-not-enrolled-entry")
     for p in (TOOL,ROOT.resolve()/"guarded",Path("/var/lib/odisseu-a6/installer/tools")):
         for d in (p,*p.parents):
             x=d.lstat()
@@ -96,6 +96,7 @@ def main():
     with exclusive_existing_lock(Path(r.GUARD)/"announcer-resume.lock",owner=0) as held:
         need(held() and official_hold(),"reopen-lock-or-hold-off")
         request=journal.attempt()["requestSha256"]
+        need(request==r.REQUEST,"reopen-request-divergent")
         need(journal.outcome()=={"state":"rolled-back","requestSha256":request}
              and h.doc(journal.archive)=={"transaction":r.TX,"state":"first-origin-recovery-pending","requestSha256":request}
              and journal.marker() is None and not journal.native.unresolved(),"reopen-recovery-not-cleared")
@@ -111,12 +112,17 @@ def main():
         try:
             # Confirm no release attempt appeared inside the suspended window,
             # without printing message content or group identifiers.
-            logs=subprocess.run(["/usr/bin/docker","logs","--since","2026-12-14T08:44:51Z",r.SOURCE],
-                                capture_output=True,timeout=12,check=False)
-            need(logs.returncode==0 and len(logs.stdout)+len(logs.stderr)<=4000000,
-                 "reopen-publication-observation-unavailable")
-            need(b"release_announcement_attempt" not in logs.stdout+logs.stderr,
-                 "reopen-publication-attempt-observed")
+            stopped=r.exact(docker.inspect(r.FAILED),r.FAILED,r.READER,r.SCOPE)
+            need(stopped["Status"]=="exited" and stopped["Pid"]==0 and not stopped["Running"],
+                 "reopen-failed-reader-not-stopped")
+            docker.legacy_reader_untouched()
+            for cid in (r.SOURCE,r.READER):
+                logs=subprocess.run(["/usr/bin/docker","logs","--since","2026-12-14T09:51:48Z",cid],
+                                    capture_output=True,timeout=12,check=False)
+                need(logs.returncode==0 and len(logs.stdout)+len(logs.stderr)<=4000000,
+                     "reopen-publication-observation-unavailable")
+                need(b"release_announcement_attempt" not in logs.stdout+logs.stderr,
+                     "reopen-publication-attempt-observed")
             need(preflight(docker)==prior and held() and official_hold(),"reopen-preflight-drift")
             fence.check()
             h.write(intent,{"requestSha256":request,"state":"starting-official-resume","sourceContainer":r.SOURCE})

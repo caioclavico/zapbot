@@ -7,7 +7,7 @@ import unittest
 import recover_original as r
 import recovery_host as h
 
-GOOD="8"*64
+GOOD=r.REQUEST
 def container(n,cid,image,status="exited",pid=0,start="",end="",exit=0):
     return {"Name":"/"+n,"Id":cid,"Image":image,"Config":{"User":"1000:1000"},
             "HostConfig":{"AutoRemove":False},
@@ -17,14 +17,19 @@ class Fixture:
     def __init__(self):
         self.changes=[]
         self.rows={
-            r.PARK:container(r.PARK,r.SOURCE,r.ORIGIN,end="2026-12-14T08:45:07.357485267Z"),
-            r.LIVE:container(r.LIVE,r.READER,r.SCOPE,start="2026-12-14T08:45:12.370720264Z",
-                             end="2026-12-14T08:45:17.624455328Z",exit=43),
+            r.PARK:container(r.PARK,r.SOURCE,r.ORIGIN,end=r.SOURCE_FINISH),
+            r.LIVE:container(r.LIVE,r.READER,r.SCOPE,status="running",pid=r.READER_PID,start=r.READER_START,
+                             end="0001-01-01T00:00:00Z"),
             r.ROLL_NAME:container(r.ROLL_NAME,r.ROLLBACK,r.ROLLBACK_VARIANT,status="created",start="0001-01-01T00:00:00Z"),
             r.ORIGINAL_PREVIOUS:container(r.ORIGINAL_PREVIOUS,"6"*64,r.HISTORIC)}
     def inspect(self,n):return copy.deepcopy(self.rows.get(n))
     def jvm_ok(self):pass
     def opener_ok(self):pass
+    def verify_reader_handoff(self):pass
+    def legacy_reader_untouched(self):pass
+    def stop_failed(self):
+        self.changes.append(("stop",r.READER))
+        self.rows[r.LIVE]["State"].update(Status="exited",Running=False,Pid=0,ExitCode=0,FinishedAt="2026-12-14T09:56:00Z")
     def rename_failed(self):
         self.changes.append(("rename",r.READER))
         self.rows[r.FAILED]=self.rows.pop(r.LIVE);self.rows[r.FAILED]["Name"]="/"+r.FAILED
@@ -61,19 +66,28 @@ class Recovery(unittest.TestCase):
     def test_exact_state_recovers_only_original_and_preserves_marker(self):
         d=Fixture();j=Tx();f=F();m=copy.deepcopy(j.marker())
         self.assertEqual(self.run_it(d,j,f)["state"],"original-healthy")
-        self.assertEqual(d.changes,[("rename",r.READER),("rename",r.SOURCE),("start",r.SOURCE)])
+        self.assertEqual(d.changes,[("stop",r.READER),("rename",r.READER),("rename",r.SOURCE),("start",r.SOURCE)])
         self.assertEqual(j.archived,m)
         self.assertIsNone(j.marker());self.assertTrue(f.fenced)
         self.assertEqual(f.state,"suspended");self.assertTrue(r.is_never_started(d.inspect(r.ROLL_NAME)))
 
-    def test_mismatched_marker_exit_and_prior_claim_refuse_before_writes(self):
-        for bad in ("marker","exit","claim"):
+    def test_mismatched_marker_pid_healthcheck_and_prior_claim_refuse_before_writes(self):
+        for bad in ("marker","pid","healthcheck","claim","slot","healthy"):
             d=Fixture();j=Tx()
             if bad=="marker":j.pending["requestSha256"]="1"*64
-            if bad=="exit":d.rows[r.LIVE]["State"]["ExitCode"]=44
+            if bad=="pid":d.rows[r.LIVE]["State"]["Pid"]+=1
+            if bad=="healthcheck":d.rows[r.LIVE]["Config"]["Healthcheck"]={"Test":["CMD","true"]}
+            if bad=="slot":d.rows[r.FAILED]=copy.deepcopy(d.rows[r.LIVE])
+            if bad=="healthy":d.rows[r.LIVE]["State"]["Health"]={"Status":"healthy"}
             if bad=="claim":j.cl={"prior":True}
             with self.assertRaises(ValueError):self.run_it(d,j)
             self.assertEqual(d.changes,[])
+
+    def test_stop_not_confirmed_never_renames(self):
+        d=Fixture();j=Tx();d.stop_failed=lambda:d.changes.append(("stop",r.READER))
+        with self.assertRaisesRegex(ValueError,"stop-unconfirmed"):self.run_it(d,j)
+        self.assertEqual(d.changes,[("stop",r.READER)])
+        self.assertIsNotNone(j.marker());self.assertIsNone(j.outcome())
 
     def test_uncertain_after_mutation_preserves_marker_and_no_retry(self):
         d=Fixture();j=Tx()

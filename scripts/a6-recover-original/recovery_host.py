@@ -7,7 +7,7 @@ import stat
 import subprocess
 import sys
 
-K="aa5f79b7c80f4d9086839f13cd5bf37e0dc851fea36937186ceb1bc6a6a535f4"
+K="2a6c31b86a7040b75688fa02b757180e17cca526057981ed44b2ac824e1b61ae"
 G=Path("/usr/local/lib/odisseu-a6/current")
 def trusted_dir(p):
     for d in (p,*p.parents):
@@ -18,7 +18,7 @@ if __name__=="__main__":
     if os.geteuid()!=0 or G.resolve(strict=True).name!=K:
         raise SystemExit("recovery-official-host-generation-mismatch")
     tool=Path(__file__).resolve(strict=True).parent
-    if tool!=Path("/var/lib/odisseu-a6/first-origin-recovery-tool"):
+    if tool!=Path("/var/lib/odisseu-a6/first-origin-recovery-0605bf23"):
         raise SystemExit("recovery-official-tool-path-mismatch")
     for d in (tool,G.resolve()/"guarded",Path("/var/lib/odisseu-a6/installer/tools")):
         trusted_dir(d)
@@ -38,6 +38,7 @@ from official_observations import official_hold
 class Docker:
     def __init__(self):
         self.api=DockerReadAndRestrictedDriver([SOURCE,READER])
+        self.legacy_api=DockerReadAndRestrictedDriver([])
     def inspect(self,n):return self.api.request("GET","/containers/"+n+"/json",missing=True)
     def jvm_ok(self):verify_jvm_base(self.api)
     def opener_ok(self):
@@ -45,6 +46,22 @@ class Docker:
                          capture_output=True,text=True,check=False,timeout=5)
         need(r.returncode==0 and dict(x.split("=",1) for x in r.stdout.splitlines())==
              {"ActiveState":"active","InvocationID":OPENER_INVOCATION},"recovery-opener-observation-drift")
+    def verify_reader_handoff(self):
+        p=subprocess.run(["/usr/bin/docker","logs","--since",READER_START,READER],
+           capture_output=True,check=False,timeout=12)
+        raw=p.stdout+p.stderr
+        need(p.returncode==0 and len(raw)<=4000000 and b"scope-bootstrap: descriptor-authenticated" in raw
+             and b"scope-bootstrap: descriptor-wait-expired" not in raw and b"release_announcement_attempt" not in raw,
+             "recovery-reader-handoff-or-publication-drift")
+    def legacy_reader_untouched(self):
+        r=self.legacy_api.request("GET","/containers/9024beb2a36c014fde9e2085ccc118278935a9f2e50ddf7a915dc7b8079b7027/json")
+        need(r["Id"]=="9024beb2a36c014fde9e2085ccc118278935a9f2e50ddf7a915dc7b8079b7027"
+             and r["Name"]=="/odisseu-a6-guarded-reader-staged" and r["State"]["Status"]=="exited"
+             and r["State"]["Pid"]==0 and r["Image"]=="sha256:03878820d6155e28ae5d822f9e647e51608ea15d46d2364a6b5515146d1674ed",
+             "recovery-legacy-reader-drift")
+    def stop_failed(self):
+        need(self.api.request("POST",f"/containers/{READER}/stop?t=10",timeout=20) is True,
+             "recovery-stop-reader-indeterminate")
     def rename_failed(self):
         need(self.api.request("POST",f"/containers/{READER}/rename?name={FAILED}") is True,
              "recovery-failed-reader-rename-indeterminate")
@@ -117,7 +134,7 @@ class Fence:
         os.close(self.f);os.close(self.d)
 
 def main():
-    need(sys.argv[1:]==["--restore-original-1066265a"],"recovery-exact-verb-required")
+    need(sys.argv[1:]==["--restore-original-0605bf23"],"recovery-exact-verb-required")
     journal=Durable()
     with exclusive_existing_lock(Path(GUARD)/"announcer-resume.lock",owner=0) as held:
         fence=Fence()

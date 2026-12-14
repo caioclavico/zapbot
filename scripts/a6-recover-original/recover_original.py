@@ -6,21 +6,25 @@ import re
 import stat
 import time
 
-TX="1066265a9d11392ae594eaeeeade5d74225d0fd2c1146a41"
+TX="0605bf23a4cb21dd0e76c70b09233e2acec470a33f06180f"
 SOURCE="a75c632d0b86f47d04c0ad99140d0f54ec8f94b0ed81c3d01004ded6f999c79f"
-READER="9024beb2a36c014fde9e2085ccc118278935a9f2e50ddf7a915dc7b8079b7027"
+READER="070989d093f287fb77496921f68b8947d7a7a43ee6266fe94771881f380211fc"
 ROLLBACK="576bb644834c4a0c7b7dac2bd913ac23b8bc373f022782ce1fbfd2f93e194acb"
 ORIGIN="sha256:56001eb33e3f71bfc97981b45b9464d018daed836a70e537386e92e691960793"
-SCOPE="sha256:03878820d6155e28ae5d822f9e647e51608ea15d46d2364a6b5515146d1674ed"
+SCOPE="sha256:7e80629647fa67b30740cf7f24faf3626695e3eac8beaccd9cd92749d4322850"
 ROLLBACK_VARIANT="sha256:c5e3cd1f2a7a29a2c96df4d8eae34c107761754692c7203c49d47d795eb8ac5e"
 HISTORIC="sha256:2a8405955f58867255e94857fff4172dbaccbe4aafdeb6ad0096fc7d480d5813"
 LIVE="odisseu-a6-node"
 PARK="odisseu-a6-guarded-reader-source"
-FAILED="odisseu-a6-guarded-reader-staged"
+FAILED="odisseu-a6-guarded-reader-staged-v2"
+REQUEST="496ff1def5b5e58ee1a85f441fcf515fd0cc13c7988967af461e8860721607e0"
+READER_PID=2697189
+SOURCE_FINISH="2026-12-14T09:52:02.749413084Z"
+READER_START="2026-12-14T09:52:07.420087792Z"
 ROLL_NAME="odisseu-a6-guarded-rollback-staged"
 ORIGINAL_PREVIOUS="odisseu-a6-node-previous"
 OPENER="odisseu-a6-scope-opener.service"
-OPENER_INVOCATION="5b03673dbcbe40d8a12097d317f433ef"
+OPENER_INVOCATION="faec6f95d2d84caf9acd07c729d1c353"
 JVM_PREVIOUS="odisseu-a6-jvm-previous"
 FIRST="/var/lib/odisseu-a6/first-origin-journal"
 GUARD="/var/lib/odisseu-a6/announcer-guard"
@@ -44,17 +48,19 @@ def validate(docker,journal,fence):
     a=journal.attempt()
     m=journal.marker()
     need(type(a) is dict and set(a)=={"requestSha256"} and isinstance(a["requestSha256"],str)
-         and HEX.fullmatch(a["requestSha256"]) and journal.outcome() is None
+         and a["requestSha256"]==REQUEST and journal.outcome() is None
          and m=={"requestSha256":a["requestSha256"],"state":"first-origin-recovery-pending","transaction":TX},
          "recovery-attempt-or-marker-divergent")
     need(journal.claim() is None,"recovery-already-attempted-consult-only")
     old=exact(docker.inspect(PARK),PARK,SOURCE,ORIGIN)
-    bad=exact(docker.inspect(LIVE),LIVE,READER,SCOPE)
+    reader=docker.inspect(LIVE)
+    bad=exact(reader,LIVE,READER,SCOPE)
     need(old["Status"]=="exited" and old["Running"] is False and old["Pid"]==0 and old["ExitCode"]==0 and
-         old["FinishedAt"]=="2026-12-14T08:45:07.357485267Z" and
-         bad["Status"]=="exited" and bad["Running"] is False and bad["Pid"]==0 and bad["ExitCode"]==43 and
-         bad["StartedAt"]=="2026-12-14T08:45:12.370720264Z" and
-         bad["FinishedAt"]=="2026-12-14T08:45:17.624455328Z" and docker.inspect(FAILED) is None,
+         old["FinishedAt"]==SOURCE_FINISH and
+         bad["Status"]=="running" and bad["Running"] is True and bad["Pid"]==READER_PID and
+         bad["StartedAt"]==READER_START and not bad.get("Health") and
+         not (reader["Config"].get("Healthcheck") or {}).get("Test") and
+         docker.inspect(FAILED) is None,
          "recovery-node-outcome-drift")
     out=docker.inspect(ROLL_NAME)
     exact(out,ROLL_NAME,ROLLBACK,ROLLBACK_VARIANT)
@@ -64,6 +70,8 @@ def validate(docker,journal,fence):
          "recovery-historical-rollback-drift")
     docker.jvm_ok()
     docker.opener_ok()
+    docker.verify_reader_handoff()
+    docker.legacy_reader_untouched()
     fence.check()
     return a["requestSha256"]
 
@@ -71,12 +79,21 @@ def restore(*,docker,journal,fence,held,hold,sleep=time.sleep,clock=time.monoton
     need(held() and hold(),"recovery-hold-or-lock-off")
     request=validate(docker,journal,fence)
     # A separate, one-use recovery claim, retaining the signed attempt untouched.
-    journal.write_claim({"transaction":TX,"requestSha256":request,"action":"restore-preserved-original-only"})
+    journal.write_claim({"transaction":TX,"requestSha256":request,"action":"stop-exact-reader-and-restore-preserved-original"})
     def protected():
         need(held() and hold(),"recovery-hold-or-lock-off")
         need(journal.marker()=={"requestSha256":request,"state":"first-origin-recovery-pending","transaction":TX},
              "recovery-marker-drift")
         fence.check()
+    protected()
+    disk=exact(docker.inspect(LIVE),LIVE,READER,SCOPE)
+    need(disk["Running"] is True and disk["Pid"]==READER_PID and disk["StartedAt"]==READER_START,
+         "recovery-reader-changed-before-stop")
+    docker.stop_failed()
+    disk=exact(docker.inspect(LIVE),LIVE,READER,SCOPE)
+    need(disk["Running"] is False and disk["Status"]=="exited" and disk["Pid"]==0
+         and disk["StartedAt"]==READER_START and not disk["FinishedAt"].startswith("0001-"),
+         "recovery-reader-stop-unconfirmed")
     protected()
     docker.rename_failed()
     need(exact(docker.inspect(FAILED),FAILED,READER,SCOPE)["Running"] is False
@@ -101,6 +118,7 @@ def restore(*,docker,journal,fence,held,hold,sleep=time.sleep,clock=time.monoton
     protected()
     docker.jvm_ok()
     need(is_never_started(docker.inspect(ROLL_NAME)),"recovery-corrected-rollback-not-inert")
+    docker.legacy_reader_untouched()
     journal.finish(request,SOURCE)
     return {"state":"original-healthy","announcer":"suspended","hold":True,"recoveryMarkerArchived":True,
-            "readerStarted":False,"correctedRollbackStarted":False}
+            "readerStopped":True,"readerStartedByRecovery":False,"correctedRollbackStarted":False}
