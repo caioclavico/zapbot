@@ -11,3 +11,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test GET-only preflight and constrained first cutover
         run: cd scripts/a6-first-origin-driver && python3 -B -m unittest discover -v
+  docker-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise the candidate executor over the Docker Unix API
+        run: bash scripts/a6-first-origin-driver/lifecycle.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first-origin-lifecycle-evidence
+          path: evidence/
