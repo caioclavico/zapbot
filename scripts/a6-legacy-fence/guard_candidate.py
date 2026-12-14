@@ -44,8 +44,8 @@ def arm_fixture(*,host_path,reader_alias,guard,transaction,after_armed):
     need(all(x.is_absolute() and x.resolve(strict=True)==x and x.parts[1]=="tmp" for x in (host_path,reader_alias,guard)),
          "legacy-fence-outside-fixture")
     with ExitStack() as stack:
-        def opn(path,mode,**kw):
-            fd=os.open(path,mode,**kw);stack.callback(os.close,fd);return fd
+        def opn(path,open_flags,**kw):
+            fd=os.open(path,open_flags,**kw);stack.callback(os.close,fd);return fd
         g=opn(guard,FILE|os.O_DIRECTORY)
         gs=os.fstat(g)
         need(gs.st_uid==0 and stat.S_IMODE(gs.st_mode)==0o700 and
