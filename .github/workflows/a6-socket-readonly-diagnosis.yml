@@ -1,0 +1,25 @@
+name: Diagnosticar socket somente leitura do leitor A6
+on:
+  push:
+    branches: [ci/a6-socket-readonly-diagnosis-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Diagnosticar bind readonly no OCI exato, sem rede no runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/a6-socket-diagnosis/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-socket-readonly-evidence-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
