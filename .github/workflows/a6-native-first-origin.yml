@@ -1,0 +1,13 @@
+name: A6 first origin driver and receipt
+on:
+  push:
+    branches: [ci/a6-first-origin-driver-20261214]
+permissions:
+  contents: read
+jobs:
+  isolated-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test GET-only preflight and constrained first cutover
+        run: cd scripts/a6-first-origin-driver && python3 -B -m unittest discover -v
