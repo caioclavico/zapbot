@@ -1,0 +1,43 @@
+name: A6 recover exactly the preserved original Node
+on:
+  push:
+    branches: [ci/a6-recover-original-1066265a]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recovery-boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: a6-gce-identity-validated-candidate
+          run-id: 49244868520
+          github-token: ${{ github.token }}
+          path: built
+      - name: Exercise exact recovery against an actual immutable ext4 control
+        run: |
+          set -euo pipefail
+          printf '%s\n' '661ef870a49b2d3055c3112d0abcb95898aa9b9697c92e21c703b24e615d8a21  built/host-native-source.tar' | sha256sum -c -
+          d="$(mktemp -d)"
+          mkdir -p "$d/mount"
+          truncate -s 64M "$d/disk.img"
+          mkfs.ext4 -q -F "$d/disk.img"
+          sudo mount -o loop "$d/disk.img" "$d/mount"
+          trap 'sudo umount "$d/mount"; rm -rf "$d"' EXIT
+          tar -xf built/host-native-source.tar -C "$d" guarded
+          sudo env PYTHONPATH="$d/guarded" A6_RECOVERY_EXT4="$d/mount" python3 -B scripts/a6-recover-original/test_recovery.py
+      - name: Package restricted recovery entry
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp scripts/a6-recover-original/{recover_original,recovery_host}.py out/
+          (cd out; sha256sum recover_original.py recovery_host.py > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a6-recovery-only-1066265a
+          path: out/
