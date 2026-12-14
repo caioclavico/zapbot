@@ -1,0 +1,43 @@
+name: Ensaiar admissão e recuperação A6 após interrupção
+on:
+  push:
+    branches: [ci/a6-executor-lab-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      IMAGE_RUN: '49180704096'
+      IMAGE_SHA: d8918c8d76f08435fde0709275d69f169ceb1433
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensaiar os quatro runtimes vinculados e o kit, sem tocar no host de produção
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Reutiliza o ensaio OCI verificado, mudando apenas o destino autorizado do runner CI.
+          sed 's@refs/heads/ci/a6-guarded-profile-20261213@refs/heads/ci/a6-executor-lab-20261214@g' \
+            scripts/a6-guarded-coupled/verify-coupled.sh > "$RUNNER_TEMP/fixtures.sh"
+          bash "$RUNNER_TEMP/fixtures.sh"
+          bash scripts/a6-executor-dec14/setup-exec-ci.sh
+      - name: Publicar kit, manifesto, resultado de reversão e prova dos inodes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a6-executor-lab-${{ github.sha }}
+          path: |
+            evidence/odisseu-a6-kit-execucao-candidato-lab.tar
+            evidence/KIT-SHA256SUMS
+            evidence/KIT-MANIFEST.json
+            evidence/shared-inodes.jsonl
+            evidence/kit-tests.log
+            evidence/execute-tests.log
+            evidence/crash-tests.log
+          if-no-files-found: error
+          retention-days: 14
