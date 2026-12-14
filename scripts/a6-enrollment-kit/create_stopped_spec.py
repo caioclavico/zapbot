@@ -2,6 +2,7 @@
 import copy
 import re
 from inert_staging_boundary import SCOPE,ROLLBACK,require
+from first_origin_scope_stage import KEY_DIRECTORY, KEY_NAME
 
 ORIGIN="sha256:56001eb33e3f71bfc97981b45b9464d018daed836a70e537386e92e691960793"
 LIVE="/odisseu-a6-node"
@@ -10,7 +11,7 @@ DATA_MOUNT="/app/data"
 AUTH="/app/.wwebjs_auth_a6_cutover"
 RO_GUARD=("/var/lib/odisseu-a6/announcer-guard","/run/odisseu-announcer-guard")
 RO_SCOPE=("/run/odisseu-release-scope-reader-1a9b909","/run/odisseu-release-scope-reader")
-RO_KEY=("/etc/odisseu-a6/release-scope-reader-1a9b909.key","/run/secrets/odisseu-release-scope-reader.key")
+RO_KEY=(str(KEY_DIRECTORY / KEY_NAME),"/run/secrets/odisseu-release-scope-reader.key")
 ROLES={"reader":("odisseu-a6-guarded-reader-staged",SCOPE),
        "rollback":("odisseu-a6-guarded-rollback-staged",ROLLBACK)}
 EXPECTED_SCOPE={"ODISSEU_RELEASE_SCOPE_SOCKET":RO_SCOPE[1]+"/announcement-scope.sock",
@@ -63,3 +64,4 @@ def staging_spec(*,observed,role,binding,scope,scope_binding_verified):
     name,_=ROLES[role]
     return name,{"Image":binding["manifest"],"User":"1000:1000","Env":[k+"="+v for k,v in env.items()],
                  "HostConfig":hc,"Labels":{"io.odisseu.a6.role":role,"io.odisseu.a6.lifecycle":"stopped-staging"}}
+

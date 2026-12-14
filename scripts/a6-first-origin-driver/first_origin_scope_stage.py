@@ -12,7 +12,7 @@ import stat
 from enrollment_profile import RELEASE, PREVIEW, need, paired, protected_bytes
 
 SCOPE_CONTEXT = Path("/etc/odisseu-a6/first-origin-scope-context.json")
-KEY_DIRECTORY = Path("/etc/odisseu-a6")
+KEY_DIRECTORY = Path("/etc/odisseu-a6/scope-reader-secrets")
 KEY_NAME = "release-scope-reader-1a9b909.key"
 WINDOW = "odisseu-v0230-ec0c73e-20261211"
 JVM = "sha256:310d507bd1b1cfe8d5a7f086824e77ea2517ba2246bd1d42617d59624c70a583"
