@@ -1,13 +1,15 @@
 """Prove only the old origin write fence using a disposable ext4 filesystem."""
 import errno,hashlib,json,os,signal,subprocess,sys,time
 from pathlib import Path
+from guard_candidate import arm_fixture, FenceError
 
 base,src=map(Path,sys.argv[1:3])
 node=sys.argv[3]
 parent=base/"disk"/"validated-release"
 control=parent/"control.json"
 alias=base/"alias"/"control.json"
-pending=base/"disk"/"recovery-pending"
+guard=base/"disk"/"guard"
+pending=guard/"recovery-pending"
 marker=control.with_name(control.name+".publication-inflight")
 fixture_dir=src/"probe.cjs"
 uid=1000
@@ -39,6 +41,8 @@ def attacks():
     deny(lambda:parent.rename(parent.with_name("renamed")))
 parent.mkdir(mode=0o700)
 os.chown(parent,uid,uid)
+guard.mkdir(mode=0o700)
+(guard/"announcer-resume.lock").touch(mode=0o600)
 r=legacy(control,"setup")
 assert r.returncode==0,r.stderr
 assert json.loads(r.stdout)["state"]=="suspended" and not marker.exists()
@@ -51,14 +55,12 @@ read,write=os.pipe()
 pid=os.fork()
 if pid==0:
     os.close(read)
-    pending.write_text('{"phase":"fence-installing","transaction":"fixture"}')
-    durable(pending)
-    cmd("chattr","+i",control,parent)
-    durable(control)
-    assert all("i" in attr(p) for p in (control,parent))
-    assert digest(control)==before and not marker.exists()
-    os.write(write,b"Y")
-    while True:time.sleep(60)
+    def ready():
+        os.write(write,b"Y")
+        while True:time.sleep(60)
+    arm_fixture(host_path=parent, reader_alias=alias.parent, guard=guard,
+                transaction="a"*48, after_armed=ready)
+    os._exit(3)
 os.close(write)
 assert os.read(read,1)==b"Y"
 os.close(read)
@@ -77,6 +79,13 @@ assert all("i" in attr(p) for p in (control,parent))
 assert digest(control)==before and not marker.exists()
 assert json.loads(pending.read_text())["phase"]=="fence-installing"
 attacks()
+try:
+    arm_fixture(host_path=parent, reader_alias=alias.parent, guard=guard,
+                transaction="a"*48, after_armed=lambda:(_ for _ in ()).throw(AssertionError("replayed fence")))
+except FenceError as error:
+    assert str(error)=="legacy-fence-recovery-pending",str(error)
+else:
+    raise AssertionError("unexpected restart of pending transaction")
 print(json.dumps(dict(filesystem="ext4",legacyRoutesRefused=6,aliasesShareInode=True,
                       preopenedWriterBlocked=True,afterSIGKILLAndRemount="suspended",
                       pendingStillPresent=True,simulatedSends=0,productionTouched=False)))
