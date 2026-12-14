@@ -1,0 +1,13 @@
+name: A6 sealed root factory candidate
+on:
+  push:
+    branches: [ci/a6-sealed-native-factory-20261214]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile exact candidate factory without launching Docker or contacting a VM
+        run: python3 -m py_compile scripts/a6-first-origin-driver/*.py
