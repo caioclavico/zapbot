@@ -24,6 +24,7 @@ jobs:
           set -euo pipefail
           printf '%s\n' '661ef870a49b2d3055c3112d0abcb95898aa9b9697c92e21c703b24e615d8a21  built/host-native-source.tar' | sha256sum -c -
           d="$(mktemp -d)"
+          chmod 0755 "$d"
           mkdir -p "$d/mount"
           truncate -s 64M "$d/disk.img"
           mkfs.ext4 -q -F "$d/disk.img"
