@@ -1,0 +1,52 @@
+name: A6 isolated listener FD identity
+on:
+  push:
+    branches: [ci/a6-listener-fd-identity-20261214]
+permissions: {}
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Measure kernel identity after listener FD transfer
+        run: |
+          python3 - <<'PY'
+          import array, json, os, socket, struct, tempfile
+          cred = struct.Struct('3i')
+          with tempfile.TemporaryDirectory() as root:
+              path = root + '/fixture.sock'
+              os.chmod(root, 0o755)
+              tx, rx = socket.socketpair()
+              opener = os.getpid()
+              uid = os.getuid()
+              child = os.fork()
+              if child == 0:
+                  tx.close()
+                  _, control, _, _ = rx.recvmsg(1, socket.CMSG_SPACE(4))
+                  [(level, kind, raw)] = control
+                  assert (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS)
+                  (fd,) = struct.unpack('i', raw)
+                  with socket.socket(fileno=fd) as listener:
+                      c, _ = listener.accept()
+                      with c:
+                          assert c.recv(1) == b'?'
+                          c.sendall(b'fixture')
+                  os._exit(0)
+              rx.close()
+              with socket.socket(socket.AF_UNIX) as listener:
+                  listener.bind(path)
+                  listener.listen()
+                  tx.sendmsg([b'!'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [listener.fileno()]))])
+              with socket.socket(socket.AF_UNIX) as client:
+                  client.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+                  client.connect(path)
+                  peer = cred.unpack(client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, cred.size))
+                  client.sendall(b'?')
+                  data, control, _, _ = client.recvmsg(32, socket.CMSG_SPACE(cred.size))
+                  assert data == b'fixture'
+                  [(level, kind, raw)] = control
+                  assert (level, kind) == (socket.SOL_SOCKET, socket.SCM_CREDENTIALS)
+                  sender = cred.unpack(raw)
+                  assert peer[:2] == (opener, uid) and sender[:2] == (child, uid)
+                  print(json.dumps({'same_uid': True, 'peer_is_opener': peer[0] == opener, 'peer_is_reader': peer[0] == child, 'response_sender_is_reader': sender[0] == child, 'official_pid_check': 'would-reject-listener-opener-as-reader', 'production_data': False}))
+              assert os.waitpid(child, 0)[1] == 0
+          PY
