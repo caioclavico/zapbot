@@ -1,0 +1,12 @@
+name: A6 native reader supervisor wiring
+on:
+  push:
+    branches: [ci/a6-root-supervisor-wire-20261214]
+permissions:
+  contents: read
+jobs:
+  wiring:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B scripts/a6-first-origin-driver/check-reader-launch-wiring.py
