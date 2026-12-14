@@ -1,0 +1,19 @@
+name: A6 legacy announcer fence
+on:
+  push:
+    branches: [ci/a6-legacy-fence-20261214]
+permissions:
+  contents: read
+jobs:
+  fence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run legacy guard on disposable ext4
+        run: bash scripts/a6-legacy-fence/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: legacy-fence-evidence
+          path: evidence/
