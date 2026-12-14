@@ -11,9 +11,11 @@ tar -xf "$base/node.oci.tar" -C "$base/oci"
 jq -e '.manifests|length==1 and .[0].digest=="sha256:9453f3563d7d72f11d80196d22a0d336cd0eb0330ebeedef7bc6c38d93ac9f24"' "$base/oci/index.json" >/dev/null
 jq '.manifests[0].annotations["org.opencontainers.image.ref.name"]="verified"' "$base/oci/index.json" > "$base/index.new"
 mv "$base/index.new" "$base/oci/index.json"
-sudo apt-get -qq update && sudo apt-get -qq install -y umoci
+sudo apt-get -qq update && sudo apt-get -qq install -y umoci libnode-dev
 sudo umoci unpack --image "$base/oci:verified" "$base/build"
 gcc -Wall -Wextra -Werror -O2 -static "$s/verify-scope-fd.c" -o "$base/verify-scope-fd"
+gcc -Wall -Wextra -Werror -O2 -fPIC -shared -I/usr/include/node "$s/scope-accept-fd.c" -o "$base/scope-accept-fd.node"
+sudo install -m 0555 "$base/scope-accept-fd.node" "$base/build/rootfs/app/scripts/lib/scope-accept-fd.node"
 sudo install -m 0555 "$base/verify-scope-fd" "$base/build/rootfs/app/scripts/lib/verify-scope-fd"
 sudo install -m 0644 "$s/release-scope-reader.cjs" "$base/build/rootfs/app/scripts/lib/release-scope-reader.cjs"
 sudo umoci repack --image "$base/oci:verified" "$base/build"

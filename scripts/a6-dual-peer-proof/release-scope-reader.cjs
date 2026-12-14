@@ -135,7 +135,37 @@ function startFromEnv({env,isReady,getGroups}){
  // No unlink of a potentially live or untrusted socket. Deployment
  // provisioning must give this instance a fresh private socket directory.
  server.on('error',()=>{});
- server.listen({fd:3},()=>server.unref());
+ // Wrapping the listening FD in net.Server.listen calls listen(2) again
+ // in libuv, replacing the opener credentials recorded by the kernel.
+ // Accept without touching listen(2); only wrap each connected FD in Node.
+ const inherited=require('./scope-accept-fd.node');
+ inherited.prepare();
+ const live=new Set();
+ let closed=false;
+ const timer=setInterval(()=>{
+  try{
+   for(let i=live.size;i<server.maxConnections;i++){
+    const fd=inherited.acceptOne();
+    if(fd<0)break;
+    let client;
+    try{client=new net.Socket({fd,readable:true,writable:true,allowHalfOpen:true});}
+    catch(e){fs.closeSync(fd);throw e;}
+    live.add(client);
+    client.once('close',()=>live.delete(client));
+    server.emit('connection',client);
+   }
+  }catch(e){server.close();server.emit('error',e);}
+ },25).unref();
+ server.close=(callback)=>{
+  if(closed)return server;
+  closed=true;
+  clearInterval(timer);
+  fs.closeSync(3);
+  for(const client of live)client.destroy();
+  if(typeof callback==='function')server.once('close',callback);
+  process.nextTick(()=>server.emit('close'));
+  return server;
+ };
  return server;
 }
 
