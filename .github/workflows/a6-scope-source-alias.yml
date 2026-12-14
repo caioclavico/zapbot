@@ -1,0 +1,18 @@
+name: A6 source/target socket alias
+on:
+  push:
+    branches: [ci/a6-scope-source-alias-20261214]
+permissions:
+  contents: read
+jobs:
+  alias:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prove address with the production source and runtime names distinct
+        run: |
+          test "$RUNNER_ENVIRONMENT:$GITHUB_EVENT_NAME:$GITHUB_REF" = github-hosted:push:refs/heads/ci/a6-scope-source-alias-20261214
+          d=$(mktemp -d /tmp/a6-alias.XXXXX)
+          trap 'sudo rm -rf -- "$d"' EXIT
+          sudo unshare --mount --net --propagation private /usr/bin/python3 -B scripts/a6-dual-peer-proof/source-alias-proof.py "$d"
