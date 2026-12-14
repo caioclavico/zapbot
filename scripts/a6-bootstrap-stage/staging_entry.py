@@ -123,9 +123,9 @@ def stage(*, docker, verify_authority, catalog_raw, open_payload, verify_baselin
     configs={}
     for role,(tag,digest) in OCI_ROLES.items():
         source=open_payload(role)
-        with source, open("/dev/null","wb") as result:
+        with source:
             configs[role]={"manifest":digest,"config":verified_layout(source,archive_sha=catalog[role]["archiveSha256"],
-                expected_manifest=digest,tag=tag,out=result),"dockerTag":tag}
+                expected_manifest=digest,tag=tag,out=Path("/dev/null")),"dockerTag":tag}
     undo=None
     try:
         require(verify_baseline()["Id"]==observed["Id"] and verify_authority()==authority,
