@@ -27,8 +27,9 @@ sudo umoci unpack --image "$base/oci:verified" "$base/exact"
 root="$base/exact/rootfs"
 scope="$root/run/odisseu-release-scope-reader"
 key="$root/run/secrets/odisseu-release-scope-reader.key"
-sudo mkdir -p "$scope" "$(dirname "$key")"
-sudo touch "$key"
+sudo mkdir -p "$scope" "$(dirname "$key")" "$root/dev"
+sudo touch "$key" "$root/dev/null"
+sudo mount --bind /dev/null "$root/dev/null"
 truncate -s 32 "$base/key.fixture"
 sudo chown 1000:1000 "$base/scope" "$base/key.fixture"
 sudo chmod 0700 "$base/scope"
@@ -37,6 +38,6 @@ sudo cp "$s/probe.cjs" "$root/app/dual-scope-probe.cjs"
 sudo mount --bind "$base/key.fixture" "$key"
 sudo mount -o remount,bind,ro "$key"
 sudo mount --bind "$base/scope" "$scope"
-trap 'sudo umount "$scope"; sudo umount "$key"; sudo rm -rf -- "$base"' EXIT
+trap 'sudo umount "$scope"; sudo umount "$key"; sudo umount "$root/dev/null"; sudo rm -rf -- "$base"' EXIT
 findmnt -rn -M "$key" -o OPTIONS | tr ',' '\n' | grep -qx ro
 sudo unshare --net -- /usr/bin/python3 -B "$s/probe.py" "$root" "$base/scope" | tee evidence/cases.jsonl
