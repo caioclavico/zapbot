@@ -2,6 +2,7 @@
 // Dedicated read-only local transport. No reference to a sender or queue.
 const {createHmac, timingSafeEqual}=require('node:crypto');
 const fs=require('node:fs');
+const {spawnSync}=require('node:child_process');
 const net=require('node:net');
 const path=require('node:path');
 const digest=x=>typeof x==='string'&&/^sha256:[0-9a-f]{64}$/.test(x);
@@ -119,8 +120,12 @@ function startFromEnv({env,isReady,getGroups}){
  trustedLocalDirectory(path.dirname(socket));
  if(path.basename(socket)!=='announcement-scope.sock')throw invalid();
  // Only the fixed inherited descriptor is supported. The host launcher must
- // validate its bound address, type, and provenance before exec.
+ // validate its provenance before exec. Check the bound address and read-only
+ // mount from this runtime before starting the request handler.
  if(env.ODISSEU_RELEASE_SCOPE_FD!=='3'||!fs.fstatSync(3).isSocket())throw invalid();
+ const check=spawnSync(path.join(__dirname,'verify-scope-fd'),[socket],
+  {stdio:['ignore','ignore','ignore',3],timeout:1000,env:{}});
+ if(check.error||check.status!==0)throw invalid();
  const key=readKey(env.ODISSEU_RELEASE_SCOPE_KEY_FILE||'');
  const server=createAnnouncementScopeServer({key,window:env.ODISSEU_RELEASE_SCOPE_SOURCE_WINDOW,
   origin:env.ODISSEU_RELEASE_SCOPE_SOURCE_PLAN_HASH,candidate:env.ODISSEU_RELEASE_SCOPE_TARGET_SHA,
@@ -130,7 +135,7 @@ function startFromEnv({env,isReady,getGroups}){
  // No unlink of a potentially live or untrusted socket. Deployment
  // provisioning must give this instance a fresh private socket directory.
  server.on('error',()=>{});
- server.listen({fd:3},()=>{if(server.address()!==socket){server.close();server.emit('error',invalid());return;}server.unref();});
+ server.listen({fd:3},()=>server.unref());
  return server;
 }
 
