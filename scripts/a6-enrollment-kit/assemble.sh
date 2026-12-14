@@ -11,7 +11,7 @@ fetch(){
  (cd "$to"; printf '%s  input.zip\n' "$hash" | sha256sum -c -; unzip -q input.zip)
 }
 fetch 16637933806 c5df7c0455b7bb7a3d39d1d12077041be64436b5df000820a7cac62c11f8dcde "$base/upstream"
-fetch 16704171809 1920be5ab0d0a9db98d69ada1c1b320f2121cd6f92b1503246083a54b821c "$base/host"
+fetch 16704171809 1920be5ab0d0a9db98d69ada1c1b320f2121cd6f92b1504483246083a54b821c "$base/host"
 fetch 16704301267 2e71f8da7b9888b611ad31237a182045084b29d3cbb0ccdf8e0040f5cf6e7b60 "$base/profile"
 fetch 16722001258 dcbab2a74c9f1a6a431ccbd5471e744a87c27fc7e544dd6347fbf7e655fb001b "$base/realreader"
 fetch 16722121079 eca1a536a797f45dc0c734e22ebf5f1aebc2e14bdba761c0f96b955e909b0511 "$base/realhost"
