@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdio.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -22,7 +23,10 @@ static int fd_from_broker(void) {
   return -1;
  if(send(s,"S",1,MSG_NOSIGNAL)!=1) return -1;
  struct pollfd p={.fd=s,.events=POLLIN};
- if(poll(&p,1,5000)!=1) return -1;
+ if(poll(&p,1,30000)!=1) {
+  fputs("scope-bootstrap: descriptor-wait-expired\n",stderr);
+  return -1;
+ }
  char frame=0;
  struct iovec vec={.iov_base=&frame,.iov_len=1};
  union{struct cmsghdr align;char bytes[CMSG_SPACE(sizeof(int))];} control;
@@ -44,6 +48,7 @@ static int fd_from_broker(void) {
 
 int main(void) {
  if(geteuid()!=1000||getegid()!=1000||fd_from_broker()!=3)return 43;
+ fputs("scope-bootstrap: descriptor-authenticated\n",stderr);
  execl("/usr/local/bin/node","node","/app/target/main.js",(char*)0);
  return 44;
 }
