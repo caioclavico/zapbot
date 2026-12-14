@@ -3,6 +3,7 @@ import array,json,os,socket,stat,struct,subprocess,sys
 from pathlib import Path
 
 outer=Path(sys.argv[1]).resolve(strict=True)
+outer.chmod(0o755)
 source=outer/"odisseu-release-scope-reader-1a9b909"
 jail=outer/"private-view"
 path="/run/odisseu-release-scope-reader"
@@ -31,7 +32,8 @@ try:
                     b.sendmsg([b"L"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[server.fileno()]))])
                     b.recv(1)
                 os._exit(0)
-            except BaseException:
+            except OSError as e:
+                print(f"fixture opener: errno={e.errno}, mode={mode}",file=sys.stderr,flush=True)
                 os._exit(2)
         b.close();a.settimeout(3)
         try:
