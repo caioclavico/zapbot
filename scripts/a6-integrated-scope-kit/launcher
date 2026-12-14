@@ -1,0 +1,25 @@
+#!/usr/bin/python3 -I
+"""Exact A6 guarded preflight; the existing backup verbs retain their old entry."""
+import sys, json
+from pathlib import Path
+sys.dont_write_bytecode=True
+if __name__=="__main__":
+    base=Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True)
+    if sys.argv[1:]==["--guarded-reader-check"]:
+        sys.path.insert(0,str(base/"guarded"))
+        from entry_guarded import main
+        try:
+            print(json.dumps(main(),sort_keys=True))
+        except (ValueError,OSError) as e:
+            print(str(e),file=sys.stderr);sys.exit(2)
+    elif sys.argv[1:]==["--guarded-reader-execute"]:
+        sys.path[:0]=[str(base/"guarded"),str(base)]
+        from execute_entry import main
+        try:
+            print(json.dumps(main(),sort_keys=True))
+        except (ValueError,OSError) as e:
+            print(str(e),file=sys.stderr);sys.exit(2)
+    else:
+        sys.path.insert(0,str(base))
+        from a6_root_backup import cli
+        raise SystemExit(cli())

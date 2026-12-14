@@ -1,0 +1,17 @@
+{
+  "hostGuard": "/var/lib/odisseu-a6/announcer-guard",
+  "nodeGuard": "/run/odisseu-announcer-guard",
+  "guardOwner": "0:0",
+  "hostDirectoryMode": "0755",
+  "lock": {"name":"announcer-resume.lock","mode":"0644","links":1},
+  "ready": {"name":"ready","mode":"0644","links":1},
+  "pending": {"name":"recovery-pending","mode":"0600","links":1,"lifecycle":"preserve-existing; absent-by-design-unless-recovery-is-pending"},
+  "runtimeUser": "1000:1000",
+  "guardMount": {"type":"bind","source":"/var/lib/odisseu-a6/announcer-guard","target":"/run/odisseu-announcer-guard","readOnly":true},
+  "readerMounts": [
+    {"type":"bind","source":"/run/odisseu-release-scope-reader-1a9b909","target":"/run/odisseu-release-scope-reader","readOnly":true},
+    {"type":"bind","source":"/etc/odisseu-a6/scope-reader-secrets/release-scope-reader-1a9b909.key","target":"/run/secrets/odisseu-release-scope-reader.key","readOnly":true}
+  ],
+  "mountsScheduledOnly":true,
+  "noAutomaticActivation":true
+}
