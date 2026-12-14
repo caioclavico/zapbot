@@ -5,8 +5,8 @@ from pathlib import Path
 roles=json.loads(Path("scripts/a6-integral-ci/oci-inputs.json").read_text())
 def sha(f): return hashlib.file_digest(f,"sha256").hexdigest()
 def preflight(row,root):
-    role,artifact,outer,member,expected_image,expected_cfg=row
-    result={"role":role,"artifact":artifact,"expectedManifest":expected_image,"expectedConfig":expected_cfg}
+    role,artifact,outer,member,expected_image,expected_export,expected_cfg=row
+    result={"role":role,"artifact":artifact,"expectedManifest":expected_image,"expectedConfig":expected_cfg,"expectedExport":expected_export}
     try:
         z=root/(role+".zip")
         with z.open("wb") as f:
@@ -21,7 +21,7 @@ def preflight(row,root):
             if member.endswith(".tar.gz") and len(meta)==1:
                 value=json.loads(zipped.read(meta[0]))
                 result["observedExportConfig"]=value["sourceImageId"]
-                assert value["sourceImageId"]=="sha256:"+expected_cfg,"export-config-differs-from-installed-image"
+                assert value["sourceImageId"]=="sha256:"+expected_export,"export-config-differs-from-installed-image"
             with zipped.open(records[0]) as f,path.open("wb") as out:shutil.copyfileobj(f,out)
         with tarfile.open(path,"r:*") as image:
             def take(name):return image.extractfile(name) or image.extractfile("./"+name)
@@ -30,6 +30,8 @@ def preflight(row,root):
                 idx=json.load(image.extractfile("./index.json"))
             roots=idx["manifests"]
             result["observedRootManifests"]=[i["digest"] for i in roots]
+            if member.endswith(".tar.gz"):
+                assert result["observedRootManifests"]==["sha256:"+expected_export],"export-root-index-divergent"
             defs={}
             def walk(d,n=0):
                 assert n<4
