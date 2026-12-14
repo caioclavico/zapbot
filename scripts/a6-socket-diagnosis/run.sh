@@ -27,7 +27,6 @@ sudo chown 1000:1000 "$base/scope" "$base/key.fixture"
 sudo chmod 0700 "$base/scope"
 sudo chmod 0400 "$base/key.fixture"
 sudo cp "$s/probe.cjs" "$root/app/socket-probe.cjs"
-sudo cp "$s/hold-listener.cjs" "$root/app/hold-listener.cjs"
 sudo sha256sum "$root/app/scripts/lib/release-scope-reader.cjs" | tee evidence/module-sha256.txt
 sudo mount --bind "$base/key.fixture" "$key"
 sudo mount -o remount,bind,ro "$key"
