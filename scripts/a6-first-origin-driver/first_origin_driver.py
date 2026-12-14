@@ -21,7 +21,7 @@ class Intent:
     marker: str
 
 class FirstOriginDriver:
-    def __init__(self,api,intent,protected,verify_runtime,health):
+    def __init__(self,api,intent,protected,verify_runtime,health,*,prepare_reader=None):
         ids=(intent.source,intent.reader,intent.rollback,intent.retained)
         images=(intent.reader_image,intent.rollback_image)
         need(all(type(x) is str and CID.fullmatch(x) for x in ids) and len(set(ids))==4
@@ -33,6 +33,7 @@ class FirstOriginDriver:
         self.protected=protected
         self.verify_runtime=verify_runtime
         self.health=health
+        self.prepare_reader=prepare_reader
         self.attempted=False
     def _get(self,n,missing=False):
         return self.api.request("GET","/containers/"+n+"/json",missing=missing)
@@ -84,6 +85,10 @@ class FirstOriginDriver:
         self._target("reader",READER_PARK,False)
         self._target("rollback",ROLLBACK_PARK,False)
         need(self._get(SOURCE_PARK,missing=True) is None,"first-origin-park-name-collision")
+        if self.prepare_reader is not None:
+            self._assert_protected()
+            need(self.prepare_reader(i.reader,i.reader_image) is True,"first-origin-reader-opener-not-ready")
+            self._assert_protected()
         self._stop(i.source,ORIGIN,LIVE)
         self._act(i.source,"rename?name="+SOURCE_PARK)
         self._row(i.source,ORIGIN,SOURCE_PARK,False)
