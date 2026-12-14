@@ -102,10 +102,15 @@ def exercise(case):
                     ids=read_stable_scope(path=root+pathname,key_path=root+key,peers=lambda:roles,context=lambda:vals)
                     query_ok = len(ids)==1
                 except ValueError:
-                    pass
+                    if case=="accepted":
+                        import traceback
+                        traceback.print_exc()
             else:
                 ended=os.waitpid(pid,os.WNOHANG)
                 assert ended[0]==pid,("reader must have exited",case)
+            if case=="accepted" and not query_ok:
+                (ended,status)=os.waitpid(pid,os.WNOHANG)
+                print(json.dumps({"readerExited":bool(ended),"readerExitStatus":status if ended else None}),flush=True)
             assert query_ok == (case=="accepted"),case
         finally:
             try: os.kill(pid,signal.SIGTERM)

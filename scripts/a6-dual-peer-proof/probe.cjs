@@ -6,4 +6,4 @@ try {
  s.on('error',()=>process.exit(4));
  setTimeout(()=>{s.close();process.exit(0);},12000).unref();
  setInterval(()=>{},1000);
-} catch {process.exit(4);}
+} catch (e) { console.error(e.stack); process.exit(4); }

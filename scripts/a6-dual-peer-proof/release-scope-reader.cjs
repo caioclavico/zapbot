@@ -125,7 +125,7 @@ function startFromEnv({env,isReady,getGroups}){
  if(env.ODISSEU_RELEASE_SCOPE_FD!=='3'||!fs.fstatSync(3).isSocket())throw invalid();
  const check=spawnSync(path.join(__dirname,'verify-scope-fd'),[socket],
   {stdio:['ignore','ignore','ignore',3],timeout:1000,env:{}});
- if(check.error||check.status!==0)throw invalid();
+ if(check.error||check.status!==0)throw new Error('scope-fd-guard:'+String(check.status)+':'+String(check.error?.code||''));
  const key=readKey(env.ODISSEU_RELEASE_SCOPE_KEY_FILE||'');
  const server=createAnnouncementScopeServer({key,window:env.ODISSEU_RELEASE_SCOPE_SOURCE_WINDOW,
   origin:env.ODISSEU_RELEASE_SCOPE_SOURCE_PLAN_HASH,candidate:env.ODISSEU_RELEASE_SCOPE_TARGET_SHA,

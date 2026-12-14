@@ -158,4 +158,4 @@ def read_stable_scope(*, path, key_path, peers, context):
             raise fail()
         return tuple(first)
     except (TypeError, ValueError, OSError, AttributeError, KeyError, OverflowError, struct.error):
-        raise fail() from None
+        raise fail()
