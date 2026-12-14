@@ -1,0 +1,22 @@
+name: A6 stage exact OCI roles without starting Node
+on:
+  push:
+    branches: [ci/a6-exact-stopped-stage-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the controlled importer and verify real stopped Docker IDs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/a6-enrollment-kit/probe-exact-stopped-stage.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-staging-not-production
+          path: evidence/
