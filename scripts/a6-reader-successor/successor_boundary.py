@@ -2,10 +2,10 @@
 from pathlib import Path
 import hashlib,http.client,json,os,re,socket,stat
 
-GEN="aa5f79b7c80f4d9086839f13cd5bf37e0dc851fea36937186ceb1bc6a6a535f4"
+GEN="2a6c31b86a7040b75688fa02b757180e17cca526057981ed44b2ac824e1b61ae"
 RELEASE="e9403a04715ca3ba6e7c67be638d805b262a6c6a"
-SLOT="odisseu-a6-guarded-reader-staged-v2"
-TAG="docker.io/library/odisseu-a6-guarded-reader-successor:staged"
+SLOT="odisseu-a6-guarded-reader-staged-v3"
+TAG="docker.io/library/odisseu-a6-guarded-reader-successor-v3:staged"
 MANIFEST="sha256:7e80629647fa67b30740cf7f24faf3626695e3eac8beaccd9cd92749d4322850"
 CONFIG="sha256:212040d5dbe32b1e8cff9b3f0fe7f38caa1fb92d0062b469b9b0069561ff63c8"
 ARCHIVE="a2c16e604288ede86005e52f00c315cc836c8ea09d5c7530faa62bab5ac51dd9"
@@ -14,7 +14,8 @@ LABEL="io.odisseu.a6.successor-staging"
 SOURCE="odisseu-a6-node"
 OLD="odisseu-a6-guarded-reader-staged"
 ROLLBACK="odisseu-a6-guarded-rollback-staged"
-KEEP=(SOURCE,"odisseu-a6-jvm","odisseu-a6-node-previous","odisseu-a6-jvm-previous",OLD,ROLLBACK)
+PREVIOUS="odisseu-a6-guarded-reader-staged-v2"
+KEEP=(SOURCE,"odisseu-a6-jvm","odisseu-a6-node-previous","odisseu-a6-jvm-previous",OLD,PREVIOUS,ROLLBACK)
 CID=re.compile(r"[a-f0-9]{64}\Z")
 RO={
  "/run/odisseu-announcer-guard": LOCKPATH,
@@ -23,6 +24,24 @@ RO={
 OLD_READER="sha256:03878820d6155e28ae5d822f9e647e51608ea15d46d2364a6b5515146d1674ed"
 CORRECTED_ROLLBACK="sha256:c5e3cd1f2a7a29a2c96df4d8eae34c107761754692c7203c49d47d795eb8ac5e"
 BOOTSTRAP="/app/scripts/lib/docker-scope-bootstrap"
+
+DEFINITION=json.loads(Path(__file__).with_name("READER-DEFINITION.json").read_text())
+HEALTH=DEFINITION["healthcheck"]
+def canonical(d):return json.dumps(d,sort_keys=True,separators=(",",":")).encode()
+assert hashlib.sha256(canonical(HEALTH)).hexdigest()=="8a5a7cc402ec88a5d1a19e29b80de591c2c69be06f6134c31606ebe0b097a3d2"
+
+def definition(row):
+ c,h=row["Config"],row["HostConfig"]
+ return dict(healthcheck=c.get("Healthcheck"),entrypoint=c.get("Entrypoint"),cmd=c.get("Cmd") or None,
+    user=c.get("User"),workdir=c.get("WorkingDir"),mounts=sorted([m["Destination"],m["RW"],m["Type"]] for m in row["Mounts"]),
+    stopTimeout=c.get("StopTimeout"),labels=sorted(c.get("Labels") or {}),
+    environmentNames=sorted(v.split("=",1)[0] for v in (c.get("Env") or [])),restart=h["RestartPolicy"],
+    network=h["NetworkMode"])
+def check_definition(row,network):
+ actual=definition(row)
+ expect={**DEFINITION,"mounts":sorted(DEFINITION["mounts"]),"network":network}
+ need(actual==expect,"successor-exact-reader-definition-divergent")
+ return hashlib.sha256(canonical(actual)).hexdigest()
 
 def need(ok,error):
  if not ok:raise ValueError(error)
@@ -62,6 +81,8 @@ class Boundary:
   raise ValueError("successor-mutation-verb-refused")
  def create(self,spec,tx):
   need(self._owned is None and self.inspect(SLOT) is None,"successor-slot-occupied")
+  need(spec.get("Healthcheck")==HEALTH and spec.get("Entrypoint")==DEFINITION["entrypoint"] and
+       spec.get("Cmd")==DEFINITION["cmd"],"successor-probe-or-command-missing")
   need(spec["Image"]==TAG and (spec["HostConfig"]["RestartPolicy"]["Name"]=="no")
        and not spec["HostConfig"]["Privileged"] and not spec["HostConfig"]["AutoRemove"]
        and CID.fullmatch(tx),"successor-unapproved-spec")
@@ -94,7 +115,7 @@ def admit(generation,release,requested_slot,manifest,config,archive,existing):
  need(requested_slot==SLOT and existing is None,"successor-slot-divergent-or-occupied")
  need((manifest,config,archive)==(MANIFEST,CONFIG,ARCHIVE),"successor-image-or-archive-divergent")
 
-def verify_created(row,cid,tx,expected):
+def verify_created(row,cid,tx,expected,network):
  s=row["State"];h=row["HostConfig"]
  need(row["Id"]==cid and row["Name"]=="/"+SLOT and s["Status"]=="created" and s["Running"] is False
       and s["Pid"]==0 and (row.get("ImageManifestDescriptor") or {}).get("digest")==MANIFEST
@@ -105,4 +126,4 @@ def verify_created(row,cid,tx,expected):
  need(len(mounts)==len(row["Mounts"]) and mounts==expected and all(mounts[n]==(src,False) for n,src in RO.items()),
       "successor-mount-plan-divergent")
  return {"slot":SLOT,"generation":GEN,"containerId":cid,"imageId":row["Image"],"manifest":MANIFEST,
-         "archiveSha256":ARCHIVE,"transaction":tx,"mode":"staging-only","started":False,"productionAdmitted":False}
+         "archiveSha256":ARCHIVE,"definitionSha256":check_definition(row,network),"transaction":tx,"mode":"staging-only","started":False,"productionAdmitted":False}

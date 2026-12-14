@@ -30,7 +30,7 @@ auth=Path("/tmp/a6-stage-ci-auth");auth.mkdir()
 cd("docker","volume","create","odisseu-a6-cutover-data")
 cd("docker","network","create","--internal","odisseu-ci-stage-no-start")
 orig={"Name":"/odisseu-a6-node","Image":"sha256:56001eb33e3f71bfc97981b45b9464d018daed836a70e537386e92e691960793",
- "Config":{"User":"1000:1000","Env":[]},
+ "Config":{"User":"1000:1000","Healthcheck":HEALTH,"Env":[n+"=synthetic" for n in DEFINITION["environmentNames"] if not n.startswith("ODISSEU_RELEASE_SCOPE_")]},
  "HostConfig":{"Privileged":False,"NetworkMode":"odisseu-ci-stage-no-start"},
  "State":{"Running":True,"Health":{"Status":"healthy"}},
  "Mounts":[{"Name":"odisseu-a6-cutover-data","Type":"volume","Source":"/var/lib/docker/volumes/odisseu-a6-cutover-data/_data","Destination":"/app/data","RW":True},
@@ -47,11 +47,15 @@ with tempfile.TemporaryDirectory() as p:
   assert verified_layout(f,archive_sha=ARCHIVE,expected_manifest=MANIFEST,tag=TAG,out=archive)==CONFIG
  cd("ctr","--namespace","moby","images","import","--base-name",TAG.rsplit(":",1)[0],str(archive))
 try:
+ bad={k:v for k,v in spec.items() if k!="Healthcheck"}
+ denies(lambda:api.create(bad,"b"*64),"successor-probe-or-command-missing")
  cid=api.create(spec,"c"*64)
- a=verify_created(api.inspect(SLOT),cid,"c"*64,expect)
- assert verify_created(api.inspect(SLOT),cid,"c"*64,expect)==a and cd("docker","ps","-q")==""
+ bad=api.inspect(SLOT);bad["Config"]["Healthcheck"]={"Test":["NONE"]}
+ denies(lambda:verify_created(bad,cid,"c"*64,expect,"odisseu-ci-stage-no-start"),"successor-exact-reader-definition-divergent")
+ a=verify_created(api.inspect(SLOT),cid,"c"*64,expect,"odisseu-ci-stage-no-start")
+ assert verify_created(api.inspect(SLOT),cid,"c"*64,expect,"odisseu-ci-stage-no-start")==a and cd("docker","ps","-q")==""
  denies(lambda:api.create(spec,"d"*64),"successor-slot-occupied")
  print(json.dumps({"pass":True,"authenticOCI":MANIFEST,"mountedRO":list(RO),"createdOnly":True,
-     "ownershipCleanup":True,"legacyOrLiveMutation":False,"productionAdmitted":False},sort_keys=True))
+     "ownershipCleanup":True,"definitionSha256":a["definitionSha256"],"healthcheckExact":True,"legacyOrLiveMutation":False,"productionAdmitted":False},sort_keys=True))
 finally:api.cleanup()
 assert api.inspect(SLOT) is None and cd("docker","ps","-aq")==""

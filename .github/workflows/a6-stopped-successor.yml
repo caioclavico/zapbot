@@ -1,7 +1,7 @@
-name: A6 preparo inerte do leitor sucessor
+name: A6 preparo inerte do leitor v3
 on:
   push:
-    branches: [ci/a6-stopped-reader-successor-20261214]
+    branches: [ci/a6-stopped-reader-v3-20261214]
 permissions:
   contents: read
   actions: read
@@ -18,7 +18,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT:$GITHUB_REF" = github-hosted:refs/heads/ci/a6-stopped-reader-successor-20261214
+          test "$RUNNER_ENVIRONMENT:$GITHUB_REF" = github-hosted:refs/heads/ci/a6-stopped-reader-v3-20261214
           test "$GITHUB_REPOSITORY" = caioclavico/zapbot
           test -z "${DOCKER_HOST-}${DOCKER_CONTEXT-}"
           test -z "$(sudo docker ps -aq)"
@@ -32,10 +32,10 @@ jobs:
           mkdir evidence
           cd scripts/a6-reader-successor
           sudo python3 -B test_stopped_successor.py "$RUNNER_TEMP/reader.oci.tar" | tee ../../evidence/proof.json
-          tar --sort=name -cf ../../evidence/reader-staging-tools.tar successor_boundary.py successor_import.py successor_spec.py successor_host.py ROLE-BINDINGS.json
+          tar --sort=name -cf ../../evidence/reader-staging-tools.tar successor_boundary.py successor_import.py successor_spec.py successor_host.py ROLE-BINDINGS.json READER-DEFINITION.json
           cd ../../evidence
           sha256sum proof.json reader-staging-tools.tar > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: a6-stopped-successor-preparation-only
+          name: a6-stopped-successor-v3-preparation-only
           path: evidence/

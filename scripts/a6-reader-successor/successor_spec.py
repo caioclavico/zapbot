@@ -1,7 +1,7 @@
 """Construct the created-only Docker request from a trusted live Node observation."""
 import copy
 import re
-from successor_boundary import MANIFEST as SCOPE,CORRECTED_ROLLBACK as ROLLBACK,need as require
+from successor_boundary import MANIFEST as SCOPE,CORRECTED_ROLLBACK as ROLLBACK,need as require,HEALTH,DEFINITION
 from first_origin_scope_stage import KEY_DIRECTORY, KEY_NAME
 
 ORIGIN="sha256:56001eb33e3f71bfc97981b45b9464d018daed836a70e537386e92e691960793"
@@ -12,7 +12,7 @@ AUTH="/app/.wwebjs_auth_a6_cutover"
 RO_GUARD=("/var/lib/odisseu-a6/announcer-guard","/run/odisseu-announcer-guard")
 RO_SCOPE=("/run/odisseu-release-scope-reader-1a9b909","/run/odisseu-release-scope-reader")
 RO_KEY=(str(KEY_DIRECTORY / KEY_NAME),"/run/secrets/odisseu-release-scope-reader.key")
-ROLES={"reader":("odisseu-a6-guarded-reader-staged-v2",SCOPE),
+ROLES={"reader":("odisseu-a6-guarded-reader-staged-v3",SCOPE),
        "rollback":("odisseu-a6-guarded-rollback-staged",ROLLBACK)}
 EXPECTED_SCOPE={"ODISSEU_RELEASE_SCOPE_SOCKET":RO_SCOPE[1]+"/announcement-scope.sock",
                 "ODISSEU_RELEASE_SCOPE_KEY_FILE":RO_KEY[1],"ODISSEU_RELEASE_SCOPE_FD":"3"}
@@ -62,6 +62,12 @@ def staging_spec(*,observed,role,binding,scope,scope_binding_verified):
     for k in ("Memory","MemorySwap","NanoCpus","CpuShares","PidsLimit","LogConfig","ShmSize"):
         if k in h:hc[k]=copy.deepcopy(h[k])
     name,_=ROLES[role]
-    return name,{"Image":binding["manifest"],"User":"1000:1000","Env":[k+"="+v for k,v in env.items()],
-                 "HostConfig":hc,"Labels":{"io.odisseu.a6.role":role,"io.odisseu.a6.lifecycle":"stopped-staging"}}
+    request={"Image":binding["manifest"],"User":"1000:1000","Env":[k+"="+v for k,v in env.items()],
+         "HostConfig":hc,"Labels":{"io.odisseu.a6.role":role,"io.odisseu.a6.lifecycle":"stopped-staging"}}
+    if role=="reader":
+        require(cfg.get("Healthcheck")==HEALTH and sorted(env)==DEFINITION["environmentNames"],
+                "successor-source-health-or-environment-names-divergent")
+        request.update(Healthcheck=copy.deepcopy(HEALTH),Entrypoint=DEFINITION["entrypoint"],Cmd=DEFINITION["cmd"],
+                       WorkingDir=DEFINITION["workdir"],StopTimeout=DEFINITION["stopTimeout"])
+    return name,request
 

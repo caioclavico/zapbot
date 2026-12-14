@@ -17,13 +17,14 @@ from release_control_guard import exclusive_existing_lock
 
 BASE=Path("/var/lib/odisseu-a6/successor-staging")
 INPUT=BASE/"scope-reader-successor.oci.tar"
-EVIDENCE=BASE/"stopped-successor-v2.json"
+EVIDENCE=BASE/"stopped-successor-v3.json"
 ROLES={"scope-reader":INPUT,"host":Path("/var/lib/odisseu-a6/artifacts/host-native-source.tar")}
 for r in ("candidate","active-replacement","rollback-variant"):ROLES[r]=Path("/var/lib/odisseu-a6/artifacts")/(r+".oci.tar")
 PREVIEW="9b5dce2f39d36f95b76b0a076919f03a94644318c59301c56dc6c93f7cc157aa"
 CATALOG=HERE/"ROLE-BINDINGS.json"
 PINNED_CID={SOURCE:"a75c632d0b86f47d04c0ad99140d0f54ec8f94b0ed81c3d01004ded6f999c79f",
  OLD:"9024beb2a36c014fde9e2085ccc118278935a9f2e50ddf7a915dc7b8079b7027",
+ PREVIOUS:"070989d093f287fb77496921f68b8947d7a7a43ee6266fe94771881f380211fc",
  ROLLBACK:"576bb644834c4a0c7b7dac2bd913ac23b8bc373f022782ce1fbfd2f93e194acb"}
 
 def safe_file(p,size=None):
@@ -45,10 +46,10 @@ def read_checked(p,limit):
  with safe_file(p,limit) as f:return f.read()
 
 def check_master():
- d=json.loads(read_checked(BASE/"master-observed-v2.json",4096))
+ d=json.loads(read_checked(BASE/"master-observed-v3.json",4096))
  need(set(d)=={"revision","observedAt","generation","rolesSha256","ciRun"} and
       d["revision"]==RELEASE and d["generation"]==GEN and type(d["observedAt"]) is int and
-      0<=int(time.time())-d["observedAt"]<=900 and d["ciRun"]==49253966984 and
+      0<=int(time.time())-d["observedAt"]<=900 and d["ciRun"]==49264804899 and
       d["rolesSha256"]==hashlib.sha256(read_checked(CATALOG,32768)).hexdigest(),
       "successor-fresh-master-or-role-observation-missing")
 
@@ -66,7 +67,7 @@ def baseline(api):
  node=api.inspect(SOURCE)
  held={n:api.inspect(n) for n in KEEP}
  need(all(held[n]["Id"]==i for n,i in PINNED_CID.items()),"successor-incumbent-container-drift")
- for n,m,state in ((OLD,OLD_READER,"exited"),(ROLLBACK,CORRECTED_ROLLBACK,"created")):
+ for n,m,state in ((OLD,OLD_READER,"exited"),(PREVIOUS,MANIFEST,"exited"),(ROLLBACK,CORRECTED_ROLLBACK,"created")):
   r=held[n]
   need(r["State"]["Status"]==state and r["State"]["Pid"]==0 and not r["State"]["Running"]
        and r["ImageManifestDescriptor"]["digest"]==m,"successor-retained-stage-drift")
@@ -78,7 +79,7 @@ def tags():
  return {z[0]:z[2] for l in run(CTR,"--namespace","moby","images","list").splitlines() if len(z:=l.split())>=3}
 
 def main():
- need(sys.argv[1:]==["--prepare-stopped-successor-v2"],"successor-only-preparation-allowed")
+ need(sys.argv[1:]==["--prepare-stopped-successor-v3"],"successor-only-preparation-allowed")
  need(os.geteuid()==0 and sys.platform=="linux" and socket.gethostname()=="odisseu-core","successor-wrong-host")
  api=Boundary()
  node,state=baseline(api)
@@ -117,8 +118,8 @@ def main():
    observed=_stage_only({"mode":"staging-only","startsAllowed":False,"roles":{"scope-reader":MANIFEST}},lambda _: (safe_file(INPUT),ARCHIVE),fresh,official_hold,BASE)
    need(observed["artifacts"]["scope-reader"]["config"]==CONFIG and fresh(),"successor-oci-import-result-divergent")
    cid=api.create(spec,tx)
-   a=verify_created(api.inspect(SLOT),cid,tx,expected)
-   need(verify_created(api.inspect(SLOT),cid,tx,expected)==a and fresh(),"successor-readback-divergent")
+   a=verify_created(api.inspect(SLOT),cid,tx,expected,DEFINITION["network"])
+   need(verify_created(api.inspect(SLOT),cid,tx,expected,DEFINITION["network"])==a and fresh(),"successor-readback-divergent")
    a.update(rolesSha256=hashlib.sha256(role_raw).hexdigest(),backupManifestSha256=backup,
             releaseSha=RELEASE,mountsReadOnly=list(RO),scopeContext={"window":WINDOW,"origin":origin,"jvmDigest":JVM,"preview":PREVIEW})
    fd=os.open(EVIDENCE,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
