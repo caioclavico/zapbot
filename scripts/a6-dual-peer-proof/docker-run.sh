@@ -1,0 +1,42 @@
+set -euo pipefail
+test "$RUNNER_ENVIRONMENT:$GITHUB_EVENT_NAME:$GITHUB_REF" = github-hosted:push:refs/heads/ci/a6-fd-docker-20261214
+test "$GITHUB_REPOSITORY" = caioclavico/zapbot
+s="$PWD/scripts/a6-dual-peer-proof"
+base="$(mktemp -d "/tmp/reader-dual.XXXXX")"
+trap 'sudo rm -rf -- "$base"' EXIT
+mkdir -p evidence "$base/oci" "$base/scope"
+gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16704590003/zip" > "$base/reader.zip"
+(cd "$base"; echo 'eaf635f8ef4dc21228ab6a30b32db0e641d679c0a906b2a9e3cc459cf2fcc644  reader.zip' | sha256sum -c -; unzip -q reader.zip; echo 'db3b50949c842ee129fdce0725bacd47ecb1216ffc53b6d15eca06f16bd451ad  node.oci.tar' | sha256sum -c -)
+tar -xf "$base/node.oci.tar" -C "$base/oci"
+jq -e '.manifests|length==1 and .[0].digest=="sha256:9453f3563d7d72f11d80196d22a0d336cd0eb0330ebeedef7bc6c38d93ac9f24"' "$base/oci/index.json" >/dev/null
+jq '.manifests[0].annotations["org.opencontainers.image.ref.name"]="verified"' "$base/oci/index.json" > "$base/index.new"
+mv "$base/index.new" "$base/oci/index.json"
+sudo apt-get -qq update && sudo apt-get -qq install -y umoci libnode-dev skopeo
+sudo umoci unpack --image "$base/oci:verified" "$base/build"
+gcc -Wall -Wextra -Werror -O2 -static "$s/verify-scope-fd.c" -o "$base/verify-scope-fd"
+gcc -Wall -Wextra -Werror -O2 -fPIC -shared -I/usr/include/node "$s/scope-accept-fd.c" -o "$base/scope-accept-fd.node"
+sudo install -m 0555 "$base/scope-accept-fd.node" "$base/build/rootfs/app/scripts/lib/scope-accept-fd.node"
+sudo install -m 0555 "$base/verify-scope-fd" "$base/build/rootfs/app/scripts/lib/verify-scope-fd"
+sudo install -m 0644 "$s/release-scope-reader.cjs" "$base/build/rootfs/app/scripts/lib/release-scope-reader.cjs"
+gcc -Wall -Wextra -Werror -O2 -static "$s/docker-scope-bootstrap.c" -o "$base/docker-scope-bootstrap"
+sudo install -m 0555 "$base/docker-scope-bootstrap" "$base/build/rootfs/app/scripts/lib/docker-scope-bootstrap"
+sudo install -m 0444 "$s/probe.cjs" "$base/build/rootfs/app/dual-scope-probe.cjs"
+sudo umoci repack --image "$base/oci:verified" "$base/build"
+digest=$(sudo jq -er '.manifests | select(length==1) | .[0].digest' "$base/oci/index.json")
+test "$digest" != sha256:9453f3563d7d72f11d80196d22a0d336cd0eb0330ebeedef7bc6c38d93ac9f24
+printf '%s\n' "$digest" > evidence/lab-oci-manifest.txt
+printf '%s  %s\n' "${digest#sha256:}" "$base/oci/blobs/sha256/${digest#sha256:}" | sudo sha256sum -c -
+scope=/run/odisseu-release-scope-reader
+sudo test ! -e "$scope"
+sudo install -d -m 0700 -o 1000 -g 1000 "$scope"
+trap 'sudo rm -f -- "$scope/announcement-scope.sock" "$scope/handoff.sock"; sudo rmdir -- "$scope"; sudo rm -rf -- "$base"' EXIT
+truncate -s 32 "$base/key.fixture"
+sudo chown 1000:1000 "$base/key.fixture"
+sudo chmod 0400 "$base/key.fixture"
+manifest="$base/oci/blobs/sha256/${digest#sha256:}"
+config=$(sudo jq -er '.config.digest' "$manifest")
+sudo skopeo copy "oci:$base/oci:verified" docker-daemon:odisseu-a6-docker-fd-lab:fixture
+actual=$(sudo docker image inspect odisseu-a6-docker-fd-lab:fixture --format '{{.Id}}')
+test "$actual" = "$config"
+printf '%s\n' "$config" > evidence/oci-config.txt
+sudo /usr/bin/python3 -B "$s/docker-probe.py" "$actual" "$base/key.fixture" "$config" | tee evidence/docker-handoff.jsonl

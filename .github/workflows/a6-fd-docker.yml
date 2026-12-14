@@ -1,0 +1,22 @@
+name: A6 isolated Docker FD
+on:
+  push:
+    branches: [ci/a6-fd-docker-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  docker-descriptor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify one-use FD handoff in real Docker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/a6-dual-peer-proof/docker-run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: docker-descriptor-evidence
+          path: evidence/
