@@ -1,0 +1,33 @@
+name: A6 reopen the recovered original announcer without a release
+on:
+  push:
+    branches: [ci/a6-reopen-original-1066265a]
+permissions:
+  contents: read
+jobs:
+  reopen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the exact original control and exercised release-version gate
+        run: |
+          set -euo pipefail
+          p=scripts/a6-recover-original
+          d="$(mktemp -d)"; chmod 0755 "$d"; mkdir "$d/mount"
+          truncate -s 64M "$d/disk.img"
+          mkfs.ext4 -q -F "$d/disk.img"
+          sudo mount -o loop "$d/disk.img" "$d/mount"
+          trap 'sudo umount "$d/mount"; rm -rf "$d"' EXIT
+          printf '%s  %s\n' 886181fd5b6dc4633384120bdc2999cbf02d5ec02cbfde02b0d98f0431f8306f "$p/release-announcer-control.fixture.cjs" | sha256sum -c -
+          sudo env A6_RECOVERY_EXT4="$d/mount" python3 -B "$p/test_reopen.py"
+      - run: |
+          mkdir out
+          cp scripts/a6-recover-original/reopen_original.py out/
+          (cd out; sha256sum reopen_original.py > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a6-reopen-only-official-original-control
+          path: out/
