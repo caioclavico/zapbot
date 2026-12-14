@@ -5,7 +5,7 @@ from pathlib import Path
 from guard_candidate import FILE,IMMUTABLE,LEASE,NAME,absent,check_file,flags,identity
 from transition_contract import DOMAIN,ORIGIN,ROUTES,Observation,canonical,prepare,proof_hash,execute_for_fixture
 
-root,alias,code,guard=map(Path,sys.argv[1:5])
+root,alias,fixture_code,guard=map(Path,sys.argv[1:5])
 node=sys.argv[5]
 docker_args=sys.argv[6:]
 control=root/NAME
@@ -16,7 +16,7 @@ binding_key=b"synthetic-admission-ci-only"
 uid=1000
 
 def legacy(op,path=control):
-    codepath=code/"probe.cjs"
+    codepath=fixture_code/"probe.cjs"
     r=subprocess.run(["setpriv","--reuid=1000","--regid=1000","--clear-groups",node,str(codepath),str(path),op],
                      check=False,text=True,capture_output=True)
     return r.returncode,json.loads(r.stdout)
@@ -107,6 +107,10 @@ class Backend:
         assert self.j.existing(tx) and self.events==["legacy-suspended","legacy-fenced"]
         assert self.observe().announcer=="suspended" and not self.observe().inflight
         assert (guard/"recovery-pending").exists()
+        for entry in (root,control,alias,alias/NAME):
+            fd=os.open(entry,FILE)
+            try:assert flags(fd)&IMMUTABLE
+            finally:os.close(fd)
         subprocess.run([sys.executable,*docker_args],check=True)
         assert self.observe().announcer=="suspended"
         self.events.append("corrected-docker-read-only")
@@ -114,8 +118,8 @@ class Backend:
 
 def digest(body):return hmac.digest(binding_key,body,"sha256")
 j=Journal(); b=Backend(j)
-code,d=legacy("prepare")
-assert code==0 and d["state"]=="open" and not j.existing(transaction)
+status,d=legacy("prepare")
+assert status==0 and d["state"]=="open" and not j.existing(transaction)
 initial_inode=control.stat().st_ino
 start=int(time.time())
 doc={"action":"first-origin-guarded-transition","transaction":transaction,"preflight":prepare(b.observe()),
