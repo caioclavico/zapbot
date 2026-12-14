@@ -1,0 +1,36 @@
+name: Build authenticated rollback OCI
+on:
+  push:
+    branches: [ci/a6-authenticated-rollback-build]
+    paths:
+      - .github/workflows/a6-authenticated-rollback.yml
+      - scripts/ci-authenticated-rollback/**
+      - scripts/lib/**
+      - src/**
+      - Dockerfile
+permissions:
+  contents: read
+jobs:
+  rollback:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Set up native compiler
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y gcc libc6-dev libnode-dev umoci
+      - name: Build and verify a role-bound OCI artifact
+        env:
+          IMAGE_ROLE: rollback-variant
+        run: bash scripts/ci-authenticated-rollback/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: authenticated-rollback-oci
+          path: evidence/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

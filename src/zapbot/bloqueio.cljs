@@ -145,6 +145,13 @@
 (defn comando-bloqueado? [cid comando]
   (contains? (get-in @estado [cid :comandos] #{}) comando))
 
+(defn anuncios-bloqueados?
+  "Preferência de avisos institucionais, independente do bloqueio de jogos."
+  [cid]
+  (or (bot-bloqueado? cid)
+      (comando-bloqueado? cid "anuncio")
+      (comando-bloqueado? cid "anúncio")))
+
 (defn pokemon-gameplay-bloqueado?
   "Bot inteiro ou comando pokemon/jogos bloqueados nesse chat."
   [cid]

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const GUARD = require('./release-announcer-guard.cjs');
 
 const VERSION = 1;
 const POLL_MS = 50;
@@ -38,6 +39,21 @@ function validatePath(file) {
 function makeControl(file, { now = () => new Date().toISOString(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const controlPath = validatePath(file);
   const leasePath = `${controlPath}.publication-inflight`;
+
+  function acquireGuard() {
+    if (file !== GUARD.CONTROL || controlPath !== file) throw controlError('announcement_control_path_invalid');
+    return GUARD.acquire(controlPath);
+  }
+  function underGuard(change) {
+    const guard = acquireGuard();
+    try { guard.check(); return change(guard); }
+    finally { guard.release(); }
+  }
+  function noPublicationInFlight() {
+    try { fs.lstatSync(leasePath); throw controlError('publication_inflight'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+
 
   function read() {
     let fd;
@@ -110,7 +126,7 @@ function makeControl(file, { now = () => new Date().toISOString(), sleep = ms =>
   }
 
   function initializeOpen(reason = 'explicit-initialization') {
-    return initializeState('open', reason);
+    return underGuard(guard => { noPublicationInFlight(); guard.check(); return initializeState('open', reason); });
   }
 
   function initializeSuspended(reason = 'maintenance-bootstrap') {
@@ -145,16 +161,21 @@ function makeControl(file, { now = () => new Date().toISOString(), sleep = ms =>
   }
 
   async function withPublication(fn, fingerprint = 'release') {
-    // State must be readable/open before and after taking the cross-process lease.
-    assertOpen();
-    const fd = acquireLease(fingerprint);
+    const guard = acquireGuard();
     try {
-      assertOpen();
-      return await fn({ assertOpen });
+      const check = () => { guard.check(); return assertOpen(); };
+      check();
+      const fd = acquireLease(fingerprint);
+      try {
+        check();
+        return await fn({ assertOpen: check });
+      } finally {
+        try { fs.closeSync(fd); } catch (_) {}
+        try { fs.unlinkSync(leasePath); syncDirectory(path.dirname(leasePath)); }
+        catch (_) { throw controlError('publication_lock_release_failed'); }
+      }
     } finally {
-      try { fs.closeSync(fd); } catch (_) {}
-      try { fs.unlinkSync(leasePath); syncDirectory(path.dirname(leasePath)); }
-      catch (_) { throw controlError('publication_lock_release_failed'); }
+      guard.release();
     }
   }
 
@@ -174,12 +195,13 @@ function makeControl(file, { now = () => new Date().toISOString(), sleep = ms =>
 
   function resume(reason = 'maintenance-complete') {
     reason = safeReason(reason);
-    const current = read();
-    if (current.state !== 'suspended') throw controlError('control_not_suspended');
-    try { fs.lstatSync(leasePath); throw controlError('publication_inflight'); }
-    catch (error) { if (error.code !== 'ENOENT') throw error.code ? error : controlError('publication_lock_unavailable'); }
-    atomicWrite('open', String(reason).slice(0, 120));
-    return read();
+    return underGuard(guard => {
+      if (read().state !== 'suspended') throw controlError('control_not_suspended');
+      noPublicationInFlight();
+      guard.check();
+      atomicWrite('open', reason);
+      return read();
+    });
   }
 
   function status() {
@@ -190,7 +212,7 @@ function makeControl(file, { now = () => new Date().toISOString(), sleep = ms =>
     return { ...current, publicationInFlight };
   }
 
-  return { read, status, assertOpen, withPublication, initializeOpen, initializeSuspended, suspendAndWait, resume };
+  return { read, status, assertOpen, acquireGuard, withPublication, initializeOpen, initializeSuspended, suspendAndWait, resume };
 }
 
 async function cli(argv) {

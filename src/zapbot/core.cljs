@@ -34,6 +34,7 @@
 (def ^:private startup (js/require "../scripts/lib/whatsapp-startup.cjs"))
 (def ^:private group-discovery (js/require "../scripts/lib/bootstrap-group-discovery.cjs"))
 (def ^:private release-bootstrap (js/require "../scripts/lib/release-bootstrap.cjs"))
+(def ^:private release-scope-reader (js/require "../scripts/lib/release-scope-reader.cjs"))
 (def ^:private ^js node-maintenance (js/require "../scripts/lib/a6-maintenance.cjs"))
 (def ^:private shutdown-control (js/require "../scripts/lib/a6-shutdown.cjs"))
 
@@ -750,6 +751,14 @@
                         (or config/staging-bootstrap-group?
                             config/staging-allow-qr?)
                         (assoc :restoreOnly false))))
+          active-groups
+          (fn []
+            (if-let [page (.-pupPage client)]
+              (.evaluate page (.-activeAnnouncementGroupsInPage
+                               (js/require "../scripts/lib/release-group-membership.cjs")))
+              (p/resolved nil)))
+          release-group-authorized? (fn [id] (boolean (config/release-chat-autorizado? id)))
+          release-group-permits? (fn [id] (not (bloqueio/anuncios-bloqueados? id)))
           release-coordinator
           (try
             (when (and config/release-announcer-enabled?
@@ -782,6 +791,24 @@
             (catch :default err
               (js/console.warn "[release-announcer] coordinator unavailable"
                                (or (.-code err) "configuration_error"))
+              nil))
+          _scope-reader
+          (try
+            (when (and (not config/staging-bootstrap-group?)
+                       (not config/staging-allow-qr?)
+                       (platform/enabled?))
+              (.startFromEnv release-scope-reader
+                #js {:env (.-env js/process)
+                     :isReady (fn [] (and (.acceptingReady recovery)
+                                         (not (.shuttingDown node-maintenance))
+                                         (= "ok" (:status (saude/resposta diagnostico client)))))
+                     :getGroups (fn []
+                                  (.eligibleGroups release-scope-reader
+                                    #js {:activeGroups active-groups
+                                         :authorized release-group-authorized?
+                                         :permits release-group-permits?}))}))
+            (catch :default _
+              (js/console.warn "[release-scope] read-only provider unavailable")
               nil))
           server (saude/servir!
                   diagnostico client
