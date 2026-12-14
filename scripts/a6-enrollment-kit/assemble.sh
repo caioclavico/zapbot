@@ -1,5 +1,5 @@
 set -euo pipefail
-test "$RUNNER_ENVIRONMENT:$GITHUB_EVENT_NAME:$GITHUB_REF" = github-hosted:push:refs/heads/ci/a6-enrollment-kit-20261214
+test "$RUNNER_ENVIRONMENT:$GITHUB_EVENT_NAME:$GITHUB_REF" = github-hosted:push:refs/heads/ci/a6-installed-supervisor-proof-20261214
 test "$GITHUB_REPOSITORY" = caioclavico/zapbot
 src="$PWD/scripts/a6-enrollment-kit"
 base="$(mktemp -d "$RUNNER_TEMP/a6-enrollment.XXXXX")"
@@ -24,6 +24,8 @@ cp "$base/host/host-guard-source.tar" "$kit/evidence/"
 cp "$base/realreader/identity.json" "$kit/evidence/reader-oci-identity.json"
 cp "$base/realhost/native-source.tar" "$kit/evidence/native-host-source.tar"
 tar -xf "$base/realhost/native-source.tar" -C "$kit/guarded"
+cp "$PWD/scripts/a6-first-origin-driver/"{first_origin_runtime_factory.py,first_origin_backend.py,first_origin_driver.py,first_origin_probe.py,native_host_entry.py,native_reader_launch.py,native_scope_session.py,native_scope_handoff.py,linux_fence_flags.py,official_observations.py,scope_opener_service.py,scope_opener_client.py,odisseu-a6-scope-opener.service,first_origin_admission.py,a6_release_scope_reader.py} "$kit/guarded/"
+printf '%s\n' 'from first_origin_runtime_factory import main' > "$kit/guarded/execute_entry.py"
 cp "$base/profile/profile_check.py" "$kit/guarded/"
 # The legacy profile module is used only by the old verifier/check-only route.
 cp "$base/profile/pinned-profile.json" "$kit/guarded/pinned-profile.json"
@@ -31,19 +33,15 @@ tar -xOf "$base/host/host-guard-source.tar" host_guard.py > "$kit/guarded/host_g
 cp "$src/"{launcher,entry_guarded.py,execute_admission.py,release_control_guard.py,provisioning.json,enrollment_profile.py} "$kit/guarded/"
 cp "$src/"{production_install.py,install_transaction.py,recover_install.py,guard_provision.py} "$kit/"
 cp "$src/"{build_candidate.py,policy_gen.py,test_crash_recovery.py,test_enrollment_profile.py,test_guard_provision.py} "$base/"
-cat > "$kit/guarded/execute_entry.py" <<'PY'
-"""This maintenance package is a candidate, not a production enrollment."""
-def main():
-    raise ValueError("first-origin-production-enrollment-and-recovery-not-admitted")
-PY
 reader_sha=$(cd "$base/realreader"; sha256sum reader-operational-candidate.oci.tar | cut -d ' ' -f1)
-host_sha=$(cd "$base/realhost"; sha256sum native-source.tar | cut -d ' ' -f1)
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$kit/guarded" --exclude=pinned-profile.json --exclude='*.sudoers' -cf "$kit/evidence/native-host-integrated-source.tar" .
+host_sha=$(sha256sum "$kit/evidence/native-host-integrated-source.tar" | cut -d ' ' -f1)
 jq --arg reader "$reader_sha" --arg host "$host_sha" '
   with_entries(.value |= {manifest:.digest,archiveSha256}) |
   .["scope-reader"]={manifest:"sha256:03878820d6155e28ae5d822f9e647e51608ea15d46d2364a6b5515146d1674ed",archiveSha256:$reader} |
   .host={manifest:("sha256:"+$host),archiveSha256:$host}
 ' "$base/profile/pinned-profile.json" > "$kit/guarded/operational-role-candidate.json"
-printf '%s\n' '{"kind":"staging-candidate","productionAdmitted":false,"installOnProduction":false,"liveContainerIds":null,"nativeRootBindingIssued":false,"reason":"root enrollment and guarded recovery are not admitted"}' > "$kit/DEPLOY-STATUS.json"
+printf '%s\n' '{"kind":"staging-candidate","productionAdmitted":false,"installOnProduction":false,"liveContainerIds":null,"nativeRootBindingIssued":false,"reason":"operational identity not enrolled and official WhatsApp readiness not proven"}' > "$kit/DEPLOY-STATUS.json"
 (cd "$base"; python3 -B policy_gen.py; python3 -B build_candidate.py; sha256sum -c KIT-SHA256SUMS)
 visudo="$(command -v visudo || printf %s /usr/sbin/visudo)"
 "$visudo" -V | head -n 1
@@ -51,5 +49,6 @@ bundle="$base/odisseu-a6-guarded-enrollment-candidate.tar"
 pin="$(sha256sum "$bundle" | cut -d ' ' -f1)"
 PYTHONPATH="$kit/guarded" python3 -B "$base/test_enrollment_profile.py" 2>&1 | tee "$out/enrollment.log"
 sudo env PYTHONPATH="$kit" python3 -B "$base/test_guard_provision.py" 2>&1 | tee "$out/guard-provision.log"
-sudo env A6_PREREQ_ROOT="$base" A6_CRASH_KIT_TAR="$bundle" A6_CRASH_KIT_PIN="$pin" A6_CRASH_SCOPE=official A6_VISUDO="$visudo" PYTHONPATH="$kit" python3 -B "$base/test_crash_recovery.py" --verbose 2>&1 | tee "$out/installation-recovery.log"
+sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF env A6_KIT="$bundle" A6_PIN="$pin" A6_VISUDO="$visudo" \
+ PYTHONPATH="$kit" /usr/bin/python3 -B "$src/test_installed_supervisor.py" | tee "$out/installed-supervisor.jsonl"
 cp "$bundle" "$base/KIT-MANIFEST.json" "$base/KIT-SHA256SUMS" "$kit/DEPLOY-STATUS.json" "$kit/guarded/operational-role-candidate.json" "$out/"

@@ -38,11 +38,11 @@ def root_dir(p):
     return fd
 
 class Backend:
-    def __init__(self,*,api,pins,hold,archives,runtime_bindings,verify_topology,health):
+    def __init__(self,*,api,pins,hold,archives,runtime_bindings,verify_topology,health,reader_session_factory=None):
         # The not-yet-installed factory is the sole source of the private
         # runtime IDs, measured topology, and the scoped authenticated health callback.
         self.api=api;self.pins=dict(pins);self.hold=hold;self.archives=archives
-        self.runtime_bindings=runtime_bindings;self.verify_topology=verify_topology;self.health=health
+        self.runtime_bindings=runtime_bindings;self.verify_topology=verify_topology;self.health=health;self.reader_session_factory=reader_session_factory
         self.fd=None;self.held=None;self.marker=None;self.fenced=None;self.receipt=None
 
     @contextmanager
@@ -189,4 +189,7 @@ class Backend:
                     "legacyFence":True,"lockHeld":True,"marker":request}
         intent=Intent(receipt["sourceContainer"],reader.container_id,rollback.container_id,
                       receipt["legacyRollbackContainer"],reader.image_id,rollback.image_id,request)
-        return FirstOriginDriver(self.api,intent,protected,self.verify_topology,self.health)
+        need(self.reader_session_factory is not None,"first-origin-persistent-opener-unconfigured")
+        launch=self.reader_session_factory(protected,reader)
+        return FirstOriginDriver(self.api,intent,protected,self.verify_topology,launch.health,
+                                 prepare_reader=launch.prepare_reader)
