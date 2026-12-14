@@ -105,10 +105,11 @@ class KernelFence(unittest.TestCase):
                 try: self.assertEqual(Recovery().run_it(f=guard)["state"],"original-healthy")
                 finally:guard.close()
             self.assertTrue(flags(ff)&IMMUTABLE);self.assertTrue(flags(df)&IMMUTABLE)
-            fixture=Path(__file__).with_name("release-announcer-control.fixture.cjs")
+            fixture=base/"release-announcer-control.fixture.cjs"
+            fixture.write_bytes(Path(__file__).with_name(fixture.name).read_bytes());fixture.chmod(0o644)
             self.assertEqual(subprocess.run(["node","-e",
               'const c=require(process.argv[1]).makeControl(process.argv[2]);let sent=0;c.withPublication(()=>{sent++}).catch(()=>{if(sent!==0 || c.status().state!=="suspended")process.exit(6);console.log("zero-release-publications-simulated");});',
-              str(fixture),str(f)],user=1000,group=1000,extra_groups=[],check=False).returncode,0)
+              str(fixture),str(f)],user=1000,group=1000,extra_groups=[],cwd=base,check=False).returncode,0)
         finally:
             flags(df,flags(df)&~IMMUTABLE);flags(ff,flags(ff)&~IMMUTABLE)
             os.close(ff);os.close(df)
