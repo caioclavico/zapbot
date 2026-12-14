@@ -14,16 +14,15 @@ from native_host_entry import run_from_enrolled_root
 from official_observations import Binding, official_hold
 from a6_release_scope_reader import read_stable_scope
 from first_origin_probe import preview
+from first_origin_scope_stage import (read_context, verify_key, KEY_DIRECTORY, KEY_NAME,
+                                      scope_environment, runtime_scope_matches)
 
 ROOT=Path("/usr/local/lib/odisseu-a6/current")
 ARTIFACTS=Path("/var/lib/odisseu-a6/artifacts")
 GUARD="/var/lib/odisseu-a6/announcer-guard"
 SCOPE="/run/odisseu-release-scope-reader-1a9b909"
-KEY="/etc/odisseu-a6/release-scope-reader-1a9b909.key"
+KEY=str(KEY_DIRECTORY / KEY_NAME)
 DATA="/var/lib/docker/volumes/odisseu-a6-cutover-data/_data"
-SCOPE_CONTEXT=Path("/etc/odisseu-a6/first-origin-scope-context.json")
-JVM="sha256:310d507bd1b1cfe8d5a7f086824e77ea2517ba2246bd1d42617d59624c70a583"
-WINDOW="odisseu-v0230-ec0c73e-20261211"
 CID=r"[0-9a-f]{64}"
 NAME=r"(?:odisseu-a6-jvm|odisseu-a6-jvm-previous|odisseu-a6-node|odisseu-a6-node-previous|odisseu-a6-guarded-reader-source|odisseu-a6-guarded-reader-staged|odisseu-a6-guarded-rollback-staged|"+CID+r")"
 
@@ -118,17 +117,16 @@ def load_factory():
     verify_jvm_base(readonly)
     need(report["sourceContainer"]==source["Id"] and report["legacyRollbackContainer"]==retained["Id"],
          "native-factory-source-drift")
-    context=json.loads(protected_bytes(SCOPE_CONTEXT,4096,0o600),object_pairs_hook=paired)
-    need(set(context)=={"releaseSha","window","origin","nodeDigest","jvmDigest","preview"} and
-         context["releaseSha"]==RELEASE and context["window"]==WINDOW and context["nodeDigest"]==pinned["candidate"] and
-         context["jvmDigest"]==JVM and context["preview"]==PREVIEW and
-         isinstance(context["origin"],str) and re.fullmatch(CID,context["origin"]),
-         "native-factory-scope-enrollment-drift")
-    identity=tuple(context[k] for k in ("window","origin","releaseSha","nodeDigest","jvmDigest","preview"))
+    identity=read_context(pinned["candidate"])
+    key_identity=verify_key()
+    def current_scope():
+        need(verify_key()==key_identity,"native-factory-scope-key-drift")
+        return read_context(pinned["candidate"])
     def scope_attest(cid,peers):
-        need(cid==roles["reader"].container_id,"native-factory-scope-role-denied")
-        value=read_stable_scope(path=SCOPE+"/announcement-scope.sock",key_path=KEY,peers=peers,context=lambda:identity)
-        return type(value) is tuple and len(value)>0
+        need(cid==roles["reader"].container_id and current_scope()==identity,
+             "native-factory-scope-role-or-context-denied")
+        value=read_stable_scope(path=SCOPE+"/announcement-scope.sock",key_path=KEY,peers=peers,context=current_scope)
+        return type(value) is tuple and len(value)>0 and current_scope()==identity
     def mounts(r):
         rows=r.get("Mounts",[])
         shaped={m["Destination"]:(m.get("Source"),m.get("RW")) for m in rows}
@@ -143,6 +141,9 @@ def load_factory():
             return False
         host=row["HostConfig"]
         expected={**baseline,"/run/odisseu-announcer-guard":(GUARD,False)}
+        scope_env=scope_environment(identity) if role=="reader" else {}
+        if not runtime_scope_matches(row["Config"].get("Env"),scope_env):
+            return False
         if role=="reader":
             expected.update({"/run/odisseu-release-scope-reader":(SCOPE,False),
                              "/run/secrets/odisseu-release-scope-reader.key":(KEY,False)})
@@ -173,3 +174,4 @@ def main():
          re.fullmatch(r"[0-9a-f]{128}",envelope["signature"]),"native-factory-envelope")
     _,services=load_factory()
     return run_from_enrolled_root(envelope["payload"].encode("ascii"),bytes.fromhex(envelope["signature"]),**services)
+

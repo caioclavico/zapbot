@@ -1,0 +1,36 @@
+name: A6 reader scope staging boundary
+on:
+  push:
+    branches: [ci/a6-scope-boundary-20261214]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run just the delta, including real key metadata in an isolated Linux runner
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD/scripts/a6-enrollment-kit:$PWD/scripts/a6-first-origin-driver"
+          sudo -n env PYTHONPATH="$PYTHONPATH" python3 -B scripts/a6-enrollment-kit/test_first_origin_scope_stage.py -v
+      - name: Publish rehearsal source only
+        run: |
+          set -euo pipefail
+          mkdir -p out/source
+          cp scripts/a6-enrollment-kit/{enrollment_profile,create_stopped_spec,inert_staging_boundary,test_first_origin_scope_stage}.py out/source/
+          cp scripts/a6-first-origin-driver/{first_origin_scope_stage,first_origin_runtime_factory}.py out/source/
+          cp scripts/a6-enrollment-kit/scope-stage-README.md out/source/
+          printf '%s\n' '{"productionAdmitted":false,"actionsExecutedOnVM":false,"containsCredentials":false}' >out/source/STATUS.json
+          (cd out/source; sha256sum -- *.py *.md STATUS.json >SHA256SUMS)
+          tar -C out/source -cf out/odisseu-a6-scope-stage-rehearsal.tar .
+          (cd out; sha256sum odisseu-a6-scope-stage-rehearsal.tar > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a6-scope-stage-rehearsal-not-installable
+          path: |
+            out/odisseu-a6-scope-stage-rehearsal.tar
+            out/SHA256SUMS
