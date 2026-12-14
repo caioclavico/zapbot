@@ -16,7 +16,7 @@ def docker(*args):
 scope = Path("/run/odisseu-release-scope-reader")
 key = Path(sys.argv[2])
 image = sys.argv[1]
-expected_id = sys.argv[3]
+expected_id, expected_manifest = sys.argv[3:5]
 sockpath=scope/"announcement-scope.sock"
 handoff=scope/"handoff.sock"
 vals=("fixture-window", "1"*64, "2"*40, "sha256:"+"3"*64, "sha256:"+"4"*64, "5"*64)
@@ -68,7 +68,8 @@ def measure():
         def attestation():
             d=json.loads(docker("inspect",cid))[0]
             assert d["Id"]==cid and d["Image"]==expected_id and d["Config"]["User"]=="1000:1000"
-            assert d["State"]["Running"] and not d["HostConfig"]["Init"]
+            assert d["State"]["Running"] and not d["HostConfig"].get("Init")
+            assert d.get("ImageManifestDescriptor", {}).get("digest") == expected_manifest
             assert d["HostConfig"]["NetworkMode"]=="none" and d["HostConfig"]["ReadonlyRootfs"]
             assert d["Path"]=="/app/scripts/lib/docker-scope-bootstrap"
             assert {(x["Source"],x["Destination"],x["RW"]) for x in d["Mounts"]}=={

@@ -35,12 +35,28 @@ sudo chown 1000:1000 "$base/key.fixture"
 sudo chmod 0400 "$base/key.fixture"
 manifest="$base/oci/blobs/sha256/${digest#sha256:}"
 config=$(sudo jq -er '.config.digest' "$manifest")
-sudo /usr/bin/python3 -B "$s/docker-archive.py" "$base/oci" "$base/docker.tar"
-sudo docker image load -i "$base/docker.tar"
-actual=$(sudo docker image inspect odisseu-a6-docker-fd-lab:fixture --format '{{.Id}}')
-if test "$actual" != "$config"; then
- printf 'Docker config mismatch expected=%s actual=%s\n' "$config" "$actual" >&2
+# Only this disposable GitHub-hosted runner changes storage mode.
+test -z "$(sudo docker ps -aq)"
+tmp="$base/daemon.json"
+if sudo test -f /etc/docker/daemon.json; then sudo cat /etc/docker/daemon.json > "$tmp"; else printf '{}\n' > "$tmp"; fi
+jq '.features["containerd-snapshotter"]=true' "$tmp" > "$base/daemon-next.json"
+sudo install -m 0644 "$base/daemon-next.json" /etc/docker/daemon.json
+sudo systemctl restart docker
+sudo docker info --format '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'
+tag=docker.io/library/odisseu-a6-docker-fd-lab:fixture
+sudo jq --arg tag "$tag" '.manifests[0].annotations["io.containerd.image.name"]=$tag | .manifests[0].annotations["org.opencontainers.image.ref.name"]="fixture"' "$base/oci/index.json" > "$base/index.for-import"
+sudo install -m 0644 "$base/index.for-import" "$base/oci/index.json"
+sudo tar -C "$base/oci" -cf "$base/oci-exact.tar" oci-layout index.json blobs
+sudo ctr --namespace moby images import --base-name docker.io/library/odisseu-a6-docker-fd-lab "$base/oci-exact.tar"
+test "$(sudo ctr --namespace moby images list | awk -v tag="$tag" '$1==tag {print $3}')" = "$digest"
+printf '%s  -\n' "${digest#sha256:}" > "$base/manifest.check"
+printf '%s  -\n' "${config#sha256:}" > "$base/config.check"
+sudo ctr --namespace moby content get "$digest" | sha256sum -c "$base/manifest.check"
+sudo ctr --namespace moby content get "$config" | sha256sum -c "$base/config.check"
+actual=$(sudo docker image inspect "$tag" --format '{{.Id}}')
+if test "$actual" != "$digest" && test "$actual" != "$config"; then
+ printf 'Identity outside verified descriptor chain: %s\n' "$actual" >&2
  exit 23
 fi
 printf '%s\n' "$config" > evidence/oci-config.txt
-sudo /usr/bin/python3 -B "$s/docker-probe.py" "$actual" "$base/key.fixture" "$config" | tee evidence/docker-handoff.jsonl
+sudo /usr/bin/python3 -B "$s/docker-probe.py" "$tag" "$base/key.fixture" "$actual" "$digest" | tee evidence/docker-handoff.jsonl
