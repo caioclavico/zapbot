@@ -18,7 +18,7 @@ with lock.open("rb") as held_fd:
         raise RuntimeError("fixed-unit-did-not-become-ready")
     # Same UID as the Node cannot receive a host-only descriptor.
     denied=subprocess.run(["setpriv","--reuid=1000","--regid=1000","--clear-groups","/usr/bin/python3","-I","-c",
-      "import socket,sys; s=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET); s.settimeout(2); s.connect(sys.argv[1]); s.sendall(b'C'); assert s.recv(1)==b''",str(CLAIM)],check=False)
+      "import socket,sys; s=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET); s.settimeout(2); s.connect(sys.argv[1]); s.sendall(b'C');\ntry: assert s.recv(1)==b''\nexcept ConnectionResetError: pass",str(CLAIM)],check=False)
     assert denied.returncode==0
     # The first claimant is a short-lived executor stand-in. It exits.
     child=os.fork()
