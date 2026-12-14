@@ -1,0 +1,13 @@
+name: A6 controlled OCI staging
+on:
+  push:
+    branches: [ci/a6-controlled-oci-staging-20261214]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check archive identity and no activation surface
+        run: python3 -B scripts/a6-enrollment-kit/test_controlled_oci_import.py
