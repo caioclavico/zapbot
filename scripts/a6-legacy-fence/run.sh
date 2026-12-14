@@ -7,7 +7,8 @@ git fetch --no-tags --depth=1 origin "$rev"
 git show "$rev:scripts/lib/release-announcer-control.cjs" | cmp - "$s/legacy.cjs"
 base="$(mktemp -d /tmp/legacy-fence.XXXXX)"
 chmod 0755 "$base"
-mkdir -p "$base/disk" "$base/alias" evidence
+mkdir -p "$base/disk" "$base/alias" "$base/code" evidence
+install -m 0644 "$s/legacy.cjs" "$s/probe.cjs" "$base/code/"
 cleanup(){
  if mountpoint -q "$base/alias"; then sudo umount "$base/alias"; fi
  if mountpoint -q "$base/disk"; then
@@ -20,5 +21,5 @@ trap cleanup EXIT
 truncate -s 80M "$base/fixture.ext4"
 mkfs.ext4 -q -F "$base/fixture.ext4"
 sudo mount -o loop,nosuid,nodev,noexec "$base/fixture.ext4" "$base/disk"
-sudo /usr/bin/python3 -B "$s/fence.py" "$base" "$s" "$(command -v node)" | tee evidence/legacy-fence.jsonl
+sudo /usr/bin/python3 -B "$s/fence.py" "$base" "$base/code" "$(command -v node)" | tee evidence/legacy-fence.jsonl
 sha256sum "$s/legacy.cjs" > evidence/source-check.txt
