@@ -36,8 +36,11 @@ with tempfile.TemporaryDirectory(prefix="kit-supervisor-") as directory:
     # Only the disposable hosted runner sees these paths. No credentials or
     # production manifest are injected. Test the actual root entry's denial.
     livebase.mkdir(parents=True)
-    shutil.copytree(target,livebase/"current")
-    installed=livebase/"current"/"guarded"
+    new = livebase/"releases"/pin
+    new.parent.mkdir()
+    shutil.copytree(target,new)
+    (livebase/"current").symlink_to("releases/"+pin)
+    installed=new/"guarded"
     assert (installed/"native_scope_session.py").read_bytes()==files["guarded/native_scope_session.py"]
     unit.write_bytes(known);unit.chmod(0o644)
     host.mkdir(mode=0o700);os.chown(host,1000,1000)
@@ -49,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix="kit-supervisor-") as directory:
         r=subprocess.run([sys.executable,"-B","-c",
           "import sys;sys.path.insert(0,sys.argv[1]);sys.argv=['entry','--guarded-reader-execute'];from first_origin_runtime_factory import main;main()",
           str(installed)],input=json.dumps({"payload":"{}", "signature":"0"*128}),encoding="ascii",capture_output=True)
-        assert r.returncode and "native-factory-generation-untrusted" in r.stderr
+        assert r.returncode and "runtime-enrollment-not-official-host" in r.stderr
         # Do not create an enrollment file or a fake signature; test the exact
         # packaged supervisor on its own native boundary with a fixture PID.
         subprocess.run(["systemctl","daemon-reload"],check=True)
