@@ -2,7 +2,8 @@ set -euo pipefail
 test "$RUNNER_ENVIRONMENT:$GITHUB_EVENT_NAME:$GITHUB_REF" = github-hosted:push:refs/heads/ci/a6-dual-peer-proof-20261214
 test "$GITHUB_REPOSITORY" = caioclavico/zapbot
 s="$PWD/scripts/a6-dual-peer-proof"
-base="$(mktemp -d "$RUNNER_TEMP/reader-dual.XXXXX")"
+base="$(mktemp -d "/tmp/reader-dual.XXXXX")"
+trap 'sudo rm -rf -- "$base"' EXIT
 mkdir -p evidence "$base/oci" "$base/scope"
 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16704590003/zip" > "$base/reader.zip"
 (cd "$base"; echo 'eaf635f8ef4dc21228ab6a30b32db0e641d679c0a906b2a9e3cc459cf2fcc644  reader.zip' | sha256sum -c -; unzip -q reader.zip; echo 'db3b50949c842ee129fdce0725bacd47ecb1216ffc53b6d15eca06f16bd451ad  node.oci.tar' | sha256sum -c -)
@@ -32,6 +33,6 @@ sudo cp "$s/probe.cjs" "$root/app/dual-scope-probe.cjs"
 sudo mount --bind "$base/key.fixture" "$key"
 sudo mount -o remount,bind,ro "$key"
 sudo mount --bind "$base/scope" "$scope"
-trap 'sudo umount "$scope"; sudo umount "$key"' EXIT
+trap 'sudo umount "$scope"; sudo umount "$key"; sudo rm -rf -- "$base"' EXIT
 findmnt -rn -M "$key" -o OPTIONS | tr ',' '\n' | grep -qx ro
 sudo unshare --net -- /usr/bin/python3 -B "$s/probe.py" "$root" "$base/scope" | tee evidence/cases.jsonl

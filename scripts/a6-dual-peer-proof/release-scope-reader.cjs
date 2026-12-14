@@ -130,7 +130,7 @@ function startFromEnv({env,isReady,getGroups}){
  // No unlink of a potentially live or untrusted socket. Deployment
  // provisioning must give this instance a fresh private socket directory.
  server.on('error',()=>{});
- server.listen({fd:3},()=>{if(server.address()!==socket){server.close();return;}server.unref();});
+ server.listen({fd:3},()=>{if(server.address()!==socket){server.close();server.emit('error',invalid());return;}server.unref();});
  return server;
 }
 
