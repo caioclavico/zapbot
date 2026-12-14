@@ -1,0 +1,35 @@
+name: A6 sealed host and fresh kit binding
+on:
+  push:
+    branches: [ci/a6-sealed-host-release-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: kit-installed-supervisor-not-production
+          run-id: 49225770362
+          github-token: ${{ github.token }}
+          path: tested-base
+      - name: Integrate exact kit and test only the new installation boundary
+        run: |
+          set -euo pipefail
+          base="$PWD/tested-base/odisseu-a6-guarded-enrollment-candidate.tar"
+          echo "544c0b38e8b5e8a9ee6067c8715f56c64398d465703db045a476f3a64a8fe299  $base" | sha256sum -c -
+          target="$(mktemp -d)"
+          cp scripts/a6-sealed-host-release/* "$target/"
+          tar -xf "$base" -C "$target" guard_provision.py recover_install.py
+          sudo -n python3 -B "$target/test_integrated.py" "$base" -v
+          python3 -B "$target/assemble.py" "$base" out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a6-sealed-host-not-production-admitted
+          path: out/
