@@ -1,0 +1,23 @@
+name: A6 native host wired source
+on:
+  push:
+    branches: [ci/a6-native-host-wire-20261214]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile native candidate modules and keep immutable source bundle
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 -m py_compile scripts/a6-first-origin-driver/*.py
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=__pycache__ --exclude='test_*' --exclude='*integration*' --exclude='*.sh' -C scripts/a6-first-origin-driver -cf evidence/native-source.tar .
+          (cd evidence && sha256sum native-source.tar > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-host-source-not-installable
+          path: evidence/
+          if-no-files-found: error

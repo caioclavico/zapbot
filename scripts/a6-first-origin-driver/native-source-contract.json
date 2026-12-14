@@ -1,0 +1,23 @@
+{
+  "release": "e9403a04715ca3ba6e7c67be638d805b262a6c6a",
+  "operationalReaderCandidate": {
+    "run": 49222804660,
+    "artifact": 16722001258,
+    "manifest": "sha256:03878820d6155e28ae5d822f9e647e51608ea15d46d2364a6b5515146d1674ed",
+    "configuration": "sha256:ffa03cbfd6912bf27b3ebdd42dc0c92a2d4d57dba2c66cd259bf28a72bd325f3",
+    "archive": "sha256:dcbab2a74c9f1a6a431ccbd5471e744a87c27fc7e544dd6347fbf7e655fb001b"
+  },
+  "rollbackCandidate": {
+    "run": 49180704096,
+    "artifact": 16703862033,
+    "manifest": "sha256:c5e3cd1f2a7a29a2c96df4d8eae34c107761754692c7203c49d47d795eb8ac5e",
+    "admitted": false
+  },
+  "observations": {
+    "hold": "official GitHub App GET",
+    "health": "enrolled Docker identity, PID and authenticated reader result",
+    "sourceAliasProof": 49223137612
+  },
+  "requiresTrustedInstalledRootFactory": true,
+  "installable": false
+}
