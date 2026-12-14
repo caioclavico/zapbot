@@ -1,0 +1,19 @@
+name: A6 recovery voluntaria sem SIGKILL
+on:
+  push:
+    branches: [ci/a6-voluntary-recovery-0605bf23]
+permissions:
+  contents: read
+jobs:
+  verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify only voluntary shutdown against real Linux PIDs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -B scripts/a6-voluntary-recovery/test_voluntary.py
