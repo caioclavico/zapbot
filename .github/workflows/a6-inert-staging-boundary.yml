@@ -1,0 +1,13 @@
+name: A6 inert stage admission boundary
+on:
+  push:
+    branches: [ci/a6-inert-staging-boundary-20261214]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check first staging cannot admit runtime or start services
+        run: python3 -B scripts/a6-enrollment-kit/test_inert_staging_boundary.py
