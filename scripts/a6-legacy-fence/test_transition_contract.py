@@ -21,11 +21,12 @@ class Driver:
  def suspend_and_drain(self):
   self.calls.append("suspend")
   if self.mode=="drift":self.obs=replace(self.obs,announcer="suspended",control_inode=123)
-  else:self.obs=replace(self.obs,announcer="suspended")
+  else:self.obs=replace(self.obs,announcer="suspended",control_inode=456)
+  return 456
  def arm_and_attest(self,obs,tx):
   self.calls.append("fence")
   if self.mode=="crash":raise RuntimeError("simulated-crash")
-  return {"transaction":tx,"binding":prepare(obs),"immutable":self.mode!="unproven",
+  return {"transaction":tx,"binding":proof_hash(obs.binding()),"immutable":self.mode!="unproven",
           "same_inode":True,"blocked_routes":ROUTES,"pending":True}
  def invoke_corrected_only(self,tx):self.calls.append("corrected-only");return "complete"
 

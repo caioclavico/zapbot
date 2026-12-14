@@ -55,12 +55,17 @@ def execute_for_fixture(doc,signature,*,verify,clock,backend,journal):
         need(prepare(before)==doc["preflight"],"first-origin-signed-preflight-drift")
         fresh()
         journal.reserve_durable(tx)
-        backend.suspend_and_drain()
+        written_inode=backend.suspend_and_drain()
         after=backend.observe()
-        need(after.announcer=="suspended" and after.binding()==before.binding(),
+        before_stable=before.binding(); before_stable.pop("control")
+        after_stable=after.binding(); after_stable.pop("control")
+        # The official suspension uses rename(2). Require exactly its attested new file,
+        # not the old inode, under the same signed directory and container.
+        need(after.announcer=="suspended" and after_stable==before_stable and
+             type(written_inode) is int and written_inode==after.control_inode and written_inode!=before.control_inode,
              "first-origin-suspension-proof-drift")
-        evidence=backend.arm_and_attest(before,tx)
-        need(evidence=={"transaction":tx,"binding":doc["preflight"],"immutable":True,
+        evidence=backend.arm_and_attest(after,tx)
+        need(evidence=={"transaction":tx,"binding":proof_hash(after.binding()),"immutable":True,
                        "same_inode":True,"blocked_routes":ROUTES,"pending":True},
              "first-origin-fence-unproven")
         need(backend.observe()==after,"first-origin-drift-before-driver")
