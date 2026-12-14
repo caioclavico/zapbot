@@ -57,6 +57,7 @@ def preflight(row,root):
                 try: blob=take("blobs/sha256/"+code)
                 except KeyError: blob=image.extractfile("./blobs/sha256/"+code)
                 assert sha(blob)==code,"oci-content-digest-mismatch"
+        z.unlink()
         result["state"]="verified"
     except (AssertionError,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError,tarfile.TarError,zipfile.BadZipFile) as e:
         result["state"]="blocked";result["reason"]=str(e)[:200]
@@ -69,3 +70,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
     Path("evidence").mkdir(exist_ok=True)
     Path("evidence/oci-prerequisites.json").write_text(json.dumps({"productionAdmitted":False,"integralRunPerformed":False,"inputs":rows},indent=2)+"\n")
     if any(x["state"]!="verified" for x in rows): raise SystemExit("integral-rehearsal-blocked-by-exact-oci-prerequisites")
+    if os.environ.get("A6_CI_INTEGRATION")=="github-hosted-isolated":
+        from lab_runtime import main
+        main(Path(temp),roles)
+        Path("evidence/integral-result.json").write_text(json.dumps({"productionAdmitted":False,"integralRunPerformed":True,"scenarios":["healthy","health-fail","uncertain"],"roles":rows})+"\n")

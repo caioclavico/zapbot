@@ -1,4 +1,4 @@
-name: A6 preflight dos OCIs do ensaio integral (sem produção)
+name: A6 ensaio integral com OCIs exatos (sem produção)
 on:
   push:
     branches: [ci/a6-integral-exact-oci-20261214]
@@ -6,14 +6,14 @@ permissions:
   contents: read
   actions: read
 jobs:
-  exact-oci-preflight:
+  integral-real-containers:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-      - name: Conferir runner isolado e artefatos imutáveis do ensaio
+      - name: Rodar o ensaio integral em runner isolado
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -23,11 +23,19 @@ jobs:
           test -z "${DOCKER_HOST-}${DOCKER_CONTEXT-}"
           test -z "$(sudo docker ps -aq)"
           sudo docker version --format '{{.Server.Version}}'
-          python3 scripts/a6-integral-ci/check-exact-oci.py
+          sudo mkdir -p /usr/local/lib/odisseu-a6/current/guarded
+          sudo install -m 0644 scripts/a6-integral-ci/host/scope_opener_service.py /usr/local/lib/odisseu-a6/current/guarded/
+          sudo install -m 0644 scripts/a6-integral-ci/host/odisseu-a6-scope-opener.service /etc/systemd/system/
+          sudo systemctl daemon-reload
+          if sudo test -f /etc/docker/daemon.json; then sudo cat /etc/docker/daemon.json; else printf '{}\n'; fi | jq '.features["containerd-snapshotter"]=true' > "$RUNNER_TEMP/a6-daemon.json"
+          sudo install -m 0644 "$RUNNER_TEMP/a6-daemon.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
+          mkdir -p evidence
+          sudo env "GH_TOKEN=$GH_TOKEN" "RUNNER_TEMP=$RUNNER_TEMP" A6_CI_INTEGRATION=github-hosted-isolated PYTHONPATH="$PWD/scripts/a6-integral-ci/host" python3 -u scripts/a6-integral-ci/check-exact-oci.py | tee evidence/integral.log
       - name: Guardar evidência de proveniência sem dados de produção
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: a6-integral-exact-oci-prerequisites-not-admitted
-          path: evidence/oci-prerequisites.json
+          name: a6-integral-exact-oci-not-admitted
+          path: evidence/
           if-no-files-found: ignore
