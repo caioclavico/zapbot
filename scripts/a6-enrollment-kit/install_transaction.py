@@ -96,7 +96,7 @@ def install_isolated(root,raw,pin,visudo,fault=lambda _:None,*,manifest_pin=None
     files=verify_archive(raw,pin,manifest_pin)
     return _install_verified(safe_root(root),files,pin,visudo,fault)
 
-def _install_verified(root,files,pin,visudo,fault,*,scope="isolated",active_check=lambda:None):
+def _install_verified(root,files,pin,visudo,fault,*,scope="isolated",active_check=lambda:None,provision=lambda:None):
     require(scope in ("isolated","official"),"installer-scope-invalid")
     top=root/"usr/local/lib/odisseu-a6"; current=top/"current"
     wrapper=root/"usr/local/libexec/odisseu-a6/a6-root-backup"
@@ -146,6 +146,7 @@ def _install_verified(root,files,pin,visudo,fault,*,scope="isolated",active_chec
             put(rules,policy,0o440);fault("policy")
             policy_check(read_regular(rules,0o440),sha(policy),rules.parent,visudo)
             active_check()
+            provision()
             put(tx/"phase",f"committed-{scope}\n".encode(),0o600)
         except Exception:
             # Revoke the new verb first; restore launcher and pointer under the same lock.

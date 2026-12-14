@@ -7,6 +7,7 @@ import os, re, socket, stat, subprocess, sys
 from pathlib import Path
 import install_transaction as ins
 import recover_install as recovery
+import guard_provision
 
 HOSTNAME = "odisseu-core"
 BINDING = Path("/etc/odisseu-a6/guarded-install-binding.json")
@@ -84,8 +85,12 @@ def main(argv=None):
                 "official-exact-command-required")
     root,files,pin=official_inputs()
     if args==("--install-verified-kit",):
+        disposition=ins.decode(files.get("DEPLOY-STATUS.json",b"{}"))
+        ins.require(disposition.get("productionAdmitted") is True and disposition.get("installOnProduction") is True,
+                    "official-kit-not-production-admitted")
         target=ins._install_verified(root,files,pin,VISUDO,lambda _:None,
-                                     scope="official",active_check=full_policy_check)
+                                     scope="official",active_check=full_policy_check,
+                                     provision=guard_provision.official_provision)
         return {"state":"installed","generation":target.name}
     return recovery._review_verified(root,files,pin,VISUDO,restore=args==("--recover-verified-kit",),
                                       scope="official",active_check=full_policy_check)
