@@ -1,0 +1,22 @@
+{
+  "active-replacement": {
+    "archiveSha256": "b4007e8f8cff756c6ac2eba008370b17d4fc85062ba7343e1b28f61e9d0981c8",
+    "manifest": "sha256:81cb39bb1afeaa489b36c1e25a72c794767aa4b50cc79c3574b19c105aa95373"
+  },
+  "candidate": {
+    "archiveSha256": "d960e2c8067cdc070dde8a90e2094b1079be99910eeff33e0e93ac835be42cb9",
+    "manifest": "sha256:73197d05af00bbe8f29cde1a8af46fa22ec09fc62de2dac481e8a55e28d2884b"
+  },
+  "host": {
+    "archiveSha256": "661ef870a49b2d3055c3112d0abcb95898aa9b9697c92e21c703b24e615d8a21",
+    "manifest": "sha256:661ef870a49b2d3055c3112d0abcb95898aa9b9697c92e21c703b24e615d8a21"
+  },
+  "rollback-variant": {
+    "archiveSha256": "3b0fb3d9b8d83af5826c2c398af6d14dce4a481fe7002660f5150f7ba4a7dc90",
+    "manifest": "sha256:c5e3cd1f2a7a29a2c96df4d8eae34c107761754692c7203c49d47d795eb8ac5e"
+  },
+  "scope-reader": {
+    "archiveSha256": "a2c16e604288ede86005e52f00c315cc836c8ea09d5c7530faa62bab5ac51dd9",
+    "manifest": "sha256:7e80629647fa67b30740cf7f24faf3626695e3eac8beaccd9cd92749d4322850"
+  }
+}
