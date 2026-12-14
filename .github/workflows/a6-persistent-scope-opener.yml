@@ -1,0 +1,19 @@
+name: A6 persistent scope opener lifecycle
+on:
+  push:
+    branches: [ci/a6-persistent-scope-opener-20261214]
+permissions:
+  contents: read
+jobs:
+  supervisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify persistent opener against real systemd
+        run: bash scripts/a6-first-origin-driver/scope-supervisor-rehearsal.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: persistent-opener-evidence
+          path: evidence/
