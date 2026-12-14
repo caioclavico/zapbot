@@ -1,0 +1,57 @@
+name: A6 prepare-only bootstrap on exact stopped images
+on:
+  push:
+    branches: [ci/a6-bootstrap-stage-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  real-stopped:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: a6-sealed-host-not-production-admitted
+          run-id: 49240229895
+          github-token: ${{ github.token }}
+          path: sealed
+      - name: Validate exact bootstrap inputs
+        run: |
+          set -euo pipefail
+          (cd sealed; sha256sum -c SHA256SUMS)
+          printf '%s\n' '98a4809ed5013578d8efb2912584ba45e2126c8f63037b46fba359f7bcdc0ba7  sealed/host-native-source.tar' | sha256sum -c -
+          tar -xf sealed/host-native-source.tar -C scripts/a6-bootstrap-stage guarded
+          sudo python3 -B -m py_compile scripts/a6-bootstrap-stage/{staging_entry,bootstrap_host,launch,test_staged_docker}.py
+      - name: Exercise create, refusal and cleanup using both actual OCI images
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD/scripts/a6-bootstrap-stage/guarded:$PWD/scripts/a6-bootstrap-stage:$PWD/scripts/a6-enrollment-kit"
+          bash scripts/a6-bootstrap-stage/integration.sh
+      - name: Pack staging entry only
+        run: |
+          set -euo pipefail
+          path="$PWD/scripts/a6-bootstrap-stage"
+          mkdir -p evidence/tools
+          cp "$path"/{launch,bootstrap_host,staging_entry}.py evidence/tools/
+          cp scripts/a6-enrollment-kit/controlled_oci_import.py evidence/tools/
+          cp -r "$path"/guarded evidence/tools/
+          (cd evidence/tools; python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          files={p.as_posix():hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in Path(".").rglob("*.py") if "__pycache__" not in p.parts}
+          Path("TOOLS-MANIFEST.json").write_text(json.dumps(files,sort_keys=True)+"\n")
+          PY
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=__pycache__ -cf ../a6-prepare-only-tools.tar .)
+          rm -rf evidence/tools
+          (cd evidence; sha256sum a6-prepare-only-tools.tar >SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a6-prepare-only-no-operational-admission
+          path: evidence/
