@@ -1,0 +1,22 @@
+name: A6 dual peer in isolated OCI
+on:
+  push:
+    branches: [ci/a6-dual-peer-proof-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  peer-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo unshare --mount --propagation private -- true
+      - name: Test packaged reader with separate kernel identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/a6-dual-peer-proof/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dual-peer-lab-evidence
+          path: evidence/
