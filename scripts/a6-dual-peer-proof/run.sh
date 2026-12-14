@@ -19,10 +19,10 @@ sudo install -m 0555 "$base/scope-accept-fd.node" "$base/build/rootfs/app/script
 sudo install -m 0555 "$base/verify-scope-fd" "$base/build/rootfs/app/scripts/lib/verify-scope-fd"
 sudo install -m 0644 "$s/release-scope-reader.cjs" "$base/build/rootfs/app/scripts/lib/release-scope-reader.cjs"
 sudo umoci repack --image "$base/oci:verified" "$base/build"
-digest=$(jq -er '.manifests | select(length==1) | .[0].digest' "$base/oci/index.json")
+digest=$(sudo jq -er '.manifests | select(length==1) | .[0].digest' "$base/oci/index.json")
 test "$digest" != sha256:9453f3563d7d72f11d80196d22a0d336cd0eb0330ebeedef7bc6c38d93ac9f24
 printf '%s\n' "$digest" > evidence/lab-oci-manifest.txt
-(cd "$base/oci/blobs/sha256"; printf '%s  %s\n' "${digest#sha256:}" "${digest#sha256:}" | sha256sum -c -)
+printf '%s  %s\n' "${digest#sha256:}" "$base/oci/blobs/sha256/${digest#sha256:}" | sudo sha256sum -c -
 sudo umoci unpack --image "$base/oci:verified" "$base/exact"
 root="$base/exact/rootfs"
 scope="$root/run/odisseu-release-scope-reader"
