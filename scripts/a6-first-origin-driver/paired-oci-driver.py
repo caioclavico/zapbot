@@ -104,11 +104,17 @@ def wait_process(cid,needle):
         d=api.request("GET","/containers/"+cid+"/json");st=d["State"]
         pid=st["Pid"]
         if st["Running"] and pid>1:
-            try:
-                v=Path(f"/proc/{pid}/cmdline").read_bytes()
-                uid=[x for x in Path(f"/proc/{pid}/status").read_text().splitlines() if x.startswith("Uid:")][0].split()
-                if needle in v and uid[1:]==["1000"]*4:return pid
-            except (FileNotFoundError,IndexError):pass
+            children=Path(f"/proc/{pid}/task/{pid}/children")
+            try:eligible=[pid]+[int(x) for x in children.read_text().split()]
+            except FileNotFoundError:eligible=[pid]
+            for actual in eligible:
+                try:
+                    args=Path(f"/proc/{actual}/cmdline").read_bytes().split(b"\0")
+                    uid=[x for x in Path(f"/proc/{actual}/status").read_text().splitlines() if x.startswith("Uid:")][0].split()
+                    if (needle in args and uid[1:]==["1000"]*4 and
+                        os.path.samefile(f"/proc/{actual}/exe",f"/proc/{pid}/root/usr/local/bin/node")):
+                        return actual
+                except (FileNotFoundError,IndexError):pass
         else:
             raise ValueError("operational-container-exited-before-app: "+str(st.get("ExitCode")))
         time.sleep(.12)
