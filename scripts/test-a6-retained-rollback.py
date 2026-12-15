@@ -216,6 +216,20 @@ class ArchiveContract(unittest.TestCase):
                "--mount","type=volume,source="+volume+",target=/data/datomic-local,readonly",
                tag["jvm"],"/bin/cat","/data/datomic-local/probe")
         self.assertEqual(docker("start","-a",probe),"test-evidence")
+        # Attached stdout may reach EOF before the daemon publishes the terminal
+        # state. Wait for this exact probe without signaling it, then re-inspect.
+        probe_id = docker("inspect","--type","container","--format","{{.Id}}",probe).strip()
+        self.assertRegex(probe_id,r"^[a-f0-9]{64}$")
+        self.assertEqual(docker("wait",probe_id).strip(),"0")
+        terminal = json.loads(docker("inspect","--type","container",probe_id))[0]
+        self.assertEqual(terminal["Id"],probe_id)
+        state = terminal["State"]
+        self.assertEqual(state["Status"],"exited")
+        self.assertIs(state["Running"],False)
+        self.assertEqual(state["Pid"],0)
+        self.assertEqual(state["ExitCode"],0)
+        self.assertIs(state["OOMKilled"],False)
+        self.assertTrue(state["FinishedAt"] and not state["FinishedAt"].startswith("0001-"))
         self.assertEqual(set(docker("ps","-a","--filter","volume="+volume,
                                    "--format","{{.Names}} {{.State}}").splitlines()),
                          {prefix+a.archived("jvm",REV)+" exited",probe+" exited"})
