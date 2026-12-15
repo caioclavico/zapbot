@@ -2,19 +2,23 @@
 """Opt-in real Docker fixture: no game domain, WhatsApp client or Cassandra.
 
 Builds three tiny fixture layers over an already validated Node runtime image.
-Only containers and one volume carrying this test's unique name are removed.
-The registry pull is replaced by a local image map; Engine create/stop/start,
-readiness, persistence and rollback use the real local Docker socket.
+Only owned fixtures with a verified voluntary exit are removed.
+Registry lookup is local and the legacy timeout-stop transport is replaced by
+the fixture's cooperative shutdown; create, start and rollback use real Docker.
 """
 import argparse
+from contextlib import nullcontext
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import uuid
+
+from a6_test_fixture_exit import exit_fixture, remove_exited_fixture
 
 
 spec = importlib.util.spec_from_file_location("deployment", Path(__file__).with_name("deploy-service.py"))
@@ -136,9 +140,54 @@ def main():
     messages = []
     engine = deployment.Engine(args.socket)
     original_containers = {row["Id"] for row in engine.active()}
+    temporary = Path(tempfile.mkdtemp(prefix="zapbot-docker-fixture-"))
+    evidence = temporary / "voluntary-exit.jsonl"
+    label = "io.zapbot.cicd-fixture-owner"
+    witnesses = {}
+    blocked = False
+
+    def record(event, identity=None, state=None):
+        data = {"event": event}
+        if identity is not None and state is not None:
+            data.update(container=identity[:12], startedAt=state["StartedAt"],
+                        finishedAt=state["FinishedAt"], status=state["Status"])
+        with evidence.open("a", encoding="utf-8") as journal:
+            journal.write(json.dumps(data, sort_keys=True) + "\n")
+            journal.flush()
+            os.fsync(journal.fileno())
+        print("FIXTURE_EXIT " + json.dumps(data, sort_keys=True), flush=True)
+
+    def owned(identity):
+        if not re.fullmatch(r"[0-9a-f]{64}", identity) or identity in original_containers:
+            raise RuntimeError("unknown fixture identity; preserved")
+        doc = engine.inspect(identity)
+        actual = doc["Name"].lstrip("/")
+        if (doc["Id"] != identity or doc["Image"] not in images.values() or
+                doc["Config"]["Labels"].get(label) != name or
+                not (actual == name or actual.startswith(name + "-"))):
+            raise RuntimeError("unverified fixture ownership; preserved")
+        return doc["State"]
+
+    def verified_exit(identity):
+        current = owned(identity)
+        if current["Status"] == "running":
+            record("shutdown-requested", identity, current)
+            try:
+                exit_fixture(identity)
+            except (RuntimeError, subprocess.SubprocessError):
+                record("voluntary-exit-unconfirmed", identity, owned(identity))
+                raise
+            current = owned(identity)
+            record("voluntary-exit-verified", identity, current)
+            witnesses[identity] = (current["StartedAt"], current["FinishedAt"])
+        if (current["Status"] != "exited" or current["Running"] or current["ExitCode"] != 0
+                or current["OOMKilled"] or witnesses.get(identity) !=
+                (current["StartedAt"], current["FinishedAt"])):
+            record("voluntary-exit-unconfirmed", identity, current)
+            raise RuntimeError("unverified voluntary exit; fixture preserved")
+
     try:
-        with tempfile.TemporaryDirectory(prefix="zapbot-docker-fixture-") as temp:
-            root = Path(temp)
+        with nullcontext(temporary) as root:
             for version, broken in (("a", False), ("b", False), ("c", True)):
                 (root / "fixture.cjs").write_text(
                     "const fs=require('node:fs'),h=require('node:http');"
@@ -150,13 +199,16 @@ def main():
                     "res.end(JSON.stringify(req.url==='/ready'?{ready:!broken}:{status:broken?'error':'ok',whatsapp:broken?'STARTING':'READY',chromium:true}));"
                     f"}}).listen({3001 if args.service == 'odisseu' else 8080},'0.0.0.0');"
                     "console.log('Conectado ao Cassandra; estado particionado carregado.');"
-                    "process.on('SIGTERM',()=>{fs.writeFileSync('/app/data/stopped','graceful');"
-                    "server.close(()=>process.exit(0));});"
+                    "const release='/tmp/a6-fixture-release';"
+                    "const poll=setInterval(()=>{if(!fs.existsSync(release))return;"
+                    "clearInterval(poll);fs.unlinkSync(release);"
+                    "fs.writeFileSync('/app/data/stopped','graceful');"
+                    "server.close(()=>process.exit(0));},50);"
                 )
                 (root / "Dockerfile").write_text(
                     f"FROM {args.base_image}\n"
                     f"LABEL io.zapbot.service={args.service} io.zapbot.persistence-version=1\n"
-                    f"LABEL io.zapbot.fixture-version={version}\n"
+                    f"LABEL io.zapbot.fixture-version={version} {label}={name}\n"
                     f"LABEL org.opencontainers.image.revision={version * 40}\n"
                     "COPY fixture.cjs /app/fixture.cjs\nCMD [\"node\",\"/app/fixture.cjs\"]\n"
                 )
@@ -189,7 +241,7 @@ def main():
                 "Env": ["CASSANDRA_CONTACT_POINTS=fixture.invalid", "POKEMON_READ_ONLY=false", "PORT=8080"],
                 "HostConfig": {"Binds": binds, "Memory": 128 * 1024**2,
                                "MemorySwap": 256 * 1024**2, "ShmSize": 64 * 1024**2,
-                               "RestartPolicy": {"Name": "unless-stopped"},
+                               "RestartPolicy": {"Name": "on-failure", "MaximumRetryCount": 3},
                                "PortBindings": ports,
                                "NetworkMode": network if args.service == 'odisseu' else 'bridge'},
                 "Labels": {'com.docker.compose.project': name + '-legacy', 'com.docker.compose.service': 'bot'}
@@ -201,7 +253,7 @@ def main():
                 # fixture uses local images, never GHCR or a real session.
                 (app / 'docker-compose.production.yml').write_text(json.dumps({'services': {'bot': {
                     'image': '${ZAPBOT_IMAGE}', 'container_name': name,
-                    'command': ['node', '/app/fixture.cjs'], 'restart': 'unless-stopped',
+                    'command': ['node', '/app/fixture.cjs'], 'restart': 'on-failure:3',
                     'env_file': [str(app / '.env')],
                     'volumes': [str(app / 'data') + ':/app/data',
                                 str(app / '.wwebjs_auth') + ':/app/.wwebjs_auth']}}}))
@@ -221,6 +273,24 @@ def main():
             before = engine.inspect(old_id)
 
             class LocalOnlyEngine(deployment.Engine):
+                def stop(self, container, timeout):
+                    nonlocal blocked
+                    if blocked:
+                        raise RuntimeError("previous fixture exit unverified; preserved")
+                    try:
+                        verified_exit(container)
+                    except Exception:
+                        blocked = True
+                        raise
+
+                def request(self, method, route, *args, **kwargs):
+                    if blocked and method != "GET":
+                        raise RuntimeError("previous fixture exit unverified; preserved")
+                    if ("/stop" in route or "/kill" in route or "/restart" in route or
+                            (method == "DELETE" and "force=" in route)):
+                        raise RuntimeError("unsafe engine route in fixture; refused")
+                    return super().request(method, route, *args, **kwargs)
+
                 def pull(self, image, registry_auth=None):
                     assert image in images, "Only locally built fixture images are allowed"
 
@@ -285,29 +355,33 @@ def main():
                 check_browser_signals(args.base_image)
             print(f"Real local Docker ({args.service}): deployment, failed health, automatic/manual rollback and persistence passed.")
     except Exception:
+        record("fixture-failed-evidence-preserved")
         print("Fixture deployment status:\n" + "\n".join(messages))
-        fixture = engine.inspect(name)
-        print("Fixture process state: " + json.dumps({key: fixture["State"].get(key)
-              for key in ("Running", "ExitCode", "OOMKilled", "Restarting")}))
-        try:
-            print("Fixture-only process log: " + engine.logs(name, fixture["State"]["StartedAt"]).decode(errors="replace"))
-        except deployment.DeployError:
-            print("Fixture-only log request failed.")
+        print("Fixture scratch and containers preserved without force.")
         raise
-    finally:
-        # Filter by this run's random name, never prune or touch pre-existing IDs.
-        listing = command("ps", "-a", "--format", "{{.ID}} {{.Names}}")
-        for line in listing.splitlines():
-            identifier, container_name = line.split(" ", 1)
-            if container_name == name or container_name.startswith(name + "-"):
-                command("rm", "-f", identifier)
+    else:
+        listing = command("ps", "-a", "--no-trunc", "--filter", f"label={label}={name}",
+                          "--format", "{{.ID}}")
+        remaining = listing.splitlines()
+        # Prove every exit before removing the first container. No cleanup
+        # continues when ownership or process state cannot be confirmed.
+        try:
+            for identity in remaining:
+                verified_exit(identity)
+            for identity in remaining:
+                remove_exited_fixture(identity)
+        except Exception:
+            record("fixture-cleanup-incomplete-evidence-preserved")
+            raise
         assert {row["Id"] for row in engine.active()} >= original_containers
         if args.service == "pokemon":
-            subprocess.run(["docker", "volume", "rm", volume], capture_output=True)
+            command("volume", "rm", volume)
         else:
-            subprocess.run(['docker', 'network', 'rm', network], capture_output=True)
+            command("network", "rm", network)
         for version in ("a", "b", "c"):
-            subprocess.run(["docker", "image", "rm", name + ":" + version], capture_output=True)
+            command("image", "rm", name + ":" + version)
+        shutil.rmtree(temporary)
+        print("FIXTURE_CLEANUP_VERIFIED: cooperative exits and non-forced removals only.")
 
 
 if __name__ == "__main__":
