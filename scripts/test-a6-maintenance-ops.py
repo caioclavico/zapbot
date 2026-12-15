@@ -30,6 +30,7 @@ from a6_maintenance_ops import (
     resume_node,
 )
 from a6_production_deploy import DeployError
+from a6_window_journal import load
 
 
 class OpenMaintenanceTests(unittest.TestCase):
@@ -416,16 +417,25 @@ class MaintenanceCycleTests(unittest.TestCase):
                 export.mkdir()
                 (export / "save.edn").write_text(supervised.SAVE, encoding="utf-8")
                 before = (export / "save.edn").read_bytes()
-                report = supervised.run_supervised(
-                    runner(TOKEN),
-                    supervised.SHA,
-                    supervised.JVM_DIGEST,
-                    supervised.NODE_DIGEST,
-                    dict(supervised.ENV),
-                    root / "backup",
-                    export,
+                fixture = dict(
+                    runner=runner(TOKEN),
+                    sha=supervised.SHA,
+                    jvm_digest=supervised.JVM_DIGEST,
+                    node_digest=supervised.NODE_DIGEST,
+                    env=dict(supervised.ENV),
+                    destination=root / "backup",
+                    isolated_root=export,
                     materialize=supervised.materialize,
                 )
+                refused = supervised.run_supervised(**fixture)
+                self.assertEqual(refused["blocked"], ["shutdown_durable_journal_required"])
+                self.assertFalse(refused["deployComplete"])
+                self.assertFalse(any("--signal=SIGTERM" in argv for argv in refused["commands"]))
+                journal = supervised._fixture_journal(root)
+                report = supervised.run_supervised(**fixture, journal=journal)
+                closed = load(root)
+                self.assertIsNone(closed["pending"])
+                self.assertEqual([e["service"] for e in closed["events"] if e.get("voluntaryExit")], ["jvm", "node"])
                 self.assertTrue(report["deployComplete"], report["blocked"])
                 self.assertNotIn("activeOps", json.loads(node_file.read_text(encoding="utf-8")))
                 self.assertEqual(report["steps"], list(supervised.SUPERVISED_STEPS))
