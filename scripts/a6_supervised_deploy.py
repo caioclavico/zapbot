@@ -25,6 +25,8 @@ from a6_maintenance_ops import (
     enter_jvm,
     enter_node,
     jvm_health,
+    jvm_marker_phase,
+    JVM_MARKER,
     jvm_status,
     node_marker_phase,
     node_status,
@@ -53,6 +55,10 @@ from a6_production_deploy import (
     preflight,
     recover_after,
     recreate_argv,
+    refuse_forced_docker,
+    shutdown_state,
+    shutdown_witness,
+    voluntary_shutdown,
     _prefix,
     _publish,
     _service,
@@ -450,28 +456,98 @@ def _separate(source, destination):
         raise DeployError("live_path_refused")
 
 
+
+def _drain_for_shutdown(wrapped, prefix, service, request_drain=False):
+    if service == "jvm":
+        probe = jvm_status
+        enter = enter_jvm
+        phases, count = ("quiescent", "frozen"), "activeWrites"
+    elif service == "node":
+        probe = node_status
+        enter = enter_node
+        phases, count = ("quiescent",), "activeOperations"
+    else:
+        raise DeployError("invalid_shutdown_role")
+    state = probe(wrapped, prefix)
+    if request_drain and (state.get("phase") not in phases or state.get(count) != 0):
+        enter(wrapped, prefix)
+        state = probe(wrapped, prefix)
+    if state.get("phase") not in phases or type(state.get(count)) is not int or state[count] != 0:
+        raise DeployError("shutdown_not_quiescent")
+    if service == "node":
+        marker = wrapped(prefix + ["exec", "odisseu-a6-node", "cat", "/app/data/a6-maintenance.json"])
+        if not _ok(marker) or node_marker_phase(_out(marker)) != "quiescent":
+            raise DeployError("shutdown_node_marker_not_quiescent")
+    else:
+        marker = wrapped(prefix + ["exec", "odisseu-a6-jvm", "cat", JVM_MARKER])
+        if not _ok(marker) or jvm_marker_phase(_out(marker)) != state["phase"]:
+            raise DeployError("shutdown_jvm_marker_not_quiescent")
+    return {"phase": state["phase"]}
+
+
+def _shutdown(wrapped, prefix, service, op, *, rollback=False):
+    return voluntary_shutdown(
+        wrapped, prefix, "odisseu-a6-" + service, service, _j(), op,
+        lambda: _drain_for_shutdown(wrapped, prefix, service, request_drain=rollback),
+    )
+
+
+def _require_witnessed_exit(wrapped, prefix, name, service):
+    observed = shutdown_state(wrapped, prefix, name)
+    if not shutdown_witness(_j(), observed, service):
+        raise DeployError("shutdown_exit_not_witnessed")
+    return observed
+
+
 def _recover(wrapped, op, recovery):
     """Recuperação também registra intenção. Diário quebrado: não mexe mais na VM."""
     journal = _j()
     if journal.broken:
-        recovery["skipped"] = "checkpoint_write_failed"
-        return recovery
+        raise DeployError("checkpoint_write_failed")
+    service = "node" if op.endswith("node") else "jvm"
     meta = _META.get() or {}
     if meta.get("postV3Plan"):
         from a6_post_v3_upgrade import verify_rollback_target
-        verify_rollback_target(wrapped, op, meta)
+        try:
+            verify_rollback_target(wrapped, op, meta)
+        except DeployError as exc:
+            journal.intent(op, mode=recovery["mode"], service=service, shutdown=True)
+            journal.note("recovery_blocked", service=service, reason=str(exc))
+            raise
+    prefix = _prefix(bool(recovery.get("dockerDirect")))
+    name = "odisseu-a6-" + service
+    if recovery.get("needsShutdown"):
+        try:
+            listed = wrapped(prefix + ["ps", "-a", "--filter", "name=" + name, "--format", "{{.Names}}"])
+            if not _ok(listed):
+                raise DeployError("rollback_residue_state_unknown")
+            if name + "-failed" in {row.strip().lstrip("/") for row in _out(listed).splitlines()}:
+                raise DeployError("rollback_residue_requires_review")
+            previous = _require_witnessed_exit(wrapped, prefix, name + "-previous", service)
+        except DeployError as exc:
+            journal.intent(op, mode="rollback", shutdown=True, service=service)
+            journal.note("shutdown_recovery_pending", service=service, reason=str(exc))
+            raise
+        stopped = _shutdown(wrapped, prefix, service, op + "_shutdown", rollback=True)
     journal.intent(op, mode=recovery["mode"])
-    results = []
     for command in recovery["commands"]:
-        completed = wrapped(command)
-        results.append(_ok(completed))
-        if not _ok(completed):
-            break
-    journal.done(op, ok=all(results), commands=len(results))
+        if recovery.get("needsShutdown") and command[-3:] == ["rename", name, name + "-failed"]:
+            if shutdown_state(wrapped, prefix, name) != stopped:
+                raise DeployError("rollback_exit_state_drift")
+            command = command[:-2] + [stopped["containerId"], command[-1]]
+        if recovery.get("needsShutdown") and command[-3:] == ["rename", name + "-previous", name]:
+            if shutdown_state(wrapped, prefix, name + "-previous") != previous:
+                raise DeployError("rollback_previous_state_drift")
+            command = command[:-2] + [previous["containerId"], command[-1]]
+        if not _ok(wrapped(command)):
+            journal.note("recovery_blocked", service=service, reason="rollback_command_failed")
+            raise DeployError("rollback_command_failed")
+    journal.done(op, ok=True, commands=len(recovery["commands"]))
     return recovery
 
 
 def _restart_old_jvm(wrapped, direct):
+    _require_witnessed_exit(wrapped, _prefix(direct), "odisseu-a6-jvm", "jvm")
     return _recover(wrapped, "restart_old_jvm", recover_after("jvm", ["stop"], False, direct))
 
 
@@ -551,7 +627,8 @@ def run_supervised(
             materialize, checkpoints, seen,
         )
     except DeployError as exc:
-        if str(exc) not in JOURNAL_ERRORS:
+        pending = (getattr(_j(), "data", {}) or {}).get("pending")
+        if str(exc) not in JOURNAL_ERRORS and not pending:
             raise
         return _finish(checkpoints, _next([item.get("step") for item in checkpoints]), [str(exc)], seen,
                        admitted=True, maintenance=True)
@@ -615,6 +692,7 @@ def _run_supervised(runner, sha, jvm_digest, node_digest, env, destination, isol
         for token in FORBIDDEN:
             if token in text:
                 raise DeployError("destructive_command")
+        refuse_forced_docker(args)
         seen.append(list(args))
         return runner(args)
 
@@ -710,6 +788,8 @@ def _run_supervised(runner, sha, jvm_digest, node_digest, env, destination, isol
             return _finish(checkpoints, "resume", ["v3_resume_state_indeterminate"], seen,
                            admitted=True, maintenance=True)
 
+    if not isinstance(getattr(_j(), "data", None), dict):
+        return _finish(checkpoints, "node_maintenance", ["shutdown_durable_journal_required"], seen)
     if hold_gate is not None:
         try:
             if hold_gate.read() != "true":
@@ -1033,7 +1113,7 @@ def _confirm_and_validate(wrapped, prefix, checkpoints, seen):
 def _leftovers(wrapped, prefix, prior):
     """-previous faria o rename do apply falhar com a JVM já parada.
 
-    -failed é artefato de rollback; o próximo rollback remove com rm -f.
+    -failed é evidência de rollback e não é removido automaticamente.
     """
     completed = wrapped(prefix + ["ps", "-a", "--filter", "name=odisseu-a6-", "--format", "{{.Names}}"])
     if not _ok(completed):
@@ -1048,14 +1128,18 @@ def _leftovers(wrapped, prefix, prior):
 
 
 def _previous_stopped(wrapped, prefix, service):
-    name = "odisseu-a6-%s-previous" % service
-    completed = wrapped(prefix + ["inspect", "--format", "{{.State.Running}}", name])
-    return _ok(completed) and _out(completed).strip() == "false"
+    try:
+        _require_witnessed_exit(wrapped, prefix, "odisseu-a6-" + service + "-previous", service)
+        return True
+    except DeployError:
+        return False
 
 
 def _reconcile(wrapped, prefix, prior, pending, observation, jvm_digest, node_digest, rehearsal=None):
     """Intenção sem conclusão. Só segue quando o inspect prova o estado."""
     op = pending.get("op")
+    if pending.get("shutdown") is True:
+        raise DeployError("shutdown_recovery_pending")
     verb = pending.get("verb")
     adjusted = copy.deepcopy(prior)
     adjusted["pending"] = None
@@ -1165,12 +1249,8 @@ def _accept_replaced_jvm(wrapped, prefix, checkpoints, destination, isolated_roo
 
 def _stop_and_backup(wrapped, prefix, drained, quiesced, destination, isolated_root, direct, seen, checkpoints, prior):
     journal = _j()
-    journal.intent("stop_jvm")
-    stopped_cmd = wrapped(prefix + ["stop", "--time", "30", "odisseu-a6-jvm"])
-    if not _ok(stopped_cmd):
-        return _finish(checkpoints, "stop_jvm", ["docker_failed"], seen, admitted=True, maintenance=True,
-                       pendingOp="stop_jvm"), None, None
     try:
+        _shutdown(wrapped, prefix, "jvm", "stop_jvm")
         stopped = _observe_stopped(wrapped, prefix, drained)
         holders = _volume_holders(wrapped, prefix)
     except DeployError as exc:
@@ -1184,8 +1264,7 @@ def _stop_and_backup(wrapped, prefix, drained, quiesced, destination, isolated_r
     except DeployError as exc:
         return _finish(checkpoints, "stop_jvm", [str(exc)], seen, admitted=True, maintenance=True,
                        pendingOp="stop_jvm"), None, None
-    journal.done("stop_jvm", running=False)
-    _mark(checkpoints, {"step": "stop_jvm", "holdersActive": []})
+    _mark(checkpoints, {"step": "stop_jvm", "holdersActive": [], "voluntaryExit": True})
     try:
         exclusive_collection = _collection(stopped, quiesced)
     except DeployError as exc:
@@ -1366,18 +1445,25 @@ def _update_service(wrapped, observation, sha, service, digest, image, env, back
         return _finish(checkpoints, step, planned["blocked"], seen, admitted=True, maintenance=True)
     commands = apply_commands(planned)
     cleanup = None
-    if PLACEHOLDER.search(" ".join(commands[3])):
-        resolved = materialize(commands[3], service) if materialize is not None else None
+    if PLACEHOLDER.search(" ".join(commands[2])):
+        resolved = materialize(commands[2], service) if materialize is not None else None
         if not resolved or PLACEHOLDER.search(" ".join(resolved[0])):
             if service == "jvm":
                 _restart_old_jvm(wrapped, direct)
             return _finish(checkpoints, step, ["run_argv_unresolved"], seen, admitted=True, maintenance=True)
-        commands[3], cleanup = resolved
-    verbs = ["stop", "rename", "update", "run", "inspect"]
-    completed = []
+        commands[2], cleanup = resolved
+    verbs = ["rename", "update", "run", "inspect"]
+    completed = ["stop"]
     health = ""
     journal = _j()
     try:
+        prefix = _prefix(direct)
+        name = "odisseu-a6-" + service
+        stopped = _shutdown(wrapped, prefix, service, step + "_shutdown")
+        if shutdown_state(wrapped, prefix, name) != stopped:
+            journal.intent(step + "_shutdown", shutdown=True, service=service)
+            raise DeployError("shutdown_exit_state_drift")
+        commands[0] = commands[0][:-2] + [stopped["containerId"], commands[0][-1]]
         for command, verb in zip(commands, verbs):
             if verb == "run" and (_META.get() or {}).get("postV3Plan") and service == "jvm":
                 _single_writer(_volume_holders(wrapped, _prefix(direct)), [])
@@ -1387,11 +1473,9 @@ def _update_service(wrapped, observation, sha, service, digest, image, env, back
                 cleanup()
                 cleanup = None
             if not _ok(result):
-                journal.done(step, verb=verb, ok=False)
-                recovery = recover_after(service, completed, False, direct)
-                _recover(wrapped, "recover_" + service, recovery)
+                journal.note("recovery_blocked", service=service, verb=verb, reason="docker_failed")
                 return _finish(checkpoints, step, ["docker_failed"], seen, admitted=True, maintenance=True,
-                               recovery=recovery["mode"])
+                               recovery="pending")
             journal.done(step, verb=verb, ok=True)
             completed.append(verb)
             if verb == "inspect":

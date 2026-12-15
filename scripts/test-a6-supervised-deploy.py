@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Janela supervisionada. Volumes temporários e runner falso; nada de produção."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -89,6 +90,13 @@ def _inspect(service, publish, running, privileged, cap_add, health):
     }
 
 
+def _fixture_journal(root, name="isolated"):
+    from a6_window_journal import WindowJournal
+    directory = Path(root)
+    directory.mkdir(parents=True, exist_ok=True)
+    return WindowJournal(directory, name, {})
+
+
 class World:
     """VM falsa com o comportamento do Docker 29 que a janela depende."""
 
@@ -126,6 +134,8 @@ class World:
         self.status_calls = {"node": 0, "jvm": 0}
         self.jvm_marker_fault = None
         self.extra_holders = []
+        self.shutdown_id_counter = 0
+        self.ignore_term = []
         self.containers = {
             "odisseu-a6-jvm": {"image": CURRENT["jvm"]["imageId"], "running": True},
             "odisseu-a6-node": {"image": CURRENT["node"]["imageId"], "running": True},
@@ -186,6 +196,17 @@ class World:
         index = args.index("docker")
         return args[index + 1], args[index + 2:]
 
+    def shutdown_id(self, container):
+        if "shutdownId" not in container:
+            self.shutdown_id_counter += 1
+            container["shutdownId"] = hashlib.sha256(str(self.shutdown_id_counter).encode()).hexdigest()
+        return container["shutdownId"]
+
+    def _name_by_id(self, target):
+        if target in self.containers:
+            return target
+        return next((n for n, c in self.containers.items() if self.shutdown_id(c) == target), target)
+
     def runner(self, args):
         if args == ["docker", "info"]:
             return Result("", 1)
@@ -212,21 +233,28 @@ class World:
         if verb == "ps":
             if "volume=odisseu-a6-cutover-datomic" in rest:
                 return self._holders()
-            if "name=odisseu-a6-" in rest:
-                return Result("".join(name + "\n" for name in sorted(self.containers)))
+            filter_name = next((arg[5:] for arg in rest if arg.startswith("name=")), None)
+            if filter_name:
+                return Result("".join(name + "\n" for name in sorted(self.containers)
+                                      if filter_name in name))
             return Result("", 1)
         if verb == "image":
             return self._image(rest)
         if verb == "inspect":
             return self._inspect_cmd(rest)
-        if verb == "stop":
-            container = self.containers.get(rest[-1])
-            if container is None:
-                return Result("No such container", 1)
-            container["running"] = False
+        if verb == "kill" and rest[:1] == ["--signal=SIGTERM"]:
+            name = self._name_by_id(rest[-1])
+            container = self.containers.get(name)
+            if container is None or not container["running"]:
+                return Result("No running container", 1)
+            if name not in self.ignore_term:
+                container["running"] = False
             return Result(rest[-1] + "\n")
+        if verb in ("stop", "rm", "kill"):
+            raise AssertionError("prohibited Docker command")
         if verb == "rename":
             source, target = rest
+            source = self._name_by_id(source)
             if source not in self.containers or target in self.containers:
                 return Result("Error response from daemon: rename conflict", 1)
             self.containers[target] = self.containers.pop(source)
@@ -284,14 +312,25 @@ class World:
                 return Result(json.dumps(documents))
             return Result("", 1)
         template = rest[rest.index("--format") + 1]
-        name = rest[-1]
+        name = self._name_by_id(rest[-1]) if rest[-1] not in self.containers and "--type=container" in rest else rest[-1]
         if template == RESUME_PHRASE:
             self.open = True
             return Result(RESUME_PHRASE + "\n")
         container = self.containers.get(name)
         if container is None:
             return Result("Error: No such object: " + name, 1)
+        if '"restartCount"' in template:
+            running = container["running"]
+            return Result(json.dumps({
+                "containerId": self.shutdown_id(container), "restartCount": 0,
+                "state": {"Running": running, "Status": "running" if running else "exited",
+                          "Pid": 12 if running else 0, "ExitCode": 0,
+                          "StartedAt": "2026-01-01T00:00:00Z",
+                          "FinishedAt": "0001-01-01T00:00:00Z" if running else "2026-01-02T00:00:00Z",
+                          "Paused": False, "Restarting": False, "Dead": False, "OOMKilled": False, "Error": ""},
+            }))
         if template == "{{.Image}}":
+
             return Result(container["image"] + "\n")
         if template == "{{.State.Running}}":
             return Result(("true" if container["running"] else "false") + "\n")
@@ -466,7 +505,7 @@ def run_case(world, root, env=None, isolated=None):
         dict(ENV if env is None else env),
         root / "backup",
         isolated_root,
-        materialize=materialize,
+        materialize=materialize, journal=_fixture_journal(root / "journal"),
     )
 
 
@@ -532,6 +571,9 @@ class SupervisedWindowTests(unittest.TestCase):
 
     def test_live_backup_uses_only_admin_attestation(self):
         """Runner sem root não toca paths de volume, backup, manifesto ou restore."""
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        durable = _fixture_journal(temp.name)
         receipt = {
             "window": "janela-admin", "operation": "status", "reused": False,
             "manifestVerified": True, "sourcePreserved": True, "restoreIsolated": True,
@@ -545,7 +587,7 @@ class SupervisedWindowTests(unittest.TestCase):
              patch("a6_admin_backup_client.preflight", return_value={"ready": True, "window": "janela-admin", "operation": "preflight"}) as ready, \
              patch("a6_admin_backup_client.backup", return_value=receipt) as copied:
             report = run_supervised(World().runner, SHA, JVM_DIGEST, NODE_DIGEST, env, destination,
-                                    None, materialize=materialize, window_id="janela-admin")
+                                    None, materialize=materialize, window_id="janela-admin", journal=durable)
         self.assertTrue(report["deployComplete"], report["blocked"])
         backup = next(item for item in report["checkpoints"] if item["step"] == "backup")
         self.assertEqual(backup["t0Evidence"]["manifestSha256"], "a" * 64)
@@ -557,6 +599,9 @@ class SupervisedWindowTests(unittest.TestCase):
         self.assertNotIn("backup-manifest.txt", commands)
 
     def test_live_resume_rechecks_completed_backup_with_the_helper(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        durable = _fixture_journal(temp.name)
         receipt = {
             "window": "janela-admin", "operation": "status", "reused": True,
             "manifestVerified": True, "sourcePreserved": True, "restoreIsolated": True,
@@ -567,6 +612,10 @@ class SupervisedWindowTests(unittest.TestCase):
         world = World()
         world.containers["odisseu-a6-jvm"]["image"] = JVM_DIGEST
         world.containers["odisseu-a6-jvm-previous"] = {"image": CURRENT["jvm"]["imageId"], "running": False}
+        from a6_production_deploy import shutdown_state
+        exit_evidence = shutdown_state(world.runner, ["sudo", "-n", "docker"], "odisseu-a6-jvm-previous")
+        durable.intent("stop_jvm", shutdown=True, service="jvm")
+        durable.done("stop_jvm", voluntaryExit=True, service="jvm", exit=exit_evidence)
         with patch("a6_v3_release_gate.release_mode", return_value=False), \
              patch("a6_admin_backup_client.preflight", return_value={"ready": True, "window": "janela-admin", "operation": "preflight"}), \
              patch("a6_admin_backup_client.status", return_value=receipt) as checked, \
@@ -575,12 +624,15 @@ class SupervisedWindowTests(unittest.TestCase):
                                     prior={"steps": ["update_jvm"], "t0Evidence": {
                                         "windowId": "janela-admin", "manifestSha256": "a" * 64,
                                         "imageSha": SHA, "jvmDigest": JVM_DIGEST, "nodeDigest": NODE_DIGEST}},
-                                    materialize=materialize, window_id="janela-admin")
+                                    materialize=materialize, window_id="janela-admin", journal=durable)
         self.assertTrue(report["deployComplete"], report["blocked"])
         checked.assert_called_once_with(destination)
         copied.assert_not_called()
 
     def test_live_backup_rejects_reuse_without_same_window_checkpoint(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        durable = _fixture_journal(temp.name)
         destination = "/var/backups/odisseu-a6/janela-admin/data"
         env = dict(ENV, A6_LIVE_BACKUP="autorizar-backup-producao-a6", A6_STATE_DIR="/tmp/a6-admin-journal")
         receipt = {"window": "janela-admin", "reused": True, "manifestSha256": "a" * 64}
@@ -588,12 +640,15 @@ class SupervisedWindowTests(unittest.TestCase):
              patch("a6_admin_backup_client.preflight"), \
              patch("a6_admin_backup_client.backup", return_value=receipt):
             report = run_supervised(World().runner, SHA, JVM_DIGEST, NODE_DIGEST, env, destination,
-                                    None, materialize=materialize, window_id="janela-admin")
+                                    None, materialize=materialize, window_id="janela-admin", journal=durable)
         self.assertIn("t0_reuse_without_checkpoint", report["blocked"])
         self.assertNotIn("update_jvm", report["steps"])
         self.assertNotIn("resume", report["steps"])
 
     def test_live_resume_rejects_t0_from_another_manifest(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        durable = _fixture_journal(temp.name)
         destination = "/var/backups/odisseu-a6/janela-admin/data"
         env = dict(ENV, A6_LIVE_BACKUP="autorizar-backup-producao-a6", A6_STATE_DIR="/tmp/a6-admin-journal")
         world = World()
@@ -607,7 +662,7 @@ class SupervisedWindowTests(unittest.TestCase):
              patch("a6_admin_backup_client.preflight"), \
              patch("a6_admin_backup_client.status", return_value=receipt):
             report = run_supervised(world.runner, SHA, JVM_DIGEST, NODE_DIGEST, env, destination, None,
-                                    prior=prior, materialize=materialize, window_id="janela-admin")
+                                    prior=prior, materialize=materialize, window_id="janela-admin", journal=durable)
         self.assertFalse(report["deployComplete"])
         self.assertIn("t0_checkpoint_mismatch", report["blocked"])
         self.assertNotIn("resume", report["steps"])
@@ -631,7 +686,7 @@ class SupervisedWindowTests(unittest.TestCase):
             self.assertNotIn("TOKEN=", text)
             jvm_run = next(index for index, command in enumerate(joined) if " run " in f" {command} " and "odisseu-a6-jvm" in command and "odisseu-node" not in command)
             node_run = next(index for index, command in enumerate(joined) if " run " in f" {command} " and "odisseu-a6-node" in command)
-            stop = next(index for index, command in enumerate(joined) if command.endswith("stop --time 30 odisseu-a6-jvm"))
+            stop = next(index for index, command in enumerate(joined) if " kill --signal=SIGTERM " in command)
             enter = next(index for index, command in enumerate(joined) if "/ops/maintenance/enter" in command and "odisseu-a6-node" in command)
             drain = next(index for index, command in enumerate(joined) if "/ops/maintenance/enter" in command and "odisseu-a6-jvm" in command)
             resume = [command for command in joined if "/ops/maintenance/resume" in command]
@@ -730,7 +785,7 @@ class SupervisedWindowTests(unittest.TestCase):
                 dict(ENV),
                 root / "missing-backup",
                 root / "does-not-exist",
-                materialize=materialize,
+                materialize=materialize, journal=_fixture_journal(root / "missing-journal"),
             )
             self.assertEqual(missing["next"], "backup")
             self.assertFalse(missing["datomicRestored"])
@@ -894,13 +949,13 @@ class SupervisedWindowTests(unittest.TestCase):
             (export / "save.edn").write_text(SAVE, encoding="utf-8")
             swapped = run_supervised(
                 swapping, SHA, JVM_DIGEST, NODE_DIGEST, dict(ENV), root / "moved" / "backup", export,
-                materialize=materialize,
+                materialize=materialize, journal=_fixture_journal(root / "moved" / "journal"),
             )
             self.assertFalse(swapped["deployComplete"])
             self.assertIn("docker_failed", swapped["blocked"])
-            self.assertEqual(moved.containers["odisseu-a6-jvm"]["image"], CURRENT["jvm"]["imageId"])
-            self.assertTrue(moved.containers["odisseu-a6-jvm"]["running"])
-            self.assertNotIn("odisseu-a6-jvm-previous", moved.containers)
+            self.assertEqual(swapped["recovery"], "pending")
+            self.assertFalse(moved.containers["odisseu-a6-jvm-previous"]["running"])
+            self.assertNotIn("odisseu-a6-jvm", moved.containers)
             self.assertEqual((export / "save.edn").read_text(encoding="utf-8"), SAVE)
 
     def test_second_window_is_idempotent(self):
@@ -952,8 +1007,10 @@ class SupervisedWindowTests(unittest.TestCase):
                 world.health = "unhealthy"
                 unhealthy = run_supervised(
                     world.runner, SHA, JVM_DIGEST, NODE_DIGEST, dict(ENV), root / "bad", export,
-                    materialize=materialize,
+                    materialize=materialize, journal=_fixture_journal(root / "bad-journal"),
                 )
+                self.assertIn("health_unhealthy", unhealthy["blocked"])
+                self.assertEqual(unhealthy["recovery"], "rollback")
                 healthy = run_case(World(), root / "good", isolated=export)
                 self.assertFalse(unhealthy["datomicRestored"])
                 self.assertTrue(healthy["deployComplete"], healthy["blocked"])

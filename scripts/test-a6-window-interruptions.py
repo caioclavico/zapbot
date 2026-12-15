@@ -294,7 +294,7 @@ class InterruptionTests(unittest.TestCase):
 
     def _blocked(self, lab, report, world, before):
         self.assertFalse(report["deployComplete"])
-        self.assertIn("checkpoint_indeterminate", report["blocked"], report)
+        self.assertTrue(set(report["blocked"]) & {"checkpoint_indeterminate", "shutdown_recovery_pending"}, report)
         after = lab.commands()[len(before):]
         self.assertFalse(any(_verb(command) in {"stop", "rename", "run", "start", "update"} for command in after), after)
         self._safe(lab, world)
@@ -340,15 +340,15 @@ class InterruptionTests(unittest.TestCase):
     def test_interruptions_resume_or_block_without_repeating(self):
         completes = {
             "before_hold_release": {"kind": "gh_before_false"},
-            "before_stop": {"kind": "before", "match": ["stop", "--time", "odisseu-a6-jvm"]},
             "after_docker_run": {"kind": "after", "match": ["docker", " run ", "--name odisseu-a6-jvm"]},
             "before_checkpoint_persisted": {"kind": "journal_replace", "op": "stop_jvm"},
             "before_resume": {"kind": "before", "match": ["18090", "/ops/maintenance/resume", "POST"]},
             "after_resume_before_confirm": {"kind": "after", "match": ["3001", "/ops/maintenance/resume", "POST"]},
         }
         blocks = {
-            "after_stop": {"kind": "after", "match": ["stop", "--time", "odisseu-a6-jvm"]},
-            "after_rename": {"kind": "after", "match": ["rename", "odisseu-a6-jvm", "odisseu-a6-jvm-previous"]},
+            "before_signal": {"kind": "before", "match": ["kill", "--signal=SIGTERM"]},
+            "after_signal": {"kind": "after", "match": ["kill", "--signal=SIGTERM"]},
+            "after_rename": {"kind": "after", "match": ["rename", "odisseu-a6-jvm-previous"]},
             "during_checkpoint_write": {"kind": "journal_partial", "op": "backup"},
             "during_backup": {"kind": "backup"},
         }
@@ -446,7 +446,7 @@ class JournalTests(unittest.TestCase):
                 self.assertIn("checkpoint_write_failed", report["blocked"])
                 self.assertEqual(lab.hold(), "true")
                 commands = lab.commands()
-                self.assertEqual(_count(commands, "stop", "odisseu-a6-jvm"), 1 if stopped else 0)
+                self.assertEqual(sum("--signal=SIGTERM" in c for c in commands), 1 if stopped else 0)
                 self.assertEqual(_count(commands, "start"), 0)
                 self.assertEqual(_count(commands, "run"), 0)
                 self.assertFalse(lab.destination.exists())

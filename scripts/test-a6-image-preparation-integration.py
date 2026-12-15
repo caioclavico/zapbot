@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 
+from a6_test_fixture_exit import exit_fixture, remove_exited_fixture
 from a6_image_transfer import import_artifacts, validate_artifacts
 from a6_production_deploy import image_tag, DeployError
 import a6_post_v3_backup as post
@@ -59,6 +60,23 @@ class ImagePreparationTest(unittest.TestCase):
         self.assertEqual(docker("ps", "-a", "--filter", "name=odisseu-a6-", "--format",
                                 "{{.Names}}", check=True).stdout.strip(), "")
         ids = []
+        # Only the test Node installs a file-triggered callback. It invokes
+        # the app's existing in-process graceful shutdown, never an OS signal.
+        lifecycle = tempfile.NamedTemporaryFile(prefix="a6-node-lifecycle-", suffix=".cjs")
+        lifecycle.write(b"""
+          const fs = require('node:fs');
+          const poll = setInterval(() => {
+            const release = '/tmp/a6-fixture-release';
+            if (fs.existsSync(release) && process.listenerCount('SIGTERM')) {
+              clearInterval(poll);
+              fs.unlinkSync(release);
+              process.emit('SIGTERM');
+            }
+          }, 100);
+          poll.unref();
+        """)
+        lifecycle.flush()
+        os.chmod(lifecycle.name, 0o644)
         try:
             program = """
               (require '[datomic.client.api :as d]
@@ -78,7 +96,9 @@ class ImagePreparationTest(unittest.TestCase):
                   :pokemometro-sample! #(meter/summarize (d/db conn))
                   :maintenance-dir "/tmp/maintenance"
                   :maintenance-token (System/getenv "ODISSEU_BRIDGE_MAINTENANCE_TOKEN")}))
-              @(promise)
+              (while (not (.isFile (java.io.File. "/tmp/a6-fixture-release")))
+                (Thread/sleep 100))
+              (System/exit 0)
             """
             jvm = docker("run", "-d", "--name", "odisseu-a6-jvm", "--network=none",
                          "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -98,7 +118,10 @@ class ImagePreparationTest(unittest.TestCase):
                           "-e", "ODISSEU_DASHBOARD_ADMIN_TOKEN=fixture-dashboard-token-32-chars-only",
                           "-e", "ODISSEU_NODE_MAINTENANCE_FILE=/app/data/a6-maintenance.json",
                           "-e", "ODISSEU_NODE_MAINTENANCE_TOKEN=fixture-token",
-                          image_tag("node", sha), check=True).stdout.strip()
+                          "--mount", f"type=bind,src={lifecycle.name},dst=/test-lifecycle.cjs,readonly",
+                          image_tag("node", sha),
+                          "node", "--require", "/test-lifecycle.cjs", "target/main.js",
+                          check=True).stdout.strip()
             ids.append(node)
             admin = SimpleNamespace(_run=lambda args: subprocess.run(
                 args, capture_output=True, text=True, timeout=20))
@@ -181,8 +204,12 @@ class ImagePreparationTest(unittest.TestCase):
             print("HTTP_EVIDENCE Node/JVM oficiais PASS; WhatsApp disabled, sem READY")
             print("DASHBOARD_EVIDENCE Node/JVM oficiais PASS; captura sintética, auth, sem portas live")
         finally:
-            for identity in reversed(ids):
-                docker("rm", "-f", "-v", identity, check=True)
+            try:
+                for identity in reversed(ids):
+                    exit_fixture(identity)
+                    remove_exited_fixture(identity)
+            finally:
+                lifecycle.close()
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from a6_admin_backup_client import post_v3
 from a6_post_v3_backup import digest, validate_audit
 from a6_container_residues import inventory, collisions, require_exclusive_holders
 from a6_production_backup import BACKUP_AUTHORIZATION, ProductionBackupError
-from a6_production_deploy import DeployError, FORBIDDEN, _prefix, observe_vm, preflight
+from a6_production_deploy import DeployError, FORBIDDEN, _prefix, observe_vm, preflight, refuse_forced_docker
 
 
 def _reopen_stopped_origin(wrapped, direct, checkpoints, plan):
@@ -20,6 +20,8 @@ def _reopen_stopped_origin(wrapped, direct, checkpoints, plan):
     Não marca resume nem deployComplete. Não cria container e não remove
     volume. Se o par já foi substituído, não mexe no que está no ar.
     """
+    if (getattr(ops._j(), "data", {}) or {}).get("pending") is not None:
+        return {"attempted": False, "blocked": "recovery_pending"}
     steps = [item.get("step") for item in checkpoints]
     if "stop_jvm" not in steps or "update_jvm" in steps or "update_node" in steps:
         return {"attempted": False}
@@ -35,6 +37,7 @@ def _reopen_stopped_origin(wrapped, direct, checkpoints, plan):
     if not ops._ok(running):
         return {"attempted": True, "restored": False, "error": "origin_state_unreadable"}
     if ops._out(running).strip() != "true":
+        ops._require_witnessed_exit(wrapped, prefix, "odisseu-a6-jvm", "jvm")
         recovery = recover_after("jvm", ["stop"], False, docker_direct=bool(direct))
         for command in recovery["commands"]:
             started = wrapped(command)
@@ -147,6 +150,8 @@ def _pending(state, prior, observation, wrapped, prefix, value):
     if not pending:
         return
     op = pending.get("op")
+    if pending.get("shutdown") is True:
+        raise DeployError("shutdown_recovery_pending")
     if op == "oauth_pause_node":
         if observation.get("node", {}).get("running") is False:
             ops._j().resolve("oauth_pause_observed")
@@ -200,6 +205,7 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
         text = " ".join(map(str, args))
         if any(token in text for token in FORBIDDEN):
             raise DeployError("destructive_command")
+        refuse_forced_docker(args)
         seen.append(list(args))
         return runner(args)
 
@@ -257,6 +263,8 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
         ops._mark(checkpoints, {"step": "authorization", "v3ReleaseRequired": True,
                                "protocol": v3.POST_V3_UPGRADE})
         pending = (prior or {}).get("pending") or {}
+        if pending.get("shutdown") is True:
+            raise DeployError("shutdown_recovery_pending")
         allowed = ops.REPEATABLE | {
             "post_v3_stop", "post_v3_backup", "post_v3_audit", "oauth_pause_node",
             "jvm_thaw",
@@ -351,6 +359,7 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
                 _checkpoint(state, drained=observation, live=live)
         else:
             observation = ops._observe_stopped(wrapped, prefix, state["drained"])
+            ops._require_witnessed_exit(wrapped, prefix, "odisseu-a6-jvm", "jvm")
             live = state["live"]
             for name in ("node_maintenance", "jvm_drain"):
                 ops._mark(checkpoints, {"step": name, "observed": "post_v3_stopped"})
@@ -360,14 +369,10 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
         if not state.get("proof"):
             if ops._jvm_running(observation):
                 check_names(observation, prefix, value)
-                ops._j().intent("post_v3_stop")
-                stopped = wrapped(prefix + ["stop", "--time", "30", "odisseu-a6-jvm"])
-                if not ops._ok(stopped):
-                    raise DeployError("post_v3_stop_failed")
+                ops._shutdown(wrapped, prefix, "jvm", "post_v3_stop")
                 observation = ops._observe_stopped(wrapped, prefix, observation)
                 if ops._jvm_running(observation) is not False:
                     raise DeployError("writers_still_running")
-                ops._j().done("post_v3_stop", running=False)
             ops._single_writer(ops._volume_holders(wrapped, prefix), [])
             ops._mark(checkpoints, {"step": "stop_jvm", "holdersActive": []})
             ops._mark(checkpoints, {"step": "exclusive", "holdersActive": []})
@@ -381,14 +386,10 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
             if observation["jvm"]["imageId"] == value["rollbackJvmDigest"]:
                 if ops._jvm_running(observation):
                     check_names(observation, prefix, value)
-                    ops._j().intent("post_v3_stop")
-                    stopped = wrapped(prefix + ["stop", "--time", "30", "odisseu-a6-jvm"])
-                    if not ops._ok(stopped):
-                        raise DeployError("post_v3_stop_failed")
+                    ops._shutdown(wrapped, prefix, "jvm", "post_v3_stop")
                     observation = ops._observe_stopped(wrapped, prefix, observation)
                     if ops._jvm_running(observation) is not False:
                         raise DeployError("writers_still_running")
-                    ops._j().done("post_v3_stop", running=False)
                 ops._single_writer(ops._volume_holders(wrapped, prefix), [])
                 ops._op("post_v3_backup", lambda: _helper(destination, "backup"))
             for name in ("stop_jvm", "exclusive", "backup", "manifest"):
@@ -404,15 +405,9 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
             if node_live.get("activeOperations") != 0:
                 raise DeployError("oauth_node_operations_active")
             if observation["node"].get("running") is True:
-                ops._j().intent("oauth_pause_node", windowId=meta["windowId"])
-                stopped = wrapped(prefix + ["stop", "--time", "30", "odisseu-a6-node"])
-                if not ops._ok(stopped):
-                    raise DeployError("oauth_node_stop_failed")
-                state_after = wrapped(prefix + ["inspect", "--format", "{{.State.Running}}",
-                                                "odisseu-a6-node"])
-                if not ops._ok(state_after) or ops._out(state_after).strip() != "false":
-                    raise DeployError("oauth_node_stop_unconfirmed")
-                ops._j().done("oauth_pause_node", running=False)
+                ops._shutdown(wrapped, prefix, "node", "oauth_pause_node")
+            else:
+                ops._require_witnessed_exit(wrapped, prefix, "odisseu-a6-node", "node")
             return ops._finish(checkpoints, "oauth_snapshot", [], seen, admitted=True,
                                maintenance=True, oauthPaused=True, t0ProofSha256=proof["proofSha256"])
 
