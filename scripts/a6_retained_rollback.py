@@ -22,6 +22,10 @@ class ArchiveError(ValueError):
     pass
 
 
+class _CommittedIntent(dict):
+    """Constructed only after the root-owned intent and receipt agree."""
+
+
 def _need(ok, code):
     if not ok:
         raise ArchiveError(code)
@@ -50,8 +54,20 @@ def _mounts_volume(document, volume):
         str(m.get(key) or "") for key in ("Name", "Source", "Destination"))]
 
 
-def fingerprint(doc, role, volume=VOLUME):
+def fingerprint(doc, role, volume=VOLUME, replacement=None):
     """Seal definition, all mounts, current stopped state and the exact Docker identity."""
+    if replacement is not None:
+        from a6_rollback_replacement import Parked, clean_stopped, definition, digest, ReplacementError
+        try:
+            _need(role == "jvm" and isinstance(replacement, Parked)
+                  and doc.get("Id") == replacement.identifier and not _mounts_volume(doc, volume)
+                  and digest(definition(doc)) == replacement.fingerprint
+                  and HEX.fullmatch(replacement.snapshot_proof), "retained_replacement_proof_divergent")
+            clean_stopped(doc, "created")
+        except (KeyError, TypeError, ReplacementError) as exc:
+            raise ArchiveError("retained_replacement_proof_divergent") from exc
+        return _digest({"parked":replacement.identifier, "definition":replacement.fingerprint,
+                        "snapshotProofSha256":replacement.snapshot_proof})
     try:
         oid, image, state, host = doc["Id"], doc["Image"], doc["State"], doc["HostConfig"]
         config, mounts, restarts = doc["Config"], doc["Mounts"], doc["RestartCount"]
@@ -84,21 +100,25 @@ def fingerprint(doc, role, volume=VOLUME):
         raise ArchiveError("retained_definition_unknown") from e
 
 
-def make_intent(pair, revision, volume=VOLUME):
+def make_intent(pair, revision, volume=VOLUME, replacement=None):
     _need(set(pair) == set(ROLES) and SHA.fullmatch(revision or ""), "retained_roles_invalid")
     rows = {}
     for role in ROLES:
         doc = pair[role]
         _need(doc.get("Name") == "/" + previous(role), "retained_original_name_divergent")
         rows[role] = {"id": doc["Id"], "image": doc["Image"], "before": previous(role),
-                      "after": archived(role, revision), "fingerprint": fingerprint(doc, role, volume)}
+                      "after": archived(role, revision), "fingerprint": fingerprint(doc, role, volume, replacement if role=="jvm" else None)}
     _need(len({r["id"] for r in rows.values()}) == 2 and
           len({r["image"] for r in rows.values()}) == 2, "retained_pair_not_distinct")
-    return {"kind": KIND, "revision": revision, "volume": volume, "roles": rows}
+    body = {"kind": KIND, "revision": revision, "volume": volume, "roles": rows}
+    if replacement is not None:
+        body["replacement"] = {"definitionSha256":replacement.fingerprint,
+                               "snapshotProofSha256":replacement.snapshot_proof}
+    return body
 
 
 def _validate_intent(doc, volume):
-    _need(isinstance(doc, dict) and set(doc) == {"kind", "revision", "volume", "roles"}
+    _need(isinstance(doc, dict) and set(doc) in ({"kind", "revision", "volume", "roles"}, {"kind", "revision", "volume", "roles", "replacement"})
           and doc["kind"] == KIND and doc["volume"] == volume
           and SHA.fullmatch(str(doc["revision"])) and isinstance(doc["roles"], dict)
           and set(doc["roles"]) == set(ROLES), "retained_receipt_invalid")
@@ -111,6 +131,10 @@ def _validate_intent(doc, volume):
               "retained_receipt_invalid")
     _need(len({r["id"] for r in doc["roles"].values()}) == 2 and
           len({r["image"] for r in doc["roles"].values()}) == 2, "retained_receipt_invalid")
+    if "replacement" in doc:
+        replacement = doc["replacement"]
+        _need(isinstance(replacement, dict) and set(replacement) == {"definitionSha256","snapshotProofSha256"}
+              and all(HEX.fullmatch(str(v)) for v in replacement.values()), "retained_receipt_invalid")
     return doc
 
 
@@ -158,14 +182,22 @@ def load_committed(root=ROOT, owner=0, volume=VOLUME):
         return None
     _need(receipt == {"result":"archived-stopped-pair","intentSha256":_digest(intent)},
           "retained_archive_recovery_pending")
-    return intent
+    return _CommittedIntent(intent)
 
 
-def witnessed_mount_exclusions(documents, receipt, volume=VOLUME):
+def witnessed_mount_exclusions(documents, receipt, volume=VOLUME, replacement=None):
     """Return only the one sealed, stopped JVM. All other documents stay in every guard."""
     if receipt is None:
         return frozenset()
     receipt = _validate_intent(receipt, volume)
+    proof = receipt.get("replacement")
+    if proof is not None:
+        if replacement is None and type(receipt) is _CommittedIntent:
+            from a6_rollback_replacement import Parked
+            replacement = Parked(receipt["roles"]["jvm"]["id"], proof["definitionSha256"],
+                                 proof["snapshotProofSha256"])
+        _need(replacement is not None and proof == {"definitionSha256":replacement.fingerprint,
+              "snapshotProofSha256":replacement.snapshot_proof}, "retained_replacement_proof_required")
     for role, row in receipt["roles"].items():
         # Never trust a prefix, status summary, archive name or revision alone.
         # A different window-witnessed container can later occupy -previous.
@@ -174,9 +206,9 @@ def witnessed_mount_exclusions(documents, receipt, volume=VOLUME):
         _need(len(matching) == 1, "retained_archive_identity_missing_or_duplicate")
         doc = matching[0]
         _need(doc["Id"] == row["id"] and doc["Name"] == "/" + row["after"]
-              and doc["Image"] == row["image"] and fingerprint(doc, role, volume) == row["fingerprint"],
+              and doc["Image"] == row["image"] and fingerprint(doc, role, volume, replacement if role=="jvm" else None) == row["fingerprint"],
               "retained_archive_proof_divergent")
-    return frozenset({receipt["roles"]["jvm"]["id"]})
+    return frozenset() if proof is not None else frozenset({receipt["roles"]["jvm"]["id"]})
 
 
 def _publish(root, name, value):
@@ -201,7 +233,7 @@ def _publish(root, name, value):
             os.unlink(temp)
 
 
-def transition(*, root, owner, revision, inspect, rename, stable, rollback=False, volume=VOLUME):
+def transition(*, root, owner, revision, inspect, rename, stable, rollback=False, volume=VOLUME, replacement=None):
     """Run only under the existing window lock and HOLD; crash recovery returns original names."""
     root = Path(root)
     _dir(root, owner)
@@ -213,7 +245,7 @@ def transition(*, root, owner, revision, inspect, rename, stable, rollback=False
         _need(not rollback and done is None and restored is None, "retained_archive_state_unknown")
         pair = {role: inspect(previous(role)) for role in ROLES}
         _need(all(isinstance(doc, dict) for doc in pair.values()), "retained_original_missing")
-        intent = make_intent(pair, revision, volume)
+        intent = make_intent(pair, revision, volume, replacement)
         _need(all(inspect(row["after"]) is None for row in intent["roles"].values()),
               "retained_archive_name_occupied")
         _publish(root, "intent.json", intent)
@@ -224,7 +256,7 @@ def transition(*, root, owner, revision, inspect, rename, stable, rollback=False
         if done is not None:
             _need(not rollback, "retained_committed_rollback_requires_review")
             receipt = load_committed(root, owner, volume)
-            witnessed_mount_exclusions([inspect(r["id"]) or {} for r in intent["roles"].values()], receipt, volume)
+            witnessed_mount_exclusions([inspect(r["id"]) or {} for r in intent["roles"].values()], receipt, volume, replacement)
             return "archived-stopped-pair"
         _need(rollback, "retained_archive_recovery_pending")
     order = tuple(reversed(ROLES)) if rollback else ROLES
@@ -233,7 +265,7 @@ def transition(*, root, owner, revision, inspect, rename, stable, rollback=False
         doc = inspect(row["id"])
         _need(doc is not None and doc["Id"] == row["id"] and doc["Image"] == row["image"]
               and doc["Name"] in ("/" + row["before"], "/" + row["after"])
-              and fingerprint(doc, role, volume) == row["fingerprint"], "retained_archive_proof_divergent")
+              and fingerprint(doc, role, volume, replacement if role=="jvm" else None) == row["fingerprint"], "retained_archive_proof_divergent")
         return doc
     # Validate BOTH images, definitions and all two destination aliases before changing even one.
     for role in ROLES:

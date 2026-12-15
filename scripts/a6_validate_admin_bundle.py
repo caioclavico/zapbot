@@ -22,7 +22,7 @@ MAX_ARCHIVE_BYTES = MAX_TOTAL_BYTES + 64 * 1024
 ZERO_BLOCK = bytes(BLOCK)
 EXPECTED = {
     "a6-root-backup",
-    "a6_root_backup.py", "a6_snapshot_backup.py", "a6_snapshot_seed_audit.clj",
+    "a6_root_backup.py", "a6_snapshot_backup.py", "a6_rollback_replacement.py", "a6_snapshot_seed_audit.clj",
     "a6_production_backup.py",
     "a6_production_contract.py",
     "a6_production_deploy.py",
