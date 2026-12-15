@@ -1083,9 +1083,10 @@ class PlanCheckTransportTests(unittest.TestCase):
                    "jvmDigest":env["A6_JVM_DIGEST"],"nodeDigest":env["A6_NODE_DIGEST"],
                    "windowId":"gha-7","candidatePlanSha256":"c"*64}
         calls = []
+        wire = json.dumps(receipt)
         def remote(command, **kwargs):
             calls.append((command,kwargs))
-            return subprocess.CompletedProcess(command,0,json.dumps(receipt),"")
+            return subprocess.CompletedProcess(command,0,wire,"")
         with (patch("a6_plan_oidc.master_head",return_value=SHA),
               patch("a6_plan_oidc.mint",return_value="a.b.c") as mint,
               patch.object(auto,"assess_checks",return_value={"ok":True}),
@@ -1100,6 +1101,36 @@ class PlanCheckTransportTests(unittest.TestCase):
             for changed in ({auto.HOLD:"false"}, {"GITHUB_REF":"refs/heads/dev"}, {"APPROVED_SHA":"0"*40}):
                 self.assertEqual(auto._runner_check_plan({**env,**changed},remote),2)
             self.assertEqual(len(calls),1)
+
+            # Generate real first-key OpenSSH output without contacting a VM.
+            with tempfile.TemporaryDirectory() as directory:
+                keygen = ["ssh-keygen", "-t", "rsa", "-N", "", "-f"]
+                noisy = subprocess.run([*keygen, directory + "/cold"], check=True,
+                                       text=True, capture_output=True, timeout=30)
+                quiet = subprocess.run([keygen[0], "-q", *keygen[1:], directory + "/quiet"],
+                                        check=True, text=True, capture_output=True, timeout=30)
+                self.assertTrue(noisy.stdout.strip())
+                self.assertEqual(quiet.stdout, "")
+            with self.assertRaises(json.JSONDecodeError):
+                json.loads(noisy.stdout + json.dumps(receipt))
+            for banner in (noisy.stdout, quiet.stdout):
+                wire = banner + json.dumps(receipt, indent=2)
+                self.assertEqual(auto._runner_check_plan(env,remote),0)
+            valid_wire = json.dumps(receipt)
+            for bad in (
+                valid_wire + "\n" + valid_wire, valid_wire + "\ntrailing message",
+                "{malformed}\n" + valid_wire, "null\n" + valid_wire,
+                '{"valid":false,' + valid_wire[1:], valid_wire[:-1],
+                json.dumps({k: v for k, v in receipt.items() if k != "windowId"}),
+                json.dumps({**receipt, "candidatePlanSha256": int("1"*64)}),
+                *(json.dumps({**receipt, k: v}) for k, v in (
+                    ("sha", OTHER), ("jvmDigest", NODE), ("nodeDigest", JVM),
+                    ("holdProtected", False), ("valid", False), ("windowId", "gha-8"),
+                    ("mode", "official"),
+                )),
+            ):
+                wire = noisy.stdout + bad
+                self.assertEqual(auto._runner_check_plan(env,remote),2)
 
 
 if __name__ == "__main__":
