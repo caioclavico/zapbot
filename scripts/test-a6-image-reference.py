@@ -39,7 +39,12 @@ class ImageReferenceTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         for name in cls.created:
-            docker("rm", "-f", name)
+            state = docker("inspect", "--format", "{{.State.Status}}", name)
+            if state.returncode != 0 or state.stdout.strip() != "created":
+                raise RuntimeError("fixture state is not known to be created; preserved")
+            removed = docker("rm", name)
+            if removed.returncode != 0:
+                raise RuntimeError("could not remove a never-started fixture")
         docker("image", "rm", TEMP + ":movida")
 
     def _create(self, ref, suffix, *extra):
