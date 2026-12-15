@@ -32,6 +32,10 @@ on:
         description: Somente validar o plano na VM, mantendo o HOLD e sem iniciar a troca
         type: boolean
         default: false
+      transport_lab:
+        description: Testar somente o transporte com fixtures locais, sem credenciais ou VM
+        type: boolean
+        default: false
       validation_node_digest:
         description: Image ID exato do Node já homologado e disponível na VM
         type: string
@@ -45,8 +49,32 @@ permissions:
   contents: read
 
 jobs:
+  transport-lab:
+    name: Homologar transporte da sondagem sem VM
+    if: >-
+      inputs.transport_lab &&
+      inputs.validate_plan &&
+      github.event_name == 'workflow_dispatch' &&
+      startsWith(github.ref, 'refs/heads/') &&
+      github.ref != 'refs/heads/master' &&
+      github.repository == 'caioclavico/zapbot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Reproduzir chave nova e verificar a leitura estrita do recibo
+        run: python3 -B scripts/test-a6-auto-deploy.py
+
   gates:
     if: >-
+      !inputs.transport_lab &&
       !inputs.validate_plan &&
       inputs.validation_node_digest == '' &&
       inputs.validation_jvm_digest == '' &&
@@ -119,6 +147,7 @@ jobs:
   plan-validation:
     name: Validar somente o plano na VM
     if: >-
+      !inputs.transport_lab &&
       inputs.validate_plan &&
       vars.ODISSEU_A6_PLAN_VALIDATION_ENABLED == 'true' &&
       vars.ODISSEU_PRODUCTION_DEPLOY_HOLD == 'true' &&
@@ -170,6 +199,17 @@ jobs:
           token_format: access_token
           cleanup_credentials: true
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - name: Preparar em silêncio a chave SSH efêmera da sondagem
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          key="$HOME/.ssh/google_compute_engine"
+          test ! -e "$key"
+          test ! -L "$key"
+          test ! -e "$key.pub"
+          test ! -L "$key.pub"
+          ssh-keygen -q -t rsa -N '' -f "$key" >&2
       - name: Sondar a VM sem abrir janela nem tocar nos contêineres
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}

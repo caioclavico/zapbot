@@ -846,6 +846,35 @@ def _on_vm_check_plan(env, stdin):
         return 2
 
 
+def _parse_check_plan_stdout(stdout):
+    """Read one receipt after optional transport chatter, never select a later JSON."""
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise DeployError("post_v3_auto_check_invalid")
+            obj[key] = value
+        return obj
+
+    if not isinstance(stdout, str) or len(stdout) > 65536:
+        raise DeployError("post_v3_auto_check_invalid")
+    offset = 0
+    for line in stdout.splitlines(keepends=True):
+        candidate = line.lstrip()
+        if candidate.startswith(("{", "[", '"')):
+            # Parse the entire remaining stream. A malformed frame, second value
+            # or trailing text must not be hidden by searching for another object.
+            try:
+                return json.loads(stdout[offset:].lstrip(), object_pairs_hook=unique_object)
+            except (ValueError, RecursionError) as exc:
+                raise DeployError("post_v3_auto_check_invalid") from exc
+        if candidate.strip() in ("true", "false", "null", "NaN", "Infinity", "-Infinity") or re.fullmatch(
+                r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", candidate.strip()):
+            raise DeployError("post_v3_auto_check_invalid")
+        offset += len(line)
+    raise DeployError("post_v3_auto_check_invalid")
+
+
 def _runner_check_plan(env, execute=None):
     import subprocess
     from a6_plan_oidc import binding, master_head, mint
@@ -874,13 +903,14 @@ def _runner_check_plan(env, execute=None):
             reason = (result.stderr or "").strip()
             raise DeployError(reason if re.fullmatch(r"[a-z][a-z0-9_]{1,100}", reason)
                               else "post_v3_auto_check_remote_refused")
-        receipt = json.loads(result.stdout)
+        receipt = _parse_check_plan_stdout(result.stdout)
         expected = {"valid": True, "mode": "check-only", "sha": sha, "jvmDigest": jvm,
                     "nodeDigest": node, "windowId": window, "holdProtected": True}
         if (not isinstance(receipt, dict) or set(receipt) != set(expected) | {"candidatePlanSha256"}
                 or receipt.get("valid") is not True or receipt.get("holdProtected") is not True
                 or any(receipt.get(k) != v for k,v in expected.items())
-                or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("candidatePlanSha256") or ""))
+                or not isinstance(receipt.get("candidatePlanSha256"), str)
+                or not re.fullmatch(r"[a-f0-9]{64}", receipt["candidatePlanSha256"])
                 or master_head() != sha):
             raise DeployError("post_v3_auto_check_invalid")
         print(json.dumps(receipt, separators=(",", ":")))
