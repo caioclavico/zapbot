@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Executar SOMENTE no daemon isolado novo criado pelo harness."""
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 from pathlib import Path
 import subprocess
 import tempfile
@@ -75,6 +77,68 @@ def start(argv, source, owner):
 
 
 
+def compare_mounts(before, after, *, key=None, emit=print):
+    """Compare every value, allowing permutations only; emit safe evidence."""
+    key = key or secrets.token_bytes(32)
+    public_fields = {"Type", "Name", "Source", "Destination", "Driver", "Mode", "RW", "Propagation"}
+    safe_values = {
+        "Type": {"bind", "volume", "tmpfs", "npipe", "cluster", "image"},
+        "Destination": {mount["destination"] for mount in NODE_MOUNTS},
+        "Driver": {"", "local"},
+        "Mode": {"", "ro", "rw", "z", "Z", "ro,z", "ro,Z", "rw,z", "rw,Z"},
+        "Propagation": {"", "private", "rprivate", "shared", "rshared", "slave", "rslave"},
+    }
+    missing = object()
+
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+    def fingerprint(value):
+        # A run-local key allows equality checks without exposing raw paths,
+        # configuration values or a reusable fingerprint of private data.
+        return "ref:" + hmac.new(key, canonical(value).encode(), hashlib.sha256).hexdigest()[:16]
+
+    def safe(field, value):
+        if value is missing:
+            return {"missing": True}
+        if field == "RW" and type(value) is bool:
+            return value
+        if isinstance(value, str) and value in safe_values.get(field, ()):
+            return value
+        return fingerprint(value)
+
+    def index(rows):
+        if not isinstance(rows, list):
+            raise RuntimeError("mount list shape unverified")
+        indexed = {}
+        for row in rows:
+            if not isinstance(row, dict) or not {"Type", "Source", "Destination", "Mode"} <= row.keys():
+                raise RuntimeError("mount field missing; comparison blocked")
+            dest = row["Destination"]
+            if not isinstance(dest, str) or not dest.startswith("/") or dest in indexed:
+                raise RuntimeError("unknown or duplicate mount destination; comparison blocked")
+            indexed[dest] = row
+        return indexed
+
+    old, new = index(before), index(after)
+    fields = []
+    for dest in sorted(old.keys() | new.keys()):
+        left, right = old.get(dest, {}), new.get(dest, {})
+        for field in sorted(left.keys() | right.keys()):
+            x, y = left.get(field, missing), right.get(field, missing)
+            equal = x is not missing and y is not missing and canonical(x) == canonical(y)
+            fields.append({"destination": safe("Destination", dest),
+                           "field": field if field in public_fields else fingerprint(field),
+                           "before": safe(field, x), "after": safe(field, y), "equal": equal})
+    same = set(old) == set(new) and all(row["equal"] for row in fields)
+    outcome = ("same-order" if list(old) == list(new) else "order-only") if same else "field-mismatch"
+    emit("MOUNT_COMPARISON " + canonical({"result": outcome, "fields": fields}))
+    if not same:
+        raise RuntimeError("fixture mount fields diverged; see MOUNT_COMPARISON")
+    return outcome
+
+
+
 def main():
     if os.environ.get('DOCKER_HOST') != 'unix:///run/a6-test/docker.sock':
         raise SystemExit('isolated_daemon_required')
@@ -121,13 +185,20 @@ def main():
             cleanup()
         assert not env_path.exists()
         after = inspect_owned(second, source, owner)
-        assert before['Config']['Env'] == after['Config']['Env']
-        assert before['HostConfig']['SecurityOpt'] == after['HostConfig']['SecurityOpt']
-        assert before['Mounts'] == after['Mounts']
-        assert after['State']['Running']
-        exit_fixture(second)
-        remove_exited_fixture(second)
-        remove_exited_fixture(first)
+        if not after['State']['Running']:
+            raise RuntimeError("replacement fixture state unverified; preserved")
+        try:
+            compare_mounts(before["Mounts"], after["Mounts"])
+            assert before['Config']['Env'] == after['Config']['Env']
+            assert before['HostConfig']['SecurityOpt'] == after['HostConfig']['SecurityOpt']
+        finally:
+            try:
+                exit_fixture(second)
+            except (RuntimeError, subprocess.SubprocessError):
+                print("FIXTURE_EXIT_PENDING second Node exit not verified; fixture preserved", flush=True)
+                raise
+            remove_exited_fixture(second)
+            remove_exited_fixture(first)
         assert not run(["docker", "ps", "-aq", "--filter", f"label={LABEL}={owner}"]).strip()
         run(["docker", "volume", "rm", volume])
         print("PASS: materialize preserva seccomp, ambiente e mounts; sessão descartável removida sem força")
