@@ -1007,8 +1007,10 @@ class SupervisedWindowTests(unittest.TestCase):
                 world.health = "unhealthy"
                 unhealthy = run_supervised(
                     world.runner, SHA, JVM_DIGEST, NODE_DIGEST, dict(ENV), root / "bad", export,
-                    materialize=materialize,
+                    materialize=materialize, journal=_fixture_journal(root / "bad-journal"),
                 )
+                self.assertIn("health_unhealthy", unhealthy["blocked"])
+                self.assertEqual(unhealthy["recovery"], "rollback")
                 healthy = run_case(World(), root / "good", isolated=export)
                 self.assertFalse(unhealthy["datomicRestored"])
                 self.assertTrue(healthy["deployComplete"], healthy["blocked"])
