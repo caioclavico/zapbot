@@ -35,7 +35,7 @@ from a6_auto_deploy import (
     gate_decision,
     official_starter,
     _window_env,
-    interpret_commit,
+    interpret_master_reference,
     interpret_hold_document,
     bound_post_v3_plan,
     on_vm,
@@ -534,13 +534,88 @@ class AutoDeployTests(unittest.TestCase):
         ], SHA)["databaseId"], 3)
         self.assertEqual(interpret_hold_document(404, {}).get("known"), False)
         self.assertEqual(interpret_hold_document(200, {"name": HOLD, "value": "false"})["value"], "false")
-        self.assertEqual(interpret_commit({"sha": SHA}), SHA)
+        self.assertEqual(interpret_master_reference({"ref": "refs/heads/master", "object": {"type": "commit", "sha": SHA}}), SHA)
         admitted = gate_decision(SHA, SHA, "false", checks(), "gha-9", {
             "node": {"id": NODE, "architecture": "amd64", "revision": SHA},
             "jvm": {"id": JVM, "architecture": "amd64", "revision": SHA},
         })
         self.assertEqual(admitted["action"], "run")
         self.assertEqual(admitted["nodeDigest"], NODE)
+
+    def test_master_reference_uses_small_get_and_rejects_truncation_malformed_or_wrong_sha(self):
+        import contextlib
+        import io
+        import urllib.error
+        from unittest.mock import patch
+        import a6_auto_deploy as deploy
+
+        def ref(sha, branch="refs/heads/master", kind="commit"):
+            return json.dumps({"ref": branch, "object": {"type": kind, "sha": sha}}).encode()
+
+        class Response(io.BytesIO):
+            def __init__(self, raw, status=200, length=None):
+                super().__init__(raw)
+                self.status = status
+                self.headers = {"Content-Length": str(len(raw) if length is None else length)}
+                self.read_limits = []
+            def read(self, n):
+                self.read_limits.append(n)
+                return super().read(n)
+
+        class Opener:
+            def __init__(self, response):
+                self.response = response
+            def open(self, request, timeout):
+                self.request = request
+                self.timeout = timeout
+                return self.response
+
+        large = b'{"sha": "' + SHA.encode() + b'","files":[' + b'"'
+        large += b'a' * (136_444 - len(large) - len(b'"]}')) + b'"]}'
+        self.assertEqual(len(large), 136_444)
+        self.assertEqual(json.loads(large)["sha"], SHA)
+
+        cases = (
+            (Response(large), "", "response_too_large", 65_537),
+            (Response(ref(SHA)), SHA, "ok", len(ref(SHA))),
+            (Response(ref(OTHER)), OTHER, "ok", len(ref(OTHER))),
+            (Response(ref(SHA, "refs/heads/dev")), "", "reference_invalid", None),
+            (Response(ref(SHA, kind="tag")), "", "reference_invalid", None),
+            (Response(json.dumps({"ref": "refs/heads/master", "object": {"type": "commit"}}).encode()), "", "reference_invalid", None),
+            (Response(json.dumps({"sha": SHA}).encode()), "", "reference_invalid", None),
+            (Response(b'{"ref":'), "", "response_invalid_json", None),
+            (Response(ref(SHA), length=len(ref(SHA))+1), "", "response_incomplete", None),
+            (Response(ref(SHA), status=403), "", "http_error", None),
+            (Response(b'{"ref":"refs/heads/dev",' + ref(SHA)[1:]), "", "response_invalid_json", None),
+        )
+        for response, expected, reason, size in cases:
+            with self.subTest(reason=reason, expected=expected):
+                stream = io.StringIO()
+                opener = Opener(response)
+                with patch("urllib.request.build_opener", return_value=opener), contextlib.redirect_stderr(stream):
+                    self.assertEqual(deploy._master_reference("test-private-credential"), expected)
+                self.assertEqual(opener.request.get_method(), "GET")
+                self.assertEqual(opener.request.full_url, "https://api.github.com/repos/" + REPO + "/git/ref/heads/master")
+                self.assertEqual(response.read_limits, [65_537])
+                log = json.loads(stream.getvalue().removeprefix("master_ref_lookup "))
+                self.assertEqual(log["httpStatus"], response.status)
+                self.assertEqual(log["reason"], reason)
+                self.assertEqual(log["responseLimit"], 65_536)
+                if size is not None:
+                    self.assertEqual(log["bytesRead"], size)
+                if reason == "response_too_large":
+                    self.assertEqual(log["contentLength"], 136_444)
+                self.assertNotIn("test-private-credential", stream.getvalue())
+                self.assertNotIn(SHA, stream.getvalue())
+
+        known_bad = prepare_cutover(SHA, OTHER, "false", True, {}, "gha-7", {"node": NODE, "jvm": JVM})
+        discarded = prepare_cutover(SHA, "", "false", True, {}, "gha-7", {"node": NODE, "jvm": JVM})
+        self.assertEqual(known_bad["reason"], "stale_candidate")
+        self.assertEqual(discarded["reason"], "master_unknown")
+        self.assertEqual(deploy._exit(known_bad), 2)
+        self.assertEqual(deploy._exit(discarded), 2)
+        self.assertFalse(known_bad["productionChanged"])
+        self.assertFalse(discarded["productionChanged"])
 
     def test_cli_refuses_actions_on_the_vm_entry_and_hold_before_transport(self):
         env = os.environ.copy()

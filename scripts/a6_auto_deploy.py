@@ -86,9 +86,19 @@ def interpret_hold_document(status, document):
     return {"known": True, "value": value}
 
 
-def interpret_commit(document):
-    sha = str((document or {}).get("sha") or "")
-    if not SHA.fullmatch(sha):
+MASTER_REF = "refs/heads/master"
+MASTER_REF_PATH = "/git/ref/heads/master"
+GITHUB_RESPONSE_LIMIT = 65_536
+
+
+def interpret_master_reference(document):
+    if not isinstance(document, dict) or document.get("ref") != MASTER_REF:
+        raise DeployError("head_invalid")
+    obj = document.get("object")
+    if not isinstance(obj, dict) or obj.get("type") != "commit":
+        raise DeployError("head_invalid")
+    sha = obj.get("sha")
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise DeployError("head_invalid")
     return sha
 
@@ -235,7 +245,7 @@ def gate_decision(sha, head, hold, checks, window_id, images=None):
         decision.update(action="block", reason=(checks or {}).get("reason") or "checks_missing")
         return decision
     if head != sha:
-        decision.update(action="block", reason="stale_candidate")
+        decision.update(action="block", reason="stale_candidate" if head else "master_unknown")
         return decision
     if not images:
         decision.update(action="run", reason="images_pending")
@@ -269,7 +279,7 @@ def prepare_cutover(sha, head, hold, known, provisioning, window_id, images, all
         decision.update(action="block", reason="image_digest_mismatch")
         return decision
     if head != sha:
-        decision.update(reason="stale_candidate")
+        decision.update(action="block", reason="stale_candidate" if head else "master_unknown")
         return decision
     blocked = classify_hold(hold, known)
     if blocked:
@@ -735,10 +745,7 @@ def _wait_checks():
         "jobs": jobs,
     }
     destination.write_text(json.dumps(payload), encoding="utf-8")
-    head = subprocess.run(
-        ["gh", "api", "repos/" + REPO + "/commits/master", "--jq", ".sha"],
-        check=False, capture_output=True, text=True, timeout=60)
-    master = (head.stdout or "").strip() if head.returncode == 0 else ""
+    master = _master_reference(_github_live_token())
     if os.environ.get("GITHUB_ENV"):
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
             handle.write("A6_MASTER_HEAD=" + master + "\n")
@@ -746,8 +753,13 @@ def _wait_checks():
     return 0
 
 
-def _refresh_live():
-    import json as json_mod
+def _github_live_token():
+    return os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+
+
+def _github_document(path, token):
+    """Read bounded JSON. Never put headers or the response body in logs."""
+    import http.client
     import ssl
     import urllib.error
     import urllib.request
@@ -756,44 +768,80 @@ def _refresh_live():
         def redirect_request(self, *args, **kwargs):
             return None
 
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
-    if not token:
-        return {"known": False, "value": None}, ""
+    def strict_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate_json_key")
+            result[key] = value
+        return result
 
-    def get(url):
+    metadata = {"httpStatus": None, "bytesRead": 0, "contentLength": None,
+                "responseLimit": GITHUB_RESPONSE_LIMIT, "reason": "token_unavailable"}
+    if not token:
+        return None, metadata
+    try:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_default_certs()
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), _NoRedirect(),
             urllib.request.HTTPSHandler(context=context))
-        request = urllib.request.Request(url, headers={
+        request = urllib.request.Request("https://api.github.com/repos/" + REPO + path, headers={
             "Authorization": "Bearer " + token,
             "Accept": "application/vnd.github+json",
             "User-Agent": "odisseu-a6",
             "X-GitHub-Api-Version": "2022-11-28",
         })
         try:
-            with opener.open(request, timeout=20) as response:
-                raw = response.read(65537)
-                if len(raw) > 65536:
-                    return 0, None
-                return response.status, json_mod.loads(raw)
+            answer = opener.open(request, timeout=20)
         except urllib.error.HTTPError as exc:
-            return exc.code, None
-        except (OSError, ValueError, json_mod.JSONDecodeError):
-            return 0, None
+            answer = exc
+        with answer as response:
+            metadata["httpStatus"] = response.status
+            length = response.headers.get("Content-Length")
+            if isinstance(length, str) and re.fullmatch(r"[0-9]{1,12}", length):
+                metadata["contentLength"] = int(length)
+            raw = response.read(GITHUB_RESPONSE_LIMIT + 1)
+            metadata["bytesRead"] = len(raw)
+        if metadata["httpStatus"] != 200:
+            metadata["reason"] = "http_error"
+        elif len(raw) > GITHUB_RESPONSE_LIMIT:
+            metadata["reason"] = "response_too_large"
+        elif metadata["contentLength"] is not None and metadata["contentLength"] != len(raw):
+            metadata["reason"] = "response_incomplete"
+        else:
+            try:
+                parsed = json.loads(raw, object_pairs_hook=strict_pairs)
+            except (ValueError, UnicodeError):
+                metadata["reason"] = "response_invalid_json"
+            else:
+                metadata["reason"] = "ok"
+                return parsed, metadata
+    except http.client.IncompleteRead as exc:
+        metadata["bytesRead"] = len(exc.partial)
+        metadata["reason"] = "response_incomplete"
+    except (OSError, ValueError, http.client.HTTPException):
+        metadata["reason"] = "transport_unavailable"
+    return None, metadata
 
-    hold = interpret_hold_document(*get(
-        "https://api.github.com/repos/" + REPO + "/actions/variables/" + HOLD))
-    status, commit = get("https://api.github.com/repos/" + REPO + "/commits/master")
+
+def _master_reference(token):
+    document, metadata = _github_document(MASTER_REF_PATH, token)
     head = ""
-    if status == 200:
+    if metadata["reason"] == "ok":
         try:
-            head = interpret_commit(commit)
+            head = interpret_master_reference(document)
         except DeployError:
-            head = ""
-    return hold, head
+            metadata["reason"] = "reference_invalid"
+    print("master_ref_lookup " + json.dumps(metadata, sort_keys=True), file=sys.stderr)
+    return head
 
+
+def _refresh_live():
+    token = _github_live_token()
+    document, metadata = _github_document("/actions/variables/" + HOLD, token)
+    hold = interpret_hold_document(metadata["httpStatus"], document)
+    return hold, _master_reference(token)
 
 def _vm_plan_input(raw):
     from a6_plan_oidc import LIMIT, TOKEN
