@@ -4,6 +4,10 @@ import copy
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
+import time
+import uuid
 from pathlib import Path
 import tempfile
 import unittest
@@ -26,7 +30,7 @@ from a6_operational_window import (
     verify_github_app,
 )
 from a6_production_contract import CURRENT, JVM_MOUNTS, NODE_MOUNTS
-from a6_production_deploy import DeployError
+from a6_production_deploy import DeployError, shutdown_state, voluntary_shutdown
 from a6_window_journal import atomic_write_json, load, state_dir, WindowJournal
 
 spec = importlib.util.spec_from_file_location("post_v3_world", Path(__file__).with_name("test-a6-supervised-deploy.py"))
@@ -317,7 +321,7 @@ class PostV3RunnerTests(unittest.TestCase):
         self.assertEqual(journal["next"], "oauth_snapshot")
         self.assertTrue(journal["postV3"]["proof"]["rollbackV3Aware"])
         commands = "\n".join(" ".join(c) for c in self.world.calls)
-        self.assertIn("stop --time 30 odisseu-a6-node", commands)
+        self.assertIn("kill --signal=SIGTERM " + self.world.shutdown_id(self.world.containers["odisseu-a6-node"]), commands)
         self.assertNotIn("a6-v3-xp-reconcile", commands)
         self.assertNotIn(" run ", " " + commands + " ")
 
@@ -326,7 +330,7 @@ class PostV3RunnerTests(unittest.TestCase):
 
         def stop_then_interrupt(args):
             result = original(args)
-            if "stop" in args and args[-1] == "odisseu-a6-node":
+            if "--signal=SIGTERM" in args and args[-1] == self.world.shutdown_id(self.world.containers["odisseu-a6-node"]):
                 raise Interrupted()
             return result
 
@@ -335,10 +339,11 @@ class PostV3RunnerTests(unittest.TestCase):
                 self.run_protection_window()
         self.assertEqual(load(self.root)["pending"]["op"], "oauth_pause_node")
         report = self.run_protection_window()
-        self.assertEqual(report["next"], "oauth_snapshot", report)
+        self.assertIn("shutdown_recovery_pending", report["blocked"])
         self.assertEqual(load(self.root)["phase"], "T0_VERIFIED")
+        target = self.world.shutdown_id(self.world.containers["odisseu-a6-node"])
         stops = [call for call in self.world.calls
-                 if "stop" in call and call[-1] == "odisseu-a6-node"]
+                 if "--signal=SIGTERM" in call and call[-1] == target]
         self.assertEqual(len(stops), 1)
 
     def test_same_window_records_snapshot_scope_and_auth_evidence(self):
@@ -635,6 +640,53 @@ class PostV3RunnerTests(unittest.TestCase):
         self.assertIn("previous_container_requires_resolution", report["blocked"])
 
 
+    def test_shutdown_timeouts_block_production_and_rollback(self):
+        def no_wait(*args, **kwargs):
+            return voluntary_shutdown(*args, **kwargs, timeout=0, pause=lambda _: None)
+
+        for case in ("jvm", "node", "rollback"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                self.root = Path(directory)
+                self.world = World()
+                self.helper = AdministrativeFixture(self.world)
+                self.hold = MemoryHold()
+                service = "node" if case == "node" else "jvm"
+                target = "odisseu-a6-" + service
+                if case == "rollback":
+                    def candidate_unhealthy(argv, world):
+                        if "run" in argv and "--name" in argv and argv[argv.index("--name") + 1] == target:
+                            world.health = "unhealthy"
+                            world.ignore_term.append(target)
+                        return False
+                    self.world.fault = candidate_unhealthy
+                else:
+                    self.world.ignore_term.append(target)
+                with patch.object(ops, "voluntary_shutdown", side_effect=no_wait), \
+                     patch.object(ops, "HEALTH_WAIT_SECONDS", 0):
+                    report = self.run_window()
+                    self.assertIn("shutdown_voluntary_exit_timeout", report["blocked"], report["blocked"])
+                    self.assertFalse(report["deployComplete"])
+                    saved = load(self.root)
+                    self.assertIs(saved["pending"]["shutdown"], True)
+                    self.assertEqual(saved["pending"]["service"], service)
+                    self.assertEqual(saved["pending"]["phase"], "quiescent")
+                    self.assertNotIn("update_node", saved["steps"])
+                    self.assertFalse(any(e.get("kind") == "done" and e.get("op", "").startswith("rollback")
+                                         for e in saved["events"]))
+                    self.assertTrue(self.world.containers[target]["running"])
+                    self.assertNotIn(target + "-failed", self.world.containers)
+                    self.assertEqual(self.hold.read(), "true")
+                    before = len(self.world.calls)
+                    again = self.run_window()
+                    self.assertIn("shutdown_recovery_pending", again["blocked"])
+                    self.assertFalse(any("--signal=SIGTERM" in cmd for cmd in self.world.calls[before:]))
+                    for cmd in self.world.calls:
+                        self.assertNotIn("stop", cmd)
+                        self.assertNotIn("rm", cmd)
+                        self.assertNotIn("SIGKILL", " ".join(cmd))
+
+
+
 class OAuthRuntimeInventoryTests(unittest.TestCase):
     def runtime(self, names, running=None, holders=""):
         running = running or {}
@@ -711,6 +763,143 @@ class OAuthRuntimeInventoryTests(unittest.TestCase):
             evidence.chmod(0o644)
             with self.assertRaisesRegex(DeployError, "oauth_evidence_invalid"):
                 _read_evidence(evidence, state, "pause")
+
+
+
+
+class DockerVoluntaryJvmTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") == "true" or
+                         os.environ.get("A6_REAL_VOLUNTARY_LAB") == "1", "isolated Docker CI only")
+    def test_jvm_shutdown_and_stuck_rollback_in_disposable_containers(self):
+        self.assertIsNotNone(shutil.which("docker"))
+        def docker(*argv):
+            return subprocess.run(["docker", *argv], text=True, capture_output=True,
+                                  check=True, timeout=180)
+        docker("pull", "eclipse-temurin:21-jdk")
+        image = docker("image", "inspect", "--format", "{{.Id}}", "eclipse-temurin:21-jdk").stdout.strip()
+        with tempfile.TemporaryDirectory(prefix="a6-exit-ci-") as temp:
+            root = Path(temp)
+            prefix = "a6-exit-ci-" + uuid.uuid4().hex[:12]
+            files = []
+            owned = {}
+            clean_ids = set()
+            fixture = """
+import java.nio.file.*;
+public class Main {
+  static void mark(String s) throws Exception { Files.writeString(Path.of("/lab/" + s), s); }
+  public static void main(String[] args) throws Exception {
+    if (System.getenv("WAIT_IN_HOOK").equals("yes")) {
+      Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+        try {
+          mark("hook");
+          while (!Files.exists(Path.of("/lab/release"))) Thread.sleep(40);
+          mark("exited");
+        } catch (Exception e) { throw new RuntimeException(e); }
+      }));
+    } else {
+      Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+        try { mark("exited"); } catch (Exception e) { throw new RuntimeException(e); }
+      }));
+    }
+    mark("ready");
+    while (!Files.exists(Path.of("/lab/release"))) Thread.sleep(40);
+  }
+}
+"""
+            def start(suffix, stuck):
+                d = root / suffix
+                d.mkdir()
+                (d / "Main.java").write_text(fixture)
+                name = prefix + "-" + suffix
+                ident = docker("run", "-d", "--pull=never", "--network=none", "--restart=no",
+                               "--name", name, "--user", f"{os.getuid()}:{os.getgid()}",
+                               "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+                               "--mount", f"type=bind,src={d},dst=/lab",
+                               "-e", "WAIT_IN_HOOK=" + ("yes" if stuck else "no"),
+                               image, "java", "/lab/Main.java").stdout.strip()
+                owned[ident] = d
+                files.append(d)
+                end = time.monotonic() + 25
+                while not (d / "ready").exists() and time.monotonic() < end:
+                    time.sleep(0.1)
+                self.assertTrue((d / "ready").exists())
+                return ident, name, d
+
+            commands = []
+            aliases = {}
+            def runner(args):
+                verb = args[1]
+                commands.append(args[:])
+                if verb == "ps":
+                    return lab.Result("\n".join(aliases))
+                target = aliases.get(args[-1], args[-1])
+                if verb not in ("inspect", "kill") or target not in owned:
+                    raise AssertionError("unexpected Docker operation: " + verb)
+                if verb == "kill":
+                    self.assertEqual(args[2:-1], ["--signal=SIGTERM"])
+                return docker(*args[1:-1], target)
+
+            def drain():
+                return {"phase": "quiescent"}
+
+            def real_shutdown(*args, **kwargs):
+                return voluntary_shutdown(*args, **kwargs, timeout=2)
+
+            try:
+                journal = lab._fixture_journal(root / "journal", prefix)
+                origin, _, origin_dir = start("origin", False)
+                aliases["odisseu-a6-jvm-previous"] = origin
+                result = voluntary_shutdown(runner, ["docker"], "odisseu-a6-jvm-previous",
+                                            "jvm", journal, "initial_shutdown", drain, timeout=10)
+                self.assertTrue((origin_dir / "exited").exists())
+                self.assertFalse(result["running"])
+                committed = load(journal.directory)["events"]
+                self.assertEqual(committed[-1]["exit"]["containerId"], origin)
+                self.assertIs(committed[-1]["voluntaryExit"], True)
+                clean_ids.add(origin)
+
+                stuck, _, stuck_dir = start("stuck", True)
+                aliases["odisseu-a6-jvm"] = stuck
+                waiting = lab._fixture_journal(root / "waiting", prefix)
+                with self.assertRaisesRegex(DeployError, "shutdown_voluntary_exit_timeout"):
+                    real_shutdown(runner, ["docker"], "odisseu-a6-jvm", "jvm",
+                                  waiting, "cutover_shutdown", drain)
+                self.assertTrue((stuck_dir / "hook").exists())
+                self.assertTrue(shutdown_state(runner, ["docker"], stuck)["running"])
+                self.assertTrue(load(waiting.directory)["pending"]["shutdown"])
+
+                candidate, _, candidate_dir = start("candidate", True)
+                aliases["odisseu-a6-jvm"] = candidate
+                with patch.object(ops, "_drain_for_shutdown", return_value=drain()), \
+                     patch.object(ops, "voluntary_shutdown", side_effect=real_shutdown):
+                    token = ops._JOURNAL.set(journal)
+                    try:
+                        with self.assertRaisesRegex(DeployError, "shutdown_voluntary_exit_timeout"):
+                            ops._rollback(runner, "jvm", False, True)
+                    finally:
+                        ops._JOURNAL.reset(token)
+                self.assertTrue((candidate_dir / "hook").exists())
+                self.assertTrue(shutdown_state(runner, ["docker"], candidate)["running"])
+                self.assertEqual(load(journal.directory)["pending"]["op"], "rollback_jvm_shutdown")
+                self.assertFalse(any("rename" in argv or "rm" in argv or "SIGKILL" in " ".join(argv)
+                                     for argv in commands))
+                print("REAL JVM: TERM exited, TERM timeout stayed alive, rollback timeout preserved both containers.")
+            finally:
+                for d in files:
+                    (d / "release").touch()
+                for ident, d in owned.items():
+                    end = time.monotonic() + 12
+                    while time.monotonic() < end:
+                        state = shutdown_state(runner, ["docker"], ident)
+                        if not state["running"] and (d / "exited").exists() and state["exitCode"] in (0, 143):
+                            clean_ids.add(ident)
+                            break
+                        time.sleep(0.15)
+                    if ident in clean_ids:
+                        self.assertFalse(shutdown_state(runner, ["docker"], ident)["running"])
+                        docker("rm", ident)
+                    else:
+                        self.fail("Disposable JVM did not exit; preserved without force")
 
 
 if __name__ == "__main__":
