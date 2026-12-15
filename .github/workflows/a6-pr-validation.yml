@@ -163,6 +163,12 @@ jobs:
           python3 scripts/test-deploy-ssh.py
           node --test scripts/test-ci-registry.cjs test/odisseu-legacy-stop.test.cjs
 
+      - name: Homologar arquivo do rollback sem remoção nem parada forçada
+        if: github.event_name == 'pull_request'
+        env:
+          A6_REAL_RETAINED_LAB: "1"
+        run: python3 scripts/test-a6-retained-rollback.py
+
       - name: Ensaiar tmpfs, seccomp e backup root em Docker descartável
         run: bash scripts/test-a6-ops-docker.sh
 

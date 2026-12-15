@@ -51,7 +51,18 @@ def _quiescence_reason(collection, vm):
     for row in INVENTORY:
         if row["transact"] and row["path"] in collection.processes:
             return "external_datomic_client"
-    exclusive = assess_observed(collection.documents, collection.volume, collection.authorized)
+    # A retained rollback only changes how a mounted-but-stopped, sealed historical
+    # container is classified. All raw documents still reach the cold-copy writer
+    # and open-handle checks, and no exception exists for a running container.
+    from a6_retained_rollback import ArchiveError, load_committed, witnessed_mount_exclusions
+    try:
+        exclusions = witnessed_mount_exclusions(collection.documents, load_committed(), collection.volume)
+    except ArchiveError as exc:
+        return str(exc)
+    except OSError:
+        return "retained_archive_receipt_unreadable"
+    checked = tuple(d for d in collection.documents if d.get("Id") not in exclusions)
+    exclusive = assess_observed(checked, collection.volume, collection.authorized)
     if not exclusive["exclusive"]:
         return exclusive["reason"] or "writable_mount_not_exclusive"
     if assess(collection.documents, LIVE_VOLUME, collection.authorized)["reason"] != "live_volume_refused":

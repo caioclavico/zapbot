@@ -45,6 +45,7 @@ EXPECTED = {
     "a6_admin_backup_client.py",
     "a6_auto_deploy.py",
     "a6_container_residues.py",
+    "a6_retained_rollback.py",
     "a6_runtime_materialize.py",
     "a6_release_announcement.py",
     "a6_oauth_scope_transition.py",
