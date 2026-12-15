@@ -106,7 +106,7 @@ class ArchiveContract(unittest.TestCase):
                     f.call(d)
                 self.assertEqual(f.commands,[])
 
-    def test_cold_backup_accepts_exact_witness_and_still_refuses_active_or_unknown_holder(self):
+    def test_file_copy_refuses_a_sealed_historical_writable_holder(self):
         f=Fixture()
         with tempfile.TemporaryDirectory() as d:
             f.call(d)
@@ -119,18 +119,18 @@ class ArchiveContract(unittest.TestCase):
             docs=[live,*f.rows]
             self.assertEqual(assess_observed(docs,LIVE_VOLUME,"odisseu-a6-jvm")["reason"],"writable_mount_not_exclusive")
             with patch.object(a,"load_committed",return_value=proof):
-                self.assertIsNone(_quiescence_reason(collection(docs),VM))
+                self.assertEqual(_quiescence_reason(collection(docs),VM),"writable_mount_not_exclusive")
                 self.assertIsNone(_active_writer(docs,LIVE_VOLUME))
                 unknown=row("jvm","unknown-holder")
                 unknown["Id"]="e"*64
                 self.assertEqual(_quiescence_reason(collection([*docs,unknown]),VM),"writable_mount_not_exclusive")
                 hacked=deepcopy(docs)
                 hacked[-1]["State"]["Running"]=True
-                self.assertEqual(_quiescence_reason(collection(hacked),VM),"retained_container_not_proven_stopped")
+                self.assertEqual(_quiescence_reason(collection(hacked),VM),"writable_mount_not_exclusive")
                 self.assertEqual(_active_writer(hacked,LIVE_VOLUME),"datomic_writable")
                 hacked=deepcopy(docs)
                 hacked[-1]["Mounts"][0]["Source"]+=".other"
-                self.assertEqual(_quiescence_reason(collection(hacked),VM),"retained_archive_proof_divergent")
+                self.assertEqual(_quiescence_reason(collection(hacked),VM),"writable_mount_not_exclusive")
 
     def test_unsafe_receipt_and_alias_recovery_refuse(self):
         f=Fixture()

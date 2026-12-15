@@ -326,7 +326,7 @@ def cli(argv=None):
     post_ops = ('--post-v3-preflight', '--post-v3-backup', '--post-v3-audit', '--post-v3-status',
                 '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan',
                 '--post-v3-auto-plan', '--post-v3-auto-plan-check')
-    if len(args) != 2 or args[0] not in ('--backup', '--ensure', '--preflight', '--status', *post_ops):
+    if len(args) != 2 or args[0] not in ('--backup', '--ensure', '--preflight', '--status', '--snapshot-status', *post_ops):
         print('uso: a6-root-backup --preflight|--backup|--ensure|--status WINDOW_ID', file=sys.stderr)
         return 2
     try:
@@ -347,6 +347,11 @@ def cli(argv=None):
                     import a6_post_v3_backup as post
                     result = post.preflight(args[1]) if action == 'preflight' else (
                         getattr(post, action)(sys.modules[__name__], args[1]))
+            elif args[0] == '--snapshot-status':
+                import a6_snapshot_backup
+                destination = _destination(args[1])
+                preflight(destination / 'data')
+                result = a6_snapshot_backup.status(destination, DATOMIC_VOLUME)
             else:
                 result = ({'ready': True, **preflight(BACKUP_ROOT / args[1] / 'data')}
                       if args[0] == '--preflight' else
