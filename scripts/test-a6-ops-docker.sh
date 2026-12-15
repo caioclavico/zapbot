@@ -12,15 +12,21 @@ cd "$(dirname "$0")/.."
 }
 docker image inspect alpine:3.20 >/dev/null 2>&1 || docker pull alpine:3.20
 docker build --pull=false -f Dockerfile.a6-ops-tests -t zapbot-a6-ops-tests .
-lab="$(mktemp -d "${RUNNER_TEMP:?}/a6-ops.XXXXXX")"
+# RUNNER_TEMP fica sob /home nos runners; o namespace troca esse mount.
+lab="$(mktemp -d /tmp/a6-ops.XXXXXXXX)"
 mkdir "$lab/socket"
 printf '{}\n' > "$lab/daemon.json"
 inner=(docker -H "unix://$lab/socket/docker.sock")
 # Separate private filesystem/network namespaces. Live restore means stopping
 # this host process cannot send a stop request to a fixture that needs inspection.
 sudo -n unshare --mount --net --propagation private bash -ec '
+  cd "$1"
   ip link set lo up
   mount -t tmpfs -o mode=0755 tmpfs /home
+  test -r "$1/daemon.json" && test -d "$1/socket" || {
+    echo "isolated_daemon_scratch_not_visible" >&2
+    exit 1
+  }
   mkdir -p /home/caiohclavico/odisseu-recovery/a6-cutover-session-from-core
   exec dockerd --config-file "$1/daemon.json" --host "unix://$1/socket/docker.sock" \
     --data-root "$1/data" --exec-root "$1/exec" --pidfile "$1/daemon.pid" \
