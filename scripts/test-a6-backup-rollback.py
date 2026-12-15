@@ -8,10 +8,12 @@ import stat
 import subprocess
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 from a6_consistent_backup import BackupError, consistent_copy, restore_copy
 from a6_mount_policy import collect_from_runner
+from a6_test_fixture_exit import COMMAND, exit_fixture, remove_exited_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -168,12 +170,11 @@ class BackupRollbackTests(unittest.TestCase):
     def test_entrypoint_requires_the_mount_before_java_and_refuses_sys_admin(self):
         if shutil.which("docker") is None:
             self.skipTest("docker ausente")
-        volume = "a6lab-entrypoint"
-        subprocess.run(["docker", "volume", "rm", volume], check=False, capture_output=True, text=True)
+        volume = "a6lab-entrypoint-" + uuid.uuid4().hex
         subprocess.run(["docker", "volume", "create", volume], check=True, capture_output=True, text=True)
         try:
             missing = subprocess.run(
-                ["docker", "run", "--rm", "--cap-drop", "SYS_ADMIN",
+                ["docker", "run", "--rm", "--network", "none", "--cap-drop", "SYS_ADMIN",
                  "-v", f"{ENTRY}:/usr/local/bin/jvm-storage-entrypoint.sh:ro",
                  "ubuntu:24.04", "/usr/local/bin/jvm-storage-entrypoint.sh", "echo", "started"],
                 check=False, capture_output=True, text=True,
@@ -181,7 +182,7 @@ class BackupRollbackTests(unittest.TestCase):
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("não está montado", missing.stderr)
             started = subprocess.run(
-                ["docker", "run", "--rm", "--cap-drop", "SYS_ADMIN",
+                ["docker", "run", "--rm", "--network", "none", "--cap-drop", "SYS_ADMIN",
                  "-v", f"{ENTRY}:/usr/local/bin/jvm-storage-entrypoint.sh:ro",
                  "-v", f"{volume}:/data/datomic-local",
                  "ubuntu:24.04", "/usr/local/bin/jvm-storage-entrypoint.sh", "echo", "started"],
@@ -190,7 +191,7 @@ class BackupRollbackTests(unittest.TestCase):
             self.assertEqual(started.returncode, 0, started.stderr)
             self.assertEqual(started.stdout.strip(), "started")
             flagged = subprocess.run(
-                ["docker", "run", "--rm", "--cap-drop", "SYS_ADMIN",
+                ["docker", "run", "--rm", "--network", "none", "--cap-drop", "SYS_ADMIN",
                  "-e", "ODISSEU_STORAGE_NAMESPACE=1",
                  "-v", f"{ENTRY}:/usr/local/bin/jvm-storage-entrypoint.sh:ro",
                  "-v", f"{volume}:/data/datomic-local",
@@ -200,7 +201,7 @@ class BackupRollbackTests(unittest.TestCase):
             self.assertNotEqual(flagged.returncode, 0)
             self.assertIn("não isola", flagged.stderr)
             privileged = subprocess.run(
-                ["docker", "run", "--rm", "--privileged",
+                ["docker", "run", "--rm", "--network", "none", "--privileged",
                  "-v", f"{ENTRY}:/usr/local/bin/jvm-storage-entrypoint.sh:ro",
                  "-v", f"{volume}:/data/datomic-local",
                  "ubuntu:24.04", "/usr/local/bin/jvm-storage-entrypoint.sh", "echo", "started"],
@@ -214,54 +215,57 @@ class BackupRollbackTests(unittest.TestCase):
     def test_later_process_without_the_volume_cannot_write(self):
         if shutil.which("docker") is None:
             self.skipTest("docker ausente")
-        name = "a6labproof"
-        jvm = "a6lab-jvm"
-        extra = "a6lab-extra"
-        subprocess.run(["docker", "rm", "-f", jvm, extra], check=False, capture_output=True, text=True)
-        subprocess.run(["docker", "volume", "rm", name], check=False, capture_output=True, text=True)
-        try:
-            created = subprocess.run(["docker", "volume", "create", name], check=False, capture_output=True, text=True)
-            self.assertEqual(created.returncode, 0, created.stderr)
-            started = subprocess.run(
-                ["docker", "run", "-d", "--name", jvm, "--cap-drop", "SYS_ADMIN",
-                 "-v", f"{name}:/data/datomic-local", "alpine", "sleep", "30"],
-                check=False, capture_output=True, text=True,
+        name = "a6labproof-" + uuid.uuid4().hex
+        jvm = name + "-jvm"
+        extra = name + "-extra"
+        running = set()
+        exited = set()
+
+        def start(container):
+            result = subprocess.run(
+                ["docker", "run", "-d", "--network", "none", "--name", container,
+                 "--cap-drop", "SYS_ADMIN", "-v", f"{name}:/data/datomic-local", "alpine", *COMMAND],
+                check=True, capture_output=True, text=True,
             )
-            self.assertEqual(started.returncode, 0, started.stderr)
+            identity = result.stdout.strip()
+            running.add(identity)
+            return identity
+
+        def finish(identity):
+            # Never retry a failed or ambiguous exit and never remove before
+            # verification. Any failure leaves the original container intact.
+            running.remove(identity)
+            exit_fixture(identity)
+            exited.add(identity)
+
+        def remove(identity):
+            exited.remove(identity)
+            remove_exited_fixture(identity)
+
+        def assert_outsider_rejected():
             outsider = subprocess.run(
-                ["docker", "run", "--rm", "--cap-drop", "SYS_ADMIN", "alpine",
-                 "sh", "-c", "echo later >> /data/datomic-local/save"],
+                ["docker", "run", "--rm", "--network", "none", "--cap-drop", "SYS_ADMIN",
+                 "alpine", "sh", "-c", "echo later >> /data/datomic-local/save"],
                 check=False, capture_output=True, text=True,
             )
             self.assertNotEqual(outsider.returncode, 0)
-            restarted = subprocess.run(["docker", "restart", jvm], check=False, capture_output=True, text=True)
-            self.assertEqual(restarted.returncode, 0, restarted.stderr)
-            outsider_again = subprocess.run(
-                ["docker", "run", "--rm", "--cap-drop", "SYS_ADMIN", "alpine",
-                 "sh", "-c", "echo later >> /data/datomic-local/save"],
-                check=False, capture_output=True, text=True,
-            )
-            self.assertNotEqual(outsider_again.returncode, 0)
-            subprocess.run(["docker", "rm", "-f", jvm], check=False, capture_output=True, text=True)
-            recreated = subprocess.run(
-                ["docker", "run", "-d", "--name", jvm, "--cap-drop", "SYS_ADMIN",
-                 "-v", f"{name}:/data/datomic-local", "alpine", "sleep", "20"],
-                check=False, capture_output=True, text=True,
-            )
-            self.assertEqual(recreated.returncode, 0, recreated.stderr)
-            outsider_recreated = subprocess.run(
-                ["docker", "run", "--rm", "--cap-drop", "SYS_ADMIN", "alpine",
-                 "sh", "-c", "echo later >> /data/datomic-local/save"],
-                check=False, capture_output=True, text=True,
-            )
-            self.assertNotEqual(outsider_recreated.returncode, 0)
+            self.assertIn("can't create /data/datomic-local/save", outsider.stderr)
             self.assertNotIn(name, outsider.stdout)
-            second = subprocess.run(
-                ["docker", "run", "-d", "--name", extra, "--cap-drop", "SYS_ADMIN",
-                 "-v", f"{name}:/data/datomic-local", "alpine", "sleep", "20"],
-                check=False, capture_output=True, text=True,
-            )
-            self.assertEqual(second.returncode, 0, second.stderr)
+
+        try:
+            subprocess.run(["docker", "volume", "create", name], check=True, capture_output=True, text=True)
+            writer = start(jvm)
+            assert_outsider_rejected()
+            finish(writer)
+            subprocess.run(["docker", "start", writer], check=True, capture_output=True, text=True)
+            exited.remove(writer)
+            running.add(writer)
+            assert_outsider_rejected()
+            finish(writer)
+            remove(writer)
+            writer = start(jvm)
+            assert_outsider_rejected()
+            other = start(extra)
             inspect = subprocess.run(
                 ["docker", "inspect", jvm, extra], check=False, capture_output=True, text=True,
             )
@@ -278,7 +282,8 @@ class BackupRollbackTests(unittest.TestCase):
             result = assess(observed, name, jvm)
             self.assertFalse(result["exclusive"])
             self.assertEqual(result["reason"], "writable_mount_not_exclusive")
-            subprocess.run(["docker", "rm", "-f", extra], check=False, capture_output=True, text=True)
+            finish(other)
+            remove(other)
             inspect_one = subprocess.run(["docker", "inspect", jvm], check=False, capture_output=True, text=True)
             alone_docs = json.loads(inspect_one.stdout)
             status = subprocess.run(
@@ -291,8 +296,12 @@ class BackupRollbackTests(unittest.TestCase):
             alone = assess(alone_docs, name, jvm)
             self.assertTrue(alone["exclusive"], alone)
         finally:
-            subprocess.run(["docker", "rm", "-f", jvm, extra], check=False, capture_output=True, text=True)
-            subprocess.run(["docker", "volume", "rm", name], check=False, capture_output=True, text=True)
+            for identity in list(running):
+                finish(identity)
+            for identity in list(exited):
+                remove(identity)
+            # Docker refuses to remove a volume still held by any preserved fixture.
+            subprocess.run(["docker", "volume", "rm", name], check=True, capture_output=True, text=True)
 
 
 if __name__ == "__main__":

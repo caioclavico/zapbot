@@ -178,20 +178,23 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Build image on runner
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: ${{ matrix.service == 'pokemon' && 'pokemon-service' || '.' }}
-          platforms: linux/amd64
-          load: true
-          push: false
-          tags: zapbot-${{ matrix.service }}:ci
-          labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          case "$SERVICE" in
+            pokemon) context=pokemon-service ;;
+            odisseu) context=. ;;
+            *) echo "unexpected validation service" >&2; exit 1 ;;
+          esac
+          # The native driver builds in dockerd. Do not start a disposable
+          # BuildKit container whose action post-step would stop it.
+          docker buildx inspect default | grep -Ex 'Driver:[[:space:]]+docker'
+          docker buildx build --builder default --platform linux/amd64 --load \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "zapbot-$SERVICE:ci" "$context"
       - name: Assert Linux AMD64 runtime image
         env:
           SERVICE: ${{ matrix.service }}

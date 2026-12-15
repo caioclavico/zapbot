@@ -9,6 +9,8 @@ Este módulo não abre Docker por conta própria.
 from __future__ import annotations
 
 import json
+import re
+import time
 
 from a6_mount_policy import LIVE_VOLUME, assess, assess_observed
 from a6_production_contract import (
@@ -302,14 +304,128 @@ def _guard_start(command):
     return _safe(command)
 
 
+
+def refuse_forced_docker(argv):
+    """Last line of defense on the runner; only our explicit TERM verb is allowed."""
+    cmd = list(argv)
+    if cmd[:3] == ["sudo", "-n", "docker"]:
+        cmd = cmd[2:]
+    if not cmd or cmd[0] != "docker":
+        return
+    args = cmd[1:]
+    if args and args[0] == "container":
+        args = args[1:]
+    if not args:
+        return
+    if (args[0] in ("stop", "restart", "compose") or args[0] == "rm"
+            or (args[0] == "kill" and not (
+                len(args) == 3 and args[1] == "--signal=SIGTERM"
+                and re.fullmatch(r"[a-f0-9]{64}", args[2])))):
+        raise DeployError("forced_container_transition_refused")
+
+
+_EXIT_FORMAT = ('{"containerId":{{json .Id}},"state":{{json .State}},'
+                '"restartCount":{{json .RestartCount}}}')
+
+
+def shutdown_state(runner, prefix, target):
+    try:
+        row = json.loads(_run(runner, prefix + ["inspect", "--type=container",
+                                               "--format", _EXIT_FORMAT, target]) or "")
+        state = row["state"]
+        ident = row["containerId"]
+        started, finished = state["StartedAt"], state["FinishedAt"]
+        required_flags = ("Running", "Paused", "Restarting", "Dead", "OOMKilled")
+        if (not re.fullmatch(r"[a-f0-9]{64}", ident) or
+                any(type(state[k]) is not bool for k in required_flags) or
+                any(state[k] for k in required_flags[1:]) or state["Error"] != "" or
+                type(row["restartCount"]) is not int or row["restartCount"] < 0 or
+                type(state["Pid"]) is not int or type(state["ExitCode"]) is not int or
+                not isinstance(started, str) or started.startswith("0001-") or not started or
+                not isinstance(finished, str) or not finished):
+            raise ValueError("invalid state")
+        if state["Running"]:
+            if state["Status"] != "running" or state["Pid"] <= 0:
+                raise ValueError("not running")
+        elif (state["Status"] != "exited" or state["Pid"] != 0
+              or finished.startswith("0001-") or finished <= started):
+            raise ValueError("not an observed exit")
+        return {"containerId": ident, "startedAt": started, "finishedAt": finished,
+                "restartCount": row["restartCount"], "running": state["Running"],
+                "pid": state["Pid"], "exitCode": state["ExitCode"]}
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        raise DeployError("shutdown_state_unconfirmed") from exc
+
+
+def shutdown_witness(journal, observed, service):
+    if not observed["running"] and any(
+            e.get("kind") == "done" and e.get("voluntaryExit") is True
+            and e.get("service") == service and e.get("exit") == observed
+            for e in journal.data.get("events", [])):
+        return True
+    return False
+
+
+def voluntary_shutdown(runner, prefix, name, service, journal, op, drain, *,
+                       timeout=45, clock=time.monotonic, pause=time.sleep):
+    """Record drain before one SIGTERM; no timeout path sends another signal."""
+    if not isinstance(getattr(journal, "data", None), dict):
+        raise DeployError("shutdown_durable_journal_required")
+    if journal.data.get("pending") is not None:
+        raise DeployError("checkpoint_pending_unresolved")
+    try:
+        before = shutdown_state(runner, prefix, name)
+        if not before["running"]:
+            if shutdown_witness(journal, before, service):
+                return before
+            raise DeployError("shutdown_exit_not_witnessed")
+        drained = drain()
+        if shutdown_state(runner, prefix, name) != before:
+            raise DeployError("shutdown_identity_changed")
+    except DeployError as exc:
+        journal.intent(op, shutdown=True, service=service)
+        journal.note("shutdown_recovery_pending", service=service, reason=str(exc))
+        raise
+    journal.intent(op, shutdown=True, service=service, before=before,
+                   phase=drained["phase"], active=0, signal="SIGTERM")
+    ident = before["containerId"]
+    try:
+        cmd = prefix + ["kill", "--signal=SIGTERM", ident]
+        refuse_forced_docker(cmd)
+        if _run(runner, cmd) is None:
+            raise DeployError("shutdown_request_unconfirmed")
+        deadline = clock() + timeout
+        while True:
+            after = shutdown_state(runner, prefix, ident)
+            if (any(after[k] != before[k] for k in ("containerId", "startedAt", "restartCount"))
+                    or (after["running"] and after["pid"] != before["pid"])):
+                raise DeployError("shutdown_identity_changed")
+            if not after["running"]:
+                # HotSpot's normal SIGTERM shutdown reports 128+15 after hooks.
+                # Node's shutdown handler must report success, not signal death.
+                accepted = (0, 143) if service == "jvm" else (0,)
+                if after["exitCode"] not in accepted or shutdown_state(runner, prefix, name) != after:
+                    raise DeployError("shutdown_exit_not_voluntary")
+                journal.done(op, service=service, voluntaryExit=True, exit=after)
+                return after
+            if clock() >= deadline:
+                raise DeployError("shutdown_voluntary_exit_timeout")
+            pause(min(1, max(0, deadline - clock())))
+    except (DeployError, OSError) as exc:
+        if not journal.broken:
+            journal.note("shutdown_recovery_pending", service=service, reason=(str(exc) if isinstance(exc, DeployError) else "shutdown_transport_failed"))
+        if isinstance(exc, OSError):
+            raise DeployError("shutdown_transport_failed") from exc
+        raise
+
+
 def apply_commands(report):
-    """Para o container antigo antes de criar o novo. Os dois não ficam ativos."""
+    """Comandos exclusivamente para depois da prova durável de saída."""
     if not report.get("executeAllowed"):
         raise DeployError("execute_refused")
     name, previous, _failed = _names(report["service"])
     prefix = _prefix(report.get("dockerDirect"))
     commands = [
-        prefix + ["stop", "--time", "30", name],
         prefix + ["rename", name, previous],
         prefix + ["update", "--restart=no", previous],
         report["argv"],
@@ -324,9 +440,7 @@ def rollback_commands(service, docker_direct=False):
     name, previous, failed = _names(service)
     prefix = _prefix(docker_direct)
     commands = [
-        prefix + ["stop", "--time", "30", name],
-        # Retentativa após health_unhealthy deixa -failed no lugar; limpa antes do rename.
-        prefix + ["rm", "-f", failed],
+        # Evidência anterior nunca é apagada. Presença de -failed bloqueia.
         prefix + ["rename", name, failed],
         prefix + ["update", "--restart=no", failed],
         prefix + ["rename", previous, name],
@@ -344,11 +458,11 @@ def recover_after(service, completed, battle_written=False, docker_direct=False)
     if battle_written:
         commands = [
             prefix + ["update", "--restart=no", previous],
-            prefix + ["update", "--restart=no", failed],
         ]
         return {"mode": "forward_only", "maintenance": True, "commands": commands}
     if "run" in completed:
-        return {"mode": "rollback", "maintenance": True, "commands": rollback_commands(service, docker_direct)}
+        return {"mode": "rollback", "maintenance": True, "needsShutdown": True,
+                "dockerDirect": docker_direct, "commands": rollback_commands(service, docker_direct)}
     if "rename" in completed:
         commands = [
             prefix + ["rename", previous, name],
@@ -360,42 +474,10 @@ def recover_after(service, completed, battle_written=False, docker_direct=False)
     return {"mode": "unchanged", "maintenance": False, "commands": []}
 
 
+
 def run_apply(runner, report, health="healthy", fail_at=None, battle_written=False):
-    """Para, renomeia e só então cria. Falha no meio devolve um plano recuperável."""
-    commands = apply_commands(report)
-    executed = []
-    completed = []
-    verbs = ["stop", "rename", "update", "run", "inspect"]
-    for command, verb in zip(commands, verbs):
-        if fail_at == verb:
-            recovery = recover_after(report["service"], completed, battle_written, report.get("dockerDirect"))
-            for item in recovery["commands"]:
-                runner(item)
-                executed.append(item)
-            recovery["commands"] = executed
-            recovery["applied"] = False
-            recovery["rolledBack"] = recovery["mode"] == "rollback"
-            return recovery
-        executed.append(command)
-        completed.append(verb)
-        completed_run = runner(command)
-        if getattr(completed_run, "returncode", 1) != 0:
-            raise DeployError("docker_failed")
-        if verb == "run" and health != "healthy":
-            if battle_written:
-                recovery = recover_after(report["service"], completed, True, report.get("dockerDirect"))
-                for item in recovery["commands"]:
-                    runner(item)
-                    executed.append(item)
-                recovery["commands"] = executed
-                recovery["applied"] = False
-                recovery["rolledBack"] = False
-                return recovery
-            for item in rollback_commands(report["service"], report.get("dockerDirect")):
-                executed.append(item)
-                runner(item)
-            return {"applied": False, "rolledBack": True, "mode": "rollback", "maintenance": True, "commands": executed}
-    return {"applied": True, "rolledBack": False, "mode": "updated", "maintenance": False, "commands": executed}
+    """Interface de plano legada: a execução exige a janela supervisionada."""
+    raise DeployError("shutdown_durable_journal_required")
 
 
 def rollback_allowed(evidence):

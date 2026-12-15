@@ -321,28 +321,12 @@ class ProductionDeployTests(unittest.TestCase):
         self.assertTrue(observed_plan["executeAllowed"], observed_plan["blocked"])
         self.assertIn(f"@sha256:{DIGEST.split(':', 1)[1]}", observed_plan["argv"][-1])
         self.assertTrue(observed_plan["jvmBeforeNode"])
-        calls = []
-
-        class Result:
-            returncode = 0
-
-        def runner(command):
-            calls.append(command)
-            return Result()
-
-        failed = run_apply(runner, observed_plan, health="unhealthy")
-        self.assertTrue(failed["rolledBack"])
-        self.assertTrue(failed["maintenance"])
-        joined = " ".join(" ".join(command) for command in calls)
-        stop_at = joined.index("stop --time 30 odisseu-a6-jvm")
-        run_at = joined.index("run -d --name odisseu-a6-jvm")
-        self.assertLess(stop_at, run_at)
-        self.assertIn("docker rename odisseu-a6-jvm odisseu-a6-jvm-previous", joined)
-        self.assertIn("docker start odisseu-a6-jvm", joined)
-        self.assertNotIn("start odisseu-a6-jvm-previous", joined)
-        self.assertNotIn("start odisseu-a6-jvm-failed", joined)
-        self.assertNotIn("volume rm", joined)
-        self.assertNotIn("odisseu-a6-node", joined)
+        from a6_production_deploy import apply_commands
+        commands = apply_commands(observed_plan)
+        self.assertEqual(commands[0][-3:], ["rename", "odisseu-a6-jvm", "odisseu-a6-jvm-previous"])
+        self.assertFalse(any("stop" in command or "kill" in command for command in commands))
+        with self.assertRaisesRegex(DeployError, "shutdown_durable_journal_required"):
+            run_apply(self.fail, observed_plan, health="unhealthy")
         partial = evaluate_sequence([
             {"step": "node_maintenance", "nodePhase": "draining"},
             {"step": "drain", "activeNodeOps": 0, "activeJvmWrites": 0},
@@ -394,47 +378,18 @@ class ProductionDeployTests(unittest.TestCase):
         observed = plan(observe_vm(vm_runner()), SHA, "jvm", dict(ENV), digest=DIGEST, backup=BACKUP, image=IMAGE)
         self.assertTrue(observed["executeAllowed"], observed["blocked"])
 
-        class Result:
-            returncode = 0
-
-        def apply(fail_at=None, health="healthy", battle=False):
-            calls = []
-
-            def runner(command):
-                calls.append(command)
-                return Result()
-
-            report = run_apply(runner, observed, health=health, fail_at=fail_at, battle_written=battle)
-            return report, calls
-
-        before_run, calls = apply(fail_at="run")
-        self.assertEqual(before_run["mode"], "rollback")
-        self.assertTrue(any(command[-2:] == ["start", "odisseu-a6-jvm"] for command in calls))
-        self.assertFalse(any(command[-1].endswith("-previous") and command[-2] == "start" for command in calls))
-        stopped, stopped_calls = apply(fail_at="stop")
-        self.assertEqual(stopped["mode"], "unchanged")
-        self.assertEqual(stopped_calls, [])
-        during_rename, renamed_calls = apply(fail_at="rename")
-        self.assertEqual(during_rename["mode"], "rollback")
-        self.assertEqual(renamed_calls[-1], ["sudo", "-n", "docker", "start", "odisseu-a6-jvm"])
-        self.assertFalse(any(len(command) > 3 and command[3] == "run" for command in renamed_calls))
-        after_rename, parked = apply(fail_at="update")
-        self.assertTrue(any(command[-3:] == ["rename", "odisseu-a6-jvm-previous", "odisseu-a6-jvm"] for command in parked))
-        self.assertFalse(any(command[-2] == "run" for command in parked))
-        forward, kept = apply(health="unhealthy", battle=True)
+        from a6_production_deploy import recover_after
+        self.assertEqual(recover_after("jvm", [])["commands"], [])
+        rename = recover_after("jvm", ["stop", "rename"])
+        self.assertEqual(rename["commands"][-1][-2:], ["start", "odisseu-a6-jvm"])
+        rollback = recover_after("jvm", ["stop", "rename", "run"])
+        self.assertTrue(rollback["needsShutdown"])
+        forward = recover_after("jvm", ["stop", "rename", "run"], True)
         self.assertEqual(forward["mode"], "forward_only")
-        self.assertTrue(forward["maintenance"])
-        self.assertFalse(any(command[-2] == "start" for command in kept))
-        node = plan(
-            observe_vm(vm_runner()), SHA, "node", dict(ENV),
-            digest=DIGEST, backup=BACKUP, jvm_updated=True, image=IMAGE,
-        )
+        self.assertFalse(any("start" in command for command in forward["commands"]))
         early = plan(observe_vm(vm_runner()), SHA, "node", dict(ENV), digest=DIGEST, backup=BACKUP, image=IMAGE)
         self.assertIn("jvm_not_updated", early["blocked"])
         self.assertFalse(early["executeAllowed"])
-        node_fail = run_apply(lambda command: Result(), node, fail_at="run")
-        self.assertEqual(node_fail["mode"], "rollback")
-        self.assertTrue(node_fail["maintenance"])
         sock = observe_vm(vm_runner())
         sock["node"]["mounts"].append({"type": "bind", "source": "/var/run/docker.sock", "destination": "/var/run/docker.sock", "rw": True})
         blocked = plan(sock, SHA, "node", {})
@@ -482,11 +437,27 @@ class ProductionDeployTests(unittest.TestCase):
 
 
 class RollbackFailedCleanupTests(unittest.TestCase):
-    def test_rollback_commands_remove_stale_failed_before_rename(self):
-        from a6_production_deploy import rollback_commands
+    def test_runtime_guard_rejects_forced_commands(self):
+        from a6_production_deploy import refuse_forced_docker
+        ident = "f" * 64
+        for args in (
+            ["stop", "--time", "30", ident],
+            ["kill", ident],
+            ["kill", "--signal=SIGKILL", ident],
+            ["kill", "--signal=SIGTERM", "mutable-name"],
+            ["container", "rm", "--force", ident],
+            ["container", "restart", "--time", "10", ident],
+        ):
+            with self.subTest(args=args), self.assertRaisesRegex(DeployError, "forced_container_transition_refused"):
+                refuse_forced_docker(["sudo", "-n", "docker", *args])
+        refuse_forced_docker(["sudo", "-n", "docker", "kill", "--signal=SIGTERM", ident])
+
+    def test_rollback_preserves_failed_evidence_and_requires_shutdown(self):
+        from a6_production_deploy import recover_after, rollback_commands
         commands = rollback_commands("jvm", docker_direct=True)
-        self.assertEqual(commands[1], ["docker", "rm", "-f", "odisseu-a6-jvm-failed"])
-        self.assertEqual(commands[2][-3:], ["rename", "odisseu-a6-jvm", "odisseu-a6-jvm-failed"])
+        self.assertEqual(commands[0][-3:], ["rename", "odisseu-a6-jvm", "odisseu-a6-jvm-failed"])
+        self.assertTrue(recover_after("jvm", ["run"])["needsShutdown"])
+        self.assertFalse(any("rm" in command or "stop" in command for command in commands))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
