@@ -101,6 +101,8 @@
     "test_environment_native_identity_recipes.py": "b5daa97dbadde3cdb7deb74cbb1835e8cae354c341810b6cb61ed70f6ec2c59f",
     "TEST-ROLLBACK-ARTIFACT-BINDING.md": "904984637359ca649254caddfb7c468c407e01fb4b4608fed70adb9ea9157a90",
     "environment_rollback_binding_recipes.py": "f6fd0f562c2cae96ed69be2389e95b6ee0c199b285c2cab6374e724714843108",
-    "test_environment_rollback_binding_recipes.py": "892ca74036b629be23706da1372cb5c29ac17108615a60f771c7cd892507b8f4"
+    "test_environment_rollback_binding_recipes.py": "892ca74036b629be23706da1372cb5c29ac17108615a60f771c7cd892507b8f4",
+    "verify-staged-test-oci.py": "787cb68ed2fe97bd7cf320a2bba92f9626236cbcc40f94a16038afcf030480de",
+    "TEST-NATIVE-OCI-READBACK.md": "0641f2921544e412629aa19c2926b7fd09cadb7f06bad249957b054d7dc176ca"
   }
 }
