@@ -1,0 +1,255 @@
+"""Test-only protected stage. No production supervisor imports or fallback."""
+import contextlib
+import fcntl
+import json
+import os
+import stat
+import subprocess
+import tempfile
+from pathlib import Path, PurePosixPath
+
+import environment_acceptance as a
+import host_genesis_entry as genesis
+import origin_readback_adapter as readback
+
+UNIT_DIR=Path("/etc/systemd/system")
+PACKAGE=Path("/usr/local/lib/odisseu-a6-test-origin-supervisor")
+SUPERVISOR_EXEC=b"ExecStart=/usr/bin/python3 -E -s -B /usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_supervisor.py"
+SUPERVISOR="odisseu-a6-test-origin-supervisor.service"
+OPENER="odisseu-a6-test-origin-opener.service"
+LEGACY=Path("/usr/local/lib/odisseu-a6/current")
+SYSTEMCTL="/usr/bin/systemctl"
+IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervisor.py",
+    "host_genesis_entry.py","origin_readback_adapter.py","environment_acceptance.py",
+    "environment_origin_contract.py"})
+
+
+def absent(p):
+    return not os.path.lexists(p)
+
+
+def command(*args):
+    p=subprocess.run(list(args),capture_output=True,timeout=15,check=True)
+    return p.stdout.decode("utf-8")
+
+
+def sync_dir(p):
+    d=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+
+def unit_ok(name):
+    # Daemon readback, not simply file existence.
+    expected=str(UNIT_DIR/name)
+    actual=command(SYSTEMCTL,"show","--property=LoadState,FragmentPath,NeedDaemonReload",name)
+    fields=dict(line.split("=",1) for line in actual.splitlines() if "=" in line)
+    return fields=={"LoadState":"loaded","FragmentPath":expected,"NeedDaemonReload":"no"}
+
+
+def install_unit(name, raw):
+    a.need(name in {SUPERVISOR,OPENER},"test-genesis-unit-name-refused")
+    path=UNIT_DIR/name
+    a.need(absent(path),"test-genesis-unit-already-exists")
+    a.need(raw.startswith(b"[Unit]\n") and b"odisseu-a6-test-origin" in raw,
+           "test-genesis-unit-not-test-scoped")
+    if name==SUPERVISOR:
+        a.need([x for x in raw.splitlines() if x.startswith(b"Exec")]==[SUPERVISOR_EXEC],
+               "test-genesis-supervisor-command-divergent")
+    fd=int(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644))
+    with os.fdopen(fd,"wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    sync_dir(UNIT_DIR)
+
+
+def unit_bytes(path):
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW),"rb") as f:
+        st=os.fstat(f.fileno())
+        a.need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and
+               stat.S_IMODE(st.st_mode)==0o644 and 0<st.st_size<=32768,
+               "test-genesis-unit-drift")
+        raw=f.read(32769)
+        a.need(len(raw)==st.st_size,"test-genesis-unit-drift")
+        return raw
+
+
+def signed_manifest():
+    e,_,host,enrollment_hash=a.enrollment()
+    ident=a.sha(a.enc(host))
+    raw=a.private(a.ROOT/"portable-review.json")
+    signature=a.private(a.ROOT/"portable-review.sig",128)
+    key=a.private(a.AUTH/"issuer.pub",4096)
+    trust=a.obj(a.private(a.AUTH/"trust.json"))
+    a.need(a.sha(key)==trust["issuerPublicSha256"],"test-genesis-issuer-divergent")
+    a.verify_signature(raw,signature,key)
+    manifest=a.obj(raw)
+    a.need(set(manifest)=={"kind","environmentId","enrollmentSha256","files","units","implementation"} and
+           manifest["kind"]=="TEST_GENESIS_PORTABLE_REVIEW_V1" and
+           manifest["environmentId"]==ident and manifest["enrollmentSha256"]==enrollment_hash and
+           set(manifest["units"])=={SUPERVISOR,OPENER},
+           "test-genesis-review-divergent")
+    a.need(PACKAGE.resolve(strict=True)==PACKAGE and
+           all(p.lstat().st_uid==0 and not p.lstat().st_mode & 0o022
+               for p in (PACKAGE,*PACKAGE.parents)) and manifest["implementation"].keys()==IMPLEMENTATION,
+           "test-genesis-implementation-not-reviewed")
+    for n in IMPLEMENTATION:
+        a.need(a.sha(a.private(PACKAGE/n,2*1024*1024))==manifest["implementation"][n],
+               "test-genesis-implementation-drift")
+    return manifest, ident
+
+
+def reviewed_payload(m):
+    portable=a.ROOT/"portable"
+    a.private_dir(portable)
+    a.need(all(not p.is_symlink() for p in portable.rglob("*")),
+           "test-genesis-portable-symlink-refused")
+    real={n.relative_to(portable).as_posix() for n in portable.rglob("*")
+          if not n.is_dir() or n.is_symlink()}
+    a.need(real==m["files"].keys(),"test-genesis-portable-members-divergent")
+    inventory={n:None for n in genesis.GENERATED}
+    files={}
+    for name,desc in m["files"].items():
+        path=PurePosixPath(name)
+        a.need(path.as_posix()==name and not path.is_absolute() and ".." not in path.parts and
+               name not in genesis.GENERATED and name!="generation-manifest.json",
+               "test-genesis-portable-path-refused")
+        raw=a.private(portable/name,8*1024*1024)
+        a.need(set(desc)=={"sha256","mode"} and a.sha(raw)==desc["sha256"] and
+               desc["mode"] in {0o600,0o644,0o755},"test-genesis-portable-drift")
+        inventory[name]=(desc["sha256"],desc["mode"])
+        files[name]=(raw,desc["mode"])
+    return inventory,files
+
+
+class TestSupervisor(readback.AcceptedTestInputs):
+    def __init__(self,m,ident):
+        self.manifest=m
+        self.ident=ident
+        self.base=a.ROOT/"genesis"
+        self.pending=self.base/"transaction.pending"
+        self.active=self.base/"current"
+        self.journal=self.base/"attempt.json"
+        self.unit=UNIT_DIR/OPENER
+        receipt=a.obj(a.private(self.base/"registrar-readback.json"))
+        reg=a.obj(a.private(self.base/"registration.pending"))
+        a.need(receipt=={"environmentId":ident,"unitSha256":m["units"][SUPERVISOR],"unitRegistered":True}
+               and reg=={"environmentId":ident,"unitSha256":m["units"][SUPERVISOR],
+                         "kind":"TEST_GENESIS_REGISTRATION_PENDING_V1"},
+               "test-genesis-registrar-receipt-divergent")
+        self.opener=a.private(a.ROOT/"opener.unit",32768)
+        a.need(a.sha(self.opener)==m["units"][OPENER] and
+               a.sha(unit_bytes(UNIT_DIR/SUPERVISOR))==m["units"][SUPERVISOR] and unit_ok(SUPERVISOR),
+               "test-genesis-systemd-entry-unverified")
+
+    @contextlib.contextmanager
+    def exclusive_origin_lock(self):
+        a.private_dir(self.base)
+        with os.fdopen(os.open(self.base/"origin.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),"rb") as lock:
+            st=os.fstat(lock.fileno())
+            a.need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and
+                   stat.S_IMODE(st.st_mode)==0o600,"test-genesis-lock-untrusted")
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            yield
+
+    def observe_test_only_empty_host(self):
+        m,ident=signed_manifest()
+        a.need((m,ident)==(self.manifest,self.ident) and absent(LEGACY),"test-genesis-host-excluded")
+        return {"environmentId":ident,"environment":"test","systemdPID1":True,
+                "generationAbsent":absent(self.active),
+                "enrollmentAbsent":all(map(absent,(self.pending,self.journal,self.unit)))}
+
+    @contextlib.contextmanager
+    def stage_generation(self,ident,files,sealed,journal):
+        stage=Stage(self,ident,files,sealed,journal)
+        stage.prepare()
+        try:
+            yield stage
+        except Exception:
+            stage.revert_owned_before_commit()
+            raise
+
+
+class Stage:
+    def __init__(self,p,ident,files,sealed,journal):
+        self.p,self.ident,self.files,self.sealed,self.journal=p,ident,files,sealed,journal
+        self.path=Path(tempfile.mkdtemp(prefix="stage-",dir=p.base))
+        self.installed=False
+
+    def prepare(self):
+        a.write_new(self.p.pending,a.enc({"stage":self.path.name,
+                 "journalSha256":a.sha(self.journal),"manifestSha256":a.sha(a.enc(self.sealed)),
+                 "openerSha256":a.sha(self.p.opener)}))
+        a.write_new(self.p.journal,self.journal)
+        for name,(raw,mode) in self.files.items():
+            path=self.path/name
+            path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+            a.write_new(path,raw)
+            os.chmod(path,mode,follow_symlinks=False)
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        a.write_new(self.path/"generation-manifest.json",a.enc(self.sealed))
+
+    def register_protected_systemd_units(self):
+        install_unit(OPENER,self.p.opener)
+        self.installed=True
+        command("/usr/bin/systemd-analyze","verify",str(self.p.unit))
+        command(SYSTEMCTL,"daemon-reload")
+
+    def observe_complete_install(self):
+        entries={x.relative_to(self.path).as_posix() for x in self.path.rglob("*")
+                 if not x.is_dir() or x.is_symlink()}
+        a.need(entries==set(self.files)|{"generation-manifest.json"} and
+               a.private(self.path/"generation-manifest.json")==a.enc(self.sealed),
+               "test-genesis-generation-inventory-drift")
+        for n,(h,mode) in self.sealed.items():
+            with os.fdopen(os.open(self.path/n,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+                st=os.fstat(f.fileno())
+                a.need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and
+                       stat.S_IMODE(st.st_mode)==mode and a.sha(f.read(8*1024*1024+1))==h,
+                       "test-genesis-generation-file-drift")
+        return {"sealed":self.sealed,"environmentId":self.ident,
+                "supervisorRegistered":unit_ok(SUPERVISOR),
+                "openerRegistered":unit_ok(OPENER) and unit_bytes(self.p.unit)==self.p.opener,
+                "journalSha256":a.sha(a.private(self.p.journal))}
+
+    def commit(self):
+        a.need(absent(self.p.active),"test-genesis-current-exists")
+        # Once the current pointer exists, automatic rollback cannot infer
+        # client observations. An interrupted commit requires reconciliation.
+        os.symlink(self.path.name,self.p.active)
+        sync_dir(self.p.base)
+        a.write_new(self.p.base/"genesis-complete.json",
+                    a.enc({"stage":self.path.name,"manifestSha256":a.sha(a.enc(self.sealed))}))
+        self.p.pending.unlink()
+        sync_dir(self.p.base)
+
+    def revert_owned_before_commit(self):
+        if absent(self.p.active) and self.installed and unit_bytes(self.p.unit)==self.p.opener:
+            self.p.unit.unlink()
+            sync_dir(UNIT_DIR)
+            command(SYSTEMCTL,"daemon-reload")
+        # Preserve stage, journal and pending for review; no automatic replay.
+
+
+def main():
+    m,ident=signed_manifest()
+    inv,files=reviewed_payload(m)
+    p=TestSupervisor(m,ident)
+    return genesis.materialize(p,inv,files)
+
+
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]:
+        raise SystemExit("test-genesis-supervisor-arguments-refused")
+    try:
+        print(json.dumps({"result":main()}))
+    except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
+        raise SystemExit("test-genesis-protected-supervisor-refused")
