@@ -9,8 +9,9 @@ import environment_acceptance as a
 import same_node_runtime_binding as native
 import protected_test_socket_retirement as retirement
 import protected_test_opener_endpoint_pins as pins
+import protected_test_broker_layout as layout
 
-ROOT = retirement.SCOPE
+ROOT = layout.ROOT
 HANDOFF = "handoff.sock"
 CLAIM = "opener-claim.sock"
 
@@ -122,10 +123,10 @@ class NativeBroker:
         OpenDir=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
         with _directory(OpenDir) as d, socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as broker:
             def check():
-                st=os.fstat(d)
+                st=layout.validate_directory(d)
                 meaning=lambda s:(s.st_dev,s.st_ino,s.st_uid,s.st_gid,stat.S_IMODE(s.st_mode))
                 a.need(ROOT.resolve(strict=True)==ROOT and meaning(ROOT.lstat())==meaning(st)==
-                       (base["device"],base["inode"],1000,1000,0o700) and self.book.locked and
+                       (base["device"],base["inode"],0,1000,0o750) and self.book.locked and
                        observe_identity(b)==b and
                        self.authority.observe_no_legacy_lane() is True,
                        "test-broker-directory-or-generation-drift")
@@ -168,12 +169,11 @@ class NativeBroker:
                "test-broker-prestart-listener-unproved")
         initial=pins.observe_reserved_opener_endpoints(b,self.authority)
         process=self.authority.observe_running_registered_test_opener(b)
-        d=lease._directory
         def check_claim():
             a.need(lease.matches_native_handoff() and
                    self.authority.observe_running_registered_test_opener(b)==process,
                    "test-broker-opener-incarnation-drift")
-            st=os.stat(CLAIM,dir_fd=d,follow_symlinks=False)
+            st=(retirement.SCOPE/CLAIM).lstat()
             pin=initial["endpoints"][CLAIM]
             a.need(retirement.pinned_stat(st)=={k:v for k,v in pin.items() if k!="kernelInode"} and
                    stat.S_ISSOCK(st.st_mode) and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600,
@@ -181,7 +181,7 @@ class NativeBroker:
         with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as ctrl:
             check_claim()
             ctrl.settimeout(2)
-            ctrl.connect("/proc/self/fd/"+str(d)+"/"+CLAIM)
+            ctrl.connect(str(retirement.SCOPE/CLAIM))
             creds=ctrl.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,native.CRED.size)
             a.need(native.CRED.unpack(creds)==(process["pid"],1000,1000),"test-broker-wrong-opener-peer")
             check_claim()
@@ -227,7 +227,7 @@ class NativeBroker:
         with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as ctrl:
             assert_claim()
             ctrl.settimeout(2)
-            ctrl.connect("/proc/self/fd/"+str(lease._directory)+"/"+CLAIM)
+            ctrl.connect(str(retirement.SCOPE/CLAIM))
             peer=ctrl.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,native.CRED.size)
             a.need(native.CRED.unpack(peer)==(process["pid"],1000,1000),
                    "test-broker-initial-opener-peer-divergent")

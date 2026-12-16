@@ -107,5 +107,6 @@ def serve(generation,installed_review):
         first_open_class=first_open.FirstOpen,
         initial_delivery_class=initial_delivery.InitialDelivery,
         inspect_owned_broker_exit=broker_exit.inspect_exit,
+        retire_owned_broker_isolated=broker_exit.retire_isolated_endpoint,
         retire_owned_broker_with_reviewed_fence=broker_fence.remove_with_reviewed_fence,
         validate_wa_continuity=wa_session.compare_authenticated)

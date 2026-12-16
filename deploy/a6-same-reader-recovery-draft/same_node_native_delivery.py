@@ -8,8 +8,9 @@ from pathlib import Path
 import environment_acceptance as a
 import same_node_dispatcher as dispatcher
 import same_node_runtime_binding as native
+import protected_test_broker_layout as layout
 
-HANDOFF = "/run/odisseu-release-scope-reader/handoff.sock"
+HANDOFF = str(layout.HANDOFF)
 BOOTSTRAP = "/app/scripts/lib/docker-scope-bootstrap"
 NODE = "/usr/local/bin/node"
 
@@ -42,6 +43,7 @@ class NativeDelivery:
             and runtime["journalSha256"] == r["originJournalSha256"]
             and runtime["session"] == r["scopeSession"], "test-fd-session-divergent")
         node = self.observer.node()
+        layout.validate_handoff_mount(node["Mounts"])
         state = node["State"]
         pid = r["receiverPid"]
         a.need(state["Running"] is True and state["Pid"] == pid and

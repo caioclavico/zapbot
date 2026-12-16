@@ -158,7 +158,7 @@ def recv_frame(sock, limit, receiver, *, eof=False):
     return safe.obj(bytes(message))
 
 
-def scope_read(cfg,key,opener_peer,receiver_peer):
+def scope_read(cfg,key,opener_peer,receiver_peer,*,linked=False):
     safe.need(cfg.keys()==set(HMAC_FIELDS) and type(key) is bytes and len(key)==32,
               "same-node-native-scope-context-invalid")
     context=tuple(cfg[n] for n in HMAC_FIELDS)
@@ -192,14 +192,24 @@ def scope_read(cfg,key,opener_peer,receiver_peer):
         send("release-scope-read-v1","odisseu-scope/request-preflight-v1")
         response=recv_frame(client,20480,receiver_peer,eof=True)
         ids=response.get("groups")
-        safe.need(response.keys()=={"ok","window","origin","candidate","nonce","at","groups","mac"}
+        extra={"subjectTag","deviceTag","pairingRequired"} if linked else set()
+        safe.need(response.keys()=={"ok","window","origin","candidate","nonce","at","groups","mac"}|extra
                   and response.get("ok") is True and
                   (response["window"],response["origin"],response["candidate"],response["nonce"])==(*context[:3],nonce)
                   and type(response["at"]) is int and at<=response["at"]<=int(time.time())<=at+8
                   and isinstance(ids,list) and 0<len(ids)<=300 and all(regex(GROUP,x) for x in ids)
-                  and ids==sorted(set(ids)) and regex(HEX,response["mac"]) and
-                  hmac.compare_digest(response["mac"],mac("odisseu-scope/response-preflight-v1",
-                    *context,response["at"],nonce,",".join(ids))),"same-node-native-scope-response-divergent")
+                  and ids==sorted(set(ids)) and regex(HEX,response["mac"]),
+                  "same-node-native-scope-response-divergent")
+        args=(*context,response["at"],nonce,",".join(ids))
+        if linked:
+            subject,device,qr=(response["subjectTag"],response["deviceTag"],response["pairingRequired"])
+            safe.need(regex(HEX,subject) and regex(HEX,device) and device!=subject and type(qr) is bool and
+                      hmac.compare_digest(response["mac"],mac("odisseu/test-wa-linked-response/v1",
+                          *args,subject,device,"1" if qr else "0")),
+                      "same-node-linked-wa-response-divergent")
+        else:
+            safe.need(hmac.compare_digest(response["mac"],mac("odisseu-scope/response-preflight-v1",*args)),
+                      "same-node-native-scope-response-divergent")
     after=sock.lstat()
     directory_after=sock.parent.lstat()
     safe.need((after.st_dev,after.st_ino,after.st_ctime_ns)==(st.st_dev,st.st_ino,st.st_ctime_ns)
@@ -208,8 +218,12 @@ def scope_read(cfg,key,opener_peer,receiver_peer):
               "same-node-native-scope-endpoint-drift")
     # Context and private IDs never escape. The commitment is keyed and stable
     # across rounds on this exact enrolled environment.
-    return {"count":len(ids),"scopeSha256":mac("odisseu-scope/lab-baseline-v1",*context,",".join(ids)),
+    result={"count":len(ids),"scopeSha256":mac("odisseu-scope/lab-baseline-v1",*context,",".join(ids)),
             "readId":hashlib.sha256(nonce.encode("ascii")).hexdigest(),"authenticated":True}
+    if linked:
+        result.update(waSessionSha256=mac("odisseu/test-wa-session-commitment/v1",*context,subject,device),
+                      pairingRequired=qr)
+    return result
 
 
 class ReadOnlyTestRuntime:
@@ -320,14 +334,43 @@ class ReadOnlyTestRuntime:
         before=self.opener_state()
         peer=proc_credentials(r["receiverPid"])
         source=proc_credentials(r["openerPid"])
-        key=read_scope_key(self.base/"test-scope.key")
+        key=read_scope_key(ROOT/"node-scope.key")
         safe.need(safe.sha(key)==r["scopeKeySha256"],"same-node-runtime-test-scope-key-divergent")
-        reads=[scope_read(r["readContext"],key,source,peer) for _ in range(2)]
+        safe.need(node["Config"]["Labels"].get("io.odisseu.test.wa-linked-v1")=="required",
+                  "same-node-linked-wa-image-required")
+        reads=[scope_read(r["readContext"],key,source,peer,linked=True) for _ in range(2)]
+        safe.need((reads[0]["waSessionSha256"],reads[0]["pairingRequired"])==
+                  (reads[1]["waSessionSha256"],reads[1]["pairingRequired"]),
+                  "same-node-linked-wa-rounds-divergent")
         safe.need(reads[0]["readId"]!=reads[1]["readId"] and
                   all((x["count"],x["scopeSha256"])==(r["scopeCount"],r["scopeSha256"]) for x in reads) and
                   self.opener_state()==before and self.node()["State"]==state,
                   "same-node-runtime-scope-or-incarnation-divergent")
         return [{**item,"session":r["scopeSession"]} for item in reads]
+
+    def authenticated_wa_session(self,attempt):
+        r=self.record
+        profile=ROOT/"node-session"/"session-a6-independent-lab"
+        state=self.node()["State"]
+        def measured_profile():
+            st=profile.lstat()
+            safe.need(profile.resolve(strict=True)==profile and stat.S_ISDIR(st.st_mode) and st.st_uid==1000,
+                      "same-node-linked-wa-profile-divergent")
+            return {"dev":st.st_dev,"inode":st.st_ino}
+        original=measured_profile()
+        reads=self.authenticated_scope_twice(attempt)
+        pid=r["receiverPid"]
+        raw=Path(f"/proc/{pid}/stat").read_text()
+        birth=raw.rsplit(") ",1)[1].split()[19]
+        safe.need(birth.isdigit() and measured_profile()==original and self.node()["State"]==state and
+                  state["Pid"]==pid and state["StartedAt"]==r["nodeStart"],"same-node-linked-wa-profile-or-pid-changed")
+        return {"environment":"test","environmentId":self.ident,"generation":self.generation.name,
+                "originJournalSha256":r["originJournalSha256"],"attempt":attempt,"objectId":r["objectId"],
+                "definitionSha256":r["definitionSha256"],"boot":self.boot,"scopeSession":r["scopeSession"],
+                "nodeStart":r["nodeStart"],"nodePid":pid,"procBirth":birth,"profile":original,
+                "account":{"sessionSha256":reads[0]["waSessionSha256"],
+                           "pairingRequired":reads[0]["pairingRequired"],"connected":True},
+                "readId":reads[0]["readId"],"authenticated":True}
 
 
 def load_observer(incoming):

@@ -9,6 +9,7 @@ import origin_readback_adapter as roles
 import same_node_runtime_binding as native
 import same_node_native_delivery as fd
 import same_node_dispatcher as dispatcher
+import protected_test_broker_layout as layout
 
 class InitialDelivery:
     def __init__(self,book,authority,broker):
@@ -19,6 +20,7 @@ class InitialDelivery:
                self.host.observe_first_open_binding(binding["objectId"])==binding and
                self.host.observe_no_legacy_lane() is True,"test-initial-handoff-authority-divergent")
         row=self.host.observe_exact_test_node(binding)
+        layout.validate_handoff_mount(row["Mounts"])
         state=row["State"]; pid=state["Pid"]
         a.need(row["Id"]==binding["objectId"] and row["Image"]=="sha256:"+binding["imageDigest"] and
                roles.definition_digest(row)==binding["definitionSha256"] and state["Running"] is True and
