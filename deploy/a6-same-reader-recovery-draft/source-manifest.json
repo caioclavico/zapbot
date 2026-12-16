@@ -219,14 +219,21 @@
     "prepare_test_stopped_rollback.py": "24929c729ed625098efd20e6d09c80f0a9137570c6f9a520c2af969843121b33",
     "TEST-PRIVATE-REGISTRATION-INPUTS.md": "3c3ab70d046d00bdcde0de131a4b31328cca54544dba19be9adf7c45a58e92dc",
     "protected_test_registered_successor.py": "2c19a15ba3b573cf21ca5a39e6fe240cf52d933b0867d5c5a998e14f213820a3",
-    "protected_test_successor_admission.py": "a08c9c5ab5b7b358737b43b28c4d7e8ac880316aab1ace46cb33d554bfa4aece",
-    "protected_test_successor_systemd.py": "09b729cf1c0e719ec7436e8cba998bedef1f79791e016334683497abd9780872",
+    "protected_test_successor_admission.py": "0cadc2ca66ff52c1ed683555604c70ad20de674c07751b2de4202f1f641d7f5b",
+    "protected_test_successor_systemd.py": "503911f933c54db22f04ce248c1a807604b87c16f14dc85c98a2e867dace40ba",
     "protected_test_update_transaction.py": "d0e2b9f5ce90164f78aa6bed88fda7e3222b51ce3177814a0b90a9e801b8ba16",
-    "protected_test_generation_readback.py": "83984a80b4d06f9cccb3692d092156e2a686377c6ec2c0e2b51f9ff7792a5a44",
+    "protected_test_generation_readback.py": "02fca44959c3529d71e1230d92ae92cfcddecf5b9dd5f63a18b2d002a3f47dfb",
     "test_protected_test_successor_systemd.py": "521ec18b3e249ef5351ef972e2b3eb74bad5c342a64aa2849c14a2dceb0e734e",
     "test_protected_test_update_transaction.py": "d9e820d5a7759e4e4987223160efb9d95f2de9401c07309ebaaf3f9493ca8226",
     "test_protected_test_generation_readback.py": "afad87d88b22fe9ff248a3e6d83445132762db95fd7d2b5152e023c952fdc570",
     "TEST-REGISTERED-SUCCESSOR-TRANSACTION.md": "31576b8ea4d723615878db066da3a96422870ace3076e45b12965df3ff45e5ac",
-    "test-successor-updater-public-members.json": "687fb89039063135a32f8031ec4b3355f2737e6a7089ffdf9a221f4ae1b42162"
+    "test-successor-updater-public-members.json": "49a7fd47ffaf8f2d241569ef91149c45209a110ac2ec5d86c1f4cd4f8bd43b36",
+    "build_test_successor_review.py": "fcb24921369d0a565aa90baf6f1875f730f3dccb821704a80aede7ce89145a96",
+    "build_test_successor_capsules.py": "32a6351e3b503c900e27f97e9170841cf7e74e028cb1b9cec53c408d9afa847c",
+    "protected_dispatch_successor_entry.py": "42b5dda070af3cf48318b7b752189689bdb20e8be54b4121ba274c82a9618e1d",
+    "test_build_test_successor_review.py": "515c8c93f14cf7ed71081e8bf695753a817c79f922eeb83d07a785666b17b5ed",
+    "test_build_test_successor_capsules.py": "a4f31937c9b946f0d0a0b3fb425c8f05ff6b7657921ea0831ccf519866c0339a",
+    "test_successor_scope_binding.py": "04cba4a053b783b31b8dfa3125e6b6507ceb37c9095e796586cec637bf05c6b6",
+    "TEST-SUCCESSOR-CREDENTIALS-AND-CAPSULE.md": "ab128d992e709919311ba45eb78249b4f42ced4c65406b1f4682354bf062e2db"
   }
 }

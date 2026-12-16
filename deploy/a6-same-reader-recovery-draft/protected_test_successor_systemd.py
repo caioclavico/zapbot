@@ -80,6 +80,9 @@ class SystemdSuccessor:
         self.data={k:self._read_image(k) for k in ("base","candidate")}
         admission.checked_delta(review,self.data["base"]["manifest"],self.data["candidate"]["manifest"],
                                 self.disposition)
+        admission.verify_credential_scope(a.private(self.folder/"candidate-credential-scope.json"),
+            a.private(self.folder/"candidate-credential-scope.sig",128),issuer,review,ident,journal,
+            self.data["candidate"]["manifest"]["openerContract"]["session"])
         left=self.data["base"]["implementation"]
         right=self.data["candidate"]["implementation"]
         a.need(left.keys()==right.keys()==initial.IMPLEMENTATION and
@@ -100,11 +103,15 @@ class SystemdSuccessor:
         a.need(a.sha(helper)==spec["helperSha256"] and a.sha(raw)==spec["generationManifestSha256"],
                "test-successor-staged-release-manifest-drift")
         m=measured.expected_inputs(gid,raw,self.disposition,spec["units"])
-        for n in ("portable-review","opener-contract","dispatcher-review","dispatcher-authority","rollback-role"):
+        for n in ("portable-review","opener-contract","dispatcher-review","dispatcher-authority","rollback-role",
+                    "test-panel-approval"):
             import protected_test_dispatch_service as service
             domain=service.AUTHORITY_DOMAIN if n=="dispatcher-authority" else b""
             a.verify_signature(domain+rbytes[n+".json"],rbytes[n+".sig"],self.issuer)
         portable=a.obj(rbytes["portable-review.json"])
+        import environment_approval as test_panel
+        test_panel.require_valid_panel(portable["enrollmentSha256"],self.ident,self.journal,
+                                       rbytes["test-panel-approval.json"])
         a.need(portable["kind"]=="TEST_GENESIS_PORTABLE_REVIEW_V1" and
                portable["environmentId"]==self.ident and portable["guardDisposition"]==self.disposition and
                portable["units"]==spec["units"] and
@@ -160,6 +167,15 @@ class SystemdSuccessor:
             a.need(kv=={"ActiveState":"inactive","SubState":"dead","MainPID":"0","DropInPaths":""},
                    "test-successor-unit-not-idle")
 
+    def _check_tree(self,x,path):
+        measured.tree(path,x["manifest"]["files"],x["manifestRaw"])
+        admission.check_generated_bindings(
+            read_member=lambda n:measured.checked(path/n,x["manifest"]["files"][n][1]),
+            manifest=x["manifest"],ident=self.ident,
+            enrollment=a.obj(x["targets"][a.ROOT/"portable-review.json"][0])["enrollmentSha256"],
+            journal=self.journal,panel_raw=x["targets"][a.ROOT/"test-panel-approval.json"][0],
+            opener_unit=x["targets"][initial.UNIT_DIR/unit.OPENER][0])
+
     def _exact(self,label):
         x=self.data[label]
         try:
@@ -167,6 +183,7 @@ class SystemdSuccessor:
                    all(measured.checked(p,mode)==raw for p,(raw,mode) in x["targets"].items()) and
                    not any(initial.implementation_inventory({"implementation":x["implementation"]}).values()),
                    "test-successor-current-review-or-helper-drift")
+            self._check_tree(x,x["release"])
             measured.read_generation(x["release"].name,x["manifestRaw"],self.disposition,x["unitPins"])
             return True
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
@@ -180,7 +197,7 @@ class SystemdSuccessor:
         self.check_binding(record)
         base=self.data["base"]
         try:
-            measured.tree(base["release"],base["manifest"]["files"],base["manifestRaw"])
+            self._check_tree(base,base["release"])
         except (OSError,ValueError,RuntimeError):
             return False
         return self._exact("candidate")
@@ -192,7 +209,7 @@ class SystemdSuccessor:
             if not os.path.lexists(x["release"]):
                 return "absent"
             try:
-                measured.tree(x["release"],x["manifest"]["files"],x["manifestRaw"])
+                self._check_tree(x,x["release"])
                 return "complete"
             except (OSError,ValueError,RuntimeError):
                 return "indeterminate"
@@ -207,7 +224,7 @@ class SystemdSuccessor:
         x=self.data["candidate"]
         if step=="stage":
             a.need(not os.path.lexists(x["release"]),"test-successor-stage-already-present")
-            measured.tree(x["source"],x["manifest"]["files"],x["manifestRaw"])
+            self._check_tree(x,x["source"])
             shutil.copytree(x["source"],x["release"],symlinks=False)
             for node in x["release"].rglob("*"):
                 if node.is_file():
@@ -219,7 +236,7 @@ class SystemdSuccessor:
                 fsync_dir(node)
             fsync_dir(x["release"])
             fsync_dir(x["release"].parent)
-            measured.tree(x["release"],x["manifest"]["files"],x["manifestRaw"])
+            self._check_tree(x,x["release"])
             return
         a.need(step=="activate" and self.observe_base(record) and
                self.observe_step(record,"stage")=="complete","test-successor-activate-fence")
@@ -239,7 +256,7 @@ class SystemdSuccessor:
         self.check_binding(record)
         self._idle_units()
         base=self.data["base"]
-        measured.tree(base["release"],base["manifest"]["files"],base["manifestRaw"])
+        self._check_tree(base,base["release"])
         return self._known_mixture()
 
     def can_reconcile_restore_from_signed_base(self,record):

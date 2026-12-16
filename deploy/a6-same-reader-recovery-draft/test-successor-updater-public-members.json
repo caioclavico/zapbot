@@ -12,12 +12,12 @@
     "protected_test_successor_admission.py": {
       "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_successor_admission.py",
       "mode": "0600",
-      "sha256": "a08c9c5ab5b7b358737b43b28c4d7e8ac880316aab1ace46cb33d554bfa4aece"
+      "sha256": "0cadc2ca66ff52c1ed683555604c70ad20de674c07751b2de4202f1f641d7f5b"
     },
     "protected_test_successor_systemd.py": {
       "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_successor_systemd.py",
       "mode": "0600",
-      "sha256": "09b729cf1c0e719ec7436e8cba998bedef1f79791e016334683497abd9780872"
+      "sha256": "503911f933c54db22f04ce248c1a807604b87c16f14dc85c98a2e867dace40ba"
     },
     "protected_test_update_transaction.py": {
       "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_update_transaction.py",
@@ -27,7 +27,7 @@
     "protected_test_generation_readback.py": {
       "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_generation_readback.py",
       "mode": "0600",
-      "sha256": "83984a80b4d06f9cccb3692d092156e2a686377c6ec2c0e2b51f9ff7792a5a44"
+      "sha256": "02fca44959c3529d71e1230d92ae92cfcddecf5b9dd5f63a18b2d002a3f47dfb"
     }
   }
 }

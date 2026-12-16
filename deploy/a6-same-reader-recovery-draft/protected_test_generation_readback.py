@@ -37,7 +37,8 @@ def expected_inputs(generation,raw,disposition,units):
            "test-generation-readback-manifest-shape")
     files=m["files"]
     a.need(all(clean_name(k) and type(v) is list and len(v)==2 and ishex(v[0]) and
-               type(v[1]) is int and v[1] in {0o600,0o644,0o700,0o755}
+               type(v[1]) is int and (v[1] in {0o600,0o644,0o700,0o755} or
+                                  (k=="guarded/operational.sudoers" and v[1]==0o440))
                for k,v in files.items()),"test-generation-readback-member-pin-invalid")
     guards={k for k in files if k.startswith("guarded/")}
     portable={k for k,v in disposition.items() if v=="code"}
