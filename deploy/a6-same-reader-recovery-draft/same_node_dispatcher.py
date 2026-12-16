@@ -17,7 +17,7 @@ DOMAIN=b"odisseu/a6/test-same-node-dispatch/v1\n"
 MODE="test"
 KIND="TEST_SAME_NODE_DISPATCH_V1"
 FIELDS=frozenset({"environmentId","generation","attempt","objectId","imageDigest","definitionSha256",
-                  "scopeSha256","scopeCount","journalSha256","session","boot","nonce","issuedAt",
+                  "scopeSha256","scopeCount","waSessionSha256","journalSha256","session","boot","nonce","issuedAt",
                   "expiresAt","kind","environment"})
 ESTEPS=("drain","retire-reader","retire-claim","start","deliver")
 HEX=re.compile(r"[0-9a-f]{64}\Z")

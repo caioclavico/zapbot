@@ -39,7 +39,7 @@ class NativeDelivery:
         r = self.observer.record
         a.need(runtime["environment"] == "test" and all(runtime[k] == r[k] for k in (
             "environmentId","generation","attempt","objectId","imageDigest","definitionSha256",
-            "scopeSha256","scopeCount","boot"))
+            "scopeSha256","scopeCount","waSessionSha256","boot"))
             and runtime["journalSha256"] == r["originJournalSha256"]
             and runtime["session"] == r["scopeSession"], "test-fd-session-divergent")
         node = self.observer.node()
@@ -123,8 +123,9 @@ class NativeDelivery:
             r1,r2 = self.observer.authenticated_scope_twice(reserve["attempt"])
             a.need(self.binding(runtime) == scene and fd_inode(pid,3) == mark["listenerKernelInode"]
                    and r1["readId"] != r2["readId"] and all(x["authenticated"] is True and
-                      (x["session"],x["count"],x["scopeSha256"]) ==
-                      (runtime["session"],runtime["scopeCount"],runtime["scopeSha256"]) for x in (r1,r2)),
+                      (x["session"],x["count"],x["scopeSha256"],x["waSessionSha256"],x["pairingRequired"]) ==
+                      (runtime["session"],runtime["scopeCount"],runtime["scopeSha256"],runtime["waSessionSha256"],False)
+                      for x in (r1,r2)),
                    "test-fd-receiver-readback-divergent")
         except (OSError, ValueError, TimeoutError):
             return None
@@ -132,5 +133,5 @@ class NativeDelivery:
         # because HMAC round IDs change on each read.
         fact = {"attempt":reserve["attempt"],"step":"deliver","session":runtime["session"],
                 "evidenceSha256":a.sha(a.enc({"receiver":mark,"scope":runtime["scopeSha256"],
-                                                "count":runtime["scopeCount"]}))}
+                                                "count":runtime["scopeCount"],"waSessionSha256":runtime["waSessionSha256"]}))}
         return fact

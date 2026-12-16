@@ -17,7 +17,7 @@ SEAL=r.a.sha(PENDING)
 
 def reads(left,right,scope=AFTER_SCOPE):
     return {"pairSession":SESSION,"scopeSession":scope,"reads":[{"authenticated":True,"session":scope,"scopeSha256":"e"*64,
-                      "count":14,"readId":f"{i:064x}"} for i in (left,right)]}
+                      "count":14,"waSessionSha256":SESSION,"pairingRequired":False,"readId":f"{i:064x}"} for i in (left,right)]}
 
 
 class MeasuredFixture:
@@ -39,6 +39,8 @@ class MeasuredFixture:
          "health":{"objectId":BIND["objectId"],"whatsappReady":True,"chromiumActive":True,
                    "announcerDisabled":True,"pairSession":SESSION},
          "after":reads(3,4),
+         "brokerExit":{"attempt":ATTEMPT,"scopeSession":AFTER_SCOPE,"voluntary":True,"rootOwnedDirectory":True,
+                       "noDescriptors":True,"officialPath":True,"removedOwnedHandoffOnly":True},
          "openerExit":{"attempt":ATTEMPT,"invocation":INV,"session":OPENER,"boot":BOOT,"gracefulExit":True},
          "interruptionAfterDrain":{"resumed":True,"removalCount":1},
          "interruptionAfterReservation":{"resumed":True,"deliveryCount":1},
@@ -65,6 +67,7 @@ class MeasuredFixture:
     def observe_descriptor_delivery(self,_): return self.facts["delivery"]
     def observe_ready_and_chromium(self,_): return self.facts["health"]
     def observe_authenticated_post_recovery_reads(self,_): return self.facts["after"]
+    def observe_owned_broker_exit(self,_): return self.facts["brokerExit"]
     def observe_branch_execution(self,_,kind): return self.facts[kind]
     def request_fresh_authenticated_scope_reads(self,_): return self.fresh
 
@@ -80,6 +83,15 @@ class ProofLifecycle(unittest.TestCase):
         self.assertFalse(r.check_issued(raw,r.a.sha(raw),BIND,SEAL,mode="test")["approval"])
         with self.assertRaisesRegex(ValueError,"not-issued"):
             r.check_issued(raw,r.a.sha(raw),BIND,SEAL,mode="production")
+    def test_same_group_digest_does_not_override_new_device_or_qr(self):
+        for change in ({"waSessionSha256":"5"*64},{"pairingRequired":True}):
+            fixture=MeasuredFixture()
+            for read in fixture.facts["after"]["reads"]:
+                read.update(change)
+            fixture.journal["after"]["factSha256"]=r.a.sha(r.a.enc(fixture.facts["after"]))
+            with self.assertRaisesRegex(ValueError,"health-or-scope|independent-scope-reads"):
+                r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,fixture)
+
     def test_journal_and_live_observation_both_necessary(self):
         m=MeasuredFixture()
         m.facts["health"]["whatsappReady"]=False

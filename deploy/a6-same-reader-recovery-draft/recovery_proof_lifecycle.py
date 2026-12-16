@@ -12,7 +12,7 @@ BOOT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 INV = re.compile(r"[0-9a-f]{32}\Z")
 BIND = frozenset({"environmentId","generation","originJournalSha256","enrollmentSha256","objectId","definitionSha256"})
 RECORDS = frozenset({"pair","baseline","drain","socketRetirement","openerBirth","openerExit","restart","delivery",
-                     "health","after","interruptionAfterDrain","interruptionAfterReservation",
+                     "health","after","brokerExit","interruptionAfterDrain","interruptionAfterReservation",
                      "ambiguousSignal","ambiguousStart","legacyMarkerRejection"})
 
 
@@ -40,14 +40,16 @@ def pair_check(p, binding, boot):
            "test-proof-live-pair-divergent")
 
 
-def read_pair(r,session):
-    a.need(len(r)==2 and all(set(x)=={"authenticated","session","scopeSha256","count","readId"}
+def read_pair(r,session, *, forbid_new_qr=False):
+    a.need(len(r)==2 and all(set(x)=={"authenticated","session","scopeSha256","count","readId","waSessionSha256","pairingRequired"}
                             and x["authenticated"] is True and x["session"]==session and
-                            match(HEX,x["scopeSha256"]) and match(HEX,x["readId"])
+                            match(HEX,x["scopeSha256"]) and match(HEX,x["readId"]) and match(HEX,x["waSessionSha256"])
+                            and type(x["pairingRequired"]) is bool and (not forbid_new_qr or x["pairingRequired"] is False)
                             and type(x["count"]) is int and x["count"]>0 for x in r)
-           and (r[0]["scopeSha256"],r[0]["count"])==(r[1]["scopeSha256"],r[1]["count"])
+           and (r[0]["scopeSha256"],r[0]["count"],r[0]["waSessionSha256"])==
+               (r[1]["scopeSha256"],r[1]["count"],r[1]["waSessionSha256"])
            and r[0]["readId"]!=r[1]["readId"],"test-proof-independent-scope-reads-required")
-    return (r[0]["scopeSha256"],r[0]["count"])
+    return (r[0]["scopeSha256"],r[0]["count"],r[0]["waSessionSha256"])
 
 
 def issue_from_observers(context, pending_raw, pending_sha, attempt, trust):
@@ -83,6 +85,7 @@ def issue_from_observers(context, pending_raw, pending_sha, attempt, trust):
         a.need(base["pairSession"]==p["session"] and match(HEX,base["scopeSession"]),
                "test-proof-pre-drain-session-divergent")
         fp=read_pair(base["reads"],base["scopeSession"])
+        a.need(fp[2]==p["session"],"test-proof-wa-baseline-does-not-match-paired-session")
         drain=observe("drain",trust.observe_voluntary_drain)
         retired=observe("socketRetirement",trust.observe_socket_retirement)
         op=observe("openerBirth",trust.observe_systemd_opener_birth)
@@ -110,10 +113,14 @@ def issue_from_observers(context, pending_raw, pending_sha, attempt, trust):
         a.need(health=={"objectId":context["objectId"],"whatsappReady":True,
                         "chromiumActive":True,"announcerDisabled":True,"pairSession":p["session"]}
                and after["pairSession"]==p["session"] and after["scopeSession"]==op["scopeSession"]
-               and read_pair(after["reads"],op["scopeSession"])==fp
+               and read_pair(after["reads"],op["scopeSession"],forbid_new_qr=True)==fp
                and len({r["readId"] for r in base["reads"]+after["reads"]})==4,
                "test-proof-health-or-scope-divergent")
-        order=("pair","baseline","drain","socketRetirement","openerBirth","restart","delivery","health","after")
+        broker=observe("brokerExit",trust.observe_owned_broker_exit)
+        a.need(broker=={"attempt":attempt,"scopeSession":op["scopeSession"],"voluntary":True,
+                        "rootOwnedDirectory":True,"noDescriptors":True,"officialPath":True,
+                        "removedOwnedHandoffOnly":True},"test-proof-broker-cleanup-unconfirmed")
+        order=("pair","baseline","drain","socketRetirement","openerBirth","restart","delivery","health","after","brokerExit")
         seq=[before[k]["sequence"] for k in order]
         a.need(all(x<y for x,y in zip(seq,seq[1:])) and
                before["openerExit"]["sequence"]>before["delivery"]["sequence"],"test-proof-order-divergent")
@@ -129,7 +136,7 @@ def issue_from_observers(context, pending_raw, pending_sha, attempt, trust):
             a.need(fact==value,"test-proof-measured-branch-divergent")
         fresh=trust.request_fresh_authenticated_scope_reads(attempt)
         a.need(fresh["pairSession"]==p["session"] and fresh["scopeSession"]==op["scopeSession"] and
-               read_pair(fresh["reads"],op["scopeSession"])==fp and
+               read_pair(fresh["reads"],op["scopeSession"],forbid_new_qr=True)==fp and
                len({r["readId"] for r in base["reads"]+after["reads"]+fresh["reads"]})==6,
                "test-proof-current-scope-reread-divergent")
         a.need(trust.observe_host_and_generation()==live and
@@ -137,19 +144,19 @@ def issue_from_observers(context, pending_raw, pending_sha, attempt, trust):
                "test-proof-observation-drift")
         return a.enc({"schema":ISSUED,"state":"issued","environment":"test","bind":context,
                       "pendingSha256":pending_sha,"attempt":attempt,"boot":boot,
-                      "observationsSha256":a.sha(a.enc(before)),"approval":False})
+                      "observationsSha256":a.sha(a.enc(before)),"waSessionSha256":fp[2],"approval":False})
 
 
 def check_issued(raw, sealed, source_binding, pending_sha, *, mode):
     """The dedicated lab consumer never accepts pending as emitted."""
     value=a.obj(raw)
     expected={"schema","state","environment","bind","pendingSha256","attempt","boot",
-              "observationsSha256","approval"}
+              "observationsSha256","waSessionSha256","approval"}
     a.need(mode=="test" and set(value)==expected and a.sha(raw)==sealed and
            value["schema"]==ISSUED and value["state"]=="issued" and value["environment"]=="test"
            and value["bind"]==source_binding and value["pendingSha256"]==pending_sha
            and value["approval"] is False and match(TX,value["attempt"])
-           and match(BOOT,value["boot"]) and match(HEX,value["observationsSha256"]),
+           and match(BOOT,value["boot"]) and match(HEX,value["observationsSha256"]) and match(HEX,value["waSessionSha256"]),
            "test-proof-not-issued-or-sealed")
     return value
 

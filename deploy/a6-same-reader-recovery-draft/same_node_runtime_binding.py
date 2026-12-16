@@ -259,14 +259,14 @@ class ReadOnlyTestRuntime:
         expect={"kind","environmentId","enrollmentSha256","generation","originJournalSha256",
                 "openerUnitSha256","attempt","boot","objectId","imageDigest","definitionSha256",
                 "nodeStart","openerInvocation","openerPid","receiverPid","scopeSession",
-                "readContext","scopeKeySha256","scopeCount","scopeSha256"}
+                "readContext","scopeKeySha256","scopeCount","scopeSha256","waSessionSha256"}
         safe.need(r.keys()==expect and r["kind"]=="TEST_SAME_NODE_RUNTIME_V1" and
                   (r["environmentId"],r["enrollmentSha256"],r["generation"],r["originJournalSha256"],
                    r["boot"],r["objectId"],r["imageDigest"],r["openerUnitSha256"])==
                   (self.ident,enrollment_hash,self.generation.name,safe.sha(self.journal_raw),self.boot,
                    origin["objectId"],origin["imageDigest"],manifest["openerUnitSha256"]) and
                   r["definitionSha256"]==origin["definitionSha256"] and
-                  all(regex(HEX,r[k]) for k in ("attempt","scopeSession","scopeKeySha256","scopeSha256",
+                  all(regex(HEX,r[k]) for k in ("attempt","scopeSession","scopeKeySha256","scopeSha256","waSessionSha256",
                                              "definitionSha256","openerUnitSha256")) and
                   regex(INV,r["openerInvocation"]) and
                   type(r["scopeCount"]) is int and 1<=r["scopeCount"]<=300 and type(r["openerPid"]) is int and type(r["receiverPid"]) is int and
@@ -343,7 +343,8 @@ class ReadOnlyTestRuntime:
                   (reads[1]["waSessionSha256"],reads[1]["pairingRequired"]),
                   "same-node-linked-wa-rounds-divergent")
         safe.need(reads[0]["readId"]!=reads[1]["readId"] and
-                  all((x["count"],x["scopeSha256"])==(r["scopeCount"],r["scopeSha256"]) for x in reads) and
+                  all((x["count"],x["scopeSha256"],x["waSessionSha256"])==
+                      (r["scopeCount"],r["scopeSha256"],r["waSessionSha256"]) for x in reads) and
                   self.opener_state()==before and self.node()["State"]==state,
                   "same-node-runtime-scope-or-incarnation-divergent")
         return [{**item,"session":r["scopeSession"]} for item in reads]
