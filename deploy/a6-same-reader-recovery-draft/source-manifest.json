@@ -234,6 +234,7 @@
     "test_build_test_successor_review.py": "515c8c93f14cf7ed71081e8bf695753a817c79f922eeb83d07a785666b17b5ed",
     "test_build_test_successor_capsules.py": "a4f31937c9b946f0d0a0b3fb425c8f05ff6b7657921ea0831ccf519866c0339a",
     "test_successor_scope_binding.py": "04cba4a053b783b31b8dfa3125e6b6507ceb37c9095e796586cec637bf05c6b6",
-    "TEST-SUCCESSOR-CREDENTIALS-AND-CAPSULE.md": "ab128d992e709919311ba45eb78249b4f42ced4c65406b1f4682354bf062e2db"
+    "TEST-SUCCESSOR-CREDENTIALS-AND-CAPSULE.md": "ab128d992e709919311ba45eb78249b4f42ced4c65406b1f4682354bf062e2db",
+    "render_test_successor_generation.py": "14389ea22814a81440518277dc72be26f889cf07b1c9a3e428e07ff01ac49953"
   }
 }
