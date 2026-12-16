@@ -101,6 +101,20 @@ def main(verb,key):
         issuer=a.private(a.AUTH/"issuer.pub",4096)
         trust=a.obj(a.private(a.AUTH/"trust.json"))
         a.need(a.sha(issuer)==trust["issuerPublicSha256"],"test-opener-reservation-authority-divergent")
+        # A distinct selection is admitted only by the protected test
+        # rotation transaction. The first-open ABI below is unchanged.
+        from protected_test_recovery_opener_hook import run,SELECTION,INTENT,SIGNATURE
+        rotating=[os.path.lexists(x) for x in (SELECTION,INTENT,SIGNATURE)]
+        if any(rotating):
+            a.need(all(rotating),"test-recovery-opener-partial-marker")
+            observed=fields()
+            a.need(observed["FragmentPath"]==str(supervisor.UNIT_DIR/supervisor.OPENER) and
+                   observed["NeedDaemonReload"]=="no" and no_live_mount_holder(),
+                   "test-recovery-opener-systemd-or-dependent-divergent")
+            return run(verb,cfg=cfg,journal=journal,unit_sha=a.sha(unit),issuer=issuer,
+                       invocation=os.environ.get("INVOCATION_ID",""),
+                       boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                       current=observed,live_fields=fields)
         reserve=a.private(basedir/"opener-reservation.json")
         a.verify_signature(reserve,a.private(basedir/"opener-reservation.sig",128),issuer)
         record=a.obj(reserve)

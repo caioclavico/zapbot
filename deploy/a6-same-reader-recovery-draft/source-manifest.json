@@ -57,12 +57,12 @@
     "origin_readback_adapter.py": "8c6aef9319ad60b0d93704e261353a0448404ec84eaafe402b02f13069fa8abe",
     "test_origin_readback_adapter.py": "9dbec8c182c2bf4a7a116278cfa94d8f17d4dbdeadc03f87d13eaba2affad736",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "dd617e709e21a6f66aa0649e83b5f0795cc992c84fd302903152792cc1ebb099",
+    "protected_test_supervisor.py": "ea61f048670b25d59fa379c5d99d617a2e1647167a17f312549f72d3996371ab",
     "protected_test_registrar.py": "8c5f14be9c89b791d46ba131a8c3cba299de39fe7b6bcbcb7acdf91b625c0172",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
     "TEST-OPENER-CONTRACT.md": "136c35f642c6ce0b0a34e54a8be6b62332fec39c9d96ed45f91b76160b81eee5",
-    "protected_test_opener_hook.py": "078bf385abc89a5b4b1c42478a00d89c09095ab1050f830a89694fa88bfebb84",
+    "protected_test_opener_hook.py": "54ece199edec926deb90dd93b6792d6f37fda4f7f0d053ad3d86b844460ecb80",
     "test_opener_contract.py": "eb567cb1452a11dec168047573c610a31a68002c3cafb84a496adbc05aa6f292",
     "test_opener_contract_cases.py": "bdba7877b7baad5f1f7814ce7a8735af834a1cb087a2bc8a7e79f0a5c8d8a876",
     "ENVIRONMENT-APPROVAL.md": "2c88ef5f9962bca579cc23ec4b2751f0574b6029772180b3fd5f372cefe1d118",
@@ -173,6 +173,16 @@
     "test_protected_test_opener_reservation.py": "cda24c558ec04b9096038378afa162c340ebb682bf19e5ac1d0220b9200c8dc3",
     "test_protected_test_post_pair_baseline.py": "da2b3b31df9ac0a8c8312cac1aa92c869883da8d80276e78e6148264e381a55e",
     "TEST-NATIVE-WITNESS-CANDIDATE.md": "4bb40349f312cc30c2a72b7bcf7de65be79c6a9fa7f1e3de293bbad076fef90b",
-    "test-witness-package-members.json": "c1fe6582703b11aaa33291fa391e0da82185e33d41422b7d38cd48217a2bdebc"
+    "test-witness-package-members.json": "c1fe6582703b11aaa33291fa391e0da82185e33d41422b7d38cd48217a2bdebc",
+    "protected_test_recovery_opener_rotation.py": "518fdc8c217feffe4825123530a1b35e7c2479c1955cd7a5ddb65f7504a4ef64",
+    "protected_test_recovery_opener_hook.py": "4080c111b53e554cd31de2a472a4d893b7efe0367c78300a34dd69642311f5c7",
+    "protected_test_prior_opener_stop.py": "c700af09f12c3a12b199f67aa6c1851972505ad04052ca29ada3e98c825a3908",
+    "protected_test_retirement_readback.py": "1eb410a72f64ce9137f8079a194211a0bf26352a68687f5bb1a4341262468fcd",
+    "test_protected_test_recovery_opener_rotation.py": "ca792dc2523b62eda72bc84479e8f8f27c1ec349f8406a44a6a82158d23d089e",
+    "test_protected_test_recovery_opener_hook.py": "ccfa06c345651c7ec41c140a1d2d2128a27508418b9089e0a34fc413b5bb3c5f",
+    "test_protected_test_prior_opener_stop.py": "7f1f499ade94fd145c2e758a6b6cbfeeecd8ffabf0de9b57dd1e4fd48465894e",
+    "test_protected_test_retirement_readback.py": "904a308a1c67a2ffac18e7cd3ca260efaae9edffa0971c5282b4c4bd9a1a4487",
+    "TEST-RECOVERY-OPENER-ROTATION.md": "9a0ee472ee85f758365e04bf1c35730e5561387e324833386ef08bf5b452a7ce",
+    "test-rotation-package-members.json": "36b7128f30c04c6a08d1cddc201f6639efc2e3a48ee710ea25acd064f4a72afc"
   }
 }
