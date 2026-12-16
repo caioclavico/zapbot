@@ -40,6 +40,9 @@
     "FIRST-INSTALL-CHECK.md": "d30fee4d9c8d2d1a6c4ad17480fe5240ac1bd171e753462b6f51ba68565f54f1",
     "check_first_install_equivalence.py": "5b79e51af78c7de0ebd767dd615111e5c7a67a7310be980a4996b2f17671cffc",
     "check_origin_record_barrier.py": "008d6cd02670df2a115b6f6f20848c65df69e5023bc8c0a8c5acddca85c72f92",
-    "ORIGIN-RECORD-BARRIER.md": "e72b35eb5b8ac085ec798628218d1aa3a8dd742bcc8f76069a0714132b0e0f56"
+    "ORIGIN-RECORD-BARRIER.md": "e72b35eb5b8ac085ec798628218d1aa3a8dd742bcc8f76069a0714132b0e0f56",
+    "environment_origin_contract.py": "b2ac0a0345796ed13d448cd58cd0fcb117050d51d2c042ceb86cb667561dc09c",
+    "test_environment_origin_contract.py": "bf568315c720491df9880469290973bfcbfd3ec84821e7268cd003219725143d",
+    "ENVIRONMENT-ORIGIN.md": "7d3de11ad091e17685cd7ccf53d0d077470e915d4f07a9a55d7b96c2d99be2dc"
   }
 }
