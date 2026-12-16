@@ -49,9 +49,9 @@
     "test_host_genesis_entry.py": "381e7847d1b1e3dcda5a620af1ed5804d959a3253b0fa38bbcffa58c801a7996",
     "TEST-HOST-GENESIS.md": "d47606c41600d68458899fdb2f1b289cafb417b8ba7add8b12229a8df7e4dfcc",
     "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e",
-    "environment_acceptance.py": "344218989cfea11477cb07a209d3976af1936e0095f3a6d62be1988d1cf648c7",
-    "test_environment_acceptance.py": "fe6527ba301ee4dd54ac278aee820902790bee10cda40a258a6227b2a05de33c",
+    "environment_acceptance.py": "54b4d0f60f3f909ed365570d50a071dd3b50930186c7ecf85e01401474b4a2a3",
+    "test_environment_acceptance.py": "5fa94d9c0385ee9cd134f78d24169173cbb81118386ceb93c99d4dae7e43a5cd",
     "TEST-ENVIRONMENT-ACCEPTANCE.md": "6ddb48ac6ad888ded1206d0c6501d72fdfc81b82ee4a1a7905f1470e0223151f",
-    "TEST-ACCEPTANCE-RUNBOOK.md": "077467933b06fd3c5def713b8f83b87f2b8a180a7ac4a86019adc681f9765715"
+    "TEST-ACCEPTANCE-RUNBOOK.md": "4fabf92fca8416964245894846b23070b729605f3db80cbba44ecb06dd525f36"
   }
 }

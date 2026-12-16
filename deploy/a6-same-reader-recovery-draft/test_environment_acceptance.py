@@ -14,12 +14,13 @@ class Acceptance(unittest.TestCase):
                 "seedSha256":self.e["seedSha256"]}
         self.e["planSha256"]=a.sha(a.enc(self.p))
     def test_plan_host_and_environment_substitution_refused(self):
-        self.assertEqual(a.check_enrollment(self.e,self.host,a.enc(self.p),"17"), self.p)
-        for e,h,p,prod in [(self.e,self.host,a.enc(self.p),"42"),
-              (self.e,self.host|{"instanceId":"99"},a.enc(self.p),"17"),
-              (self.e,self.host,a.enc(self.p|{"dataset":"production"}),"17"),
-              (self.e|{"restoreFilesystem":1},self.host,a.enc(self.p),"17"),
-              (self.e|{"purpose":"production"},self.host,a.enc(self.p),"17")]:
+        self.assertEqual(a.check_enrollment(self.e,self.host,a.enc(self.p),a.denied_instance_digest("17")), self.p)
+        for e,h,p,prod in [(self.e,self.host,a.enc(self.p),a.denied_instance_digest("42")),
+              (self.e,self.host,a.enc(self.p),"42"),
+              (self.e,self.host|{"instanceId":"99"},a.enc(self.p),a.denied_instance_digest("17")),
+              (self.e,self.host,a.enc(self.p|{"dataset":"production"}),a.denied_instance_digest("17")),
+              (self.e|{"restoreFilesystem":1},self.host,a.enc(self.p),a.denied_instance_digest("17")),
+              (self.e|{"purpose":"production"},self.host,a.enc(self.p),a.denied_instance_digest("17"))]:
             with self.assertRaises(ValueError): a.check_enrollment(e,h,p,prod)
     def test_real_ed25519_tampered_claim_fails(self):
         executable="/opt/homebrew/opt/openssl@3/bin/openssl"

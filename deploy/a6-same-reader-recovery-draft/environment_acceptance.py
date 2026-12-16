@@ -89,11 +89,18 @@ def verify_signature(payload, signature, public_key):
         need(r.returncode==0,"test-origin-signature-invalid")
 
 
-def check_enrollment(enrollment, host, plan_raw, production_identity):
+def denied_instance_digest(instance_id):
+    need(isinstance(instance_id,str) and re.fullmatch(r"[1-9][0-9]{0,19}",instance_id),
+         "test-origin-instance-id-invalid")
+    return sha(b"odisseu-a6-test-origin/deny-gce-instance-id/v1\0"+instance_id.encode("ascii"))
+
+
+def check_enrollment(enrollment, host, plan_raw, deny_digest):
     need(set(enrollment)=={"purpose","host","planSha256","backupId","seedSha256",
                              "sourceFilesystem","restoreFilesystem","verifierPublicSha256","auditImage"}
          and enrollment["purpose"]=="odisseu-isolated-lab-v1", "test-origin-purpose-refused")
-    need(host==enrollment["host"] and host["instanceId"]!=production_identity
+    need(host==enrollment["host"] and isinstance(deny_digest,str) and HEX.fullmatch(deny_digest)
+         and denied_instance_digest(host["instanceId"])!=deny_digest
          and host["name"]==host["hostname"],"test-origin-host-refused")
     need(all(isinstance(enrollment[k],str) and HEX.fullmatch(enrollment[k])
              for k in ("planSha256","backupId","seedSha256","verifierPublicSha256")),
@@ -118,8 +125,9 @@ def enrollment():
     # Local pins must be registered privately by the lab provisioning operator,
     # not supplied by the plan or by the accepted backup.
     pins=obj(private(AUTH/"trust.json"))
-    need(set(pins)=={"issuerPublicSha256","productionInstanceId"}
-         and str(pins["productionInstanceId"]).isdigit(),"test-origin-trust-invalid")
+    need(set(pins)=={"issuerPublicSha256","productionInstanceIdSha256"}
+         and isinstance(pins["productionInstanceIdSha256"],str)
+         and HEX.fullmatch(pins["productionInstanceIdSha256"]),"test-origin-trust-invalid")
     issuer=private(AUTH/"issuer.pub",4096)
     need(sha(issuer)==pins["issuerPublicSha256"],"test-origin-issuer-divergent")
     raw=private(ROOT/"enrollment.json")
@@ -127,14 +135,16 @@ def enrollment():
     enrolled=obj(raw)
     plan_raw=private(ROOT/"plan.json")
     host=observe()
-    plan=check_enrollment(enrolled,host,plan_raw,pins["productionInstanceId"])
+    plan=check_enrollment(enrolled,host,plan_raw,pins["productionInstanceIdSha256"])
     return enrolled,plan,host,sha(raw)
 
 def physical_manifest(p):
     root=private_dir(p)
     rows={}
     nbytes=0
-    for directory, dirs, names in os.walk(p,followlinks=False):
+    def failed_walk(exc):
+        raise ValueError("test-origin-backup-traversal-incomplete") from exc
+    for directory, dirs, names in os.walk(p,followlinks=False,onerror=failed_walk):
         for name in sorted(dirs+names):
             path=Path(directory)/name
             st=path.lstat()
