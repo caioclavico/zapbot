@@ -11,7 +11,8 @@ class EnrollmentRecipes(unittest.TestCase):
         self.manifest = {"enrollmentSha256": "e" * 64}
         base = {"environment": "test", "environmentId": self.ident}
         self.row = {"Id": self.node,"Name":"/fixture","Image":"sha256:"+self.image,
-                    "State":{"Status":"created","Pid":0},"Config":{},
+                    "State":{"Status":"created","Pid":0},"Config":{}, "Path":"/fixture","Args":[],
+                    "NetworkSettings":{"Networks":{}},
                     "HostConfig":{"NetworkMode":"none","Privileged":False},"Mounts":[]}
         plan = base | {"accepted":True,"signedPlanSha256":"f"*64}
         backup = base | {"accepted":True,"restoreIsolated":True,"manifestVerified":True,
@@ -19,7 +20,7 @@ class EnrollmentRecipes(unittest.TestCase):
         observed = base | {"objectId":self.node,"imageDigest":self.image,"announcerDisabled":True}
         self.attempt = base | {"planSha256":a.sha(a.enc(plan)),"backupSha256":a.sha(a.enc(backup)),
                                "objectId":self.node,"imageDigest":self.image,
-                               "definitionSha256":a.sha(a.enc(docker.definition(self.row)))}
+                               "definitionSha256":docker.definition_digest(self.row)}
         self.evidence = (plan,backup,observed,self.attempt)
 
     def render(self):

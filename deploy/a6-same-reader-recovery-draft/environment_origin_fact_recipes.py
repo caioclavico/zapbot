@@ -46,7 +46,7 @@ def verify(raw, member, binding, fact):
 
 def render(manifest, ident, journal, generation, evidence, row):
     plan, backup, observed, attempt = evidence
-    definition = a.sha(a.enc(readback.definition(row)))
+    definition = readback.definition_digest(row)
     a.need(all(x["environment"] == "test" and x["environmentId"] == ident for x in evidence) and
            all(isinstance(x, str) and HEX.fullmatch(x) for x in
                (ident, generation, manifest["enrollmentSha256"], definition,

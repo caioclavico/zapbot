@@ -3,6 +3,8 @@ import re
 
 import environment_acceptance as a
 import environment_origin_fact_recipes as facts
+import environment_test_registration_recipes as registration
+import environment_build_role_recipes as build_roles
 import origin_readback_adapter as readback
 import test_opener_contract as opener
 import test_build_provenance as provenance
@@ -12,7 +14,7 @@ import recovery_proof_lifecycle as proof
 DEFINITION="guarded/reader-definition-v3.json"
 DEFINITION_CODE="guarded/reader_definition_v3.py"
 OPENER_UNIT="guarded/odisseu-a6-scope-opener.service"
-RUNTIME_RECORDS=frozenset({DEFINITION,OPENER_UNIT,isolation.SUDO_POLICY,proof.PROOF,provenance.RECORD}) | facts.RECORDS
+RUNTIME_RECORDS=frozenset({DEFINITION,OPENER_UNIT,isolation.SUDO_POLICY,proof.PROOF,provenance.RECORD}) | facts.RECORDS | registration.REGISTRATION_RECORDS | build_roles.RECORDS
 HEALTH_PIN=re.compile(rb'(?m)^assert hashlib\.sha256\(canonical\(HEALTH\)\)\.hexdigest\(\)==[\x22\x27]([0-9a-f]{64})[\x22\x27]\s*$')
 
 
@@ -45,15 +47,17 @@ def render(m,ident,journal,files):
     a.need((a.sha(executable),mode)==(m["files"][DEFINITION_CODE]["sha256"],m["files"][DEFINITION_CODE]["mode"]),
            "origin-test-reader-sealed-definition-drift")
     definition=project_reader_definition(row,executable)
-    unit,generation,_=opener.load(m,ident,journal)
+    unit,generation,opener_record=opener.load(m,ident,journal)
     attempt=evidence[3]
     proof_context={"environmentId":ident,"generation":generation,
                    "originJournalSha256":a.sha(journal),"enrollmentSha256":m["enrollmentSha256"],
                    "objectId":attempt["objectId"],"definitionSha256":attempt["definitionSha256"]}
-    a.need(a.sha(a.enc(readback.definition(row)))==proof_context["definitionSha256"],
+    a.need(readback.definition_digest(row)==proof_context["definitionSha256"],
            "origin-test-proof-definition-divergent")
     initial=proof.pending(proof_context)
     proof.check_pending(initial,proof_context,a.sha(initial))
     return ({DEFINITION:(a.enc(definition),0o644),OPENER_UNIT:(unit,0o644),proof.PROOF:(initial,0o600)}
             | isolation.sudo_record(ident,journal) | facts.render(m,ident,journal,generation,evidence,row)
-            | provenance.render(m,ident,journal))
+            | provenance.render(m,ident,journal)
+            | registration.render(m,ident,journal,unit,generation,opener_record)
+            | build_roles.render(m,ident,journal))

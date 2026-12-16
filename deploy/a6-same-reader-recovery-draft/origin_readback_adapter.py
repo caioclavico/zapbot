@@ -42,8 +42,22 @@ def inspect_lab_node(object_id):
 
 
 def definition(row):
-    """Bind Docker's installed configuration; not the serialized inspect state."""
-    return {k:row[k] for k in ("Name","Image","Config","HostConfig","Mounts")}
+    """One test digest contract for creation, admission, restart and proof."""
+    node = {k:row[k] for k in ("Id","Name","Image","Path","Args","Config","HostConfig")}
+    mounts = row["Mounts"]
+    accept.need(len({m["Destination"] for m in mounts}) == len(mounts),
+                "genesis-test-node-ambiguous-mounts")
+    networks = row["NetworkSettings"]["Networks"]
+    accept.need(isinstance(networks,dict),"genesis-test-node-network-definition-invalid")
+    # IP, endpoint and State can change on a legitimate restart.
+    node["Mounts"] = sorted(mounts,key=lambda m:m["Destination"])
+    node["Networks"] = {n:{k:v.get(k) for k in ("NetworkID","Aliases","IPAMConfig","Links","DriverOpts")}
+                        for n,v in networks.items()}
+    return node
+
+
+def definition_digest(row):
+    return accept.sha(accept.enc(definition(row)))
 
 
 def readback_input(environment_id, *, include_docker_row=False):
@@ -78,7 +92,7 @@ def readback_input(environment_id, *, include_docker_row=False):
                 env.get("RELEASE_ANNOUNCER_ENABLED")=="false" and
                 env.get("RELEASE_ANNOUNCEMENT_GROUP_BATCH","false")=="false" and
                 row["State"]["Status"]=="created" and row["State"]["Pid"]==0 and
-                accept.sha(accept.enc(checked))==node["definitionSha256"],
+                definition_digest(row)==node["definitionSha256"],
                 "genesis-test-node-live-definition-divergent")
     accept.need(accept.observe()==host,"genesis-test-host-drift")
     origin={"environment":"test","environmentId":ident}

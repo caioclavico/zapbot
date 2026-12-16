@@ -19,7 +19,6 @@ from pathlib import Path
 
 import environment_acceptance as safe
 import origin_readback_adapter as readback
-import same_object_enrollment as enrolled
 import test_opener_contract as opener
 
 ROOT=Path("/var/lib/odisseu-a6-test-origin")
@@ -252,6 +251,7 @@ class ReadOnlyTestRuntime:
                    r["boot"],r["objectId"],r["imageDigest"],r["openerUnitSha256"])==
                   (self.ident,enrollment_hash,self.generation.name,safe.sha(self.journal_raw),self.boot,
                    origin["objectId"],origin["imageDigest"],manifest["openerUnitSha256"]) and
+                  r["definitionSha256"]==origin["definitionSha256"] and
                   all(regex(HEX,r[k]) for k in ("attempt","scopeSession","scopeKeySha256","scopeSha256",
                                              "definitionSha256","openerUnitSha256")) and
                   regex(INV,r["openerInvocation"]) and
@@ -274,7 +274,9 @@ class ReadOnlyTestRuntime:
         r=self.record
         row=docker_state(r["objectId"])
         safe.need(row["Id"]==r["objectId"] and row["Image"]=="sha256:"+r["imageDigest"] and
-                  enrolled.digest(enrolled.measure(row))==r["definitionSha256"],
+                  readback.definition_digest(row)==r["definitionSha256"] and
+                  row["Config"]["User"]=="1000:1000" and row["HostConfig"]["Privileged"] is False and
+                  not row["HostConfig"].get("CapAdd") and row["HostConfig"]["RestartPolicy"]["Name"]=="no",
                   "same-node-runtime-object-divergent")
         for required in ("RELEASE_ANNOUNCER_ENABLED=false",):
             safe.need(required in row["Config"]["Env"],"same-node-announcer-not-disabled")

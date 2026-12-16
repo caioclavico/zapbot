@@ -6,7 +6,8 @@ class OriginReadback(unittest.TestCase):
     def run_case(self, change=None, substitute_receipt=False):
         h={"instanceId":"42"}
         ident=a.accept.sha(a.accept.enc(h))
-        doc={"Id":"a"*64,"Image":"sha256:"+"b"*64,"Name":a.NODE_NAME,
+        doc={"Id":"a"*64,"Image":"sha256:"+"b"*64,"Name":a.NODE_NAME,"Path":"/fixture","Args":[],
+             "NetworkSettings":{"Networks":{"none":{"NetworkID":"lab"}}},
              "Config":{"Labels":{"odisseu.environment.test":ident},
                        "Env":["RELEASE_ANNOUNCER_ENABLED=false"]},
              "HostConfig":{"NetworkMode":"none","PortBindings":{}},
@@ -16,7 +17,7 @@ class OriginReadback(unittest.TestCase):
         node={"kind":"TEST_GENESIS_NODE_ROLE_V1","environmentId":ident,
               "enrollmentSha256":"c"*64,"acceptedSha256":a.accept.sha(recorded),
               "objectId":doc["Id"],"imageDigest":"b"*64,"transaction":"d"*48,
-              "definitionSha256":a.accept.sha(a.accept.enc(a.definition(doc)))}
+              "definitionSha256":a.definition_digest(doc)}
         if substitute_receipt: recorded=b"not the accepted receipt"
         if change: change(doc)
         def read(path,*args):
@@ -37,5 +38,6 @@ class OriginReadback(unittest.TestCase):
         for f in (lambda d:d["State"].update(Status="running",Pid=99),
                   lambda d:d["Config"]["Env"].append("RELEASE_ANNOUNCER_ENABLED=true"),
                   lambda d:d["HostConfig"].update(NetworkMode="bridge"),
-                  lambda d:d["Mounts"].append({"Type":"bind"})):
+                  lambda d:d["NetworkSettings"]["Networks"]["none"].update(NetworkID="foreign"),
+                  lambda d:d["Mounts"].append({"Type":"bind","Destination":"/private"})):
             with self.assertRaises(ValueError):self.run_case(f)

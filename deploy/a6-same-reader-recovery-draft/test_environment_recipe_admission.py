@@ -15,7 +15,7 @@ class EvidenceRecipes(unittest.TestCase):
         d=json.loads(Path(__file__).with_name("guard-disposition.json").read_bytes())["guards"]
         report=recipes.obligations(d,GENERATED)
         self.assertEqual(report["total"],35)
-        self.assertEqual(len(report["missing"]),19)
+        self.assertEqual(len(report["missing"]),13)
         self.assertIn("guarded/production-rehearsal-proof.json",report["futureEvidence"])
         self.assertNotIn("guarded/authenticated-rollback-provenance.json",report["futureEvidence"])
         self.assertEqual(recipes.RECIPE_PHASE["guarded/authenticated-rollback-provenance.json"],
@@ -40,7 +40,8 @@ class EvidenceRecipes(unittest.TestCase):
 
     def test_genesis_only_materializes_test_pending_fixture(self):
         ident, generation, enrollment = ("a" * 64, "b" * 64, "c" * 64)
-        row={"Name":"/fixture","Image":"fixture only",
+        row={"Id":"d"*64,"Name":"/fixture","Image":"fixture only","Path":"/fixture","Args":[],
+             "NetworkSettings":{"Networks":{}},
              "Config":{"Healthcheck":{"Test":["CMD","alive"]}},
              "HostConfig":{"RestartPolicy":{"Name":"no"},"NetworkMode":"none"}, "Mounts":[]}
         pinned=a.sha(json.dumps(row["Config"]["Healthcheck"],sort_keys=True,separators=(",",":")).encode())
@@ -48,12 +49,14 @@ class EvidenceRecipes(unittest.TestCase):
         files={runtime.DEFINITION_CODE:(program,0o644)}
         manifest={"enrollmentSha256":enrollment,"files":{runtime.DEFINITION_CODE:
                   {"sha256":a.sha(program),"mode":0o644}}}
-        attempt={"objectId":"d"*64,"definitionSha256":a.sha(a.enc(runtime.readback.definition(row))),
+        attempt={"objectId":"d"*64,"definitionSha256":runtime.readback.definition_digest(row),
                  "environment":"test","environmentId":ident}
         with patch.object(runtime.readback,"readback_input",return_value=((None,None,None,attempt),row)), \
              patch.object(runtime.opener,"load",return_value=(b"unit fixture",generation,{})), \
              patch.object(runtime.facts,"render",return_value={}), \
-             patch.object(runtime.provenance,"render",return_value={}):
+             patch.object(runtime.provenance,"render",return_value={}), \
+             patch.object(runtime.registration,"render",return_value={}), \
+             patch.object(runtime.build_roles,"render",return_value={}):
             pending_raw,mode=runtime.render(manifest,ident,a.enc(attempt),files)[proof.PROOF]
             self.assertEqual(mode,0o600)
             self.assertEqual(a.obj(pending_raw)["state"],"pending")
