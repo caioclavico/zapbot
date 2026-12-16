@@ -11,6 +11,12 @@ class ProtectedStage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     s.install_unit(name,b"[Unit]\nDescription=odisseu-a6-test-origin\nExecStart=/bin/true\n")
             self.assertEqual(list(Path(d).iterdir()),[])
+    def test_signed_bytes_do_not_admit_an_opener(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(s,"UNIT_DIR",Path(d)):
+            draft=b"[Unit]\nDescription=odisseu-a6-test-origin\nExecStart=/bin/true\n"
+            with self.assertRaisesRegex(ValueError,"official-opener-contract-unavailable"):
+                s.install_unit(s.OPENER,draft)
+            self.assertEqual(list(Path(d).iterdir()),[])
     def test_systemd_observation_requires_loaded_exact_and_current(self):
         good=f"LoadState=loaded\nFragmentPath={s.UNIT_DIR/s.SUPERVISOR}\nNeedDaemonReload=no\n"
         for response,result in [(good,True),(good.replace("=loaded","=not-found"),False),

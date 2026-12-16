@@ -14,6 +14,7 @@ import origin_readback_adapter as readback
 
 UNIT_DIR=Path("/etc/systemd/system")
 PACKAGE=Path("/usr/local/lib/odisseu-a6-test-origin-supervisor")
+SUPERVISOR_SHIPPED_SHA256="7a828edec0e659ddab37759e19c64b05801caeda2b76b448b460ebc0cb7f213c"
 SUPERVISOR_EXEC=b"ExecStart=/usr/bin/python3 -E -s -B /usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_supervisor.py"
 SUPERVISOR="odisseu-a6-test-origin-supervisor.service"
 OPENER="odisseu-a6-test-origin-opener.service"
@@ -49,14 +50,24 @@ def unit_ok(name):
     return fields=={"LoadState":"loaded","FragmentPath":expected,"NeedDaemonReload":"no"}
 
 
+def require_official_opener_contract(raw):
+    # A signed byte hash alone does not admit a privileged unit. The actual
+    # test-only opener runtime/entrypoint has not been registered or reviewed
+    # against the new journal, so there is no approved contract to consume.
+    raise ValueError("test-genesis-official-opener-contract-unavailable")
+
+
 def install_unit(name, raw):
     a.need(name in {SUPERVISOR,OPENER},"test-genesis-unit-name-refused")
     path=UNIT_DIR/name
     a.need(absent(path),"test-genesis-unit-already-exists")
     a.need(raw.startswith(b"[Unit]\n") and b"odisseu-a6-test-origin" in raw,
            "test-genesis-unit-not-test-scoped")
+    if name==OPENER:
+        require_official_opener_contract(raw)
     if name==SUPERVISOR:
-        a.need([x for x in raw.splitlines() if x.startswith(b"Exec")]==[SUPERVISOR_EXEC],
+        a.need(a.sha(raw)==SUPERVISOR_SHIPPED_SHA256 and
+               [x for x in raw.splitlines() if x.startswith(b"Exec")]==[SUPERVISOR_EXEC],
                "test-genesis-supervisor-command-divergent")
     fd=int(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644))
     with os.fdopen(fd,"wb") as f:
@@ -141,6 +152,7 @@ class TestSupervisor(readback.AcceptedTestInputs):
                          "kind":"TEST_GENESIS_REGISTRATION_PENDING_V1"},
                "test-genesis-registrar-receipt-divergent")
         self.opener=a.private(a.ROOT/"opener.unit",32768)
+        require_official_opener_contract(self.opener)
         a.need(a.sha(self.opener)==m["units"][OPENER] and
                a.sha(unit_bytes(UNIT_DIR/SUPERVISOR))==m["units"][SUPERVISOR] and unit_ok(SUPERVISOR),
                "test-genesis-systemd-entry-unverified")

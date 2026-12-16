@@ -23,8 +23,10 @@ def main():
     raw=a.private(a.ROOT/"supervisor.unit",32768)
     a.need(a.sha(raw)==m["units"][supervisor.SUPERVISOR],
            "test-genesis-supervisor-manifest-drift")
-    a.need(a.sha(a.private(a.ROOT/"opener.unit",32768))==m["units"][supervisor.OPENER],
+    opener=a.private(a.ROOT/"opener.unit",32768)
+    a.need(a.sha(opener)==m["units"][supervisor.OPENER],
            "test-genesis-opener-manifest-drift")
+    supervisor.require_official_opener_contract(opener)
     origin=a.ROOT/"genesis"
     origin.mkdir(mode=0o700,exist_ok=False)
     a.write_new(origin/"registration.pending",a.enc(

@@ -56,10 +56,10 @@
     "ORIGIN-READBACK.md": "628ae4f2a89d3b23774e6d0adc2483e8a208223ae1a0b149ddc0489f95388d2e",
     "origin_readback_adapter.py": "7dc797a62ee6b5b276490d7c3e26b087c26044a3155846f214982950718489dd",
     "test_origin_readback_adapter.py": "fbab64df468bc67226ff7ea686e16f1f862e855590b1fdf208595e6d2c3f6cae",
-    "TEST-SYSTEMD-GENESIS.md": "858f716c2ca8374d72e102deec27e5e6edf9e8b7bbde85738f9772eeab899530",
-    "protected_test_supervisor.py": "f8e389006282a93dfaaafc4ab208028792ec7b24b1b25fe097cc74bcd1deb3e8",
-    "protected_test_registrar.py": "7b9c9cf8c0722c4ad90a368730c88674bb688180fc445d0dd97b44a34a535411",
-    "test_protected_test_supervisor.py": "4e103757b56cebb17072a41d03bba0fabade796371170abee131d188d2f2c6a6",
+    "TEST-SYSTEMD-GENESIS.md": "131bfcb6e3ccf01ef0c86ccb8d6027f7a6506836795c7bb877be58607aa51e4e",
+    "protected_test_supervisor.py": "b3a654012207f80af115602865594a1df4d36998e70fb5c774e4eb0ef9c5f58f",
+    "protected_test_registrar.py": "1ac8d6ba2edd3067469ba9ae6aadea1a1b4ec666fc517d820fe72fcc94b8d2b1",
+    "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "7a828edec0e659ddab37759e19c64b05801caeda2b76b448b460ebc0cb7f213c"
   }
 }
