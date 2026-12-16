@@ -15,3 +15,13 @@ its remaining dependencies from that image. The database workspace remains a
 private copy made by the existing isolated audit; no production path is
 writable. The adapter restores the previous code path and removes its temporary
 mount source once the audit returns.
+
+## Clone creation budget
+
+The isolated disk INSERT has a separate 720-second budget (production measured
+264 seconds). Persist an exclusive intent before INSERT, then seal the returned
+zonal operation name, ID and target ID before polling. Resume polls that same
+operation, never issues a new INSERT and keeps the original deadline. Only an
+explicit IAM denial for the exact snapshot-use permission is retryable as a
+fresh rejected request; timeout or ambiguous acknowledgment is not. No
+snapshot is deleted. Budget data has no snapshot, disk, project or account IDs.

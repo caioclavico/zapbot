@@ -1,0 +1,16 @@
+{
+  "basis": "Observed production durations in seconds, with conservative caps and separately measured rehearsal required.",
+  "coldWatchdogSeconds": 4200,
+  "stages": {
+    "snapshot": {"observedSeconds": 111, "limitSeconds": 720},
+    "snapshotExactVmIamEffective": {"limitSeconds": 720, "includedIn": "snapshot"},
+    "restoreUseIamEffective": {"observedSecondsUpperBound": 84, "limitSeconds": 540},
+    "verifierBootAndSsh": {"observedSeconds": 76, "limitSeconds": 180, "overlapsWith": "restoreUseIamEffective"},
+    "cloneCreate": {"observedSeconds": 264, "limitSeconds": 720},
+    "readOnlyAttach": {"limitSeconds": 210},
+    "sourceReadAndLogic": {"observedSeconds": 48, "limitSeconds": 420},
+    "restoredChecksumsAndLogic": {"limitSeconds": 540},
+    "publishAndAcceptProof": {"limitSeconds": 150},
+    "isolationCleanupAndResume": {"limitSeconds": 420}
+  }
+}

@@ -1,7 +1,9 @@
 {
   "files": {
-    "deploy/a6-restore-audit-private/README.md": "f6e9b361ac6fcc261f4b7e4bc3cb5443820ec3340555688b809b9a65b800a74b",
+    "deploy/a6-restore-audit-private/README.md": "0b56ff251f0cd7051fd0d60a92541b8a215e0c928145eda09f9bdcd15b762851",
+    "deploy/a6-restore-audit-private/budgets.json": "0f60349632ff7dbf2a916668c6855c13908bb2f91a7c9e868c95afd84b723b60",
     "deploy/a6-restore-audit-private/private_audit.py": "606badc365ee5dce909f1a893b79f25ae9cb84ae5ec9bb016361b5a87312c9f6",
+    "deploy/a6-restore-audit-private/restore_operation.py": "99188374002ec0ae9906279c6f0856108618babccb7292d29587b92041d9132a",
     "deploy/a6-restore-audit-private/test_private_audit.py": "26eccad2905f002c4c8a6a30a3d0b541c31212f46434cfccee6d56249eaf890f",
     "modules/pokemon/infrastructure/pokemon/infrastructure/datomic/xp_reconciliation.clj": "211462602711b344de270632cfc0ace1ece8fb08cae08c263a470ab0ab2c7cde",
     "scripts/a6_post_v3_backup.py": "c9848c95956d8a017fa5bd7d1228e74dd56a383ce0123f0ae879a4ad8ddb3c79",
