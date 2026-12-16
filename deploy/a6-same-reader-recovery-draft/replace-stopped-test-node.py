@@ -91,6 +91,22 @@ def prepare(ident,eh,accepted,image):
     a.write_new(BOOK/"previous-role.sig",a.private(ROOT/"node-role.sig",128))
     a.write_new(BOOK/"prepare-reserved.json",a.enc({"oldObject":old["Id"],"previous":receipt(old)}))
     new=r.inspect_lab_node(create(ident,image))
+    persist_intent(ident,eh,accepted,old,new)
+
+def recover_prepare(ident,eh,accepted,image):
+    # An earlier prepare reserved and created before its audit failed. Resume
+    # only the audit, never creation or any uncertain rename.
+    r.readback_input(ident)
+    reserved=a.obj(read("prepare-reserved.json"))
+    old=row(FINAL); new=row(NEW)
+    a.need(reserved=={"oldObject":old["Id"],"previous":receipt(old)} and
+           a.private(ROOT/"node-role.json")==read("previous-role.json") and
+           a.private(ROOT/"node-role.sig",128)==read("previous-role.sig") and
+           not any(os.path.lexists(BOOK/n) for n in ("intent.json","rename-reserved.json","commit-reserved.json")),
+           "test-supersession-observed-preparation-divergent")
+    persist_intent(ident,eh,accepted,old,new)
+
+def persist_intent(ident,eh,accepted,old,new):
     summary=audit.review(old,new,a.obj(a.private(PROFILE)),ident)
     intent={"kind":"TEST_STOPPED_NODE_SUPERSESSION_V1","environmentId":ident,"enrollmentSha256":eh,
          "acceptedSha256":a.sha(accepted),"previousId":old["Id"],"candidateId":new["Id"],
@@ -151,7 +167,7 @@ def commit(ident,eh,accepted,image):
                          "testNodeState":"created","pid":0,"ociReattested":False,"backupRetested":False}))
 
 if __name__=="__main__":
-    actions={"prepare":prepare,"select":select,"commit":commit}
+    actions={"prepare":prepare,"recover-prepare":recover_prepare,"select":select,"commit":commit}
     if len(sys.argv)!=2 or sys.argv[1] not in actions: raise SystemExit("test-supersession-arguments-refused")
     with lock():
         ident,eh,accepted,context_enrolled,image,context_jvm=only_test()

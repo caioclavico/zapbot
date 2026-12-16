@@ -56,9 +56,13 @@ def review(old,new,profile,ident):
     # Docker canonicalizes this public profile. Compare semantics, not spacing.
     a.need(live==profile and set(profile)<=SEC_KEYS and profile["defaultAction"]!="SCMP_ACT_ALLOW",
            "test-node-seccomp-profile-divergent")
-    a.need(new["Mounts"]==old["Mounts"] and set(m["Destination"] for m in new["Mounts"])==READ_ONLY|{r.SESSION_MOUNT}
-           and all(m["Type"]=="bind" and m["RW"]==(m["Destination"]==r.SESSION_MOUNT) for m in new["Mounts"]),
-           "test-node-mount-field-divergent")
+    old_mounts={m["Destination"]:m for m in old["Mounts"]}; new_mounts={m["Destination"]:m for m in new["Mounts"]}
+    a.need(len(new_mounts)==len(new["Mounts"]) and len(old_mounts)==len(old["Mounts"]) and
+           set(new_mounts)==set(old_mounts)==READ_ONLY|{r.SESSION_MOUNT},"test-node-mount-members-divergent")
+    for dst,mount in new_mounts.items():
+        different=sorted(k for k in mount.keys()|old_mounts[dst].keys() if mount.get(k)!=old_mounts[dst].get(k))
+        a.need(not different, "test-node-mount-field-divergent:"+",".join(different))
+        a.need(mount["Type"]=="bind" and mount["RW"]==(dst==r.SESSION_MOUNT),"test-node-mount-access-divergent")
     nw=new["NetworkSettings"]["Networks"]; ow=old["NetworkSettings"]["Networks"]
     a.need(set(nw)==set(ow)=={r.TEST_NETWORK} and
            all(nw[r.TEST_NETWORK].get(k)==ow[r.TEST_NETWORK].get(k) for k in ("NetworkID","IPAMConfig","Links","DriverOpts")) and

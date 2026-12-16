@@ -57,7 +57,7 @@
     "origin_readback_adapter.py": "8c6aef9319ad60b0d93704e261353a0448404ec84eaafe402b02f13069fa8abe",
     "test_origin_readback_adapter.py": "9dbec8c182c2bf4a7a116278cfa94d8f17d4dbdeadc03f87d13eaba2affad736",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "f05cc371745c5ebf094dcc5081b1fda3f5c9fddae367a08e7d3690487e32c8de",
+    "protected_test_supervisor.py": "0c1a952c95d26f10592988464fbf8f7a0ad23a4677b36173afb96c8390787128",
     "protected_test_registrar.py": "f62059f9bc5dc2f47875e19a4718c076c158cb2f8b208f6746fdd98f1e3ae89a",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
@@ -114,11 +114,13 @@
     "test_protected_test_same_node_actuation.py": "c67438223d2687df7eb0b353bb11de5aaff44276203ccdd03cd1c7c74e6d1806",
     "TEST-ENROLLED-NODE-SHUTDOWN-BARRIER.md": "fcf37e3be9f84151aa54a07703413e9fdab3d04a0a47a126939312e5db43f0c7",
     "TEST-NATIVE-RECOVERY-PROVIDERS.md": "be00119114d91e2432ec1b369904386248e28b2007d8c9f1670e20776ddb0aad",
-    "review-isolated-node-definition.py": "7be2c94c09578af67202a6d580e1ba31b69576fa6cfe85f95d54d4425f43dace",
-    "replace-stopped-test-node.py": "d7c155b08c6f7860cbe1e6b01fcdc4000d11d1c6c77a428672c0026b2812a551",
+    "review-isolated-node-definition.py": "86efae904068e6055fe33af49f14f6b25abdc04a8a79460cca69f82715e5f263",
+    "replace-stopped-test-node.py": "25704214d9a04efc85592e5bb8742d5f0e4c115f80785a9a1e97768b7f17cb7e",
     "protected_test_socket_retirement.py": "a91a45b52ab3648b9fa9641d5451fae5b0b2c7c623d9e066c55377b69e4b1f63",
     "test_protected_test_socket_retirement.py": "0a21e55ca09b9682b0d9121c6845ea1e7e03936c111be16f07524d70d1686d09",
     "same_node_native_delivery.py": "1fb84d37da0ec2d50179884cda38d32e8394162b8c76061fd0eb62c9f883c091",
-    "test_same_node_native_delivery.py": "6824892399f0c5afbadfec7fe5ca93a791541056df5249c13bb56252965b62f9"
+    "test_same_node_native_delivery.py": "6824892399f0c5afbadfec7fe5ca93a791541056df5249c13bb56252965b62f9",
+    "protected_test_opener_endpoint_pins.py": "a03e1fb8dc422fa86d7b428fe3ad8be173eac7e8c3f1ba1760116d6558ab9402",
+    "test_protected_test_opener_endpoint_pins.py": "bd41908b6d7f31960ac8040ff7c8d5e2ab3d72e5c038331868f620c06ec7294e"
   }
 }
