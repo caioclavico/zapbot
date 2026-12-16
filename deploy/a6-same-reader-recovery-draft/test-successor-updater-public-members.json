@@ -1,0 +1,33 @@
+{
+  "schema": "TEST_SUCCESSOR_UPDATER_PUBLIC_MEMBERS_V1",
+  "testOnly": true,
+  "registrationAdmitted": false,
+  "productionAdmitted": false,
+  "members": {
+    "protected_test_registered_successor.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_registered_successor.py",
+      "mode": "0600",
+      "sha256": "2c19a15ba3b573cf21ca5a39e6fe240cf52d933b0867d5c5a998e14f213820a3"
+    },
+    "protected_test_successor_admission.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_successor_admission.py",
+      "mode": "0600",
+      "sha256": "a08c9c5ab5b7b358737b43b28c4d7e8ac880316aab1ace46cb33d554bfa4aece"
+    },
+    "protected_test_successor_systemd.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_successor_systemd.py",
+      "mode": "0600",
+      "sha256": "09b729cf1c0e719ec7436e8cba998bedef1f79791e016334683497abd9780872"
+    },
+    "protected_test_update_transaction.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_update_transaction.py",
+      "mode": "0600",
+      "sha256": "d0e2b9f5ce90164f78aa6bed88fda7e3222b51ce3177814a0b90a9e801b8ba16"
+    },
+    "protected_test_generation_readback.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-successor/protected_test_generation_readback.py",
+      "mode": "0600",
+      "sha256": "83984a80b4d06f9cccb3692d092156e2a686377c6ec2c0e2b51f9ff7792a5a44"
+    }
+  }
+}
