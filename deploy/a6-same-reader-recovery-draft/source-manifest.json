@@ -45,13 +45,16 @@
     "test_environment_origin_contract.py": "bf568315c720491df9880469290973bfcbfd3ec84821e7268cd003219725143d",
     "ENVIRONMENT-ORIGIN.md": "7d3de11ad091e17685cd7ccf53d0d077470e915d4f07a9a55d7b96c2d99be2dc",
     "ENVIRONMENT-ORIGIN-MEASURED.md": "2cbf6b8d5916fe5c8b2512478ae5bd4ba794ab63a01b1ec8c45a0a2927b7c994",
-    "host_genesis_entry.py": "f5cdac9f6609305e4a79d4a6a67350adb2a3487e7946efda8e87f39b19510d75",
-    "test_host_genesis_entry.py": "381e7847d1b1e3dcda5a620af1ed5804d959a3253b0fa38bbcffa58c801a7996",
+    "host_genesis_entry.py": "0dd3401b06119fd43a6037423c0ca0a81345e7b0de431ab252d73ebaeaad5c84",
+    "test_host_genesis_entry.py": "70276beee294dae2a5bb57ba64eb1860f639098d20376b368d9746096d6ab360",
     "TEST-HOST-GENESIS.md": "d47606c41600d68458899fdb2f1b289cafb417b8ba7add8b12229a8df7e4dfcc",
     "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e",
     "environment_acceptance.py": "54b4d0f60f3f909ed365570d50a071dd3b50930186c7ecf85e01401474b4a2a3",
     "test_environment_acceptance.py": "5fa94d9c0385ee9cd134f78d24169173cbb81118386ceb93c99d4dae7e43a5cd",
     "TEST-ENVIRONMENT-ACCEPTANCE.md": "6ddb48ac6ad888ded1206d0c6501d72fdfc81b82ee4a1a7905f1470e0223151f",
-    "TEST-ACCEPTANCE-RUNBOOK.md": "4fabf92fca8416964245894846b23070b729605f3db80cbba44ecb06dd525f36"
+    "TEST-ACCEPTANCE-RUNBOOK.md": "4fabf92fca8416964245894846b23070b729605f3db80cbba44ecb06dd525f36",
+    "ORIGIN-READBACK.md": "628ae4f2a89d3b23774e6d0adc2483e8a208223ae1a0b149ddc0489f95388d2e",
+    "origin_readback_adapter.py": "7dc797a62ee6b5b276490d7c3e26b087c26044a3155846f214982950718489dd",
+    "test_origin_readback_adapter.py": "fbab64df468bc67226ff7ea686e16f1f862e855590b1fdf208595e6d2c3f6cae"
   }
 }

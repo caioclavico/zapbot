@@ -33,14 +33,23 @@ class AdapterFixture:
         self.journal=digest(encode(attempt))
         return plan,back,obj,attempt
     @contextlib.contextmanager
-    def stage_generation(self,ident,files,seal):
+    def stage_generation(self,ident,files,seal,journal):
         self.files,self.seal=files,seal
+        assert digest(journal)==self.journal
         yield self
     def register_protected_systemd_units(self): self.registered=True
     def observe_complete_install(self):
         return {"sealed":self.seal,"environmentId":ID,"supervisorRegistered":True,
                 "openerRegistered":not self.bad_readback,"journalSha256":self.journal}
     def commit(self): self.committed=True
+
+class DriftFixture(AdapterFixture):
+    def enroll_and_read_accepted_test_origin(self, ident):
+        plan,back,obj,attempt=super().enroll_and_read_accepted_test_origin(ident)
+        if self.registered:
+            obj={**obj,"objectId":"f"*64}
+        return plan,back,obj,attempt
+
 
 class Genesis(unittest.TestCase):
     def setUp(self):
@@ -67,5 +76,11 @@ class Genesis(unittest.TestCase):
         b=AdapterFixture()
         b.bad_readback=True
         with self.assertRaisesRegex(ValueError,"full-readback-divergent"):
+            materialize(b,self.inventory,self.files)
+        self.assertFalse(b.committed)
+
+    def test_evidence_drift_during_registration_refuses_commit(self):
+        b=DriftFixture()
+        with self.assertRaisesRegex(ValueError,"evidence-changed-before-commit"):
             materialize(b,self.inventory,self.files)
         self.assertFalse(b.committed)
