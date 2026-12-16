@@ -158,6 +158,63 @@ def physical_manifest(p):
     return rows
 
 
+def write_new(path, data):
+    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    d=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+
+def lineage(e,host,enroll_hash,manifest):
+    return {"purpose":e["purpose"],"kind":"LOCAL_TEST_BACKUP_AND_RESTORE_V1",
+            "host":host,"enrollmentSha256":enroll_hash,"planSha256":e["planSha256"],
+            "backupId":e["backupId"],"manifestSha256":sha(enc(manifest)),
+            "seedSha256":e["seedSha256"],"sourceFilesystem":e["sourceFilesystem"],
+            "restoreFilesystem":e["restoreFilesystem"]}
+
+
+def create_cold_backup(e,host,enroll_hash):
+    # The synthetic Datomic writer must already have been gracefully drained.
+    # A read-only mounted seed pins the immutable result received from that stage.
+    seed=ROOT/"seed"/"db"
+    backup=ROOT/"backup"
+    restore=ROOT/"restore"
+    seed_device=private_dir(seed).st_dev
+    need(seed_device not in {e["sourceFilesystem"],e["restoreFilesystem"]} and
+         os.statvfs(seed).f_flag & os.ST_RDONLY,"test-origin-cold-seed-not-isolated")
+    need(private_dir(backup).st_dev==e["sourceFilesystem"] and
+         private_dir(restore).st_dev==e["restoreFilesystem"] and
+         os.path.ismount(backup) and os.path.ismount(restore) and
+         not os.statvfs(backup).f_flag & os.ST_RDONLY and
+         not os.statvfs(restore).f_flag & os.ST_RDONLY,"test-origin-target-filesystems-divergent")
+    manifest=physical_manifest(seed)
+    need(sha(enc(manifest))==e["seedSha256"],"test-origin-cold-seed-divergent")
+    fact=lineage(e,host,enroll_hash,manifest)
+    pending=ROOT/"backup-pending.json"
+    measured=ROOT/"backup-lineage.measured.json"
+    if measured.exists():
+        need(private(measured)==enc(fact) and
+             physical_manifest(backup/"db")==manifest==physical_manifest(restore/"db"),
+             "test-origin-existing-lineage-divergent")
+        return {"testBackupAndRestoreMeasured":True,"reused":True}
+    need(not os.path.lexists(backup/"db") and not os.path.lexists(restore/"db"),
+         "test-origin-backup-or-restore-already-exists")
+    write_new(pending,enc(fact))
+    for original,target in ((seed,backup/"db"),(backup/"db",restore/"db")):
+        shutil.copytree(original,target)
+        os.chmod(target,0o700)
+        need(physical_manifest(target)==manifest,"test-origin-copy-divergent")
+        subprocess.run(["/usr/bin/sync","-f",str(target)],check=True,timeout=30)
+    need(observe()==host and physical_manifest(seed)==manifest,"test-origin-post-copy-drift")
+    write_new(measured,enc(fact))
+    return {"testBackupAndRestoreMeasured":True,"reused":False}
+
+
 def observed_files(e, host, enroll_hash):
     source=ROOT/"backup"/"db"
     restored=ROOT/"restore"/"db"
@@ -172,16 +229,14 @@ def observed_files(e, host, enroll_hash):
     # verifier. Never copy a production key or accept a rehearsal status.
     pub=private(AUTH/"restore-verifier.pub",4096)
     need(sha(pub)==e["verifierPublicSha256"],"test-origin-restore-key-divergent")
-    lineage_raw=private(ROOT/"backup-lineage.json"); lineage=obj(lineage_raw)
+    lineage_raw=private(ROOT/"backup-lineage.json"); lineage_record=obj(lineage_raw)
     issuer=private(AUTH/"issuer.pub",4096)
     need(sha(issuer)==obj(private(AUTH/"trust.json"))["issuerPublicSha256"],
          "test-origin-issuer-divergent")
     verify_signature(lineage_raw,private(ROOT/"backup-lineage.sig",128),issuer)
-    need(lineage=={"purpose":e["purpose"],"kind":"LOCAL_TEST_BACKUP_AND_RESTORE_V1",
-         "host":host,"enrollmentSha256":enroll_hash,"planSha256":e["planSha256"],
-         "backupId":e["backupId"],"manifestSha256":sha(enc(manifest)),
-         "seedSha256":e["seedSha256"],"sourceFilesystem":e["sourceFilesystem"],
-         "restoreFilesystem":e["restoreFilesystem"]}, "test-origin-lineage-divergent")
+    need(lineage_record==lineage(e,host,enroll_hash,manifest) and
+         private(ROOT/"backup-lineage.measured.json")==lineage_raw,
+         "test-origin-lineage-divergent")
     expected={"lineageSha256":sha(lineage_raw),"purpose":e["purpose"],"kind":"TEST_DATOMIC_RESTORE_VERIFIED_V1",
               "host":host,"enrollmentSha256":enroll_hash,"planSha256":e["planSha256"],
               "backupId":e["backupId"],"manifestSha256":sha(enc(manifest)),
@@ -247,8 +302,10 @@ def verify_datomic_restore(e,host,enroll_hash):
 
 
 def run(action):
-    need(action in {"accept","status","verify-restore"},"test-origin-action-refused")
+    need(action in {"create-backup","accept","status","verify-restore"},"test-origin-action-refused")
     e, plan, host, enroll_hash=enrollment()
+    if action=="create-backup":
+        return create_cold_backup(e,host,enroll_hash)
     if action=="verify-restore":
         return verify_datomic_restore(e,host,enroll_hash)
     accepted=restore_verified(e,host,enroll_hash)
