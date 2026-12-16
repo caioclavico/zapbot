@@ -79,8 +79,8 @@ class ProofLifecycle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"not-issued"):
                 r.check_issued(PENDING,SEAL,BIND,SEAL,mode=mode)
     def test_match_across_all_fixture_observers_and_refuse_production(self):
-        raw=r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,MeasuredFixture())
-        self.assertFalse(r.check_issued(raw,r.a.sha(raw),BIND,SEAL,mode="test")["approval"])
+        raw=r._historical_observation_model(BIND,PENDING,SEAL,ATTEMPT,MeasuredFixture())
+        self.assertFalse(r.check_issued(raw,r.a.sha(raw),BIND,SEAL,mode="test-history")["approval"])
         with self.assertRaisesRegex(ValueError,"not-issued"):
             r.check_issued(raw,r.a.sha(raw),BIND,SEAL,mode="production")
     def test_same_group_digest_does_not_override_new_device_or_qr(self):
@@ -90,26 +90,26 @@ class ProofLifecycle(unittest.TestCase):
                 read.update(change)
             fixture.journal["after"]["factSha256"]=r.a.sha(r.a.enc(fixture.facts["after"]))
             with self.assertRaisesRegex(ValueError,"health-or-scope|independent-scope-reads"):
-                r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,fixture)
+                r._historical_observation_model(BIND,PENDING,SEAL,ATTEMPT,fixture)
 
     def test_journal_and_live_observation_both_necessary(self):
         m=MeasuredFixture()
         m.facts["health"]["whatsappReady"]=False
         with self.assertRaisesRegex(ValueError,"not-journal-bound"):
-            r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,m)
+            r._historical_observation_model(BIND,PENDING,SEAL,ATTEMPT,m)
         m.journal["health"]["factSha256"]=r.a.sha(r.a.enc(m.facts["health"]))
         with self.assertRaisesRegex(ValueError,"health-or-scope"):
-            r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,m)
+            r._historical_observation_model(BIND,PENDING,SEAL,ATTEMPT,m)
     def test_replay_and_branch_substitute_refused(self):
         m=MeasuredFixture()
         m.fresh=reads(3,4)
         with self.assertRaisesRegex(ValueError,"current-scope-reread"):
-            r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,m)
+            r._historical_observation_model(BIND,PENDING,SEAL,ATTEMPT,m)
         m=MeasuredFixture()
         m.facts["ambiguousStart"]["redispatched"]=True
         m.journal["ambiguousStart"]["factSha256"]=r.a.sha(r.a.enc(m.facts["ambiguousStart"]))
         with self.assertRaisesRegex(ValueError,"measured-branch-divergent"):
-            r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,m)
+            r._historical_observation_model(BIND,PENDING,SEAL,ATTEMPT,m)
 
 
     def test_new_scope_session_not_whatsapp_pair_and_must_match_opener(self):
@@ -117,40 +117,15 @@ class ProofLifecycle(unittest.TestCase):
         m.facts["after"]=reads(3,4,BEFORE_SCOPE)
         m.journal["after"]["factSha256"]=r.a.sha(r.a.enc(m.facts["after"]))
         with self.assertRaisesRegex(ValueError,"health-or-scope-divergent"):
-            r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,m)
+            r._historical_observation_model(BIND,PENDING,SEAL,ATTEMPT,m)
 
 
-    def test_promotion_keeps_old_generation_and_registered_opener(self):
-        class Candidate(MeasuredFixture):
-            def __init__(self):
-                super().__init__()
-                self.unit="5"*64
-                self.committed=False
-                self.members={r.PROOF:(SEAL,0o600),"guarded/untouched.py":("2"*64,0o644)}
-            @contextlib.contextmanager
-            def exclusive_test_generation_lock(self): yield
-            def observe_test_generation(self):
-                return {"environment":"test","binding":BIND,"neverLegacy":True,
-                        "openerUnitSha256":"5"*64,"openerUnitVerified":True,
-                        "generation":"a"*64,"members":self.members}
-            def read_original_member(self,name):
-                if name==r.PROOF: return PENDING
-                raise AssertionError
-            @contextlib.contextmanager
-            def stage_test_only_successor(self,old,name,raw,expected):
-                self.expected=self.members|{name:(r.a.sha(raw),0o600)}
-                assert self.expected==expected
-                yield self
-            def observe_sealed_members(self): return self.expected
-            def observe_only_this_member_changed(self): return r.PROOF
-            def observe_predecessor_retained(self): return "a"*64
-            def observe_registered_test_opener(self): return self.unit
-            def commit_verified(self): self.committed=True
-        m=Candidate()
-        self.assertEqual(r.promote(m,BIND,ATTEMPT),"test-proof-committed")
-        self.assertTrue(m.committed)
-        m=Candidate()
-        m.unit="9"*64
-        with self.assertRaisesRegex(ValueError,"successor-readback-divergent"):
-            r.promote(m,BIND,ATTEMPT)
-        self.assertFalse(m.committed)
+    def test_legacy_promotion_and_new_issuance_disabled(self):
+        with self.assertRaisesRegex(ValueError,"legacy-promotion-disabled"):
+            r.promote(MeasuredFixture(),BIND,ATTEMPT)
+        with self.assertRaisesRegex(ValueError,"use-v2-full-dispatch-attempt"):
+            r.issue_from_observers(BIND,PENDING,SEAL,ATTEMPT,MeasuredFixture())
+        raw=r._historical_observation_model(BIND,PENDING,SEAL,ATTEMPT,MeasuredFixture())
+        with self.assertRaisesRegex(ValueError,"not-issued"):
+            r.check_issued(raw,r.a.sha(raw),BIND,SEAL,mode="test")
+        self.assertEqual(r.check_issued(raw,r.a.sha(raw),BIND,SEAL,mode="test-history")["attempt"],ATTEMPT)

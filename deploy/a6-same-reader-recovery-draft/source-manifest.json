@@ -57,7 +57,7 @@
     "origin_readback_adapter.py": "8c6aef9319ad60b0d93704e261353a0448404ec84eaafe402b02f13069fa8abe",
     "test_origin_readback_adapter.py": "9dbec8c182c2bf4a7a116278cfa94d8f17d4dbdeadc03f87d13eaba2affad736",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "f9bb3619bc57a08edae56f3f8a3e52cadff774e99f4022576f858017fe2e610f",
+    "protected_test_supervisor.py": "a1dad20eefc97a69e5aba39400d631620b8c9e4351a3bc2199fd2a2b356bcaaa",
     "protected_test_registrar.py": "8c5f14be9c89b791d46ba131a8c3cba299de39fe7b6bcbcb7acdf91b625c0172",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
@@ -76,8 +76,8 @@
     "TEST-RECOVERY-PROOF-LIFECYCLE.md": "23bfa57491beff060a0be383c873f93790ecc9b9d16452bc731a1aebfdf5f1a2",
     "test_origin_isolation.py": "9371d9a04b58c7e36c186f61229f07c2166fbbfe5d70f2e54dd6624798a18d63",
     "test_test_origin_isolation.py": "cfa1a6cae607cc25c7e5391cd59a13e2884fb752f012b4b7cbdad61e5cd0c618",
-    "recovery_proof_lifecycle.py": "dd65e8484c72013a5d2097e98529879ebecb3ae1b7de0fbea6a69123e3fb1246",
-    "test_recovery_proof_lifecycle.py": "5ba39323ead36364eaf55f8ac6e0239e325321933df3e9d83271dbfcf4b6f056",
+    "recovery_proof_lifecycle.py": "2ff374c3ec4bf8559951fca65842eb7318ecd1ca47868ffc18680f1fa3d6c7b6",
+    "test_recovery_proof_lifecycle.py": "00867dc09ca8d3f6f1ae89e8c947cabadb645d3d981595e5ac6f05f1d0df162d",
     "TEST-ORIGIN-FACT-RECIPES.md": "877397d776ce617491d32814d90fcd7085fdc3f7183b0189613012ee2662275a",
     "environment_origin_fact_recipes.py": "5845bf004894fa20de0f3c1803a181c6dbfa2f589b133882e60f86a5ea9a33d4",
     "test_environment_origin_fact_recipes.py": "07b103af4a7d2afe8cfeb1a9beabfd2911f3a843033ae6bdf7196916e008650a",
@@ -87,7 +87,7 @@
     "test_build_provenance.py": "3b87f3b8bdf65c072a58db563222a62a8035081ab702fde6c0e8d987073862b3",
     "test_test_build_provenance.py": "3f3ff7c2d3227d627dc0ff51596aef44db02a0c7aa6bdec5489460743a04ae55",
     "TEST-SAME-NODE-DISPATCH-BOUNDARY.md": "9b8ccefeeff2fec4ac1ebd1e1444a6f69f4320c96626254a4fe124bddfd7c1ef",
-    "same_node_dispatcher.py": "b3992ee98a8bce53efe762adab91a6aa643ce6bd18fcbccde3e04d5d7022e82a",
+    "same_node_dispatcher.py": "760475f8e588c9fba4f1df0d88a7fa3c913518451bfc61de8741bdcf706ef41f",
     "test_same_node_dispatcher.py": "e7bee5985656ced6e48c8a9e48b0ff3ea6d2376c66828b2a069ff22b06306cc3",
     "environment_test_registration_recipes.py": "2b7ecfde6ee3862d79416a4fdb470474c7be3691a2a28f5078a290f50c4762c3",
     "test_environment_test_registration_recipes.py": "ff9ed77ed8cd8f478dd1254d58bce8562d764c25a125ec50d339c66b93a0b594",
@@ -203,6 +203,13 @@
     "test_protected_test_early_recovery.py": "08c823f50c68261a76878427db0692310330c34e833b696f7da57addbac7e95f",
     "test_protected_test_recovery_proof_admission.py": "10f72ee1eb5402c6243f620d7fc0dda1f16fe50850d7a5d8d49f5196299c0c0c",
     "TEST-PROTECTED-RECOVERY-SERVICE.md": "5ef322361830b2a87b85b24239fa467570b454f78f6ac4a8effb160edc5053b0",
-    "test-recovery-service-public-members.json": "28c0c3d2f84ccd5946fe5e4a339a1789c48b4df198385a467d56ab396432302f"
+    "test-recovery-service-public-members.json": "28c0c3d2f84ccd5946fe5e4a339a1789c48b4df198385a467d56ab396432302f",
+    "protected_test_recovery_proof_sealer.py": "9e36cc1c2cd4976a29194ee072b031458f3609bba03cf369d93057703f54c563",
+    "protected_test_dispatch_proof_readback.py": "dae26a02d9ce91320d28ac5cbf306127b39a6d32ce773c489ea8bbcbdf16a95c",
+    "protected_test_live_recovery_observation.py": "aa85eb9ead00b3006bc71333e6afeb57946187be0476cf4bf441cc75baf163a0",
+    "test_protected_test_recovery_proof_v2.py": "6873854bb75e642a442098386097f59c6f2e82be39e77316c5ccdf00f9421b4b",
+    "test_protected_test_live_recovery_observation.py": "2719aa116061623ad0492d24b532e5b7b27e5b2716828548dbcfdcaeef3ff81f",
+    "TEST-RECOVERY-PROOF-V2-IDENTITY-AUDIT.md": "14641ca58df3582fee9f3d3a1a0b51cf7d8b6264e8f783ce7a935287619713b6",
+    "test-proof-v2-package-members.json": "996b9aef873165731dded7ebd1cf6601c03a9593a99d4a28b41f21e4fb124265"
   }
 }

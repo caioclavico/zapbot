@@ -113,6 +113,8 @@ class Dispatcher:
             self.b.put("nonce."+m["nonce"],{"attempt":a,"registrationSha256":guard.sha(raw)})
             value={"registration":m,"authorizationSha256":guard.sha(DOMAIN+raw+signature)}
             self.b.put("attempt."+a+".registration",value)
+            self.b.put("attempt."+a+".authorization",{"signature":signature.hex(),
+                       "registrationSha256":guard.sha(raw)})
             self.scene(m)
             self.b.put("attempt."+a+".registered", {"registrationSha256":guard.sha(guard.enc(value))})
             return "test-dispatch-registered"

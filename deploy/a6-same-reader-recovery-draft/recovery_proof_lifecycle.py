@@ -52,12 +52,11 @@ def read_pair(r,session, *, forbid_new_qr=False):
     return (r[0]["scopeSha256"],r[0]["count"],r[0]["waSessionSha256"])
 
 
-def issue_from_observers(context, pending_raw, pending_sha, attempt, trust):
-    """Called only by a reviewed protected observer bundle, under its shared lock.
+def _historical_observation_model(context, pending_raw, pending_sha, attempt, trust):
+    """Reconstruct the legacy historical schema for compatibility checks.
 
-    No signed outcome blob is accepted. Each authority is queried through
-    its independently pinned host observer; no supplied result dictionary is
-    accepted at a command boundary. There is no issuer registry in this module.
+    This model has no issuance privileges or registration path. It must not
+    write a seal, change the active test proof or promote a generation.
     """
     check_pending(pending_raw,context,pending_sha)
     a.need(match(TX,attempt),"test-proof-attempt-id-invalid")
@@ -148,11 +147,11 @@ def issue_from_observers(context, pending_raw, pending_sha, attempt, trust):
 
 
 def check_issued(raw, sealed, source_binding, pending_sha, *, mode):
-    """The dedicated lab consumer never accepts pending as emitted."""
+    """Archived V1 verifier only: never a current test/production capability."""
     value=a.obj(raw)
     expected={"schema","state","environment","bind","pendingSha256","attempt","boot",
               "observationsSha256","waSessionSha256","approval"}
-    a.need(mode=="test" and set(value)==expected and a.sha(raw)==sealed and
+    a.need(mode=="test-history" and set(value)==expected and a.sha(raw)==sealed and
            value["schema"]==ISSUED and value["state"]=="issued" and value["environment"]=="test"
            and value["bind"]==source_binding and value["pendingSha256"]==pending_sha
            and value["approval"] is False and match(TX,value["attempt"])
@@ -161,29 +160,13 @@ def check_issued(raw, sealed, source_binding, pending_sha, *, mode):
     return value
 
 
-def promote(issuer,alleged_context,attempt):
-    """Only the protected installer supplies this adapter; no public CLI.
+def issue_from_observers(context,pending_raw,pending_sha,attempt,trust):
+    # V1 historical proofs remain verifiable through check_issued. No new
+    # proof may use this legacy transaction instead of its signed attempt.
+    raise ValueError("test-proof-use-v2-full-dispatch-attempt")
 
-    Updates exactly one member in a successor test generation; the previous
-    generation remains retained. No production promotion or deploy approval.
-    """
-    with issuer.exclusive_test_generation_lock():
-        current=issuer.observe_test_generation()
-        a.need(current["environment"]=="test" and current["binding"]==alleged_context
-               and current["neverLegacy"] is True and match(HEX,current["openerUnitSha256"])
-               and current["openerUnitVerified"] is True,"test-proof-promotion-host-divergent")
-        records=current["members"]
-        a.need(PROOF in records and records[PROOF][1]==0o600,"test-proof-original-member-divergent")
-        pending_sha=records[PROOF][0]
-        old=issuer.read_original_member(PROOF)
-        issued=issue_from_observers(alleged_context,old,pending_sha,attempt,issuer)
-        expected=records|{PROOF:(a.sha(issued),0o600)}
-        with issuer.stage_test_only_successor(current,PROOF,issued,expected) as txn:
-            check_issued(issued,expected[PROOF][0],alleged_context,pending_sha,mode="test")
-            a.need(txn.observe_sealed_members()==expected and
-                   txn.observe_only_this_member_changed()==PROOF and
-                   txn.observe_predecessor_retained()==current["generation"] and
-                   txn.observe_registered_test_opener()==current["openerUnitSha256"] and
-                   issuer.observe_test_generation()==current,"test-proof-successor-readback-divergent")
-            txn.commit_verified()
-        return "test-proof-committed"
+
+def promote(issuer,alleged_context,attempt):
+    # Historical model cannot turn its reconstruction into a new proof or
+    # active generation. V2 is emitted only by the admitted service.
+    raise ValueError("test-proof-legacy-promotion-disabled")
