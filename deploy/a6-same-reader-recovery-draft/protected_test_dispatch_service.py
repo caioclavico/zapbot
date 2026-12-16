@@ -80,6 +80,7 @@ def serve(generation,installed_review):
     import protected_test_first_open as first_open
     import protected_test_initial_native_delivery as initial_delivery
     import protected_test_broker_exit as broker_exit
+    import protected_test_broker_writer_fence as broker_fence
     import same_node_whatsapp_session as wa_session
 
     provider=require_registration_inputs(manifest,ident,journal,review)
@@ -106,4 +107,5 @@ def serve(generation,installed_review):
         first_open_class=first_open.FirstOpen,
         initial_delivery_class=initial_delivery.InitialDelivery,
         inspect_owned_broker_exit=broker_exit.inspect_exit,
+        retire_owned_broker_with_reviewed_fence=broker_fence.remove_with_reviewed_fence,
         validate_wa_continuity=wa_session.compare_authenticated)
