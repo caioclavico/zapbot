@@ -36,6 +36,8 @@
     "test_same_node_opener_package.py": "d922b5290ac361091edd37e8957e930b2d0b3c1438bc9a36b936f5efa9150c0a",
     "VERSIONED-OPENER-PACKAGE.md": "4d96a510cd98dfc78b70194ed9bfc1e1f491374b1a92200093653e67a39babcf",
     "ISOLATED-HOST-PREFLIGHT.md": "730ece7a63007d7b33937322cec2e2149e9691d7d6e82fafab5097783f01b8bc",
-    "check_isolated_systemd_host.py": "07fb299c9ac1564b59d502197db934df7bf037027bb977ab190b23eda77d0261"
+    "check_isolated_systemd_host.py": "07fb299c9ac1564b59d502197db934df7bf037027bb977ab190b23eda77d0261",
+    "FIRST-INSTALL-CHECK.md": "d30fee4d9c8d2d1a6c4ad17480fe5240ac1bd171e753462b6f51ba68565f54f1",
+    "check_first_install_equivalence.py": "5b79e51af78c7de0ebd767dd615111e5c7a67a7310be980a4996b2f17671cffc"
   }
 }
