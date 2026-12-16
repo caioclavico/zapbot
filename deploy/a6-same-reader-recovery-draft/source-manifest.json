@@ -57,7 +57,7 @@
     "origin_readback_adapter.py": "8c6aef9319ad60b0d93704e261353a0448404ec84eaafe402b02f13069fa8abe",
     "test_origin_readback_adapter.py": "9dbec8c182c2bf4a7a116278cfa94d8f17d4dbdeadc03f87d13eaba2affad736",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "4ee01f60f2609109474d3304c200db55f93d7f713215c10e72695bfe796f9fce",
+    "protected_test_supervisor.py": "c64d3c2a6953932f175bf6cc4535858c1e764283056cbf3e55df8dccfbe77965",
     "protected_test_registrar.py": "8c5f14be9c89b791d46ba131a8c3cba299de39fe7b6bcbcb7acdf91b625c0172",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
@@ -160,6 +160,8 @@
     "TEST-SESSION-PROOF-AND-BROKER-EXIT.md": "da3a835efc4c5d51b5d93a4e7dc4b8c8490a3cc12832dedbea7b08bbfd4f524b",
     "TEST-LINKED-OCI-AND-BROKER-DAC-READBACK.md": "89be989ac3c6f378236535811a72a222cd9eb8318acb22d1987114e3bdcefca6",
     "test_dispatch_authority_admission.py": "aa323bf51dfab59dca7c683485dabba38c842288ab6e55309dad416cba33986f",
-    "TEST-DISPATCH-AUTHORITY-ADMISSION.md": "51438e996b368bce36b7b8971160c4d7ae532e38a4113890716e830d41799d54"
+    "TEST-DISPATCH-AUTHORITY-ADMISSION.md": "51438e996b368bce36b7b8971160c4d7ae532e38a4113890716e830d41799d54",
+    "test_implementation_inventory.py": "f56dd2064c1b5837fc2240fd1ab7aed395aea3a85865dff5902d6244a3cbf709",
+    "TEST-ORIGIN-PACKAGE-PREFLIGHT.md": "a98de3ea8356bc13ac163f6be783c6836b9bfa775872f180a552a815fda7aca7"
   }
 }

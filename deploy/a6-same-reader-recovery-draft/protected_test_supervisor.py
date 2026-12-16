@@ -101,6 +101,35 @@ def unit_bytes(path):
         return raw
 
 
+def implementation_inventory(manifest, package=None):
+    """Read every required member and classify drift before registering units."""
+    if package is None:
+        package=PACKAGE
+    a.need(package.resolve(strict=True)==package and
+           all(p.lstat().st_uid==0 and stat.S_ISDIR(p.lstat().st_mode) and
+               not p.lstat().st_mode & 0o022 for p in (package,*package.parents)),
+           "test-genesis-implementation-package-untrusted")
+    pinned=manifest["implementation"]
+    a.need(type(pinned) is dict and pinned.keys()==IMPLEMENTATION and
+           all(isinstance(h,str) and a.HEX.fullmatch(h) for h in pinned.values()),
+           "test-genesis-implementation-not-reviewed")
+    actual={p.name for p in package.iterdir()}
+    missing=IMPLEMENTATION-actual
+    unexpected=actual-IMPLEMENTATION
+    invalid=set()
+    for n in sorted(IMPLEMENTATION & actual):
+        try:
+            raw=a.private(package/n,2*1024*1024)
+            if a.sha(raw)!=pinned[n]:
+                invalid.add(n)
+        except (ValueError,OSError):
+            invalid.add(n)
+    # Deliberately return only public member names / counts, not host data
+    # or unreviewed filenames. The caller refuses any nonempty category.
+    return {"missing":sorted(missing),"unexpectedCount":len(unexpected),
+            "invalid":sorted(invalid)}
+
+
 def signed_manifest(*, boot_bound_observer=None):
     isolation.require_no_legacy()
     e,_,host,enrollment_hash=a.enrollment(boot_bound_observer=boot_bound_observer)
@@ -117,13 +146,9 @@ def signed_manifest(*, boot_bound_observer=None):
            manifest["environmentId"]==ident and manifest["enrollmentSha256"]==enrollment_hash and
            set(manifest["units"])==dispatch_unit.UNITS,
            "test-genesis-review-divergent")
-    a.need(PACKAGE.resolve(strict=True)==PACKAGE and
-           all(p.lstat().st_uid==0 and not p.lstat().st_mode & 0o022
-               for p in (PACKAGE,*PACKAGE.parents)) and manifest["implementation"].keys()==IMPLEMENTATION,
-           "test-genesis-implementation-not-reviewed")
-    for n in IMPLEMENTATION:
-        a.need(a.sha(a.private(PACKAGE/n,2*1024*1024))==manifest["implementation"][n],
-               "test-genesis-implementation-drift")
+    inventory=implementation_inventory(manifest)
+    a.need(not any(inventory.values()),
+           "test-genesis-implementation-inventory-divergent:"+a.enc(inventory).decode())
     reviewed=a.obj(a.private(PACKAGE/"guard-disposition.json"))
     a.need(reviewed.get("schema")=="ODISSEU_A6_GUARD_DISPOSITION_V1" and
            reviewed["guards"]==manifest["guardDisposition"] and len(reviewed["guards"])==72,
