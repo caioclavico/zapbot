@@ -38,6 +38,8 @@
     "ISOLATED-HOST-PREFLIGHT.md": "730ece7a63007d7b33937322cec2e2149e9691d7d6e82fafab5097783f01b8bc",
     "check_isolated_systemd_host.py": "07fb299c9ac1564b59d502197db934df7bf037027bb977ab190b23eda77d0261",
     "FIRST-INSTALL-CHECK.md": "d30fee4d9c8d2d1a6c4ad17480fe5240ac1bd171e753462b6f51ba68565f54f1",
-    "check_first_install_equivalence.py": "5b79e51af78c7de0ebd767dd615111e5c7a67a7310be980a4996b2f17671cffc"
+    "check_first_install_equivalence.py": "5b79e51af78c7de0ebd767dd615111e5c7a67a7310be980a4996b2f17671cffc",
+    "check_origin_record_barrier.py": "008d6cd02670df2a115b6f6f20848c65df69e5023bc8c0a8c5acddca85c72f92",
+    "ORIGIN-RECORD-BARRIER.md": "e72b35eb5b8ac085ec798628218d1aa3a8dd742bcc8f76069a0714132b0e0f56"
   }
 }
