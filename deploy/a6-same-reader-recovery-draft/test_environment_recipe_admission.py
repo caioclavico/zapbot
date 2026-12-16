@@ -15,7 +15,7 @@ class EvidenceRecipes(unittest.TestCase):
         d=json.loads(Path(__file__).with_name("guard-disposition.json").read_bytes())["guards"]
         report=recipes.obligations(d,GENERATED)
         self.assertEqual(report["total"],35)
-        self.assertEqual(len(report["missing"]),26)
+        self.assertEqual(len(report["missing"]),20)
         self.assertIn("guarded/production-rehearsal-proof.json",report["futureEvidence"])
         self.assertNotIn("guarded/authenticated-rollback-provenance.json",report["futureEvidence"])
         self.assertEqual(recipes.RECIPE_PHASE["guarded/authenticated-rollback-provenance.json"],
@@ -51,7 +51,8 @@ class EvidenceRecipes(unittest.TestCase):
         attempt={"objectId":"d"*64,"definitionSha256":a.sha(a.enc(runtime.readback.definition(row))),
                  "environment":"test","environmentId":ident}
         with patch.object(runtime.readback,"readback_input",return_value=((None,None,None,attempt),row)), \
-             patch.object(runtime.opener,"load",return_value=(b"unit fixture",generation,{})):
+             patch.object(runtime.opener,"load",return_value=(b"unit fixture",generation,{})), \
+             patch.object(runtime.facts,"render",return_value={}):
             pending_raw,mode=runtime.render(manifest,ident,a.enc(attempt),files)[proof.PROOF]
             self.assertEqual(mode,0o600)
             self.assertEqual(a.obj(pending_raw)["state"],"pending")

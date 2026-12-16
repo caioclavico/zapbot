@@ -2,6 +2,7 @@
 import re
 
 import environment_acceptance as a
+import environment_origin_fact_recipes as facts
 import origin_readback_adapter as readback
 import test_opener_contract as opener
 import test_origin_isolation as isolation
@@ -10,7 +11,7 @@ import recovery_proof_lifecycle as proof
 DEFINITION="guarded/reader-definition-v3.json"
 DEFINITION_CODE="guarded/reader_definition_v3.py"
 OPENER_UNIT="guarded/odisseu-a6-scope-opener.service"
-RUNTIME_RECORDS=frozenset({DEFINITION,OPENER_UNIT,isolation.SUDO_POLICY,proof.PROOF})
+RUNTIME_RECORDS=frozenset({DEFINITION,OPENER_UNIT,isolation.SUDO_POLICY,proof.PROOF}) | facts.RECORDS
 HEALTH_PIN=re.compile(rb'(?m)^assert hashlib\.sha256\(canonical\(HEALTH\)\)\.hexdigest\(\)==[\x22\x27]([0-9a-f]{64})[\x22\x27]\s*$')
 
 
@@ -53,4 +54,4 @@ def render(m,ident,journal,files):
     initial=proof.pending(proof_context)
     proof.check_pending(initial,proof_context,a.sha(initial))
     return ({DEFINITION:(a.enc(definition),0o644),OPENER_UNIT:(unit,0o644),proof.PROOF:(initial,0o600)}
-            | isolation.sudo_record(ident,journal))
+            | isolation.sudo_record(ident,journal) | facts.render(m,ident,journal,generation,evidence,row))
