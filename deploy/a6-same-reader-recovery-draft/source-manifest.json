@@ -210,6 +210,13 @@
     "test_protected_test_recovery_proof_v2.py": "6873854bb75e642a442098386097f59c6f2e82be39e77316c5ccdf00f9421b4b",
     "test_protected_test_live_recovery_observation.py": "2719aa116061623ad0492d24b532e5b7b27e5b2716828548dbcfdcaeef3ff81f",
     "TEST-RECOVERY-PROOF-V2-IDENTITY-AUDIT.md": "14641ca58df3582fee9f3d3a1a0b51cf7d8b6264e8f783ce7a935287619713b6",
-    "test-proof-v2-package-members.json": "996b9aef873165731dded7ebd1cf6601c03a9593a99d4a28b41f21e4fb124265"
+    "test-proof-v2-package-members.json": "996b9aef873165731dded7ebd1cf6601c03a9593a99d4a28b41f21e4fb124265",
+    "build_test_review_package.py": "c3d4532a1a24493f5fb08b0c05241613152eefc53883558f9b5c416a3a40368f",
+    "test_build_test_review_package.py": "f5264514d3aad923d1c772dd46439d9e97246ccf9897201fab9c9f76b6817073",
+    "build_test_enrollment_records.py": "5f8f18dc0f82cdbac8716caa7dc4c25e3359e1816ab68c7abbb7486b5545c6d5",
+    "test_build_test_enrollment_records.py": "88462fbe7cb92924e439ba8153d8212341759b8ce0b3f29fbaf8af78eb3f3ca0",
+    "project-test-jvm-fixture-oci.py": "d23a56bc1125359ec55a4765f6d85aa864e6218b2bf062bdbe6c39bfb89db199",
+    "prepare_test_stopped_rollback.py": "24929c729ed625098efd20e6d09c80f0a9137570c6f9a520c2af969843121b33",
+    "TEST-PRIVATE-REGISTRATION-INPUTS.md": "3c3ab70d046d00bdcde0de131a4b31328cca54544dba19be9adf7c45a58e92dc"
   }
 }
