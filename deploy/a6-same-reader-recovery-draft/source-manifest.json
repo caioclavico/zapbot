@@ -45,7 +45,7 @@
     "test_environment_origin_contract.py": "bf568315c720491df9880469290973bfcbfd3ec84821e7268cd003219725143d",
     "ENVIRONMENT-ORIGIN.md": "7d3de11ad091e17685cd7ccf53d0d077470e915d4f07a9a55d7b96c2d99be2dc",
     "ENVIRONMENT-ORIGIN-MEASURED.md": "2cbf6b8d5916fe5c8b2512478ae5bd4ba794ab63a01b1ec8c45a0a2927b7c994",
-    "host_genesis_entry.py": "0dd3401b06119fd43a6037423c0ca0a81345e7b0de431ab252d73ebaeaad5c84",
+    "host_genesis_entry.py": "1ca82a2fbc1ed89dcd4fd79800e2b0e650fdcd92c6be9b2760522868c73717f9",
     "test_host_genesis_entry.py": "70276beee294dae2a5bb57ba64eb1860f639098d20376b368d9746096d6ab360",
     "TEST-HOST-GENESIS.md": "d47606c41600d68458899fdb2f1b289cafb417b8ba7add8b12229a8df7e4dfcc",
     "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e",
@@ -57,9 +57,13 @@
     "origin_readback_adapter.py": "7dc797a62ee6b5b276490d7c3e26b087c26044a3155846f214982950718489dd",
     "test_origin_readback_adapter.py": "fbab64df468bc67226ff7ea686e16f1f862e855590b1fdf208595e6d2c3f6cae",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "b3a654012207f80af115602865594a1df4d36998e70fb5c774e4eb0ef9c5f58f",
-    "protected_test_registrar.py": "1ac8d6ba2edd3067469ba9ae6aadea1a1b4ec666fc517d820fe72fcc94b8d2b1",
+    "protected_test_supervisor.py": "be46de75ac20d3a811e3ff6fcddb56b06c20e64119c2697596f30723cceb246a",
+    "protected_test_registrar.py": "ea62c30595491505a4bbfc593fc6ff9ec184744a4960bc762840dc50d752be4f",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
-    "odisseu-a6-test-origin-supervisor.service": "7a828edec0e659ddab37759e19c64b05801caeda2b76b448b460ebc0cb7f213c"
+    "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
+    "TEST-OPENER-CONTRACT.md": "008c702465a076bdffa3f7007408e41ea547f041a1ea4f61baf0b78c380ed450",
+    "protected_test_opener_hook.py": "66304982f28db694050802c536651b3082fd9c302010740d6c7300e6d45d8378",
+    "test_opener_contract.py": "37abf59ac452b7f69befdb7334125908064baaa79e485280e178f412acd04a15",
+    "test_opener_contract_cases.py": "3220e3a181fee06b7d3651adde536baa5af8cf2129d3fe21ccb84d3487074293"
   }
 }

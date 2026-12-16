@@ -1,17 +1,20 @@
 """Explicit test-only registrar. Requires reviewed private authority and package."""
 import subprocess
 
+import os
+import pwd
+import grp
 import environment_acceptance as a
-import environment_origin_contract as contract
 import host_genesis_entry as genesis
 import origin_readback_adapter as readback
 import protected_test_supervisor as supervisor
+import test_opener_contract as opener_contract
 
 def main():
     m,ident=supervisor.signed_manifest()
     inv,files=supervisor.reviewed_payload(m)
-    contract.verify_origin(inv,genesis.GENERATED,files)
-    readback.readback_input(ident)
+    genesis.verify_complete_inventory(inv,files)
+    _,_,_,attempt=readback.readback_input(ident)
     a.need(supervisor.absent(supervisor.LEGACY) and
            supervisor.absent(supervisor.UNIT_DIR/supervisor.SUPERVISOR) and
            supervisor.absent(supervisor.UNIT_DIR/supervisor.OPENER),
@@ -23,10 +26,15 @@ def main():
     raw=a.private(a.ROOT/"supervisor.unit",32768)
     a.need(a.sha(raw)==m["units"][supervisor.SUPERVISOR],
            "test-genesis-supervisor-manifest-drift")
-    opener=a.private(a.ROOT/"opener.unit",32768)
-    a.need(a.sha(opener)==m["units"][supervisor.OPENER],
-           "test-genesis-opener-manifest-drift")
-    supervisor.require_official_opener_contract(opener)
+    opener_contract.load(m,ident,genesis.encode(attempt))
+    a.need(pwd.getpwuid(1000).pw_gid==1000 and grp.getgrgid(1000).gr_gid==1000,
+           "test-genesis-opener-account-unavailable")
+    a.need(supervisor.absent(opener_contract.RELEASES.parent),
+           "test-genesis-release-root-not-empty")
+    opener_contract.RELEASES.parent.mkdir(mode=0o755)
+    opener_contract.RELEASES.mkdir(mode=0o755)
+    os.chmod(opener_contract.RELEASES.parent,0o755)
+    os.chmod(opener_contract.RELEASES,0o755)
     origin=a.ROOT/"genesis"
     origin.mkdir(mode=0o700,exist_ok=False)
     a.write_new(origin/"registration.pending",a.enc(

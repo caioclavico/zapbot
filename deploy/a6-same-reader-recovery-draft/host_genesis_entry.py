@@ -20,13 +20,18 @@ def token(regex, value):
     return isinstance(value, str) and regex.fullmatch(value) is not None
 
 
-def materialize(backend, inventory, files):
-    """Run under the official backend lock; candidate inputs cannot assert host provenance."""
+def verify_complete_inventory(inventory,files):
     portable = verify_origin(inventory, GENERATED, files)
     require(len([n for n in portable if n.startswith("guarded/")]) == 69 and
             sum(n.rsplit("/", 1)[-1] in EXECUTORS for n in portable) == 3 and
             sum(n.rsplit("/", 1)[-1] in {"launcher", "a6-root-backup"} for n in portable) == 1,
             "genesis-inventory-divergent")
+    return portable
+
+
+def materialize(backend, inventory, files):
+    """Run under the official backend lock; candidate inputs cannot assert host provenance."""
+    verify_complete_inventory(inventory,files)
     with backend.exclusive_origin_lock():
         host = backend.observe_test_only_empty_host()
         ident = host["environmentId"]
