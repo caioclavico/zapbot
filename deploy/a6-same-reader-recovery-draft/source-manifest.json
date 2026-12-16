@@ -157,6 +157,7 @@
     "review-linked-device-node-definition.py": "8d2a70693ddfc457cfc93813f43fa9a6b44e1e46a4e41d988b35781e34a8c1eb",
     "replace-stopped-linked-device-node.py": "94930eb4c97aca7cf805306a5f24c1956de805410cb755782f06e710aac34ab2",
     "verify-linked-device-oci.py": "e7f42b9c7164b882a22b8e9712536c3b1dd5ae3d5532c34ed9459865456310a9",
-    "TEST-SESSION-PROOF-AND-BROKER-EXIT.md": "da3a835efc4c5d51b5d93a4e7dc4b8c8490a3cc12832dedbea7b08bbfd4f524b"
+    "TEST-SESSION-PROOF-AND-BROKER-EXIT.md": "da3a835efc4c5d51b5d93a4e7dc4b8c8490a3cc12832dedbea7b08bbfd4f524b",
+    "TEST-LINKED-OCI-AND-BROKER-DAC-READBACK.md": "89be989ac3c6f378236535811a72a222cd9eb8318acb22d1987114e3bdcefca6"
   }
 }
