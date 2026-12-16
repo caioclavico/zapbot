@@ -1,0 +1,43 @@
+{
+  "schema": "TEST_RECOVERY_SERVICE_PUBLIC_MEMBERS_V1",
+  "testOnly": true,
+  "registrationAdmitted": false,
+  "productionAdmitted": false,
+  "members": {
+    "protected_test_recovery_coordinator.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_recovery_coordinator.py",
+      "mode": "0600",
+      "sha256": "2824995cc45d4fed0a392a93803de68a1633f116d36f13159cf6b3e72c1394a7"
+    },
+    "protected_test_recovery_authority.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_recovery_authority.py",
+      "mode": "0600",
+      "sha256": "4193256ac454ad593b925054582f7b559436e7d7205652321bba8b6951042724"
+    },
+    "protected_test_recovery_control_service.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_recovery_control_service.py",
+      "mode": "0600",
+      "sha256": "f4018a80db051def54f23c85d19dd84aa913b886ee35c3a3dca9a27accc881b5"
+    },
+    "protected_test_early_recovery.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_early_recovery.py",
+      "mode": "0600",
+      "sha256": "8653fb68b5aefbde458df894edeb8354b4f000a892ba9e39dc7e79a128688841"
+    },
+    "protected_test_recovery_restart.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_recovery_restart.py",
+      "mode": "0600",
+      "sha256": "6965682cfc22c41ac9c4aa7e5dc18cb7e7267a6bfa1cff11976e2d1dc62ece48"
+    },
+    "protected_test_local_dispatch_command.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_local_dispatch_command.py",
+      "mode": "0600",
+      "sha256": "e6be2de0c7e332b31227da6cbe4cb30dab5a4523c7c77f5181665d8168b24804"
+    },
+    "protected_test_native_witness_authority.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_native_witness_authority.py",
+      "mode": "0600",
+      "sha256": "2ce2e0e053b3af1982c6af5908dc3e04067ee7e2354b845f44d857a169123352"
+    }
+  }
+}

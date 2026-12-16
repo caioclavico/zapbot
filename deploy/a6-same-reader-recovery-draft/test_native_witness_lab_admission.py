@@ -6,7 +6,7 @@ import protected_test_post_pair_baseline as baseline
 class NativeWitnessAdmission(unittest.TestCase):
     def test_three_components_cannot_certify_the_unfinished_recovery_lane(self):
         test={"environment":"test","environmentId":"a"*64}
-        with self.assertRaisesRegex(ValueError,"recovery-opener-rotation-not-admitted"):
+        with self.assertRaisesRegex(ValueError,"official-runtime-proof-sealer-unavailable"):
             witness.require_complete_test_providers({},test["environmentId"],a.enc(test),test)
 
     def test_qr_history_must_not_change_between_real_reads(self):

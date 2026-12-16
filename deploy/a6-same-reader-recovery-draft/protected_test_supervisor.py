@@ -42,7 +42,10 @@ IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervis
     "protected_test_recovery_opener_rotation.py","protected_test_prior_opener_stop.py",
     "protected_test_retirement_readback.py","protected_test_runtime_renewal.py",
     "protected_test_pre_restart_opener.py","protected_test_successor_measurement.py",
-    "protected_test_renewal_dispatch_bridge.py","test_build_provenance.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
+    "protected_test_renewal_dispatch_bridge.py","protected_test_recovery_coordinator.py",
+    "protected_test_recovery_authority.py","protected_test_recovery_control_service.py",
+    "protected_test_early_recovery.py","protected_test_recovery_restart.py",
+    "protected_test_recovery_proof_sealer.py","test_build_provenance.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
 
 
 def absent(p):

@@ -1,10 +1,11 @@
-"""Composition for the isolated Node's first open and paired baseline.
+"""Test-only composition of first-open, initial baseline and recovery control."""
 
-These providers deliberately do not attest successor rollout, opener rotation
-or same-object recovery. Full registration refuses the currently single-use
-opener contract rather than treating first-open evidence as recovery evidence.
-"""
+from types import ModuleType
+import os
+
 import environment_acceptance as a
+import protected_test_recovery_authority as recovery
+import protected_test_recovery_control_service as controls
 import protected_test_broker_exit as broker_exit
 import protected_test_first_open_authority as first
 import protected_test_initial_native_delivery as initial
@@ -19,10 +20,27 @@ def require_complete_test_providers(manifest,ident,journal,review):
     a.need(origin["environment"]==review["environment"]=="test" and
            origin["environmentId"]==review["environmentId"]==ident,
            "test-witness-authority-environment-refused")
-    # The installed opener ABI uses a single birth filename per sealed
-    # session (exclusive create) and has no successor recovery reservation.
-    # Do not provide a start-only service as certified recovery actuation.
-    raise ValueError("test-witness-recovery-opener-rotation-not-admitted")
+    proof_provider(manifest)
+    return True
+
+
+PROOF_PROVIDER="protected_test_recovery_proof_sealer.py"
+
+
+def proof_provider(manifest):
+    path=first.opener_hook.supervisor.PACKAGE/PROOF_PROVIDER
+    expected=manifest["implementation"].get(PROOF_PROVIDER) if "implementation" in manifest else None
+    a.need(isinstance(expected,str) and a.HEX.fullmatch(expected) and os.path.lexists(path),
+           "test-witness-official-runtime-proof-sealer-unavailable")
+    raw=a.private(path,2*1024*1024)
+    a.need(path.resolve(strict=True)==path and a.sha(raw)==expected,
+           "test-witness-official-runtime-proof-sealer-divergent")
+    provider=ModuleType("reviewed_test_recovery_proof_sealer")
+    provider.__file__=str(path)
+    exec(compile(raw,str(path),"exec",dont_inherit=True),provider.__dict__)
+    a.need(callable(getattr(provider,"owned_sealer",None)),
+           "test-witness-official-runtime-proof-sealer-contract")
+    return provider
 
 
 class BoundWitness:
@@ -67,4 +85,14 @@ def serve_registered(*,review,book,read_bound_node,**recovery_services):
     a.need(actual==review and require_complete_test_providers(manifest,ident,journal,review) is True,
            "test-witness-full-providers-not-admitted")
     lane=BoundWitness(review,book,read_bound_node)
-    return command.serve(lane.verify_unit,lane.first.open,lane.first.observe,lane.prepare,lane.commit)
+    issuer=a.private(a.AUTH/"issuer.pub",4096)
+    trust=a.obj(a.private(a.AUTH/"trust.json"))
+    a.need(a.sha(issuer)==trust["issuerPublicSha256"],"test-witness-recovery-issuer-divergent")
+    sealer=proof_provider(manifest).owned_sealer(generation,review,book,lane.verify_unit)
+    authority=recovery.RecoveryAuthority(review=review,book=book,read_bound_node=read_bound_node,
+        verify_unit=lane.verify_unit,verify_issuer=lane.first.verify_lab_enrollment_authority,
+        old_observer=lambda:recovery_services["load_recovery_providers"]()[0],issuer=issuer,
+        transport_class=recovery_services["transport_class"],broker_class=recovery_services["broker_class"],
+        delivery_class=recovery.native_fd.NativeDelivery,proof_sealer=sealer)
+    return command.serve(lane.verify_unit,lane.first.open,lane.first.observe,lane.prepare,lane.commit,
+                         controls.ProtectedRecoveryCommands(authority))

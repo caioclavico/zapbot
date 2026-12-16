@@ -7,12 +7,12 @@
     "protected_test_native_witness_authority.py": {
       "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_native_witness_authority.py",
       "mode": "0600",
-      "sha256": "ef384356477b464243c01fd4340a77377059001998147d77c0a505cb27936ba2"
+      "sha256": "2ce2e0e053b3af1982c6af5908dc3e04067ee7e2354b845f44d857a169123352"
     },
     "protected_test_local_dispatch_command.py": {
       "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_local_dispatch_command.py",
       "mode": "0600",
-      "sha256": "f047ce4f7929033912bc239971b3db068df66d6eb93e2a19a196d6afed00fc23"
+      "sha256": "e6be2de0c7e332b31227da6cbe4cb30dab5a4523c7c77f5181665d8168b24804"
     },
     "protected_test_first_open_authority.py": {
       "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_first_open_authority.py",
