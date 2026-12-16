@@ -20,7 +20,12 @@ de teste e a hipótese de usar o legado no laboratório foi recusada.
 - O preflight guardado compara o perfil inteiro a pins históricos. O contrato
   de origem nativa ainda precisa de artefatos e observações reais do teste.
 
-Etapa atual: 15 receitas implementadas (inclui declaração pendente), 20 sem
+Há também uma receita separada de OCI do leitor de teste. Ela verifica layout
+local protegido, índice, manifesto, configuração e todos os blobs e recusa um
+digest de configuração diferente do Node inscrito e observado. Nenhum artefato
+foi importado nem atestado nesta VM: ainda requer o layout autêntico de teste.
+
+Etapa atual: 16 receitas implementadas (inclui declaração pendente), 19 sem
 receita admitida. Não há instalação ou evidência real neste commit. A recusa
 de cobertura continua antes de registrar unidades. As guardas portáteis e os
 executores não foram alterados.
