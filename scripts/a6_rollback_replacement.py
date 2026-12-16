@@ -131,6 +131,32 @@ def network_definition(doc):
             for name,n in doc["NetworkSettings"]["Networks"].items()}
 
 
+def mount_inventory(rows):
+    """Docker may reorder inspect Mounts; preserve every field, keyed by target."""
+    need(isinstance(rows,list) and bool(rows),"replacement_mount_inventory_missing")
+    claimed=set()
+    for row in rows:
+        dest=row.get("Destination") if isinstance(row,dict) else None
+        need(isinstance(dest,str) and dest.startswith("/") and dest not in claimed
+             and type(row.get("RW")) is bool
+             and isinstance(row.get("Source"),str) and row["Source"].startswith("/"),
+             "replacement_mount_inventory_invalid")
+        kind=row.get("Type")
+        if kind=="volume":
+            need(bool(row.get("Name")),"replacement_volume_without_name")
+        elif kind=="bind":
+            need(not row.get("Name"),"replacement_bind_name_divergent")
+        else:
+            raise ReplacementError("replacement_mount_type_unsupported")
+        claimed.add(dest)
+    return sorted(rows,key=lambda row:row["Destination"])
+
+
+def source_fingerprint(document):
+    # No field is omitted. Only ordering of this Engine-derived array is normalized.
+    return digest(dict(document,Mounts=mount_inventory(document["Mounts"])))
+
+
 def definition(doc, omit_target=False):
     host = deepcopy(doc["HostConfig"])
     mounts = deepcopy(doc["Mounts"])
@@ -138,7 +164,7 @@ def definition(doc, omit_target=False):
         host["Mounts"] = [m for m in host["Mounts"] if m["Target"] != TARGET]
         mounts = [m for m in mounts if m["Destination"] != TARGET]
     return {"Image":doc["Image"],"Config":doc["Config"],"HostConfig":host,
-            "Mounts":sorted(mounts,key=lambda m:m["Destination"]),"Networks":network_definition(doc),
+            "Mounts":mount_inventory(mounts),"Networks":network_definition(doc),
             "Path":doc["Path"],"Args":doc["Args"],"Driver":doc["Driver"],
             "Platform":doc["Platform"],"MountLabel":doc.get("MountLabel"),
             "ProcessLabel":doc.get("ProcessLabel"),"AppArmorProfile":doc.get("AppArmorProfile")}
@@ -184,7 +210,7 @@ def snapshot_binding(destination, volume, original, observe_snapshot):
     # Only a live cloud read tied to a root-private sealed receipt may pass.
     status = require_retained(destination, volume, observe_snapshot)
     data, proof = _load(destination, volume)
-    need(proof == status["proofSha256"] and data["previousSha256"] == digest(original),
+    need(proof == status["proofSha256"] and data["previousSha256"] == source_fingerprint(original),
          "replacement_snapshot_original_divergent")
     return proof
 
@@ -218,7 +244,7 @@ def park(*, book, inspect, create, remove, rename, snapshot, history, stable,
     approved=book.read("parked.json")
     shadow=previous_name+"-parked-"+original["Id"][:12]
     if current is not None:
-        need(current == original, "replacement_original_drift")
+        need(source_fingerprint(current) == source_fingerprint(original), "replacement_original_drift")
     else:
         need(approved is not None and book.read("retire.json") is not None,
              "replacement_original_disappeared")
@@ -246,7 +272,7 @@ def park(*, book, inspect, create, remove, rename, snapshot, history, stable,
     checkpoint("retire_intent")
     if current is not None:
         guard()
-        need(snapshot(original)==proof and inspect(original["Id"])==original
+        need(snapshot(original)==proof and source_fingerprint(inspect(original["Id"]))==source_fingerprint(original)
              and verify_parked(original,inspect(parked["Id"]),volume)==fp, "replacement_pre_remove_drift")
         remove(original["Id"])  # adapter: ordinary docker rm, never force / never volumes
         checkpoint("removed")

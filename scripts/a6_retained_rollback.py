@@ -93,6 +93,7 @@ def fingerprint(doc, role, volume=VOLUME, replacement=None):
               "retained_datomic_mount_divergent")
         # Config contains secret values. Only the resulting hash can enter the receipt.
         fields = {k: doc[k] for k in ("Id", "Image", "Created", "Config", "HostConfig", "Mounts", "RestartCount")}
+        fields["Mounts"] = sorted(fields["Mounts"], key=lambda item:item["Destination"])
         fields["State"] = {k: state[k] for k in ("Status", "Running", "Paused", "Restarting",
                           "Dead", "Pid", "OOMKilled", "ExitCode", "StartedAt", "FinishedAt")}
         return _digest(fields)
