@@ -50,7 +50,7 @@ class ClosedActuation(unittest.TestCase):
     def test_ambiguous_engine_can_never_consume_slot_again(self):
         f=Fixture()
         b=a.Actuation(operations=f,unit_sha=H,booking=f)
-        with patch.object(a,"service_observation"),patch.object(a,"emit_engine_request",side_effect=TimeoutError) as engine:
+        with patch.object(a,"service_observation"),patch.object(a.readback,"require_durable_maintenance"),patch.object(a,"emit_engine_request",side_effect=TimeoutError) as engine:
             with self.assertRaises(TimeoutError):b.dispatch_once("drain",V,W)
             with self.assertRaisesRegex(ValueError,"replayed"):b.dispatch_once("drain",V,W)
             engine.assert_called_once_with("drain",H)

@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import environment_acceptance as guard
+import origin_readback_adapter as readback
 from same_node_dispatcher import ESTEPS
 
 ENGINE=Path("/run/docker.sock")
@@ -192,6 +193,7 @@ class Actuation:
             guard.need(row["Id"]==m["objectId"] and row["Image"]=="sha256:"+m["imageDigest"] and
                        self.o.complete_definition_sha256(row)==m["definitionSha256"],
                        "test-actuation-node-definition-divergent")
+            readback.require_durable_maintenance(row)
             validate_dispatch_state(step,row)
             if step=="start":
                 guard.need(self.o.observe_durable_voluntary_exit(m) is True and

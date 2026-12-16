@@ -41,3 +41,14 @@ class OriginReadback(unittest.TestCase):
                   lambda d:d["NetworkSettings"]["Networks"]["none"].update(NetworkID="foreign"),
                   lambda d:d["Mounts"].append({"Type":"bind","Destination":"/private"})):
             with self.assertRaises(ValueError):self.run_case(f)
+
+    def test_dispatch_requires_private_writable_shutdown_destination_and_secret(self):
+        mount={"Destination":a.SESSION_MOUNT,"Source":str(a.accept.ROOT/"node-session"),
+               "Type":"bind","RW":True}
+        row={"Config":{"Env":["ODISSEU_NODE_MAINTENANCE_FILE="+a.MAINTENANCE_FILE,
+                             "ODISSEU_NODE_MAINTENANCE_TOKEN="+"b"*64]},"Mounts":[mount]}
+        self.assertTrue(a.require_durable_maintenance(row))
+        for wrong in (row|{"Config":{"Env":[]}},row|{"Mounts":[mount|{"RW":False}]},
+                      row|{"Mounts":[mount|{"Source":"/other"}]}):
+            with self.assertRaisesRegex(ValueError,"durable-maintenance-not-configured"):
+                a.require_durable_maintenance(wrong)

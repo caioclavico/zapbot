@@ -92,7 +92,9 @@ def prepare():
          "--mount","type=bind,source="+str(SESSION)+",target=/app/.wwebjs_auth_staging",
          "--mount","type=bind,source="+str(SCOPE)+",target="+str(SCOPE)+",readonly",
          "--mount","type=bind,source="+str(KEY)+",target=/run/odisseu-lab-keys/scope.key,readonly"]
-    for name,val in values(enrolled,image,jvm).items(): cmd.extend(("--env",name+"="+val))
+    runtime=values(enrolled,image,jvm)|{"ODISSEU_NODE_MAINTENANCE_FILE":r.MAINTENANCE_FILE,
+                                         "ODISSEU_NODE_MAINTENANCE_TOKEN":secrets.token_hex(32)}
+    for name,val in runtime.items(): cmd.extend(("--env",name+"="+val))
     object_id=docker(*cmd,image["Id"]).strip()
     a.need(isinstance(object_id,str) and a.HEX.fullmatch(object_id),"test-enroll-docker-object-invalid")
     row=r.inspect_lab_node(object_id)
@@ -100,6 +102,7 @@ def prepare():
            row["State"]["Status"]=="created" and row["State"]["Pid"]==0 and
            not row["HostConfig"].get("PortBindings") and not docker("ps","-q").strip(),
            "test-enroll-created-object-state-divergent")
+    r.require_durable_maintenance(row)
     rec={"kind":"TEST_GENESIS_NODE_ROLE_V1","environmentId":ident,"enrollmentSha256":eh,
          "acceptedSha256":a.sha(accepted),"objectId":object_id,"imageDigest":image["Id"][7:],
          "definitionSha256":r.definition_digest(row),"transaction":secrets.token_hex(24)}
@@ -121,6 +124,7 @@ def commit():
            record["definitionSha256"]==r.definition_digest(row) and row["Id"]==record["objectId"] and
            row["State"]["Status"]=="created" and row["State"]["Pid"]==0,
            "test-enroll-final-definition-divergent")
+    r.require_durable_maintenance(row)
     a.write_new(ROOT/"node-role.json",raw)
     a.write_new(ROOT/"node-role.sig",signature)
     result=r.readback_input(ident)

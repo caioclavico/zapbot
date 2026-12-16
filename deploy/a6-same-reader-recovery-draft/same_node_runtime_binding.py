@@ -303,6 +303,11 @@ class ReadOnlyTestRuntime:
         self.verify_binding()
         return state
 
+    def require_durable_maintenance(self):
+        # The immutable create-time environment and persistent test mount
+        # must be correct before any real dispatcher may start a drain.
+        return readback.require_durable_maintenance(self.node())
+
     def authenticated_scope_twice(self,attempt):
         r=self.record
         safe.need(attempt==r["attempt"],"same-node-runtime-foreign-attempt")
@@ -333,7 +338,9 @@ def load_observer(incoming):
 def load(incoming):
     # Existing action entry expects lock/admission/dispatch and the original
     # protections. A read-only observer can never stand in for that authority.
-    load_observer(incoming).verify_binding()
+    observer=load_observer(incoming)
+    observer.verify_binding()
+    observer.require_durable_maintenance()
     raise RuntimeError("same-node-official-recovery-dispatcher-not-registered")
 
 

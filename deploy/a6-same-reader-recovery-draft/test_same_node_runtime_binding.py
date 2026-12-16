@@ -27,6 +27,7 @@ class RuntimeBinding(unittest.TestCase):
     def test_legacy_action_driver_stays_closed_after_observation(self):
         class Open:
             def verify_binding(self): pass
+            def require_durable_maintenance(self): pass
         with patch.object(binding,"load_observer",return_value=Open()):
             with self.assertRaisesRegex(RuntimeError,"dispatcher-not-registered"):
                 binding.load("/fake")

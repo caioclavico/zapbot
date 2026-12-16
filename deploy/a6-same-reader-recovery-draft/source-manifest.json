@@ -54,8 +54,8 @@
     "TEST-ENVIRONMENT-ACCEPTANCE.md": "6ddb48ac6ad888ded1206d0c6501d72fdfc81b82ee4a1a7905f1470e0223151f",
     "TEST-ACCEPTANCE-RUNBOOK.md": "4fabf92fca8416964245894846b23070b729605f3db80cbba44ecb06dd525f36",
     "ORIGIN-READBACK.md": "628ae4f2a89d3b23774e6d0adc2483e8a208223ae1a0b149ddc0489f95388d2e",
-    "origin_readback_adapter.py": "85ba753d8a3f921201e1b5c0241a7cda6c512d072ea7f15026b259087934d38c",
-    "test_origin_readback_adapter.py": "e7da3812d855cc349955042256accb50e6c78f158736957526fec93e1c0eb9bb",
+    "origin_readback_adapter.py": "8c6aef9319ad60b0d93704e261353a0448404ec84eaafe402b02f13069fa8abe",
+    "test_origin_readback_adapter.py": "9dbec8c182c2bf4a7a116278cfa94d8f17d4dbdeadc03f87d13eaba2affad736",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
     "protected_test_supervisor.py": "f05cc371745c5ebf094dcc5081b1fda3f5c9fddae367a08e7d3690487e32c8de",
     "protected_test_registrar.py": "f62059f9bc5dc2f47875e19a4718c076c158cb2f8b208f6746fdd98f1e3ae89a",
@@ -82,8 +82,8 @@
     "environment_origin_fact_recipes.py": "5845bf004894fa20de0f3c1803a181c6dbfa2f589b133882e60f86a5ea9a33d4",
     "test_environment_origin_fact_recipes.py": "07b103af4a7d2afe8cfeb1a9beabfd2911f3a843033ae6bdf7196916e008650a",
     "SAME-NODE-RUNTIME-OBSERVERS.md": "bf030bbd60a03fb4908bbe24be30a29174756e739697b180c20a4658fa94da40",
-    "same_node_runtime_binding.py": "7b3b525cfe767e32eccdd1b655b256cc1da0d5f3e995cd648b1afab82205d195",
-    "test_same_node_runtime_binding.py": "af855814a2fc4a587f0b0d0914050042fea821abf155ff4752052dce9fe7104a",
+    "same_node_runtime_binding.py": "b097641c9d49718cf67a5debbbf9c235e777a8e968828fa10258e000a16659a4",
+    "test_same_node_runtime_binding.py": "a9002902064e0f2e515abfa51b3373ee18ea88d97d5cf24ef7138d493bdfcbd8",
     "test_build_provenance.py": "3b87f3b8bdf65c072a58db563222a62a8035081ab702fde6c0e8d987073862b3",
     "test_test_build_provenance.py": "3f3ff7c2d3227d627dc0ff51596aef44db02a0c7aa6bdec5489460743a04ae55",
     "TEST-SAME-NODE-DISPATCH-BOUNDARY.md": "9b8ccefeeff2fec4ac1ebd1e1444a6f69f4320c96626254a4fe124bddfd7c1ef",
@@ -105,12 +105,13 @@
     "verify-staged-test-oci.py": "787cb68ed2fe97bd7cf320a2bba92f9626236cbcc40f94a16038afcf030480de",
     "TEST-NATIVE-OCI-READBACK.md": "0641f2921544e412629aa19c2926b7fd09cadb7f06bad249957b054d7dc176ca",
     "TEST-DISPATCH-SERVICE-GATES.md": "28b5127580c58d5b9eb396d01285fc87f48fc77eac8d85a3af9e36fac32436b2",
-    "stopped-role-enroll.py": "1aae8556e566abeb792b3dddaa8f8937ad4b3521d4b877513ef72eed28e666f7",
+    "stopped-role-enroll.py": "55e3ec1bbb4d63136b415437870a4e8b0e07b68dd5ebd6ba5cc5f1c72e5f0647",
     "environment_recovery_initial_records.py": "77951b65746ef68559a862c2279c71c5a000e6239ff7deb6821742bfe8c45cfb",
     "test_environment_recovery_initial_records.py": "5cce95b48fe7865442154727744da4427c3fdc31add3d95ea0b617a440a214fa",
     "environment_recovery_entry_recipes.py": "2cb49cc68e5ba085c0a9bb885ab7d0f4d0ee10762999e54e580af9cafff4f0bb",
     "test_environment_recovery_entry_recipes.py": "0da15c2918280398daa34e40ddf2ce3a64c56301b25abfb7c58f9cb8a6c5679b",
-    "protected_test_same_node_actuation.py": "6530218c387bbf220c8fb842ee283d5027c3cd53fbf7ea26ca7fae13c2ac19d5",
-    "test_protected_test_same_node_actuation.py": "f58b9601b59c53798008dbad8ed74dc02032a2d45c772a894e062e5a356943f3"
+    "protected_test_same_node_actuation.py": "8e1cb1782bd1d76300ec441620bda1f421190491e842154163f875bea6e7fc97",
+    "test_protected_test_same_node_actuation.py": "c67438223d2687df7eb0b353bb11de5aaff44276203ccdd03cd1c7c74e6d1806",
+    "TEST-ENROLLED-NODE-SHUTDOWN-BARRIER.md": "fcf37e3be9f84151aa54a07703413e9fdab3d04a0a47a126939312e5db43f0c7"
   }
 }

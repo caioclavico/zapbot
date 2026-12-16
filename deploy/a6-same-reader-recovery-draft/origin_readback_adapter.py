@@ -17,6 +17,20 @@ TX=re.compile(r"[0-9a-f]{48}\Z")
 NODE_NAME="/odisseu-a6-test-origin-node"
 TEST_NETWORK="odisseu-a6-test-origin-network"
 DOCKER_SOCKET=Path("/run/docker.sock")
+SESSION_MOUNT="/app/.wwebjs_auth_staging"
+MAINTENANCE_FILE=SESSION_MOUNT+"/private/maintenance.json"
+
+
+def require_durable_maintenance(row):
+    env=row["Config"]["Env"]
+    files=[e.split("=",1)[1] for e in env if e.startswith("ODISSEU_NODE_MAINTENANCE_FILE=")]
+    tokens=[e.split("=",1)[1] for e in env if e.startswith("ODISSEU_NODE_MAINTENANCE_TOKEN=")]
+    mounts=[m for m in row["Mounts"] if m["Destination"]==SESSION_MOUNT]
+    accept.need(files==[MAINTENANCE_FILE] and len(tokens)==1 and HEX.fullmatch(tokens[0]) and
+                len(mounts)==1 and mounts[0]["Type"]=="bind" and mounts[0]["RW"] is True and
+                mounts[0]["Source"]==str(accept.ROOT/"node-session"),
+                "test-node-durable-maintenance-not-configured")
+    return True
 
 
 def accepted_input():
