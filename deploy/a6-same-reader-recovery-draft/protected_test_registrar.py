@@ -53,6 +53,13 @@ def main():
             supervisor.sync_dir(supervisor.UNIT_DIR)
             supervisor.command(supervisor.SYSTEMCTL,"daemon-reload")
         raise
+    # Verify metadata in the registrar, not inside the network-isolated opener.
+    _,_,host,_=a.enrollment()
+    a.need(a.sha(a.enc(host))==ident,"test-genesis-registrar-host-drift")
+    from pathlib import Path
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    a.write_new(origin/"opener-host-fact.json",a.enc({"kind":"TEST_OPENER_BOOT_BOUND_HOST_V1",
+                 "host":host,"boot":boot,"environmentId":ident}))
     a.write_new(origin/"registrar-readback.json",a.enc(
         {"environmentId":ident,"unitSha256":a.sha(raw),"unitRegistered":True}))
     # Deliberately does not start service, activate candidate or emit a commit.

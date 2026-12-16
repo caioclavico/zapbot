@@ -1,6 +1,9 @@
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 import test_opener_contract as c
-from protected_test_opener_hook import scene_matches
+from protected_test_opener_hook import scene_matches,boot_bound_host_fact
 
 class Contract(unittest.TestCase):
     def setUp(self):
@@ -39,3 +42,22 @@ class Contract(unittest.TestCase):
         scene_matches(self.cfg,record,inv,"fresh",exited,"exit")
         with self.assertRaisesRegex(ValueError,"voluntary-exit-unproved"):
             scene_matches(self.cfg,record,inv,"fresh",exited|{"ExecMainStatus":"9"},"exit")
+
+    def test_boot_fact_offline_and_other_boot_refused(self):
+        local={"hostname":"test-host","hardwareSha256":c.a.sha(b"hardware"),
+               "machineSha256":c.a.sha(b"machine")}
+        fact={"kind":"TEST_OPENER_BOOT_BOUND_HOST_V1","host":local,"boot":"boot-here",
+              "environmentId":c.a.sha(c.a.enc(local))}
+        def raw(path):
+            return b"hardware" if path.name=="product_uuid" else b"machine"
+        with patch.object(c.a,"private",return_value=c.a.enc(fact)), \
+             patch.object(Path,"read_text",return_value="boot-here"), \
+             patch.object(Path,"read_bytes",raw), \
+             patch("protected_test_opener_hook.os.uname",return_value=SimpleNamespace(nodename="test-host")), \
+             patch.object(c.a,"observe") as metadata:
+            self.assertEqual(boot_bound_host_fact(),local)
+            metadata.assert_not_called()
+        with patch.object(c.a,"private",return_value=c.a.enc(fact)), \
+             patch.object(Path,"read_text",return_value="other-boot"):
+            with self.assertRaisesRegex(ValueError,"boot-bound-host-fact-divergent"):
+                boot_bound_host_fact()

@@ -55,10 +55,27 @@ def no_live_mount_holder():
     return not any(observed)
 
 
+def boot_bound_host_fact():
+    # Authenticated by the root-owned file pins, current boot and local machine;
+    # the actual GCE metadata fetch happened upstream in the registered registrar.
+    # Refuse on another boot until the official authority reobserves the host.
+    ctx=a.obj(a.private(a.ROOT/"genesis"/"opener-host-fact.json"))
+    host=ctx["host"]
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    a.need(set(ctx)=={"kind","host","boot","environmentId"} and
+           ctx["kind"]=="TEST_OPENER_BOOT_BOUND_HOST_V1" and ctx["boot"]==boot and
+           ctx["environmentId"]==a.sha(a.enc(host)) and
+           host["hostname"]==os.uname().nodename.split(".",1)[0] and
+           host["hardwareSha256"]==a.sha(Path("/sys/class/dmi/id/product_uuid").read_bytes()) and
+           host["machineSha256"]==a.sha(Path("/etc/machine-id").read_bytes()),
+           "test-opener-boot-bound-host-fact-divergent")
+    return host
+
+
 def main(verb,key):
     a.need(verb in {"birth","exit"} and re.fullmatch(r"[0-9a-f]{64}",key),
            "test-opener-hook-arguments-refused")
-    m,ident=supervisor.signed_manifest()
+    m,ident=supervisor.signed_manifest(boot_bound_observer=boot_bound_host_fact)
     basedir=a.ROOT/"genesis"
     a.private_dir(basedir)
     with os.fdopen(os.open(basedir/"origin.lock",os.O_RDONLY|os.O_NOFOLLOW),"rb") as lock:

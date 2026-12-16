@@ -119,7 +119,7 @@ def check_enrollment(enrollment, host, plan_raw, deny_digest):
     return plan
 
 
-def enrollment():
+def enrollment(*, boot_bound_observer=None):
     private_dir(ROOT)
     private_dir(AUTH)
     # Local pins must be registered privately by the lab provisioning operator,
@@ -134,7 +134,7 @@ def enrollment():
     verify_signature(raw,private(ROOT/"enrollment.sig",128),issuer)
     enrolled=obj(raw)
     plan_raw=private(ROOT/"plan.json")
-    host=observe()
+    host=observe() if boot_bound_observer is None else boot_bound_observer()
     plan=check_enrollment(enrolled,host,plan_raw,pins["productionInstanceIdSha256"])
     return enrolled,plan,host,sha(raw)
 

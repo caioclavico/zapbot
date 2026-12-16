@@ -83,8 +83,8 @@ def unit_bytes(path):
         return raw
 
 
-def signed_manifest():
-    e,_,host,enrollment_hash=a.enrollment()
+def signed_manifest(*, boot_bound_observer=None):
+    e,_,host,enrollment_hash=a.enrollment(boot_bound_observer=boot_bound_observer)
     ident=a.sha(a.enc(host))
     raw=a.private(a.ROOT/"portable-review.json")
     signature=a.private(a.ROOT/"portable-review.sig",128)
