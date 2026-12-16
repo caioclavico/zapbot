@@ -24,9 +24,9 @@ def token(regex, value):
 
 
 def verify_complete_inventory(inventory,files,guard_disposition):
-    portable = verify_origin(inventory, GENERATED, files)
     names={n for n in inventory if n.startswith("guarded/")}
     code,records=approval.guarded_partition(guard_disposition,names,GENERATED)
+    portable = verify_origin(inventory, GENERATED, files)
     require({n for n in portable if n.startswith("guarded/")}==code and
             EXECUTORS <= portable and
             len(portable & {"launcher", "a6-root-backup"}) == 1,

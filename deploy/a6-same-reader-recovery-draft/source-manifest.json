@@ -45,7 +45,7 @@
     "test_environment_origin_contract.py": "bf568315c720491df9880469290973bfcbfd3ec84821e7268cd003219725143d",
     "ENVIRONMENT-ORIGIN.md": "7d3de11ad091e17685cd7ccf53d0d077470e915d4f07a9a55d7b96c2d99be2dc",
     "ENVIRONMENT-ORIGIN-MEASURED.md": "2cbf6b8d5916fe5c8b2512478ae5bd4ba794ab63a01b1ec8c45a0a2927b7c994",
-    "host_genesis_entry.py": "258a4cd03280e307cef6dd34762f6bc0961f37b48b22f2fbd6cf33cadf543502",
+    "host_genesis_entry.py": "7eda99030ce1806a881d5ead88ad0bbe62b4e5be546c43425b286fd0271469af",
     "test_host_genesis_entry.py": "3fee6e5157520ad519fb2ddb7d2a483f35a7a365874024823fdca23a09640249",
     "TEST-HOST-GENESIS.md": "d47606c41600d68458899fdb2f1b289cafb417b8ba7add8b12229a8df7e4dfcc",
     "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e",
@@ -72,6 +72,6 @@
     "ENVIRONMENT-RECIPE-ADMISSION.md": "6276ab1eb5f6cd53689bb754a6c79865d0c2fc43c3d72d15e8ae2ea019c92c5a",
     "environment_recipe_admission.py": "44258b488d606c99d5e8f556b41d2e7c25b0c2215d5cdbe88dbeb39e247e09bd",
     "environment_runtime_recipes.py": "48b72fcfefc8ebfd853eab584c23f55be2677671e12f3a2d126536d0ad040f0a",
-    "test_environment_recipe_admission.py": "61e61077d99fcf46dbe6c46a206ab40e5a1b24667846cf02d14833a131faff1d"
+    "test_environment_recipe_admission.py": "d0ecd34e0cc486b90541c25344d6d96dc7c57fc0d233e4ef9476c7785ef107f8"
   }
 }

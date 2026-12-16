@@ -5,7 +5,7 @@ import unittest
 
 import environment_recipe_admission as recipes
 import environment_runtime_recipes as runtime
-from host_genesis_entry import GENERATED
+from host_genesis_entry import GENERATED,EXECUTORS,verify_complete_inventory
 
 class EvidenceRecipes(unittest.TestCase):
     def test_current_catalog_closed_but_not_ready_for_units(self):
@@ -33,3 +33,18 @@ class EvidenceRecipes(unittest.TestCase):
         self.assertEqual(got["healthcheck"],health)
         with self.assertRaisesRegex(ValueError,"health-check-divergent"):
             runtime.project_reader_definition(row,old.replace(pin.encode(),b"a"*64))
+
+
+    def test_real_inventory_shape_reports_missing_recipes_before_partition(self):
+        d=json.loads(Path(__file__).with_name("guard-disposition.json").read_bytes())["guards"]
+        portable={n for n,v in d.items() if v=="code"}|EXECUTORS|{"launcher"}
+        generated={n for n,v in d.items() if v=="environment-record"}
+        files={n:(b"fixture only",0o644) for n in portable}
+        inv={n:(hashlib.sha256(raw).hexdigest(),mode) for n,(raw,mode) in files.items()}|{n:None for n in generated}
+        self.assertEqual((len(d),len(generated),len(files)),(72,35,41))
+        with self.assertRaisesRegex(ValueError,"^origin-guard-generated-recipe-not-admitted$"):
+            verify_complete_inventory(inv,files,d)
+        malformed=dict(d)
+        del malformed[next(iter(malformed))]
+        with self.assertRaisesRegex(ValueError,"^origin-guard-classification-not-exhaustive$"):
+            verify_complete_inventory(inv,files,malformed)
