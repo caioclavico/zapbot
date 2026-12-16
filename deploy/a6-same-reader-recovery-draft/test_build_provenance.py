@@ -1,6 +1,7 @@
 """Test OCI provenance; never accepted by the legacy production consumer."""
 import hashlib
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -84,7 +85,17 @@ def measure(layout, image_digest):
            "test-oci-index-divergent")
     md = idx["manifests"][0]
     b = dirs[2]
-    m = _blob(b, md, {MANIFEST}, True, ("platform",))
+    annotations = md.get("annotations", {})
+    a.need(isinstance(annotations,dict) and set(annotations) <=
+           {"org.opencontainers.image.created","org.opencontainers.image.ref.name"},
+           "test-oci-annotation-divergent")
+    if "org.opencontainers.image.created" in annotations:
+        value=annotations["org.opencontainers.image.created"]
+        a.need(isinstance(value,str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",value),
+               "test-oci-annotation-divergent")
+    if "org.opencontainers.image.ref.name" in annotations:
+        a.need(annotations["org.opencontainers.image.ref.name"]=="latest","test-oci-annotation-divergent")
+    m = _blob(b, md, {MANIFEST}, True, ("platform","annotations"))
     if "platform" in md:
         a.need(md["platform"] == {"os": "linux", "architecture": "amd64"},
                "test-oci-platform-divergent")

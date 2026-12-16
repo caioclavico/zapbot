@@ -65,7 +65,7 @@ def convert(layout,target):
          config["config"]["Entrypoint"]==["/app/scripts/lib/docker-scope-bootstrap"],
          "test-node-oci-role-not-isolated-native-node")
     layers=manifest["layers"]; diff=config["rootfs"]["diff_ids"]
-    need(len(layers)==len(diff) and 0<len(layers)<=128 and len(set(diff))==len(diff),
+    need(len(layers)==len(diff) and 0<len(layers)<=128 ,
          "test-node-oci-layer-set-invalid")
     target=Path(target)
     names=[]
@@ -73,11 +73,11 @@ def convert(layout,target):
     with target.open("xb") as f,tarfile.open(fileobj=f,mode="w") as out:
         config_name=digest_descriptor(c)+".json"
         tar_add(out,config_name,io.BytesIO(raw),len(raw))
-        for desc,target_digest in zip(layers,diff):
+        for position,(desc,target_digest) in enumerate(zip(layers,diff)):
             need(isinstance(target_digest,str) and target_digest.startswith("sha256:") and
                  bool(HEX.fullmatch(target_digest[7:])) and desc["mediaType"] in {LAYER,LAYER+"+gzip"},
                  "test-node-oci-layer-encoding-invalid")
-            name=target_digest[7:]+"/layer.tar"
+            name=f"{position:03d}-{target_digest[7:]}/layer.tar"
             src=blob(root,desc); reader=gzip.open if desc["mediaType"].endswith("+gzip") else open
             h=hashlib.sha256(); size=0
             with reader(src,"rb") as layer,tempfile.TemporaryFile(dir=target.parent) as scratch:
