@@ -19,6 +19,11 @@
     "OFFICIAL-ENTRY-PREFLIGHT.md": "44a1b4fead552aaff96ac400b33ba09e1ad9a366376779c2236b869abd7bd0b7",
     "same_object_enrollment.py": "efc1dd2750ab808399459591e7dff0bd4b20c3a178a0e7bea8c0352bea0c4820",
     "test_same_object_enrollment.py": "1bced2409ef5ae171455ed4bd2de1fe2d0cb14fd9c75da58267619d8731d410c",
-    "SAME-OBJECT-ENROLLMENT.md": "0e00a262fa1ec71fbc003380fe83a275559f84b380e95b3882de95654ad90fd7"
+    "SAME-OBJECT-ENROLLMENT.md": "0e00a262fa1ec71fbc003380fe83a275559f84b380e95b3882de95654ad90fd7",
+    "dual_entry_catalog.py": "77cc5d0c48a1acdd8a3841f79ea7d9f4fc0237f58e3c8bdf6ae83225cc415ba3",
+    "official_same_node_opener.py": "31a3d34446d4c92118813f525438b1bf7a57973286c0f927d591f649f9bc0f28",
+    "protected_same_node_entry.py": "fd0dfaec7cc7f03a3787fa0025ccd35f638beb8685a61624752a8aa83448e92d",
+    "test_dual_entry_catalog.py": "ca2b6915ded650f2e1c4624ef37c3c1678c3543680b53e59c403aaf56ee6ca47",
+    "DUAL-ENTRY.md": "3db3db30a8074c03c025d1731f61de6c6f4668a605ac35a2b35c713a48c3aba1"
   }
 }
