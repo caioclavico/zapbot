@@ -1,0 +1,11 @@
+{
+  "files": {
+    "deploy/a6-restore-audit-private/README.md": "f6e9b361ac6fcc261f4b7e4bc3cb5443820ec3340555688b809b9a65b800a74b",
+    "deploy/a6-restore-audit-private/private_audit.py": "606badc365ee5dce909f1a893b79f25ae9cb84ae5ec9bb016361b5a87312c9f6",
+    "deploy/a6-restore-audit-private/test_private_audit.py": "26eccad2905f002c4c8a6a30a3d0b541c31212f46434cfccee6d56249eaf890f",
+    "modules/pokemon/infrastructure/pokemon/infrastructure/datomic/xp_reconciliation.clj": "211462602711b344de270632cfc0ace1ece8fb08cae08c263a470ab0ab2c7cde",
+    "scripts/a6_post_v3_backup.py": "c9848c95956d8a017fa5bd7d1228e74dd56a383ce0123f0ae879a4ad8ddb3c79",
+    "scripts/a6_post_v3_restore_audit.clj": "9257762a101b41b20a32d18eb38a4d9c974e82da66f2379458b264aa204d4e8d"
+  },
+  "schema": "odisseu-a6-restore-audit-private-v1"
+}
