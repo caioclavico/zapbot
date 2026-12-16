@@ -34,6 +34,8 @@
     "same_node_opener_package.py": "c48ede25099d0c1264d2cccf60fdecaae725656cde719d2765ed472c39e5dc0d",
     "same_node_opener_host_readback.py": "c310070514200f7fa33b15a4965ada1ed472e8d0332ad305af78ffcf2ef89027",
     "test_same_node_opener_package.py": "d922b5290ac361091edd37e8957e930b2d0b3c1438bc9a36b936f5efa9150c0a",
-    "VERSIONED-OPENER-PACKAGE.md": "4d96a510cd98dfc78b70194ed9bfc1e1f491374b1a92200093653e67a39babcf"
+    "VERSIONED-OPENER-PACKAGE.md": "4d96a510cd98dfc78b70194ed9bfc1e1f491374b1a92200093653e67a39babcf",
+    "ISOLATED-HOST-PREFLIGHT.md": "730ece7a63007d7b33937322cec2e2149e9691d7d6e82fafab5097783f01b8bc",
+    "check_isolated_systemd_host.py": "07fb299c9ac1564b59d502197db934df7bf037027bb977ab190b23eda77d0261"
   }
 }
