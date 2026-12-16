@@ -348,10 +348,10 @@ def cli(argv=None):
                     result = post.preflight(args[1]) if action == 'preflight' else (
                         getattr(post, action)(sys.modules[__name__], args[1]))
             elif args[0] == '--snapshot-status':
-                import a6_snapshot_backup
+                from a6_snapshot_archive_link import linked_status
                 destination = _destination(args[1])
                 preflight(destination / 'data')
-                result = a6_snapshot_backup.status(destination, DATOMIC_VOLUME)
+                result = linked_status(destination, DATOMIC_VOLUME)
             else:
                 result = ({'ready': True, **preflight(BACKUP_ROOT / args[1] / 'data')}
                       if args[0] == '--preflight' else

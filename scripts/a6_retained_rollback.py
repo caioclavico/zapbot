@@ -306,6 +306,7 @@ def main(argv=None):
     parser.add_argument("--failed-window", required=True)
     parser.add_argument("--authorization", required=True)
     parser.add_argument("--return-original-names", action="store_true")
+    parser.add_argument("--snapshot-window", help="root-sealed snapshot and committed replacement")
     args = parser.parse_args(argv)
     _need(os.geteuid() == 0 and re.fullmatch(r"gha-[1-9][0-9]{0,19}", args.failed_window)
           and args.authorization == "autorizar-arquivar-par-sem-remover",
@@ -366,13 +367,39 @@ def main(argv=None):
         _need(len(revisions) == 1, "retained_shared_revision_required")
         revision = next(iter(revisions))
         _need(isinstance(revision, str) and SHA.fullmatch(revision), "retained_revision_invalid")
+        replacement = None
+        link = replacement_book = None
+        default_apparmor = False
+        if args.snapshot_window is not None:
+            from a6_production_contract import VM
+            from a6_snapshot_archive_link import ArchiveBinding, ComputeRead, backup_window
+            from a6_rollback_replacement import Book
+            from a6_production_backup import ProductionBackupError
+            _need(not args.return_original_names, "retained_snapshot_return_requires_coordinator")
+            try:
+                backup = backup_window(Path("/var/backups/odisseu-a6"), args.snapshot_window)
+                replacement_book = Book(backup / "replacement")
+                intended = replacement_book.read("definition.json")
+                committed = replacement_book.read("committed.json")
+                _need(isinstance(intended,dict) and isinstance(committed,dict)
+                      and intended["original"]["Id"]==evidence["jvm"]["containerId"]
+                      and intended["original"]["Image"]==evidence["jvm"]["imageId"]
+                      and inspect(evidence["jvm"]["containerId"]) is None, "retained_replacement_journal_divergent")
+                provider = ComputeRead(VM["project"],VM["zone"])
+                link = ArchiveBinding(backup,VOLUME,args.failed_window,provider)
+                default_apparmor = "name=apparmor" in json.loads(docker_read("info","--format","{{json .SecurityOptions}}"))
+                replacement = link.parked(replacement_book,inspect(committed["id"]),
+                                           daemon_apparmor=default_apparmor,committed=True)
+            except ProductionBackupError as exc:
+                raise ArchiveError(str(exc)) from exc
         for role, row in evidence.items():
             _need(row.get("name") == previous(role) and row.get("identityVerified") is True and
                   row.get("notWriter") is True and row.get("running") is False and
                   row.get("execute") is False and row.get("preserveImage") is True,
                   "retained_archive_journal_divergent")
-            doc = inspect(row["containerId"])
-            _need(doc is not None and doc["Id"] == row["containerId"] and doc["Image"] == row["imageId"]
+            expected_id = replacement.identifier if role == "jvm" and replacement else row["containerId"]
+            doc = inspect(expected_id)
+            _need(doc is not None and doc["Id"] == expected_id and doc["Image"] == row["imageId"]
                   and doc["Image"] not in (baseline["currentJvm"], baseline["currentReader"]),
                   "retained_archive_release_divergent")
             img = json.loads(docker_read("image", "inspect", doc["Image"]))
@@ -386,8 +413,17 @@ def main(argv=None):
                 return False
             return snapshot(need_groups=True) == (baseline, groups)
         def only_rename(oid, name):
-            _need(any(r["containerId"] == oid and name in (previous(role), archived(role, revision))
-                      for role, r in evidence.items()), "retained_rename_scope_refused")
+            actors = {role:r["containerId"] for role,r in evidence.items()}
+            if replacement:
+                actors["jvm"] = replacement.identifier
+            _need(any(actors[role] == oid and name in (previous(role), archived(role, revision))
+                      for role in ROLES), "retained_rename_scope_refused")
+            if replacement and oid == replacement.identifier:
+                try:
+                    _need(link.parked(replacement_book,inspect(oid),daemon_apparmor=default_apparmor,
+                                      committed=True)==replacement, "retained_replacement_journal_divergent")
+                except ProductionBackupError as exc:
+                    raise ArchiveError(str(exc)) from exc
             out = docker("rename", oid, name)
             _need(out.returncode == 0, "retained_archive_rename_failed")
 
@@ -395,7 +431,8 @@ def main(argv=None):
         if not os.path.lexists(ROOT):
             ROOT.mkdir(mode=0o755)
         verdict = transition(root=ROOT, owner=0, revision=revision, inspect=inspect,
-                             rename=only_rename, stable=stable, rollback=args.return_original_names)
+                             rename=only_rename, stable=stable, rollback=args.return_original_names,
+                             replacement=replacement)
         print(json.dumps({"result":verdict,"containersRetained":2,"datomicUnchanged":True,"hold":True}))
 
 
