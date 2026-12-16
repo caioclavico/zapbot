@@ -26,8 +26,8 @@ def verify_complete_inventory(inventory,files,guard_disposition):
     names={n for n in inventory if n.startswith("guarded/")}
     code,records=approval.guarded_partition(guard_disposition,names,GENERATED)
     require({n for n in portable if n.startswith("guarded/")}==code and
-            sum(n.rsplit("/", 1)[-1] in EXECUTORS for n in portable) == 3 and
-            sum(n.rsplit("/", 1)[-1] in {"launcher", "a6-root-backup"} for n in portable) == 1,
+            EXECUTORS <= portable and
+            len(portable & {"launcher", "a6-root-backup"}) == 1,
             "genesis-inventory-divergent")
     return portable
 

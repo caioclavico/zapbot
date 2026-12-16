@@ -23,7 +23,7 @@ LEGACY=Path("/usr/local/lib/odisseu-a6/current")
 SYSTEMCTL="/usr/bin/systemctl"
 IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervisor.py",
     "host_genesis_entry.py","origin_readback_adapter.py","environment_acceptance.py",
-    "environment_origin_contract.py","environment_approval.py","test_opener_contract.py","protected_test_opener_hook.py"})
+    "environment_origin_contract.py","environment_approval.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
 
 
 def absent(p):
@@ -106,6 +106,10 @@ def signed_manifest(*, boot_bound_observer=None):
     for n in IMPLEMENTATION:
         a.need(a.sha(a.private(PACKAGE/n,2*1024*1024))==manifest["implementation"][n],
                "test-genesis-implementation-drift")
+    reviewed=a.obj(a.private(PACKAGE/"guard-disposition.json"))
+    a.need(reviewed.get("schema")=="ODISSEU_A6_GUARD_DISPOSITION_V1" and
+           reviewed["guards"]==manifest["guardDisposition"] and len(reviewed["guards"])==72,
+           "test-genesis-guard-classification-divergent")
     return manifest, ident
 
 

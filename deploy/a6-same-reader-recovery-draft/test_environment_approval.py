@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 import environment_approval as app
@@ -50,3 +52,13 @@ class EnvironmentApproval(unittest.TestCase):
                 app.verify_production_readback(**(args|{"panel_raw":app.a.enc(self.panel)}))
             with self.assertRaises(ValueError):
                 app.verify_production_readback(**(args|{"observed_records":previous|{app.APPROVED_TEXT:app.SYNTHETIC_TEXT}}))
+
+    def test_published_disposition_has_72_names_and_fails_without_all_recipes(self):
+        m=json.loads(Path(__file__).with_name("guard-disposition.json").read_bytes())["guards"]
+        self.assertEqual(len(m),72)
+        self.assertEqual(list(m.values()).count("code"),37)
+        self.assertEqual(list(m.values()).count("environment-record"),35)
+        with self.assertRaisesRegex(ValueError,"recipe-not-admitted"):
+            app.guarded_partition(m,set(m),app.APPROVAL_RECORDS|
+              {"guarded/reconciliation-binding.json","guarded/operational-baseline-evidence.json",
+               "guarded/operational-role-candidate.json"})

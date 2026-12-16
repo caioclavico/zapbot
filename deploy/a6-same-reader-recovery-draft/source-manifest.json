@@ -45,8 +45,8 @@
     "test_environment_origin_contract.py": "bf568315c720491df9880469290973bfcbfd3ec84821e7268cd003219725143d",
     "ENVIRONMENT-ORIGIN.md": "7d3de11ad091e17685cd7ccf53d0d077470e915d4f07a9a55d7b96c2d99be2dc",
     "ENVIRONMENT-ORIGIN-MEASURED.md": "2cbf6b8d5916fe5c8b2512478ae5bd4ba794ab63a01b1ec8c45a0a2927b7c994",
-    "host_genesis_entry.py": "af48394274a9b88b9bd4037d16e88ea24da8c56c4e19ec0dbf724460b825adde",
-    "test_host_genesis_entry.py": "01be2bd4e1a1a81b535f8f5b3f9be0d26728a6c0eaa3505b1cff658a507939a0",
+    "host_genesis_entry.py": "091be2884e56fd567c44319873edb0ba3da224e00d2f267f10e439587e65370a",
+    "test_host_genesis_entry.py": "8e9610f3d1f22cad47584363b1473039a000b330b83b9a53f614ad05cc28234c",
     "TEST-HOST-GENESIS.md": "d47606c41600d68458899fdb2f1b289cafb417b8ba7add8b12229a8df7e4dfcc",
     "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e",
     "environment_acceptance.py": "500f4dca87e59633a23f729d8eb8e91adc46f3a59d8e800e298c910d84f2df9c",
@@ -57,7 +57,7 @@
     "origin_readback_adapter.py": "7dc797a62ee6b5b276490d7c3e26b087c26044a3155846f214982950718489dd",
     "test_origin_readback_adapter.py": "fbab64df468bc67226ff7ea686e16f1f862e855590b1fdf208595e6d2c3f6cae",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "cabb131c33b2013fc15ff4fd75f3cc9fe77a5277d2604aec5d1b089b627fe591",
+    "protected_test_supervisor.py": "255a38c9403a0108d84b6bcdc7c83386b5c256bb529ee673df6e9b5badf4732c",
     "protected_test_registrar.py": "0f54800a8e61bc8b11c87096fc9ab08e4bc05e8aea73a27f8d74496525970873",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
@@ -65,8 +65,9 @@
     "protected_test_opener_hook.py": "078bf385abc89a5b4b1c42478a00d89c09095ab1050f830a89694fa88bfebb84",
     "test_opener_contract.py": "eb567cb1452a11dec168047573c610a31a68002c3cafb84a496adbc05aa6f292",
     "test_opener_contract_cases.py": "bdba7877b7baad5f1f7814ce7a8735af834a1cb087a2bc8a7e79f0a5c8d8a876",
-    "ENVIRONMENT-APPROVAL.md": "ec93217010251cc909cf8cc0f1a617f21ea08fffdf1338ae1c3b34ab080062fa",
+    "ENVIRONMENT-APPROVAL.md": "33e16276ab8db041be2bb33d3b253c4321147ccba5e06cf00ef128e1d72300e6",
     "environment_approval.py": "ba66e663811c5938ab6bdb18bafd0ff081e9807a3c2c9cef0af5b49734f18dc2",
-    "test_environment_approval.py": "7037fc0961f1c2f24e253612c23116ee08376c0f99d109a8286a07cf2f054994"
+    "test_environment_approval.py": "d8dee2b88023bf886c3564ef429e2af243021743b84a1185ae6e477d3d541163",
+    "guard-disposition.json": "1aff4c85ec878d3c8c9935704635c0217f14ca97fdeab4e56c68fd57f7736415"
   }
 }

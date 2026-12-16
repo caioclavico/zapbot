@@ -1,7 +1,7 @@
 import contextlib
 import unittest
 from environment_origin_contract import digest
-from host_genesis_entry import GENERATED, EXECUTORS, materialize, encode
+from host_genesis_entry import GENERATED, EXECUTORS, materialize, encode, verify_complete_inventory
 from environment_approval import APPROVAL_RECORDS
 
 ID="a"*64
@@ -58,7 +58,7 @@ class DriftFixture(AdapterFixture):
 class Genesis(unittest.TestCase):
     def setUp(self):
         self.files={n:(b"fixture",0o644) for n in EXECUTORS | {"launcher"} |
-                    {f"guarded/check{i}.py" for i in range(67)}}
+                    {f"guarded/check{i}.py" for i in range(66)} | {"guarded/launcher"}}
         self.files["launcher"]=(b"fixture",0o755)
         self.inventory={n:(digest(b),m) for n,(b,m) in self.files.items()} | {n:None for n in GENERATED}
         self.disposition={n:("environment-record" if n in GENERATED else "code")
@@ -90,3 +90,11 @@ class Genesis(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"evidence-changed-before-commit"):
             materialize(b,self.inventory,self.files,self.disposition)
         self.assertFalse(b.committed)
+
+    def test_guarded_launcher_does_not_substitute_top_launcher(self):
+        self.assertIn("guarded/launcher",
+                      verify_complete_inventory(self.inventory,self.files,self.disposition))
+        with self.assertRaisesRegex(ValueError,"inventory-divergent"):
+            verify_complete_inventory({n:v for n,v in self.inventory.items() if n!="launcher"},
+                                      {n:v for n,v in self.files.items() if n!="launcher"},
+                                      self.disposition)
