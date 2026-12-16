@@ -18,7 +18,7 @@ from a6_rollback_replacement import Book, clean_stopped, source_fingerprint
 from a6_snapshot_archive_link import backup_window, VALID_WINDOW
 from a6_snapshot_audit_coordinator import _private_read
 from a6_snapshot_backup import HASH, NAME, _time, digest
-from a6_snapshot_window_producer import SnapshotOperationWrite, open_attempt, seal_completed, require_sealed
+from a6_snapshot_window_producer import SnapshotOperationWrite, open_attempt, seal_completed, require_sealed, submit_for_exact_read
 from a6_window_journal import JOURNAL, WindowJournal, WindowLock
 
 BACKUP_ROOT = Path("/var/backups/odisseu-a6")
@@ -365,9 +365,12 @@ def main(window_id, *, action="finish"):
                 host.seal_cold_source(host.production_source_audit, stable=stable)
                 host.read_source_baseline()
                 return {"quiescenceVerified":True,"sourceAuditSealed":True}
-            if action == "seal":
+            if action=="submit":
+                return submit_for_exact_read(destination,provider=provider,source_disk=policy["sourceDisk"],
+                                             cold_state=host.cold_for_snapshot,stable=stable)
+            if action=="seal":
                 return seal_completed(destination,provider=provider,source_disk=policy["sourceDisk"],
-                                      cold_state=host.cold_for_snapshot,stable=stable)
+                                      cold_state=host.cold_for_snapshot,stable=stable,require_exact_read_window=True)
             need(action=="finish","snapshot_window_action_invalid")
             return host.finish(provider=provider,source_disk=policy["sourceDisk"], policy_dir=POLICY_DIR,
                                pinned_key=policy["verifierPublicSha256"], stable=stable)

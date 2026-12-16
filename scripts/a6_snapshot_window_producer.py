@@ -1,5 +1,5 @@
 """Create and bind a fresh snapshot attempt using the local Compute identity."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -20,6 +20,7 @@ ORIGIN = "snapshot-attempt-origin.json"
 INTENT = "snapshot-create-submit-intent.json"
 ACCEPTED = "snapshot-create-acknowledged.json"
 OPERATION = "snapshot-create-operation.json"
+WAIT = "snapshot-exact-read-window.json"
 
 
 def _source(provider, name):
@@ -122,33 +123,75 @@ def _validate_live(provider,a,o,ack):
     return snap
 
 
-def seal_completed(destination, *, provider, source_disk, cold_state, stable, timeout=75,
-                   clock=time.monotonic, sleep=time.sleep):
-    """Submit once; poll only the operation returned by Compute. Never guess it."""
-    b=Book(destination)
+def _cold_intent(book, provider, source_disk, cold_state, stable):
     need(os.geteuid()==0 and stable() is True,"snapshot_window_create_guard_unavailable")
-    need(b.read(OPERATION) is None,"snapshot_window_operation_already_sealed")
-    a,o=_bound_origin(b,provider=provider,source_disk=source_disk)
+    need(book.read(OPERATION) is None,"snapshot_window_operation_already_sealed")
+    a,o=_bound_origin(book,provider=provider,source_disk=source_disk)
     c=cold_state()
-    need(isinstance(c,dict) and c.get("attempt")==digest(a),
-         "snapshot_window_cold_observation_unbound")
-    intent={"attempt":digest(a),"cold":digest(c),"requestId":o["requestId"]}
-    prior=b.read(INTENT)
-    logged=b.read(ACCEPTED)
+    need(isinstance(c,dict) and c.get("attempt")==digest(a),"snapshot_window_cold_observation_unbound")
+    return a,o,c,{"attempt":digest(a),"cold":digest(c),"requestId":o["requestId"]}
+
+
+def _acknowledge(book, provider, a, o, c, intent, *, allow_submit):
+    prior=book.read(INTENT)
+    logged=book.read(ACCEPTED)
     if prior is None:
-        need(logged is None,"snapshot_window_create_journal_divergent")
-        b.seal(INTENT,intent)
+        need(allow_submit and logged is None,"snapshot_window_create_ack_required")
+        book.seal(INTENT,intent)
         op=provider.create_snapshot(a,o["origin"],o["requestId"])
         ack=_shape(a,op)
         need(_time(op["insertTime"])>=_time(c["finishedAt"]),
              "snapshot_window_snapshot_before_quiescence")
-        b.seal(ACCEPTED,ack)
-    else:
-        need(prior==intent,"snapshot_window_create_intent_divergent")
-        # A timeout after submitting may have created a retained snapshot. Do
-        # not resend or manufacture an operation in that indeterminate case.
-        need(isinstance(logged,dict),"snapshot_window_create_outcome_unconfirmed")
-        ack=logged
+        book.seal(ACCEPTED,ack)
+        return ack
+    need(prior==intent,"snapshot_window_create_intent_divergent")
+    # A transport timeout may have created the snapshot. Never submit again.
+    need(isinstance(logged,dict),"snapshot_window_create_outcome_unconfirmed")
+    return logged
+
+
+def submit_for_exact_read(destination, *, provider, source_disk, cold_state, stable):
+    """Create once, record the acknowledged immutable target, and stop before GET."""
+    book=Book(destination)
+    a,o,c,intent=_cold_intent(book,provider,source_disk,cold_state,stable)
+    existing=book.read(WAIT)
+    if existing is None:
+        need(book.read(INTENT) is None and book.read(ACCEPTED) is None,
+             "snapshot_window_exact_read_window_unbound")
+        started=datetime.now(timezone.utc)
+        book.seal(WAIT,{"attempt":digest(a),"startedAt":started.isoformat(),
+                        "deadlineAt":(started+timedelta(minutes=12)).isoformat(),
+                        "intervalSeconds":5,"limitSeconds":720})
+    ack=_acknowledge(book,provider,a,o,c,intent,allow_submit=True)
+    watch=_poll_window(book,a)
+    need(stable() is True and cold_state()==c,"snapshot_window_cold_observation_changed")
+    return {"snapshotCreationAcknowledged":True,"snapshot":a["snapshot"],**ack,
+            "sourceDiskId":o["origin"]["id"],"intervalSeconds":watch["intervalSeconds"],
+            "limitSeconds":watch["limitSeconds"],"deadlineAt":watch["deadlineAt"]}
+
+
+def _poll_window(book,a):
+    watch=book.read(WAIT)
+    need(isinstance(watch,dict) and set(watch)=={"attempt","startedAt","deadlineAt","intervalSeconds","limitSeconds"}
+         and watch["attempt"]==digest(a) and watch["intervalSeconds"]==5 and watch["limitSeconds"]==720
+         and (_time(watch["deadlineAt"])-_time(watch["startedAt"])).total_seconds()==720
+         and _time(a["startedAt"])<=_time(watch["startedAt"])<=datetime.now(timezone.utc)
+         and datetime.now(timezone.utc)<_time(watch["deadlineAt"]),
+         "snapshot_window_exact_read_deadline")
+    return watch
+
+
+def seal_completed(destination, *, provider, source_disk, cold_state, stable, timeout=75,
+                   clock=time.monotonic, sleep=time.sleep, require_exact_read_window=False):
+    """Seal only the same exact operation. The protected entry never submits here."""
+    b=Book(destination)
+    a,o,c,intent=_cold_intent(b,provider,source_disk,cold_state,stable)
+    if require_exact_read_window:
+        _poll_window(b,a)
+        # Operator has already waited at 5 s intervals. One authenticated readback
+        # prevents hidden polling or a second create inside the finalizer.
+        timeout=0
+    ack=_acknowledge(b,provider,a,o,c,intent,allow_submit=not require_exact_read_window)
     until=clock()+timeout
     while True:
         need(stable() is True,"snapshot_window_create_guard_unavailable")
@@ -163,6 +206,8 @@ def seal_completed(destination, *, provider, source_disk, cold_state, stable, ti
     need(cold_state()==c and _time(snap["creationTimestamp"])>=_time(c["finishedAt"])
          and stable() is True and _source(provider,source_disk)==o["origin"],
          "snapshot_window_cold_observation_changed")
+    if require_exact_read_window:
+        _poll_window(b,a)
     b.seal(OPERATION,{"attempt":digest(a),"cold":digest(c),"sourceDiskName":source_disk,
                        "sourceDiskId":o["origin"]["id"],"snapshotName":a["snapshot"],**ack})
     return {"snapshotOperationSealed":True,"snapshot":a["snapshot"],**ack,"sourceDiskId":o["origin"]["id"]}

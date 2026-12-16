@@ -327,7 +327,7 @@ def cli(argv=None):
                 '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan',
                 '--post-v3-auto-plan', '--post-v3-auto-plan-check')
     actions = {"--snapshot-proof-begin":"begin","--snapshot-proof-source":"source",
-               "--snapshot-proof-seal":"seal","--snapshot-proof-finish":"finish",
+               "--snapshot-proof-submit":"submit","--snapshot-proof-seal":"seal","--snapshot-proof-finish":"finish",
                "--snapshot-proof-drain":"drain","--snapshot-proof-reopen":"reopen"}
     if len(args) == 2 and args[0] in actions:
         from a6_snapshot_window_host import main
