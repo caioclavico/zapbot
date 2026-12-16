@@ -1,0 +1,15 @@
+{
+  "files": {
+    "deploy/a6-snapshot-review-kit-v4/render_launcher.py": "603b07e4c57404a30af2d9b1c413983f7a2d1c78da410743df0fe5481134892f",
+    "scripts/a6-provision-admin.sh": "68f196ebeec611b868e8b9355f38e90c11daf0ea63e88f5babfe3c2c97175016",
+    "scripts/a6_root_backup.py": "2885ffa8f582869cf93cc72349bde48577a311b8f0caa2cecb4e6eee17227d46",
+    "scripts/a6_snapshot_window_host.py": "dd12e8007cce5f014d976fef73726cb705e5794162195a46c20656a59e668396",
+    "scripts/a6_snapshot_window_producer.py": "14213af01e88b7966ecc264ee9381d9c18d390995b031d8abf5119606e1d69e8",
+    "scripts/a6_validate_admin_bundle.py": "2d7efd05de0806e0014fdf2dbcb4dec249c7f6fc3c4d0614ead6b7145cbf370d",
+    "scripts/test-a6-admin-bundle-validation.py": "e9b59d2f7792ffc6ff71491e3068bdf12e6b69e049e6403c1c89aba4d072fec0",
+    "scripts/test-a6-snapshot-window-producer.py": "6aa771c8cfda95f506a3bbfdf4e0e5d3bf2e97c70f130ca43047005f2dbdf78f"
+  },
+  "schema": "odisseu-a6-snapshot-producer-source-v1",
+  "scope": "source checkpoint; no registration, policy inventory or authorization",
+  "sourceBase": "750431777c6f6cfd33f76b84d4e444a6161937a9"
+}

@@ -326,12 +326,18 @@ def cli(argv=None):
     post_ops = ('--post-v3-preflight', '--post-v3-backup', '--post-v3-audit', '--post-v3-status',
                 '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan',
                 '--post-v3-auto-plan', '--post-v3-auto-plan-check')
-    if len(args) == 2 and args[0] in ("--snapshot-proof-source", "--snapshot-proof-finish"):
+    actions = {"--snapshot-proof-begin":"begin","--snapshot-proof-source":"source",
+               "--snapshot-proof-seal":"seal","--snapshot-proof-finish":"finish",
+               "--snapshot-proof-drain":"drain","--snapshot-proof-reopen":"reopen"}
+    if len(args) == 2 and args[0] in actions:
         from a6_snapshot_window_host import main
         try:
-            result = main(args[1], capture_source=args[0] == "--snapshot-proof-source")
-        except (ProductionBackupError, DeployError, OSError, KeyError, ValueError):
-            print("backup_admin_blocked snapshot_protected_finish_refused", file=sys.stderr)
+            result = main(args[1], action=actions[args[0]])
+        except (ProductionBackupError, DeployError, OSError, KeyError, TypeError, ValueError) as exc:
+            reason = str(exc)
+            if not re.fullmatch(r"snapshot_[a-z0-9_]{2,90}",reason):
+                reason="snapshot_protected_window_refused"
+            print("backup_admin_blocked "+reason, file=sys.stderr)
             return 2
         print(json.dumps(result))
         return 0

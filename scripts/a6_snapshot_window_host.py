@@ -8,31 +8,34 @@ from pathlib import Path
 import stat
 import subprocess
 
-from a6_fresh_snapshot_emission import ATTEMPT, SnapshotOperationRead, need
+from a6_fresh_snapshot_emission import ATTEMPT, need
 from a6_operational_window import finish_snapshot_proof
 from a6_production_backup import _active_writer
 from a6_production_contract import DATOMIC_SOURCE, DATOMIC_VOLUME, VM
-from a6_production_deploy import refuse_forced_docker, shutdown_state, shutdown_witness
+from a6_production_deploy import DeployError, refuse_forced_docker, shutdown_state, shutdown_witness, voluntary_shutdown
 from a6_restore_disk_observation import AUDITOR, RESTORE_DISK
 from a6_rollback_replacement import Book, clean_stopped, source_fingerprint
-from a6_snapshot_archive_link import backup_window
+from a6_snapshot_archive_link import backup_window, VALID_WINDOW
 from a6_snapshot_audit_coordinator import _private_read
 from a6_snapshot_backup import HASH, NAME, _time, digest
+from a6_snapshot_window_producer import SnapshotOperationWrite, open_attempt, seal_completed, require_sealed
 from a6_window_journal import JOURNAL, WindowJournal, WindowLock
 
 BACKUP_ROOT = Path("/var/backups/odisseu-a6")
 POLICY_DIR = Path("/etc/odisseu-a6/snapshot-proof-source-v1")
 ORIGINAL = "odisseu-a6-jvm-previous"
 ACTIVE = "odisseu-a6-jvm"
+NODE = "odisseu-a6-node"
+RUNTIME = "snapshot-window-runtime.json"
 JVM_PREFIX = ["/usr/bin/docker", "--host", "unix:///run/docker.sock"]
 PUBLIC_KEY = "restore-verifier-public.pem"
 COLD = "cold-source-observation.json"
-OPERATION = "snapshot-create-operation.json"
+FAILED_WINDOW = Path("/home/caioclavico/.odisseu-a6-window/a6-window-checkpoint.json")
 
 
 def _run(argv):
     refuse_forced_docker(argv)
-    return subprocess.run(argv, capture_output=True, text=True, timeout=18, check=False,
+    return subprocess.run(argv, capture_output=True, text=True, timeout=65, check=False,
                           env={"PATH":"/usr/bin:/bin"})
 
 
@@ -191,16 +194,94 @@ class HostWindow:
         return {"source_manifest":files, "expected_audit":cold["audit"],"old_before":cold["original"],
                 "old_after":original,"volume":DATOMIC_VOLUME}
 
-    def finish(self, *, provider, source_disk, policy_dir, pinned_key, stable):
-        attempt = self.book.read(ATTEMPT)
-        op = self.book.read(OPERATION)
-        need(isinstance(attempt,dict) and isinstance(op,dict) and
-             set(op) == {"attempt","operation","snapshotName","sourceDiskName"} and
-             op["attempt"] == digest(attempt) and op["snapshotName"] == attempt["snapshot"] and
-             op["sourceDiskName"] == source_disk,
-             "snapshot_window_create_operation_unbound")
-        need(stable() is True, "snapshot_window_protected_state_unavailable")
+    def _bound_runtime(self):
+        planned=self.book.read(RUNTIME)
+        a=self.book.read(ATTEMPT)
+        need(isinstance(a,dict) and isinstance(planned,dict) and set(planned)=={"attempt","jvm","node"}
+             and planned["attempt"]==digest(a),"snapshot_window_runtime_unbound")
+        jvm,node=self.inspect(ACTIVE),self.inspect(NODE)
+        need(jvm["Id"]==planned["jvm"] and node["Id"]==planned["node"]
+             and source_fingerprint(self.read_original())==a["original"],
+             "snapshot_window_runtime_identity_divergent")
+        return jvm,node,a
+
+    def drain(self, *, stable):
+        from a6_maintenance_ops import enter_node, enter_jvm, node_status, jvm_status
+        need(stable() is True,"snapshot_window_protected_state_unavailable")
+        jvm,node,a = self._bound_runtime()
+        raw=json.loads(_private_read(self.journal_dir/JOURNAL,512*1024))
+        need(raw.get("windowId")==a["window"] and raw.get("pending") is None and
+             raw.get("events") and [x.get("kind") for x in raw["events"]]==["snapshot_attempt_opened"]
+             and jvm["State"]["Running"] is True and node["State"]["Running"] is True,
+             "snapshot_window_drain_reused_or_unknown")
+        node_phase=node_status(self.run,JVM_PREFIX)
+        jvm_phase=jvm_status(self.run,JVM_PREFIX)
+        need(node_phase.get("phase")=="open" and jvm_phase.get("phase")=="open" and stable() is True,
+             "snapshot_window_runtime_not_open")
+        j=WindowJournal(self.journal_dir,a["window"],{},data=raw)
+        j.note("snapshot_node_maintenance_requested")
+        report=enter_node(self.run,JVM_PREFIX)
+        need(report["phase"]=="quiescent" and report["activeOperations"]==0 and stable() is True,
+             "snapshot_window_node_not_quiescent")
+        j.note("snapshot_node_quiescent")
+        after=voluntary_shutdown(self.run,JVM_PREFIX,ACTIVE,"jvm",j,"snapshot-proof-jvm-exit",
+                                 lambda:enter_jvm(self.run,JVM_PREFIX))
+        clean,stopped=self.read_quiescence()
+        need(after==stopped and shutdown_witness(clean,stopped,"jvm"),
+             "snapshot_window_quiescence_unverified")
+        return {"quiescenceVerified":True,"voluntaryExitRecorded":True}
+
+    def reopen(self, *, stable):
+        from a6_maintenance_ops import jvm_health, jvm_status, node_status, resume_jvm, resume_node
+        from official_observations import OfficialRuntimeHealth
+        need(stable() is True,"snapshot_window_protected_state_unavailable")
+        jvm,node,a=self._bound_runtime()
+        raw=json.loads(_private_read(self.journal_dir/JOURNAL,512*1024))
+        need(raw.get("windowId")==a["window"] and raw.get("pending") is None and
+             any(ev.get("kind")=="snapshot_node_maintenance_requested" for ev in raw.get("events",[]))
+             and node["State"]["Running"] is True,"snapshot_window_recovery_unknown")
+        j=WindowJournal(self.journal_dir,a["window"],{},data=raw)
+        if not jvm["State"]["Running"]:
+            witness,stopped=self.read_quiescence()
+            need(shutdown_witness(witness,stopped,"jvm") and stable() is True,"snapshot_window_recovery_unknown")
+            j.note("snapshot_jvm_reopen_requested")
+            p=self.run(JVM_PREFIX+["start",jvm["Id"]])
+            need(p.returncode==0,"snapshot_window_original_jvm_start_failed")
+        from time import monotonic, sleep
+        deadline=monotonic()+45
+        while True:
+            try:
+                state=jvm_status(self.run,JVM_PREFIX)
+                if state.get("phase") not in ("quiescent","open"):
+                    raise ValueError("snapshot_window_jvm_reopening")
+                break
+            except (DeployError,ValueError,OSError):
+                if monotonic()>=deadline:raise
+                sleep(2)
+        need(stable() is True,"snapshot_window_protected_state_unavailable")
+        if state["phase"]!="open":resume_jvm(self.run,JVM_PREFIX)
+        node_state=node_status(self.run,JVM_PREFIX)
+        if node_state.get("phase")!="open":resume_node(self.run,JVM_PREFIX)
+        observed_jvm,observed_node,_=self._bound_runtime()
+        need(jvm_status(self.run,JVM_PREFIX).get("phase")=="open" and jvm_health(self.run,JVM_PREFIX)
+             and node_status(self.run,JVM_PREFIX).get("phase")=="open"
+             and OfficialRuntimeHealth.explicit_ready(observed_node["State"]) and stable() is True,
+             "snapshot_window_reopen_health_unconfirmed")
+        j.note("snapshot_runtime_reopened",whatsappReady=True)
+        return {"reopened":True,"whatsappReady":True,"sameRuntime":True}
+
+    def cold_for_snapshot(self):
         self.read_source_baseline()
+        j, exit_state = self.read_quiescence()
+        cold=self.book.read(COLD)
+        return {"attempt":cold["attempt"],"journal":digest(j.data),"exit":digest(exit_state),
+                "finishedAt":exit_state["finishedAt"],"sourceManifest":cold["sourceManifest"],
+                "audit":digest(cold["audit"])}
+
+    def finish(self, *, provider, source_disk, policy_dir, pinned_key, stable):
+        need(stable() is True, "snapshot_window_protected_state_unavailable")
+        attempt, op = require_sealed(self.destination, provider=provider, source_disk=source_disk,
+                                      cold_state=self.cold_for_snapshot)
         return finish_snapshot_proof(self.destination, nonce=attempt["nonce"], provider=provider,
             operation=op["operation"], source_disk=source_disk, restore_disk=RESTORE_DISK,
             restore_zone=provider.zone, report_file=self.destination/"verifier-audit.json",
@@ -210,7 +291,31 @@ class HostWindow:
             stable=stable)
 
 
-def main(window_id, *, capture_source=False):
+def _failed_window(original):
+    import pwd
+    fd=os.open(FAILED_WINDOW,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        info=os.fstat(f.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_uid==pwd.getpwnam("caioclavico").pw_uid
+             and info.st_nlink==1 and not info.st_mode&0o077 and 0<info.st_size<=512*1024,
+             "snapshot_window_prior_evidence_untrusted")
+        value=json.loads(f.read(512*1024+1))
+    need(isinstance(value,dict) and VALID_WINDOW.fullmatch(str(value.get("windowId","")))
+         and value.get("steps")==["authorization"] and value.get("pending") is None
+         and value.get("blocked")==["previous_container_requires_resolution"]
+         and not value.get("deployComplete"),"snapshot_window_prior_evidence_divergent")
+    plan=value.get("postV3",{}).get("residueResolutionPlan")
+    need(isinstance(plan,list) and len(plan)==2,"snapshot_window_prior_pair_missing")
+    prior=[x for x in plan if x.get("service")=="jvm"]
+    prior_node=[x for x in plan if x.get("service")=="node"]
+    need(len(prior)==len(prior_node)==1 and prior[0].get("identityVerified") is True
+         and prior[0].get("running") is False and prior[0].get("notWriter") is True
+         and prior[0].get("containerId")==original["Id"] and prior[0].get("imageId")==original["Image"],
+         "snapshot_window_prior_identity_divergent")
+    return value["windowId"]
+
+
+def main(window_id, *, action="finish"):
     """Operator root entry; no sudo rule or CI permission is added."""
     need(os.geteuid()==0 and os.uname().nodename.split(".")[0]==VM["hostname"],
          "snapshot_window_host_not_authorized")
@@ -225,19 +330,44 @@ def main(window_id, *, capture_source=False):
     need(isinstance(policy,dict) and set(policy)=={"sourceDisk","verifierPublicSha256","generation"}
          and policy["generation"]==release_path.name and NAME.fullmatch(str(policy["sourceDisk"]))
          and HASH.fullmatch(str(policy["verifierPublicSha256"])), "snapshot_window_policy_unbound")
-    destination = backup_window(BACKUP_ROOT,window_id)
-    host = HostWindow(destination)
+    provider=SnapshotOperationWrite(VM["project"],VM["zone"])
     with official_lock() as lock, exclusive_existing_lock(GUARD/"announcer-resume.lock",owner=0) as held:
+        def stable():
+            return (lock() and held() and official_hold() is True
+                    and not os.path.lexists(GUARD/"recovery-pending")
+                    and Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True)==release_path
+                    and Book(POLICY_DIR).read("policy.json")==policy)
+        need(stable() is True,"snapshot_window_protected_state_unavailable")
+        if action == "begin":
+            need(isinstance(window_id,str) and NAME.fullmatch(window_id) and window_id.startswith("cold-"),
+                 "snapshot_window_attempt_name_invalid")
+            original=_inspect(ORIGINAL)
+            clean_stopped(original,"exited")
+            jvm,node=_inspect(ACTIVE),_inspect(NODE)
+            need(jvm["State"]["Running"] is True and node["State"]["Running"] is True
+                 and all(HASH.fullmatch(x["Id"]) for x in (jvm,node)),
+                 "snapshot_window_runtime_not_open")
+            destination=BACKUP_ROOT/window_id
+            result=open_attempt(destination,provider=provider,source_disk=policy["sourceDisk"],
+                failed_window=_failed_window(original),original=original,stable=stable)
+            b=Book(destination)
+            b.seal(RUNTIME,{"attempt":digest(b.read(ATTEMPT)),"jvm":jvm["Id"],"node":node["Id"]})
+            need(stable() is True,"snapshot_window_protected_state_unavailable")
+            return result
+        destination=backup_window(BACKUP_ROOT,window_id)
+        host=HostWindow(destination)
         with WindowLock(host.journal_dir):
-            def stable():
-                return (lock() and held() and official_hold() is True
-                        and not os.path.lexists(GUARD/"recovery-pending")
-                        and Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True)==release_path
-                        and Book(POLICY_DIR).read("policy.json")==policy)
-            if capture_source:
+            if action=="drain":
+                return host.drain(stable=stable)
+            if action=="reopen":
+                return host.reopen(stable=stable)
+            if action == "source":
                 host.seal_cold_source(host.production_source_audit, stable=stable)
                 host.read_source_baseline()
                 return {"quiescenceVerified":True,"sourceAuditSealed":True}
-            return host.finish(provider=SnapshotOperationRead(VM["project"],VM["zone"]),
-                               source_disk=policy["sourceDisk"], policy_dir=POLICY_DIR,
+            if action == "seal":
+                return seal_completed(destination,provider=provider,source_disk=policy["sourceDisk"],
+                                      cold_state=host.cold_for_snapshot,stable=stable)
+            need(action=="finish","snapshot_window_action_invalid")
+            return host.finish(provider=provider,source_disk=policy["sourceDisk"], policy_dir=POLICY_DIR,
                                pinned_key=policy["verifierPublicSha256"], stable=stable)
