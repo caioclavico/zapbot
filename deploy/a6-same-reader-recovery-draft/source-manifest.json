@@ -80,6 +80,9 @@
     "test_recovery_proof_lifecycle.py": "4c037e60d14e3fae5e827e952cb638cabca3bb60272840f5f02ffb6bb9a34f15",
     "TEST-ORIGIN-FACT-RECIPES.md": "47606bf0f89e4fd889163aaabbf56b0b9864ca5e085ab77d2f013e4f4f577363",
     "environment_origin_fact_recipes.py": "b9542fa7c0e00f7483e541933f8fc59513abf2d99308bb5e98ec20bd44501978",
-    "test_environment_origin_fact_recipes.py": "a5154e1699cca28fc70cfcf3d91b5f0c1a852b47dc4eb43a6bcb31e0642b4be7"
+    "test_environment_origin_fact_recipes.py": "a5154e1699cca28fc70cfcf3d91b5f0c1a852b47dc4eb43a6bcb31e0642b4be7",
+    "SAME-NODE-RUNTIME-OBSERVERS.md": "bf030bbd60a03fb4908bbe24be30a29174756e739697b180c20a4658fa94da40",
+    "same_node_runtime_binding.py": "c48d55c98de8a3d1e687f134ee2bf60aa9238b40997bc46bd08b8212ddbdd1cd",
+    "test_same_node_runtime_binding.py": "af855814a2fc4a587f0b0d0914050042fea821abf155ff4752052dce9fe7104a"
   }
 }
