@@ -30,6 +30,10 @@
     "render_same_node_opener_hook.py": "9b682c7495ca884ef48b1abc1032467e93f1774fd27adfb209e11e821231a569",
     "test_same_node_opener_lifecycle.py": "963ef12b53e646a8cd395488368595c26395f1263e21f5c16efc274a5b19e411",
     "same_node_opener_client.py": "a5ac67bb4df0b35751a4d5bd3ee6f3cf1ac9e3eaa52661cbc72d024cc6efb19e",
-    "OPENER-LIFECYCLE.md": "08dc355b53578c02383c222d89d6015e94944c821b29b1f84e27c99d05d17a0b"
+    "OPENER-LIFECYCLE.md": "08dc355b53578c02383c222d89d6015e94944c821b29b1f84e27c99d05d17a0b",
+    "same_node_opener_package.py": "c48ede25099d0c1264d2cccf60fdecaae725656cde719d2765ed472c39e5dc0d",
+    "same_node_opener_host_readback.py": "c310070514200f7fa33b15a4965ada1ed472e8d0332ad305af78ffcf2ef89027",
+    "test_same_node_opener_package.py": "d922b5290ac361091edd37e8957e930b2d0b3c1438bc9a36b936f5efa9150c0a",
+    "VERSIONED-OPENER-PACKAGE.md": "4d96a510cd98dfc78b70194ed9bfc1e1f491374b1a92200093653e67a39babcf"
   }
 }
