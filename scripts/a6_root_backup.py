@@ -326,6 +326,15 @@ def cli(argv=None):
     post_ops = ('--post-v3-preflight', '--post-v3-backup', '--post-v3-audit', '--post-v3-status',
                 '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan',
                 '--post-v3-auto-plan', '--post-v3-auto-plan-check')
+    if len(args) == 2 and args[0] in ("--snapshot-proof-source", "--snapshot-proof-finish"):
+        from a6_snapshot_window_host import main
+        try:
+            result = main(args[1], capture_source=args[0] == "--snapshot-proof-source")
+        except (ProductionBackupError, DeployError, OSError, KeyError, ValueError):
+            print("backup_admin_blocked snapshot_protected_finish_refused", file=sys.stderr)
+            return 2
+        print(json.dumps(result))
+        return 0
     if len(args) != 2 or args[0] not in ('--backup', '--ensure', '--preflight', '--status', '--snapshot-status', *post_ops):
         print('uso: a6-root-backup --preflight|--backup|--ensure|--status WINDOW_ID', file=sys.stderr)
         return 2

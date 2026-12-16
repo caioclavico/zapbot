@@ -1,0 +1,22 @@
+{
+  "files": {
+    "deploy/a6-snapshot-review-kit-v3/render_launcher.py": "de1e51e6717f6a33d0a66160bc053b0e98978fe474916e03000c07dc8dbb8f53",
+    "scripts/a6-provision-admin.sh": "f5d10113477d6ef7951686ddfdeff0b94011fd05531af758c32875a331efb9c9",
+    "scripts/a6_root_backup.py": "926d80559d0b4f31eb272034038e9fb63edab1d8b5ff8c40f06849c8e56d7fc6",
+    "scripts/a6_snapshot_window_host.py": "357b3e4d2be4a7d8c8ca3b4e9848d6d646c249a55f2b91cb9a2c57569a47f6d9",
+    "scripts/a6_validate_admin_bundle.py": "58cdc148b533a708f2a9bfa08c08543467a3b71f09d8877280fcd88209874468",
+    "scripts/test-a6-admin-bundle-validation.py": "a7beceeb431b85cc67cfc4fa03c21a7ff4c8d3d6d5df35ddc1d1c6e0de6fc4a5"
+  },
+  "labResultSha256": "42d7e566780c60d2bbe9098c01406d5396c7bbeb089e94aa665b9c75e9c64aea",
+  "labSummary": {
+    "archiveAccepted": true,
+    "checksums": 8,
+    "logicalVerified": true,
+    "originObserved": true,
+    "quiescenceObserved": true,
+    "signedRestoreVerified": true
+  },
+  "schema": "odisseu-a6-real-window-observers-source-v1",
+  "scope": "source checkpoint, not a production activation manifest",
+  "sourceBase": "6b8d0f5608742d85de596e7b74afdf7f8c87f4ab"
+}
