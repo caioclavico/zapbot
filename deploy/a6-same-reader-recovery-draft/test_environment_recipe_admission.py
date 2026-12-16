@@ -14,7 +14,9 @@ class EvidenceRecipes(unittest.TestCase):
         self.assertEqual(report["total"],35)
         self.assertEqual(len(report["missing"]),28)
         self.assertIn("guarded/production-rehearsal-proof.json",report["futureEvidence"])
-        self.assertIn("guarded/authenticated-rollback-provenance.json",report["futureEvidence"])
+        self.assertNotIn("guarded/authenticated-rollback-provenance.json",report["futureEvidence"])
+        self.assertEqual(recipes.RECIPE_PHASE["guarded/authenticated-rollback-provenance.json"],
+                         "test_build_provenance")
         with self.assertRaisesRegex(ValueError,"recipe-not-admitted"):recipes.admit(d,GENERATED)
         with self.assertRaisesRegex(ValueError,"outside-classification"):recipes.admit(d,GENERATED|{"other"})
     def test_reader_definition_uses_observed_health_and_never_env_values(self):

@@ -5,7 +5,7 @@ RECIPE_PHASE = {
     "guarded/a6_post_v3_backup.py": "installed_test_origin",
     "guarded/a6_post_v3_plan.py": "installed_test_origin",
     "guarded/active_reader_entry.py": "installed_test_origin",
-    "guarded/authenticated-rollback-provenance.json": "test_opener_rollback_witness",
+    "guarded/authenticated-rollback-provenance.json": "test_build_provenance",
     "guarded/canonical_release_pair.py": "installed_test_origin",
     "guarded/canonical-master-artifacts.json": "test_build_provenance",
     "guarded/completed_entry.py": "installed_test_origin",
@@ -40,7 +40,7 @@ RECIPE_PHASE = {
 }
 # Separate from the current installation authorization: some producers exist
 # only after the test supervisor, opener and reader have actually run.
-POST_GENESIS = frozenset({"test_opener_rollback_witness","paired_live_recovery"})
+POST_GENESIS = frozenset({"paired_live_recovery"})
 
 
 def obligations(disposition, implemented):

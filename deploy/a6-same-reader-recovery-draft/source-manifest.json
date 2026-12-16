@@ -69,9 +69,9 @@
     "environment_approval.py": "ba66e663811c5938ab6bdb18bafd0ff081e9807a3c2c9cef0af5b49734f18dc2",
     "test_environment_approval.py": "d8dee2b88023bf886c3564ef429e2af243021743b84a1185ae6e477d3d541163",
     "guard-disposition.json": "1aff4c85ec878d3c8c9935704635c0217f14ca97fdeab4e56c68fd57f7736415",
-    "ENVIRONMENT-RECIPE-ADMISSION.md": "e783e24961896dd4d7fbc20872ea6672756b4618a305fbf4293e12a838af2789",
-    "environment_recipe_admission.py": "30a41fc7c7fd96245d70243cdd1b43da5d078bd077bf040ec7554247f5dc0920",
+    "ENVIRONMENT-RECIPE-ADMISSION.md": "6276ab1eb5f6cd53689bb754a6c79865d0c2fc43c3d72d15e8ae2ea019c92c5a",
+    "environment_recipe_admission.py": "44258b488d606c99d5e8f556b41d2e7c25b0c2215d5cdbe88dbeb39e247e09bd",
     "environment_runtime_recipes.py": "48b72fcfefc8ebfd853eab584c23f55be2677671e12f3a2d126536d0ad040f0a",
-    "test_environment_recipe_admission.py": "fdb600ff445a01a5d4642d657ac2ee03822cbdd4a3b586080d12b56c228d9822"
+    "test_environment_recipe_admission.py": "61e61077d99fcf46dbe6c46a206ab40e5a1b24667846cf02d14833a131faff1d"
   }
 }
