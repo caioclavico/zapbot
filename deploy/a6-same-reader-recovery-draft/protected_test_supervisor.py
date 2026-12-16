@@ -34,7 +34,9 @@ IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervis
     "same_node_dispatcher.py","same_node_runtime_binding.py","protected_test_same_node_actuation.py","protected_test_socket_retirement.py",
     "protected_test_opener_endpoint_pins.py","same_node_native_delivery.py","protected_test_native_broker.py",
     "same_node_lifecycle_observer.py","test_dispatch_unit_contract.py","protected_test_dispatch_service.py",
-    "protected_dispatch_generation_entry.py","protected_test_dispatch_transport.py",dispatch_service.ACTUAL_AUTHORITY,"test_build_provenance.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
+     "protected_dispatch_generation_entry.py","protected_test_dispatch_transport.py",
+    "protected_test_first_open.py","protected_test_initial_native_delivery.py","protected_test_broker_exit.py",
+    "same_node_whatsapp_session.py",dispatch_service.ACTUAL_AUTHORITY,"test_build_provenance.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
 
 
 def absent(p):

@@ -90,6 +90,34 @@ class NativeBroker:
               all(boundary[k]==b[k] for k in ("attempt","session","boot")) and
               all(boundary[k] is True for k in ("sameObjectStopped","bothRetirementsConfirmed","noDependents")),
               "test-broker-prestart-boundary-unproved")
+        with self._listen(reserve,b,prefix,boundary,self.authority.observe_test_broker_start_boundary,
+                          self.authority.observe_locked_test_binding) as lease:
+            yield lease
+
+    @contextmanager
+    def prebind_initial(self,reserve):
+        b=reserve["runtime"]
+        prefix="first."+b["objectId"]
+        a.need(os.geteuid()==os.getegid()==0 and self.book.locked and
+               reserve["kind"]=="TEST_NATIVE_FIRST_OPEN_V1" and b["environment"]=="test" and
+               a.HEX.fullmatch(b["objectId"]) and self.book.get(prefix+".reserved")==reserve and
+               self.book.get(prefix+".broker-listening") is None and self.book.get(prefix+".start-reserved") is None and
+               self.authority.observe_first_open_binding(b["objectId"])==b and self.authority.observe_no_legacy_lane() is True,
+               "test-broker-initial-reservation-divergent")
+        def initial_boundary(runtime):
+            return self.authority.observe_initial_broker_boundary(runtime)
+        boundary=initial_boundary(b)
+        a.need(set(boundary)=={"objectId","openerSession","boot","directory","neverStarted",
+                              "noDependents","protectedBrokerExitAvailable"} and
+               all(boundary[k]==b[k] for k in ("objectId","openerSession","boot")) and
+               all(boundary[k] is True for k in ("neverStarted","noDependents","protectedBrokerExitAvailable")),
+               "test-broker-initial-boundary-unproved")
+        with self._listen(reserve,b,prefix,boundary,initial_boundary,
+                         lambda runtime:self.authority.observe_first_open_binding(runtime["objectId"])) as lease:
+            yield lease
+
+    @contextmanager
+    def _listen(self,reserve,b,prefix,boundary,reobserve_binding_scene,observe_identity):
         base=boundary["directory"]
         OpenDir=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
         with _directory(OpenDir) as d, socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as broker:
@@ -98,12 +126,12 @@ class NativeBroker:
                 meaning=lambda s:(s.st_dev,s.st_ino,s.st_uid,s.st_gid,stat.S_IMODE(s.st_mode))
                 a.need(ROOT.resolve(strict=True)==ROOT and meaning(ROOT.lstat())==meaning(st)==
                        (base["device"],base["inode"],1000,1000,0o700) and self.book.locked and
-                       self.authority.observe_locked_test_binding()==b and
+                       observe_identity(b)==b and
                        self.authority.observe_no_legacy_lane() is True,
                        "test-broker-directory-or-generation-drift")
             path="/proc/self/fd/"+str(d)+"/"+HANDOFF
             check()
-            a.need(self.authority.observe_test_broker_start_boundary(b)==boundary and
+            a.need(reobserve_binding_scene(b)==boundary and
                    retirement.pinned_stat(os.fstat(d))==base and not os.path.lexists(ROOT/HANDOFF),
                    "test-broker-prestart-drift")
             self.book.put(prefix+".broker-bind-pending",{"reserveSha256":a.sha(a.enc(reserve))})
@@ -169,6 +197,52 @@ class NativeBroker:
                    endpoint.getsockopt(socket.SOL_SOCKET,socket.SO_ACCEPTCONN)==1 and
                    os.fstat(endpoint.fileno()).st_ino==initial["endpoints"]["announcement-scope.sock"]["kernelInode"],
                    "test-broker-claimed-listener-divergent")
+            yield endpoint
+
+    @contextmanager
+    def claim_initial(self,reserve,lease):
+        b=reserve["runtime"]
+        prefix="first."+b["objectId"]
+        a.need(self.book.locked and reserve["kind"]=="TEST_NATIVE_FIRST_OPEN_V1" and
+               b["environment"]=="test" and self.book.get(prefix+".reserved")==reserve and
+               self.book.get(prefix+".start-reserved") is not None and
+               self.book.get(prefix+".broker-claim") is None and
+               self.book.get(prefix+".broker-listening")=={
+                   "reserveSha256":a.sha(a.enc(reserve)),"filesystem":lease._pin,
+                   "kernelInode":os.fstat(lease.sock.fileno()).st_ino} and
+               lease.matches_native_handoff() is True,
+               "test-broker-initial-claim-reservation-or-replay")
+        process=self.authority.observe_registered_initial_opener(b)
+        a.need(set(process)=={"pid","invocation","session","attempt"} and
+               type(process["pid"]) is int and process["pid"]>1 and
+               process["session"]==b["openerSession"] and process["attempt"]==b["attempt"],
+               "test-broker-initial-opener-divergent")
+        initial=pins.collect_once(process["pid"])
+        def assert_claim():
+            a.need(lease.matches_native_handoff() is True and
+                   self.authority.observe_first_open_binding(b["objectId"])==b and
+                   self.authority.observe_registered_initial_opener(b)==process and
+                   pins.collect_once(process["pid"])==initial,
+                   "test-broker-initial-opener-changed")
+        with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as ctrl:
+            assert_claim()
+            ctrl.settimeout(2)
+            ctrl.connect("/proc/self/fd/"+str(lease._directory)+"/"+CLAIM)
+            peer=ctrl.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,native.CRED.size)
+            a.need(native.CRED.unpack(peer)==(process["pid"],1000,1000),
+                   "test-broker-initial-opener-peer-divergent")
+            assert_claim()
+            self.book.put(prefix+".broker-claim",{"reserveSha256":a.sha(a.enc(reserve)),"opener":process,
+                                                 "claimInode":initial["endpoints"][CLAIM]["kernelInode"]})
+            a.need(ctrl.send(b"C")==1,"test-broker-initial-claim-indeterminate")
+            endpoint=received_listener(ctrl)
+        with endpoint:
+            assert_claim()
+            a.need(endpoint.getsockname()==native.SOCKET and
+                   endpoint.getsockopt(socket.SOL_SOCKET,socket.SO_TYPE)==socket.SOCK_STREAM and
+                   endpoint.getsockopt(socket.SOL_SOCKET,socket.SO_ACCEPTCONN)==1 and
+                   os.fstat(endpoint.fileno()).st_ino==initial["endpoints"]["announcement-scope.sock"]["kernelInode"],
+                   "test-broker-initial-claimed-listener-divergent")
             yield endpoint
 
 

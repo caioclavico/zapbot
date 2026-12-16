@@ -57,7 +57,7 @@
     "origin_readback_adapter.py": "8c6aef9319ad60b0d93704e261353a0448404ec84eaafe402b02f13069fa8abe",
     "test_origin_readback_adapter.py": "9dbec8c182c2bf4a7a116278cfa94d8f17d4dbdeadc03f87d13eaba2affad736",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "245a183597c4a7fc94774b9356d7e8c85f65eb76f17ebb72a3c5511e5043413b",
+    "protected_test_supervisor.py": "2d9c28160ea2c631793fafe5acdd1aa232de7e0f35a69f2557d150c53e816741",
     "protected_test_registrar.py": "8c5f14be9c89b791d46ba131a8c3cba299de39fe7b6bcbcb7acdf91b625c0172",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
@@ -127,12 +127,21 @@
     "test_dispatch_unit_contract.py": "87dbfbc717f4345dc011d8aa09e57d3c2a187a28cf7f2e67bb73022bb5d588dc",
     "test_dispatch_review_contract.py": "f84b20cb1d16d44833618675983a5cce2a8fcff6c0f66396881b2126a9d1bfb7",
     "protected_dispatch_generation_entry.py": "b67832504b006052270bd474f53b58401041039de703c43ef56367cb4388f9f9",
-    "protected_test_dispatch_service.py": "4bd53950a85c47390e71a7798309138824d4d8e6f0ad71e405e0f3be85ec1258",
+    "protected_test_dispatch_service.py": "3d7997174fc019c2da35b70551d389c825f9a778fb9c50f6d76f3b28e4f0fb61",
     "protected_test_dispatch_transport.py": "c0826d88d5e2ab6e4cf1d976d5ce2ae59a4784c2262f5a8fdc7940f8f5232d28",
     "test_protected_test_dispatch_transport.py": "ef2e5f45099dd59c0ab4274788cd4ad37087fa37318937c8b57b389a76006c0e",
-    "protected_test_native_broker.py": "ca962e92c9d535180d51f3a23759e8dd728a613930f77dd3f3e6cd1daba7b53e",
+    "protected_test_native_broker.py": "5d728202cf126847d7b75a4b762c3d0d937666b897bc9b604013c92f7a469739",
     "test_protected_test_native_broker.py": "5ac7b5e1d487135169aba9ef90cc1125b26dc2f30278e8c6d277dc6f28c1b947",
     "same_node_lifecycle_observer.py": "157546002a82da0003a5a811c8582841ba971db53311840aedf923987104015e",
-    "test_same_node_lifecycle_observer.py": "a6b0d43fe1f152bc8a54ba1aeb91248dbbf3bf98ac517d7be6323dae22ba51c0"
+    "test_same_node_lifecycle_observer.py": "a6b0d43fe1f152bc8a54ba1aeb91248dbbf3bf98ac517d7be6323dae22ba51c0",
+    "TEST-FIRST-OPEN-AND-LIVE-CONTINUITY.md": "808a6e71df403d33c5b7b61fcceacdc1aca07a6f756b5c557f02b4ac9d035135",
+    "protected_test_first_open.py": "ce17856c2c90978914cd15c4144480e99ffd44108fb01bac7a40c3b2619f996f",
+    "test_protected_test_first_open.py": "b100426f00e2a6cb2efc803d0c20587d2bb59ee3e4a1324243fdc8bb01600a79",
+    "protected_test_initial_native_delivery.py": "a8300ca68ccbe3bb50edeed687b7194734fa302a4142233037224972ee851598",
+    "same_node_whatsapp_session.py": "fa53eead42d600e8126ec222bc4affb03bb6d5aa678f52f0faa4c83fa055aa8a",
+    "test_same_node_whatsapp_session.py": "b6352b9006240edfc79e4043458aa75f7f8b7c6d3893daa933ccd7cd3a4d3984",
+    "test-wa-session-observer.cjs": "c4039d01bf1178f5a3ca32a559691f0615fec11f0b58fa3842d1d439965e3933",
+    "protected_test_broker_exit.py": "d0a0a84649fe829f6115dfe81e27806eaf768218d219bc40b0b7c0bee616b631",
+    "test_protected_test_broker_exit.py": "ec291a4d725d39c0f95c4de366b9acc3c9154a691216d48616a789ab29f999f4"
   }
 }

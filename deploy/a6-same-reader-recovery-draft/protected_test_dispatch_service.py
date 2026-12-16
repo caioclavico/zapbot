@@ -77,6 +77,10 @@ def serve(generation,installed_review):
     import protected_test_native_broker as native_broker
     import same_node_native_delivery as delivery
     import protected_test_dispatch_transport as transport
+    import protected_test_first_open as first_open
+    import protected_test_initial_native_delivery as initial_delivery
+    import protected_test_broker_exit as broker_exit
+    import same_node_whatsapp_session as wa_session
 
     provider=require_registration_inputs(manifest,ident,journal,review)
     actuation.service_observation(review["unit"]["sha256"])
@@ -98,4 +102,8 @@ def serve(generation,installed_review):
     provider.serve_registered(
         review=review,runtime=runtime,book=book,observer=observed,transport_class=transport.Transport,
         broker_class=native_broker.NativeBroker,delivery=handoff,
-        dispatcher_class=dispatcher.Dispatcher,actuation_class=actuation.Actuation)
+        dispatcher_class=dispatcher.Dispatcher,actuation_class=actuation.Actuation,
+        first_open_class=first_open.FirstOpen,
+        initial_delivery_class=initial_delivery.InitialDelivery,
+        inspect_owned_broker_exit=broker_exit.inspect_exit,
+        validate_wa_continuity=wa_session.compare_authenticated)
