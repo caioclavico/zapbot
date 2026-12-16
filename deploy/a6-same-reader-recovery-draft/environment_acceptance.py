@@ -224,7 +224,11 @@ def observed_files(e, host, enroll_hash):
          private_dir(restored).st_dev==e["restoreFilesystem"] and
          os.statvfs(restored).f_flag & os.ST_RDONLY, "test-origin-restore-mount-divergent")
     manifest=physical_manifest(source)
-    need(manifest==physical_manifest(restored),"test-origin-restore-content-divergent")
+    seed=ROOT/"seed"/"db"
+    need(private_dir(seed).st_dev not in {e["sourceFilesystem"],e["restoreFilesystem"]} and
+         os.statvfs(seed).f_flag & os.ST_RDONLY and sha(enc(manifest))==e["seedSha256"] and
+         physical_manifest(seed)==manifest==physical_manifest(restored),
+         "test-origin-restore-content-divergent")
     # This signing key belongs to the independently enrolled disposable restore
     # verifier. Never copy a production key or accept a rehearsal status.
     pub=private(AUTH/"restore-verifier.pub",4096)
@@ -251,7 +255,7 @@ def restore_verified(e,host,enroll_hash):
     raw=private(ROOT/"restore-proof.json")
     verify_signature(raw,private(ROOT/"restore-proof.sig",128),pub)
     need(obj(raw)==expected,"test-origin-restore-proof-divergent")
-    need(manifest==physical_manifest(ROOT/"backup"/"db")==physical_manifest(ROOT/"restore"/"db"),
+    need(manifest==physical_manifest(ROOT/"seed"/"db")==physical_manifest(ROOT/"backup"/"db")==physical_manifest(ROOT/"restore"/"db"),
          "test-origin-post-proof-tree-divergent")
     return expected | {"testVerifierProofSha256":sha(raw)}
 
