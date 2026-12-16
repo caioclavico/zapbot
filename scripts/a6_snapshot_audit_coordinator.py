@@ -3,11 +3,12 @@ import hashlib, json, os, stat, subprocess, tempfile, re
 from pathlib import Path
 from a6_production_deploy import shutdown_witness
 from a6_snapshot_backup import _manifest, HASH, _time
-from a6_fresh_snapshot_emission import emit, FreshArchiveBinding, need, Book, ATTEMPT
+from a6_fresh_snapshot_emission import emit, FreshArchiveBinding, need, Book, ATTEMPT, select_issued
 
-FIELDS = {"protocol","auditor","nonce","snapshotId","restoreDiskId",
-          "restoreReadonly","checksums","logicalAudit"}
-AUDIT_PROTOCOL = "odisseu-a6-isolated-audit-v1"
+from a6_restore_disk_observation import (
+    AUDIT_PROTOCOL, REPORT_FIELDS, verified_observation,
+)
+
 IDENTIFIER = re.compile(r"[0-9]{1,32}\Z")
 LIMIT = 4 * 1024 * 1024
 
@@ -41,7 +42,7 @@ def _check_report(raw, sig, *, key, expected_key, expected_auditor):
     except (OSError,ValueError,subprocess.SubprocessError) as e:
         from a6_snapshot_backup import ProductionBackupError
         raise ProductionBackupError("isolated_audit_report_unavailable") from e
-    need(type(a) is dict and set(a)==FIELDS and a.get("protocol")==AUDIT_PROTOCOL
+    need(type(a) is dict and set(a)==REPORT_FIELDS and a.get("protocol")==AUDIT_PROTOCOL
          and a.get("auditor")==expected_auditor and json.dumps(a,sort_keys=True,separators=(",",":")).encode()==raw,
          "isolated_audit_report_invalid")
     return a
@@ -78,24 +79,31 @@ def issue_and_check(destination, *, nonce, provider, operation, source_disk, res
     report=_check_report(_private_read(report_file,LIMIT),_private_read(signature_file,64),
                          key=_private_read(key_file,4096),expected_key=pinned_key,expected_auditor=auditor)
     need(source_disk!=restore_disk or provider.zone!=restore_zone,"isolated_audit_restore_equals_source")
-    # Rebind every provider read during issuance, including reads after observe().
-    # A restored disk recreated under the same name cannot inherit an old audit.
+    restored = verified_observation(report, attempt=attempt, provider=provider,
+                                   restore_disk=restore_disk, restore_zone=restore_zone)
+
     class PinnedProvider:
-        project=provider.project
-        zone=provider.zone
-        def global_operation(self,name):
+        project = provider.project
+        zone = provider.zone
+
+        def global_operation(self, name):
             return provider.global_operation(name)
-        def snapshot(self,name):
-            value=provider.snapshot(name)
-            need(value.get("id")==report["snapshotId"],"coordinator_snapshot_identity_changed")
+
+        def snapshot(self, name):
+            need(name == attempt["snapshot"], "coordinator_snapshot_identity_changed")
+            value = provider.snapshot(name)
+            need(value.get("id") == report["snapshotId"] and
+                 _time(value.get("creationTimestamp")) <= _time(report["observedAt"]),
+                 "coordinator_snapshot_identity_changed")
             return value
-        def disk(self,name,*,zone=None):
-            value=provider.disk(name,zone=zone)
-            if (name,zone)==(restore_disk,restore_zone):
-                need(value.get("id")==report["restoreDiskId"]
-                     and value.get("sourceSnapshotId")==report["snapshotId"],
-                     "coordinator_restore_identity_changed")
-            return value
+
+        def disk(self, name, *, zone=None):
+            if (name, zone) == (restore_disk, restore_zone):
+                return dict(restored)
+            need(name == source_disk and zone in (None, provider.zone),
+                 "coordinator_disk_scope_divergent")
+            return provider.disk(name, zone=zone)
+
     verified= PinnedProvider()
     def observe():
         snapshot=verified.snapshot(attempt["snapshot"])
@@ -108,6 +116,11 @@ def issue_and_check(destination, *, nonce, provider, operation, source_disk, res
     result=emit(destination,nonce=nonce,provider=verified,operation=operation,
                 source_disk_name=source_disk,restored_disk_name=restore_disk,restored_disk_zone=restore_zone,
                 observe=observe,stable=stable)
+    # Bind to the original before publishing the immutable archive selection.
+    from a6_rollback_replacement import source_fingerprint
+    need(source_fingerprint(read_original()) == attempt["original"], "coordinator_archive_original_divergent")
+    select_issued(destination, result["volume"], attempt["failedWindow"], nonce,
+                  result["proofSha256"], stable)
     proof=FreshArchiveBinding(destination,result["volume"],attempt["failedWindow"],provider).proof(read_original())
     need(proof==result["proofSha256"] and stable() is True,"coordinator_archive_proof_divergent")
     return result

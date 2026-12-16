@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 import os, secrets, re
 
-from a6_snapshot_backup import GCE, NAME, WINDOW, ID, _time, digest, ProductionBackupError
-from a6_snapshot_archive_link import ArchiveBinding, ComputeRead, issue_linked, _bound
+from a6_snapshot_backup import GCE, NAME, WINDOW, ID, _time, digest, ProductionBackupError, require_retained
+from a6_snapshot_archive_link import ArchiveBinding, ComputeRead, issue_linked, _bound, VALID_WINDOW, LINK, backup_window
 from a6_rollback_replacement import Book, source_fingerprint
 
 ATTEMPT = "snapshot-emission-attempt.json"
@@ -93,17 +93,72 @@ def emit(destination, *, nonce, provider, operation, source_disk_name, restored_
     b.seal(SEALED,{"attempt":digest(a),"snapshot":digest(record["snapshot"]),"proof":proof})
     return result
 
+def _checked_seal(destination, volume, failed_window=None):
+    b = Book(destination)
+    a, seal = b.read(ATTEMPT), b.read(SEALED)
+    need(a is not None and seal is not None, "fresh_snapshot_archive_seal_required")
+    record, proof = _bound(destination, volume, failed_window=failed_window)
+    need((failed_window is None or a.get("failedWindow") == failed_window)
+         and str(a.get("failedWindow", "")) == b.read(LINK)["failedWindow"]
+         and a.get("window") == Path(destination).name
+         and record["snapshot"]["name"] == a.get("snapshot")
+         and record["previousSha256"] == a.get("original")
+         and _time(record["snapshot"]["creationTimestamp"]) >= _time(a["startedAt"])
+         and seal == {"attempt": digest(a), "snapshot": digest(record["snapshot"]), "proof": proof},
+         "fresh_snapshot_archive_attempt_divergent")
+    return a, seal
+
+
+def _selection_name(failed_window):
+    need(isinstance(failed_window, str) and VALID_WINDOW.fullmatch(failed_window),
+         "fresh_snapshot_failed_window_invalid")
+    return "snapshot-selected-" + failed_window + ".json"
+
+
+def select_issued(destination, volume, failed_window, nonce, proof, stable):
+    """Append one authorized snapshot per failed window, after real issuance only."""
+    need(os.geteuid() == 0 and stable() is True, "fresh_snapshot_guard_unavailable")
+    a, seal = _checked_seal(destination, volume, failed_window)
+    need(a["nonce"] == nonce and seal["proof"] == proof, "fresh_snapshot_selection_divergent")
+    Book(Path(destination).parent).seal(_selection_name(failed_window),
+        {"window": Path(destination).name, "attempt": seal["attempt"], "proof": proof})
+    need(stable() is True, "fresh_snapshot_guard_unavailable")
+
+
+def _require_selection(destination, a, seal):
+    chosen = Book(Path(destination).parent).read(_selection_name(a["failedWindow"]))
+    need(chosen == {"window": Path(destination).name, "attempt": seal["attempt"],
+                    "proof": seal["proof"]}, "fresh_snapshot_selection_missing_or_divergent")
+
+
+def require_committed_selection(backup_root, volume, proof):
+    """Downstream receipts must still identify one selected, sealed attempt."""
+    root = Path(backup_root)
+    book = Book(root)
+    matches = []
+    for path in root.glob("snapshot-selected-gha-*.json"):
+        chosen = book.read(path.name)
+        if not chosen or chosen.get("proof") != proof:
+            continue
+        dest = backup_window(root, chosen.get("window"))
+        a, seal = _checked_seal(dest, volume)
+        need(path.name == _selection_name(a["failedWindow"]), "fresh_snapshot_selection_divergent")
+        _require_selection(dest, a, seal)
+        matches.append(chosen)
+    need(len(matches) == 1, "fresh_snapshot_selection_missing_or_divergent")
+
+
+def fresh_status(destination, volume, provider):
+    a, seal = _checked_seal(destination, volume)
+    _require_selection(destination, a, seal)
+    current = require_retained(destination, volume, provider.snapshot)
+    need(current["proofSha256"] == seal["proof"], "fresh_snapshot_selection_divergent")
+    return current | {"archiveLinked": True}
+
+
 class FreshArchiveBinding(ArchiveBinding):
-    """The new flow consumes only a receipt sealed by its own attempt."""
-    def proof(self,original):
-        b=Book(self.destination)
-        a,seal=b.read(ATTEMPT),b.read(SEALED)
-        need(a is not None and seal is not None,"fresh_snapshot_archive_seal_required")
-        record,proof=_bound(self.destination,self.volume,failed_window=self.failed_window)
-        need(a.get("failedWindow")==self.failed_window and a.get("window")==self.destination.name
-             and record["snapshot"]["name"]==a.get("snapshot")
-             and record["previousSha256"]==a.get("original")
-             and _time(record["snapshot"]["creationTimestamp"])>=_time(a["startedAt"])
-             and seal=={"attempt":digest(a),"snapshot":digest(record["snapshot"]),"proof":proof},
-             "fresh_snapshot_archive_attempt_divergent")
+    """The official consumer requires the exact, selected new attempt."""
+    def proof(self, original):
+        a, seal = _checked_seal(self.destination, self.volume, self.failed_window)
+        _require_selection(self.destination, a, seal)
         return super().proof(original)

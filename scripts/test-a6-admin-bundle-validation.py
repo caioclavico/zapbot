@@ -13,7 +13,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent
 VALIDATOR = ROOT / "a6_validate_admin_bundle.py"
 EXPECTED = (
-    "a6-root-backup", "a6_root_backup.py", "a6_snapshot_backup.py", "a6_snapshot_archive_link.py", "a6_rollback_replacement.py", "a6_snapshot_seed_audit.clj", "a6_production_backup.py",
+    "a6-root-backup", "a6_root_backup.py", "a6_snapshot_backup.py", "a6_snapshot_archive_link.py", "a6_fresh_snapshot_emission.py", "a6_snapshot_audit_coordinator.py", "a6_restore_disk_observation.py", "a6_rollback_replacement.py", "a6_snapshot_seed_audit.clj", "a6_production_backup.py",
     "a6_production_contract.py", "a6_production_deploy.py",
     "a6_mount_policy.py", "a6_writer_policy.py", "a6_post_v3_backup.py",
     "a6_post_v3_restore_audit.clj", "xp_reconciliation.clj", "chromium-seccomp.json",

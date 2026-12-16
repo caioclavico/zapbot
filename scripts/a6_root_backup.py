@@ -348,10 +348,12 @@ def cli(argv=None):
                     result = post.preflight(args[1]) if action == 'preflight' else (
                         getattr(post, action)(sys.modules[__name__], args[1]))
             elif args[0] == '--snapshot-status':
-                from a6_snapshot_archive_link import linked_status
+                from a6_fresh_snapshot_emission import fresh_status
+                from a6_snapshot_archive_link import ComputeRead
+                from a6_production_contract import VM
                 destination = _destination(args[1])
                 preflight(destination / 'data')
-                result = linked_status(destination, DATOMIC_VOLUME)
+                result = fresh_status(destination, DATOMIC_VOLUME, ComputeRead(VM["project"], VM["zone"]))
             else:
                 result = ({'ready': True, **preflight(BACKUP_ROOT / args[1] / 'data')}
                       if args[0] == '--preflight' else

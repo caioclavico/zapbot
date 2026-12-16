@@ -183,6 +183,14 @@ def load_committed(root=ROOT, owner=0, volume=VOLUME):
         return None
     _need(receipt == {"result":"archived-stopped-pair","intentSha256":_digest(intent)},
           "retained_archive_recovery_pending")
+    if "replacement" in intent:
+        from a6_fresh_snapshot_emission import require_committed_selection
+        from a6_production_backup import ProductionBackupError
+        try:
+            require_committed_selection(Path("/var/backups/odisseu-a6"), volume,
+                                        intent["replacement"]["snapshotProofSha256"])
+        except (ProductionBackupError, OSError, ValueError, TypeError) as exc:
+            raise ArchiveError("retained_fresh_snapshot_selection_unverified") from exc
     return _CommittedIntent(intent)
 
 
@@ -308,6 +316,8 @@ def main(argv=None):
     parser.add_argument("--return-original-names", action="store_true")
     parser.add_argument("--snapshot-window", help="root-sealed snapshot and committed replacement")
     args = parser.parse_args(argv)
+    _need(args.snapshot_window is not None or args.return_original_names,
+          "retained_fresh_snapshot_window_required")
     _need(os.geteuid() == 0 and re.fullmatch(r"gha-[1-9][0-9]{0,19}", args.failed_window)
           and args.authorization == "autorizar-arquivar-par-sem-remover",
           "retained_archive_not_authorized")
@@ -372,7 +382,8 @@ def main(argv=None):
         default_apparmor = False
         if args.snapshot_window is not None:
             from a6_production_contract import VM
-            from a6_snapshot_archive_link import ArchiveBinding, ComputeRead, backup_window
+            from a6_snapshot_archive_link import ComputeRead, backup_window
+            from a6_fresh_snapshot_emission import FreshArchiveBinding
             from a6_rollback_replacement import Book
             from a6_production_backup import ProductionBackupError
             _need(not args.return_original_names, "retained_snapshot_return_requires_coordinator")
@@ -386,7 +397,7 @@ def main(argv=None):
                       and intended["original"]["Image"]==evidence["jvm"]["imageId"]
                       and inspect(evidence["jvm"]["containerId"]) is None, "retained_replacement_journal_divergent")
                 provider = ComputeRead(VM["project"],VM["zone"])
-                link = ArchiveBinding(backup,VOLUME,args.failed_window,provider)
+                link = FreshArchiveBinding(backup,VOLUME,args.failed_window,provider)
                 default_apparmor = "name=apparmor" in json.loads(docker_read("info","--format","{{json .SecurityOptions}}"))
                 replacement = link.parked(replacement_book,inspect(committed["id"]),
                                            daemon_apparmor=default_apparmor,committed=True)
