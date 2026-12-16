@@ -121,6 +121,7 @@
     "same_node_native_delivery.py": "1fb84d37da0ec2d50179884cda38d32e8394162b8c76061fd0eb62c9f883c091",
     "test_same_node_native_delivery.py": "6824892399f0c5afbadfec7fe5ca93a791541056df5249c13bb56252965b62f9",
     "protected_test_opener_endpoint_pins.py": "a03e1fb8dc422fa86d7b428fe3ad8be173eac7e8c3f1ba1760116d6558ab9402",
-    "test_protected_test_opener_endpoint_pins.py": "bd41908b6d7f31960ac8040ff7c8d5e2ab3d72e5c038331868f620c06ec7294e"
+    "test_protected_test_opener_endpoint_pins.py": "bd41908b6d7f31960ac8040ff7c8d5e2ab3d72e5c038331868f620c06ec7294e",
+    "TEST-NODE-REPLACEMENT-READBACK.md": "838bab89435289d58206253880191d7d1930776c88df2b049aa840fa95c2af4d"
   }
 }
