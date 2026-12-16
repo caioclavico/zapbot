@@ -46,7 +46,7 @@
     "ENVIRONMENT-ORIGIN.md": "7d3de11ad091e17685cd7ccf53d0d077470e915d4f07a9a55d7b96c2d99be2dc",
     "ENVIRONMENT-ORIGIN-MEASURED.md": "2cbf6b8d5916fe5c8b2512478ae5bd4ba794ab63a01b1ec8c45a0a2927b7c994",
     "host_genesis_entry.py": "7eda99030ce1806a881d5ead88ad0bbe62b4e5be546c43425b286fd0271469af",
-    "test_host_genesis_entry.py": "6ec2befc6d4f8da4e026c64840658e79bba0e43e74f3cea4247ce0ca923c90e9",
+    "test_host_genesis_entry.py": "5442105a09fd84e0fa3750ad70a3682320639915a4befd96593a571209ac125b",
     "TEST-HOST-GENESIS.md": "d47606c41600d68458899fdb2f1b289cafb417b8ba7add8b12229a8df7e4dfcc",
     "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e",
     "environment_acceptance.py": "500f4dca87e59633a23f729d8eb8e91adc46f3a59d8e800e298c910d84f2df9c",
@@ -57,7 +57,7 @@
     "origin_readback_adapter.py": "85ba753d8a3f921201e1b5c0241a7cda6c512d072ea7f15026b259087934d38c",
     "test_origin_readback_adapter.py": "e7da3812d855cc349955042256accb50e6c78f158736957526fec93e1c0eb9bb",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "4b13a5b25abe8c318b8bcf01d4960f43ede429d2c8cf562df35d511da2f5446c",
+    "protected_test_supervisor.py": "dbc1427e0a33c272ffe81783e94800be99a938b4828e59f2ea1970c2291d4d09",
     "protected_test_registrar.py": "7395116c8af539b68c0d0fbe875877ae0bed2363e527e84f1d0d39bdf94235a6",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
@@ -71,8 +71,8 @@
     "guard-disposition.json": "1aff4c85ec878d3c8c9935704635c0217f14ca97fdeab4e56c68fd57f7736415",
     "ENVIRONMENT-RECIPE-ADMISSION.md": "6276ab1eb5f6cd53689bb754a6c79865d0c2fc43c3d72d15e8ae2ea019c92c5a",
     "environment_recipe_admission.py": "0665d54d77c9e991f33c912d214afff838a5138e3a2aef5c794c1152e8b8b8bc",
-    "environment_runtime_recipes.py": "1aa1371a63e9916e7a65a6c023d98d93651f3a576cf77a01a123075f310fa6d0",
-    "test_environment_recipe_admission.py": "edd9ed0d83ac0f2b64d3c7eb4adbe6636cb4084045dd885f5bdf37376743fb7f",
+    "environment_runtime_recipes.py": "8da58fadb73d957cf9be3b2412a0289c43a9315ad7246c61cb4af43920d3a47d",
+    "test_environment_recipe_admission.py": "aea78ea483900c7373a7b0d6ca0b77eb1ace58629079b464a987dc4abed575ec",
     "TEST-RECOVERY-PROOF-LIFECYCLE.md": "23bfa57491beff060a0be383c873f93790ecc9b9d16452bc731a1aebfdf5f1a2",
     "test_origin_isolation.py": "9371d9a04b58c7e36c186f61229f07c2166fbbfe5d70f2e54dd6624798a18d63",
     "test_test_origin_isolation.py": "cfa1a6cae607cc25c7e5391cd59a13e2884fb752f012b4b7cbdad61e5cd0c618",
@@ -98,6 +98,9 @@
     "derive-test-scope-source.py": "f47ec2939a0e72bc713f165f8ad581b88cdea7aea094568bd288490dee89914b",
     "oci_lab_docker_archive.py": "3b3c3118ab12297831a69a32194af129e71f1844f6e37918d4b6d3df3826be97",
     "environment_native_identity_recipes.py": "6fa8ecc5b421c6dc8fbdb77e9f453dd44715bb8926b9da64d46e69d98a095451",
-    "test_environment_native_identity_recipes.py": "b5daa97dbadde3cdb7deb74cbb1835e8cae354c341810b6cb61ed70f6ec2c59f"
+    "test_environment_native_identity_recipes.py": "b5daa97dbadde3cdb7deb74cbb1835e8cae354c341810b6cb61ed70f6ec2c59f",
+    "TEST-ROLLBACK-ARTIFACT-BINDING.md": "904984637359ca649254caddfb7c468c407e01fb4b4608fed70adb9ea9157a90",
+    "environment_rollback_binding_recipes.py": "f6fd0f562c2cae96ed69be2389e95b6ee0c199b285c2cab6374e724714843108",
+    "test_environment_rollback_binding_recipes.py": "892ca74036b629be23706da1372cb5c29ac17108615a60f771c7cd892507b8f4"
   }
 }

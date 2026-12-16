@@ -11,6 +11,7 @@ from environment_origin_fact_recipes import RECORDS as FACT_RECORDS
 from environment_test_registration_recipes import REGISTRATION_RECORDS
 from environment_build_role_recipes import RECORDS as BUILD_RECORDS
 from environment_native_identity_recipes import RECORDS as NATIVE_RECORDS
+from environment_rollback_binding_recipes import RECORDS as ROLLBACK_RECORDS
 
 ID="a"*64
 OBJ="b"*64
@@ -45,7 +46,7 @@ class AdapterFixture:
         return {n:(b"fixture",0o644 if n==APPROVED_READER else 0o600) for n in APPROVAL_RECORDS}
 
     def environment_runtime_records(self,ident,journal,files):
-        return {n:(b"runtimefixture",0o440 if n==SUDO_POLICY else 0o600 if n in FACT_RECORDS|REGISTRATION_RECORDS|BUILD_RECORDS|NATIVE_RECORDS or n in {PROOF,OCI_RECORD} else 0o644) for n in RUNTIME_RECORDS}
+        return {n:(b"runtimefixture",0o440 if n==SUDO_POLICY else 0o600 if n in FACT_RECORDS|REGISTRATION_RECORDS|BUILD_RECORDS|NATIVE_RECORDS|ROLLBACK_RECORDS or n in {PROOF,OCI_RECORD} else 0o644) for n in RUNTIME_RECORDS}
 
     @contextlib.contextmanager
     def stage_generation(self,ident,files,seal,journal):
@@ -81,7 +82,7 @@ class Genesis(unittest.TestCase):
         self.assertEqual(set(b.files)-set(self.files),GENERATED)
         for n in GENERATED:
             self.assertEqual(b.seal[n],(digest(b.files[n][0]),
-                             0o440 if n==SUDO_POLICY else 0o600 if n in FACT_RECORDS|REGISTRATION_RECORDS|BUILD_RECORDS|NATIVE_RECORDS or n in {PROOF,OCI_RECORD} else 0o644 if n in RUNTIME_RECORDS or n==APPROVED_READER else 0o600))
+                             0o440 if n==SUDO_POLICY else 0o600 if n in FACT_RECORDS|REGISTRATION_RECORDS|BUILD_RECORDS|NATIVE_RECORDS|ROLLBACK_RECORDS or n in {PROOF,OCI_RECORD} else 0o644 if n in RUNTIME_RECORDS or n==APPROVED_READER else 0o600))
     def test_rejects_production_enrolled_unrestored_or_cross_env(self):
         for attr,val in [("environment","production"),("generation_absent",False),
                          ("bad_restore",True),("cross_environment",True)]:

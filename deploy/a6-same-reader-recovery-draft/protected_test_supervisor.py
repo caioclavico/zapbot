@@ -27,7 +27,7 @@ SYSTEMCTL="/usr/bin/systemctl"
 IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervisor.py",
     "host_genesis_entry.py","origin_readback_adapter.py","environment_acceptance.py",
     "environment_origin_contract.py","environment_approval.py","environment_recipe_admission.py",
-    "environment_runtime_recipes.py","environment_origin_fact_recipes.py","environment_test_registration_recipes.py","environment_build_role_recipes.py","environment_native_identity_recipes.py","test_build_provenance.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
+    "environment_runtime_recipes.py","environment_origin_fact_recipes.py","environment_test_registration_recipes.py","environment_build_role_recipes.py","environment_native_identity_recipes.py","environment_rollback_binding_recipes.py","test_build_provenance.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
 
 
 def absent(p):

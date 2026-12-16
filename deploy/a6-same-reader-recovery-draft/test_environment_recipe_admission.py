@@ -15,7 +15,7 @@ class EvidenceRecipes(unittest.TestCase):
         d=json.loads(Path(__file__).with_name("guard-disposition.json").read_bytes())["guards"]
         report=recipes.obligations(d,GENERATED)
         self.assertEqual(report["total"],35)
-        self.assertEqual(len(report["missing"]),10)
+        self.assertEqual(len(report["missing"]),6)
         self.assertIn("guarded/production-rehearsal-proof.json",report["futureEvidence"])
         self.assertNotIn("guarded/authenticated-rollback-provenance.json",report["futureEvidence"])
         self.assertEqual(recipes.RECIPE_PHASE["guarded/authenticated-rollback-provenance.json"],
@@ -57,7 +57,8 @@ class EvidenceRecipes(unittest.TestCase):
              patch.object(runtime.provenance,"render",return_value={}), \
              patch.object(runtime.registration,"render",return_value={}), \
              patch.object(runtime.build_roles,"render",return_value={}), \
-             patch.object(runtime.native_identity,"render",return_value={}):
+             patch.object(runtime.native_identity,"render",return_value={}), \
+             patch.object(runtime.rollback_binding,"render",return_value={}):
             pending_raw,mode=runtime.render(manifest,ident,a.enc(attempt),files)[proof.PROOF]
             self.assertEqual(mode,0o600)
             self.assertEqual(a.obj(pending_raw)["state"],"pending")
