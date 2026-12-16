@@ -8,6 +8,12 @@
     "docker_lab.py": "b6ed0a581c821d14b4ceb25f2d3d2267c64e51ec2aea9fd6c16933a9cf0803de",
     "fd_lab.py": "5f736a24dd32ca493d85b79272f2fe127408b5ad9e7f59f40c2a960ebadcb246",
     "protected_observation.py": "fc8075e123fefe0a7bb6f542a6a8852b5b68abf50d510cec5444a6d133df54e7",
-    "test_protected_observation.py": "48ac74deba9555e94199e35a2eb96b66e22284b04051803a6bc5ccf6f570a01c"
+    "test_protected_observation.py": "48ac74deba9555e94199e35a2eb96b66e22284b04051803a6bc5ccf6f570a01c",
+    "lab-scope-provider.cjs": "e38a9925dfc0a9e32ecd48be8766c32592c22c5defed2ccf723af0bc915f2c25",
+    "build-lab-bundle.py": "58d9ff9b570da3d013bcf8ef7e1839641298e15bf2539f7d0830a1b83d55a4ff",
+    "lab_baseline.py": "b3f5a54e8f296386032e865b1a0a46cd2420396de0efe8a58d598d069120351e",
+    "lab-read-scope.py": "38d072cd286667bb02bde2f19c809a52a386a173c7e28b75fbfb82a67d908433",
+    "test-lab-scope.cjs": "cd1957cef91295c964b23e7782bb1fe49d3341e01dc8a4a0d8bfbcbe54cd46f6",
+    "test_lab_baseline.py": "74c624cb7b2454b3ff761fd8df949cab6df335f7b905fe03b6976e7a57b9dbb9"
   }
 }
