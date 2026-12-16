@@ -49,7 +49,7 @@ def obligations(disposition, implemented):
     a.need(set(implemented)<=records,"origin-guard-recipe-handler-outside-classification")
     missing=sorted(records-set(implemented))
     return {"total":len(records),"missing":missing,
-            "futureEvidence":[n for n in missing if RECIPE_PHASE[n] in POST_GENESIS]}
+            "futureEvidence":sorted(n for n in records if RECIPE_PHASE[n] in POST_GENESIS)}
 
 
 def admit(disposition, implemented):

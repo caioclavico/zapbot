@@ -46,7 +46,7 @@
     "ENVIRONMENT-ORIGIN.md": "7d3de11ad091e17685cd7ccf53d0d077470e915d4f07a9a55d7b96c2d99be2dc",
     "ENVIRONMENT-ORIGIN-MEASURED.md": "2cbf6b8d5916fe5c8b2512478ae5bd4ba794ab63a01b1ec8c45a0a2927b7c994",
     "host_genesis_entry.py": "7eda99030ce1806a881d5ead88ad0bbe62b4e5be546c43425b286fd0271469af",
-    "test_host_genesis_entry.py": "3fee6e5157520ad519fb2ddb7d2a483f35a7a365874024823fdca23a09640249",
+    "test_host_genesis_entry.py": "9094ba4ac01ec7027b1bfb271e8f5ad3be486ffa0fc9d8d551dd8ac81d4eea7d",
     "TEST-HOST-GENESIS.md": "d47606c41600d68458899fdb2f1b289cafb417b8ba7add8b12229a8df7e4dfcc",
     "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e",
     "environment_acceptance.py": "500f4dca87e59633a23f729d8eb8e91adc46f3a59d8e800e298c910d84f2df9c",
@@ -54,10 +54,10 @@
     "TEST-ENVIRONMENT-ACCEPTANCE.md": "6ddb48ac6ad888ded1206d0c6501d72fdfc81b82ee4a1a7905f1470e0223151f",
     "TEST-ACCEPTANCE-RUNBOOK.md": "4fabf92fca8416964245894846b23070b729605f3db80cbba44ecb06dd525f36",
     "ORIGIN-READBACK.md": "628ae4f2a89d3b23774e6d0adc2483e8a208223ae1a0b149ddc0489f95388d2e",
-    "origin_readback_adapter.py": "4a16a19b98aedac9e3ce69852632294b9d9a9e47231d0fb5489b72dbd8ea0304",
+    "origin_readback_adapter.py": "1c2ba1c7e3db3a523e336dc570f2d67a7b45802daab431ef3f160d2c66f5c9c0",
     "test_origin_readback_adapter.py": "fbab64df468bc67226ff7ea686e16f1f862e855590b1fdf208595e6d2c3f6cae",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "78ae3b70d7d75641d579d194b76beaa3c54cc8c32e31bff84ff2d88f0fe3aed8",
+    "protected_test_supervisor.py": "4fccb9969a40f8cb638bd2f2fbfb56374cc0d047f940f2f963ce62e195acad1b",
     "protected_test_registrar.py": "7395116c8af539b68c0d0fbe875877ae0bed2363e527e84f1d0d39bdf94235a6",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
@@ -70,8 +70,13 @@
     "test_environment_approval.py": "d8dee2b88023bf886c3564ef429e2af243021743b84a1185ae6e477d3d541163",
     "guard-disposition.json": "1aff4c85ec878d3c8c9935704635c0217f14ca97fdeab4e56c68fd57f7736415",
     "ENVIRONMENT-RECIPE-ADMISSION.md": "6276ab1eb5f6cd53689bb754a6c79865d0c2fc43c3d72d15e8ae2ea019c92c5a",
-    "environment_recipe_admission.py": "44258b488d606c99d5e8f556b41d2e7c25b0c2215d5cdbe88dbeb39e247e09bd",
-    "environment_runtime_recipes.py": "48b72fcfefc8ebfd853eab584c23f55be2677671e12f3a2d126536d0ad040f0a",
-    "test_environment_recipe_admission.py": "d0ecd34e0cc486b90541c25344d6d96dc7c57fc0d233e4ef9476c7785ef107f8"
+    "environment_recipe_admission.py": "0665d54d77c9e991f33c912d214afff838a5138e3a2aef5c794c1152e8b8b8bc",
+    "environment_runtime_recipes.py": "96afd332f30db0bbd77f5e5fc63cf452dea63dad037a441229629bb91f460871",
+    "test_environment_recipe_admission.py": "ca0d08288c470c36c8afa468696a703b281bee0aff9c477e51f610d7a3b02db3",
+    "TEST-RECOVERY-PROOF-LIFECYCLE.md": "23bfa57491beff060a0be383c873f93790ecc9b9d16452bc731a1aebfdf5f1a2",
+    "test_origin_isolation.py": "9371d9a04b58c7e36c186f61229f07c2166fbbfe5d70f2e54dd6624798a18d63",
+    "test_test_origin_isolation.py": "cfa1a6cae607cc25c7e5391cd59a13e2884fb752f012b4b7cbdad61e5cd0c618",
+    "recovery_proof_lifecycle.py": "ba34075e24bc816827d49c171018fd0df09b8f2273d17b3cf13c6faa31d7f90b",
+    "test_recovery_proof_lifecycle.py": "4c037e60d14e3fae5e827e952cb638cabca3bb60272840f5f02ffb6bb9a34f15"
   }
 }

@@ -90,7 +90,8 @@ def readback_input(environment_id, *, include_docker_row=False):
                      "announcerDisabled":True}
     attempt=origin|{"transaction":node["transaction"],"requestSha256":accept.sha(raw),
                     "planSha256":backup["planSha256"], "backupSha256":accept.sha(accept.enc(backup)),
-                    "objectId":node["objectId"],"imageDigest":node["imageDigest"]}
+                    "objectId":node["objectId"],"imageDigest":node["imageDigest"],
+                    "definitionSha256":node["definitionSha256"]}
     evidence=(retained_plan,backup,observed,attempt)
     return (evidence,row) if include_docker_row else evidence
 

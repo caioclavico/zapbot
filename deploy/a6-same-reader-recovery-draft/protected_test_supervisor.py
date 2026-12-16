@@ -14,6 +14,7 @@ import environment_runtime_recipes as runtime
 import host_genesis_entry as genesis
 import origin_readback_adapter as readback
 import test_opener_contract as opener
+import test_origin_isolation as isolation
 
 UNIT_DIR=Path("/etc/systemd/system")
 PACKAGE=Path("/usr/local/lib/odisseu-a6-test-origin-supervisor")
@@ -26,7 +27,7 @@ SYSTEMCTL="/usr/bin/systemctl"
 IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervisor.py",
     "host_genesis_entry.py","origin_readback_adapter.py","environment_acceptance.py",
     "environment_origin_contract.py","environment_approval.py","environment_recipe_admission.py",
-    "environment_runtime_recipes.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
+    "environment_runtime_recipes.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
 
 
 def absent(p):
@@ -88,6 +89,7 @@ def unit_bytes(path):
 
 
 def signed_manifest(*, boot_bound_observer=None):
+    isolation.require_no_legacy()
     e,_,host,enrollment_hash=a.enrollment(boot_bound_observer=boot_bound_observer)
     ident=a.sha(a.enc(host))
     raw=a.private(a.ROOT/"portable-review.json")

@@ -2,6 +2,9 @@ import hashlib
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+import environment_acceptance as a
+import recovery_proof_lifecycle as proof
 
 import environment_recipe_admission as recipes
 import environment_runtime_recipes as runtime
@@ -12,7 +15,7 @@ class EvidenceRecipes(unittest.TestCase):
         d=json.loads(Path(__file__).with_name("guard-disposition.json").read_bytes())["guards"]
         report=recipes.obligations(d,GENERATED)
         self.assertEqual(report["total"],35)
-        self.assertEqual(len(report["missing"]),28)
+        self.assertEqual(len(report["missing"]),26)
         self.assertIn("guarded/production-rehearsal-proof.json",report["futureEvidence"])
         self.assertNotIn("guarded/authenticated-rollback-provenance.json",report["futureEvidence"])
         self.assertEqual(recipes.RECIPE_PHASE["guarded/authenticated-rollback-provenance.json"],
@@ -34,6 +37,31 @@ class EvidenceRecipes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"health-check-divergent"):
             runtime.project_reader_definition(row,old.replace(pin.encode(),b"a"*64))
 
+
+    def test_genesis_only_materializes_test_pending_fixture(self):
+        ident, generation, enrollment = ("a" * 64, "b" * 64, "c" * 64)
+        row={"Name":"/fixture","Image":"fixture only",
+             "Config":{"Healthcheck":{"Test":["CMD","alive"]}},
+             "HostConfig":{"RestartPolicy":{"Name":"no"},"NetworkMode":"none"}, "Mounts":[]}
+        pinned=a.sha(json.dumps(row["Config"]["Healthcheck"],sort_keys=True,separators=(",",":")).encode())
+        program=('assert hashlib.sha256(canonical(HEALTH)).hexdigest()=="'+pinned+'"\n').encode()
+        files={runtime.DEFINITION_CODE:(program,0o644)}
+        manifest={"enrollmentSha256":enrollment,"files":{runtime.DEFINITION_CODE:
+                  {"sha256":a.sha(program),"mode":0o644}}}
+        attempt={"objectId":"d"*64,"definitionSha256":a.sha(a.enc(runtime.readback.definition(row))),
+                 "environment":"test","environmentId":ident}
+        with patch.object(runtime.readback,"readback_input",return_value=((None,None,None,attempt),row)), \
+             patch.object(runtime.opener,"load",return_value=(b"unit fixture",generation,{})):
+            pending_raw,mode=runtime.render(manifest,ident,a.enc(attempt),files)[proof.PROOF]
+            self.assertEqual(mode,0o600)
+            self.assertEqual(a.obj(pending_raw)["state"],"pending")
+            bind=a.obj(pending_raw)["bind"]
+            self.assertEqual(bind["definitionSha256"],attempt["definitionSha256"])
+            with self.assertRaisesRegex(ValueError,"not-issued-or-sealed"):
+                proof.check_issued(pending_raw,a.sha(pending_raw),bind,a.sha(pending_raw),mode="test")
+            row["HostConfig"]["NetworkMode"]="injected-drift"
+            with self.assertRaisesRegex(ValueError,"proof-definition-divergent"):
+                runtime.render(manifest,ident,a.enc(attempt),files)
 
     def test_real_inventory_shape_reports_missing_recipes_before_partition(self):
         d=json.loads(Path(__file__).with_name("guard-disposition.json").read_bytes())["guards"]
