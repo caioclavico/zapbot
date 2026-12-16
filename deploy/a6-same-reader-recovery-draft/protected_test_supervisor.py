@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 import environment_acceptance as a
+import environment_approval as approval
 import host_genesis_entry as genesis
 import origin_readback_adapter as readback
 import test_opener_contract as opener
@@ -22,7 +23,7 @@ LEGACY=Path("/usr/local/lib/odisseu-a6/current")
 SYSTEMCTL="/usr/bin/systemctl"
 IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervisor.py",
     "host_genesis_entry.py","origin_readback_adapter.py","environment_acceptance.py",
-    "environment_origin_contract.py","test_opener_contract.py","protected_test_opener_hook.py"})
+    "environment_origin_contract.py","environment_approval.py","test_opener_contract.py","protected_test_opener_hook.py"})
 
 
 def absent(p):
@@ -93,7 +94,7 @@ def signed_manifest(*, boot_bound_observer=None):
     a.need(a.sha(key)==trust["issuerPublicSha256"],"test-genesis-issuer-divergent")
     a.verify_signature(raw,signature,key)
     manifest=a.obj(raw)
-    a.need(set(manifest)=={"kind","environmentId","enrollmentSha256","files","units","implementation"} and
+    a.need(set(manifest)=={"kind","environmentId","enrollmentSha256","files","units","implementation","guardDisposition"} and
            manifest["kind"]=="TEST_GENESIS_PORTABLE_REVIEW_V1" and
            manifest["environmentId"]==ident and manifest["enrollmentSha256"]==enrollment_hash and
            set(manifest["units"])=={SUPERVISOR,OPENER},
@@ -168,6 +169,9 @@ class TestSupervisor(readback.AcceptedTestInputs):
         return {"environmentId":ident,"environment":"test","systemdPID1":True,
                 "generationAbsent":absent(self.active),
                 "enrollmentAbsent":all(map(absent,(self.pending,self.journal,self.unit)))}
+
+    def environment_approval_records(self,ident,journal):
+        return approval.load_test_approval(ident,journal)
 
     @contextlib.contextmanager
     def stage_generation(self,ident,files,sealed,journal):
@@ -256,7 +260,7 @@ def main():
     m,ident=signed_manifest()
     inv,files=reviewed_payload(m)
     p=TestSupervisor(m,ident)
-    return genesis.materialize(p,inv,files)
+    return genesis.materialize(p,inv,files,m["guardDisposition"])
 
 
 if __name__=="__main__":

@@ -5,6 +5,7 @@ import os
 import pwd
 import grp
 import environment_acceptance as a
+import environment_approval as approval
 import host_genesis_entry as genesis
 import origin_readback_adapter as readback
 import protected_test_supervisor as supervisor
@@ -13,7 +14,7 @@ import test_opener_contract as opener_contract
 def main():
     m,ident=supervisor.signed_manifest()
     inv,files=supervisor.reviewed_payload(m)
-    genesis.verify_complete_inventory(inv,files)
+    genesis.verify_complete_inventory(inv,files,m["guardDisposition"])
     _,_,_,attempt=readback.readback_input(ident)
     a.need(supervisor.absent(supervisor.LEGACY) and
            supervisor.absent(supervisor.UNIT_DIR/supervisor.SUPERVISOR) and
@@ -26,7 +27,9 @@ def main():
     raw=a.private(a.ROOT/"supervisor.unit",32768)
     a.need(a.sha(raw)==m["units"][supervisor.SUPERVISOR],
            "test-genesis-supervisor-manifest-drift")
-    opener_contract.load(m,ident,genesis.encode(attempt))
+    journal=genesis.encode(attempt)
+    approval.load_test_approval(ident,journal)
+    opener_contract.load(m,ident,journal)
     a.need(pwd.getpwuid(1000).pw_gid==1000 and grp.getgrgid(1000).gr_gid==1000,
            "test-genesis-opener-account-unavailable")
     a.need(supervisor.absent(opener_contract.RELEASES.parent),

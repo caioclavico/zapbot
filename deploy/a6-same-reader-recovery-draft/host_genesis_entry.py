@@ -4,11 +4,12 @@ The protected distribution must supply the trusted host backend. There is no
 standalone CLI, caller-supplied provider, fallback or production entry point.
 """
 import json
+import environment_approval as approval
 from environment_origin_contract import BINDING, HEX, TX, digest, require, verify_binding, verify_origin
 
 BASELINE = "guarded/operational-baseline-evidence.json"
 ROLE = "guarded/operational-role-candidate.json"
-GENERATED = frozenset({BINDING, BASELINE, ROLE})
+GENERATED = frozenset({BINDING, BASELINE, ROLE}) | approval.APPROVAL_RECORDS
 EXECUTORS = frozenset({"a6_post_v3_upgrade.py", "a6_production_deploy.py", "a6_supervised_deploy.py"})
 
 
@@ -20,18 +21,20 @@ def token(regex, value):
     return isinstance(value, str) and regex.fullmatch(value) is not None
 
 
-def verify_complete_inventory(inventory,files):
+def verify_complete_inventory(inventory,files,guard_disposition):
     portable = verify_origin(inventory, GENERATED, files)
-    require(len([n for n in portable if n.startswith("guarded/")]) == 69 and
+    names={n for n in inventory if n.startswith("guarded/")}
+    code,records=approval.guarded_partition(guard_disposition,names,GENERATED)
+    require({n for n in portable if n.startswith("guarded/")}==code and
             sum(n.rsplit("/", 1)[-1] in EXECUTORS for n in portable) == 3 and
             sum(n.rsplit("/", 1)[-1] in {"launcher", "a6-root-backup"} for n in portable) == 1,
             "genesis-inventory-divergent")
     return portable
 
 
-def materialize(backend, inventory, files):
+def materialize(backend, inventory, files, guard_disposition):
     """Run under the official backend lock; candidate inputs cannot assert host provenance."""
-    verify_complete_inventory(inventory,files)
+    verify_complete_inventory(inventory,files,guard_disposition)
     with backend.exclusive_origin_lock():
         host = backend.observe_test_only_empty_host()
         ident = host["environmentId"]
@@ -66,6 +69,9 @@ def materialize(backend, inventory, files):
             ROLE:(encode(origin | {"journalSha256":digest(journal),
                 "objectId":observed["objectId"],"imageDigest":observed["imageDigest"]}),0o600),
         }
+        approval_records=backend.environment_approval_records(ident,journal)
+        require(approval_records.keys()==approval.APPROVAL_RECORDS,"genesis-approval-record-set")
+        records.update(approval_records)
         sealed = {n:(digest(raw),mode) for n,(raw,mode) in (files|records).items()}
         verify_binding("test",ident,binding,journal,sealed[BINDING][0])
         # Backend owns transactional stage/register/reload and rollback on any exception.
@@ -76,5 +82,7 @@ def materialize(backend, inventory, files):
                 "journalSha256":digest(journal)}, "genesis-systemd-full-readback-divergent")
             require(backend.enroll_and_read_accepted_test_origin(ident)==(plan,backup,observed,attempt),
                     "genesis-test-evidence-changed-before-commit")
+            require(backend.environment_approval_records(ident,journal)==approval_records,
+                    "genesis-test-approval-changed-before-commit")
             stage.commit()
         return "genesis-installed"

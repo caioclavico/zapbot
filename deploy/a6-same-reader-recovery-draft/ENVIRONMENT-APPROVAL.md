@@ -1,0 +1,7 @@
+# Aprovação separada por ambiente e catálogo fechado
+
+O registrador exige uma classificação assinada de exatamente 72 nomes, igual ao inventário revisado daquela geração: membro fora da classificação, falta, valor de classe desconhecido ou registro sem receita provoca recusa antes de qualquer unidade ser persistida. O ambiente de teste gera um texto sintético explicitamente sem envio e um leitor com referência de teste, vinculados ao documento do painel de teste assinado, à inscrição, ao diário e ao digest do texto. O leitor não exporta a API operacional de produção nem pode autorizar envio. A aprovação é lida novamente antes de confirmar a preparação da geração.
+
+Em produção, o predicado novo é apenas de leitura: exige documento de aprovação assinado pela autoridade de produção, mesma referência já instalada e todos os bytes exatamente iguais aos da geração anterior, recusando aprovação ou registro de teste. Não foi instalado na cadeia de produção, e nem o código nem os registros da produção foram modificados.
+
+O catálogo de classificação e o conjunto de receitas suportadas são verificações diferentes. Os três registros já separados e os dois de aprovação têm receitas no candidato. O instalador recusa qualquer classificação que declare outro registro sem receita confiável; não resolve a incompatibilidade copiando conteúdo de produção ou reclassificando dados como código. A conferência de nomes e hashes é distinta do julgamento semântico e da homologação no systemd. Estes testes de código não criam painel, unidade ou operação em VM.

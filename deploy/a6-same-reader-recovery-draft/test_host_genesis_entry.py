@@ -2,6 +2,7 @@ import contextlib
 import unittest
 from environment_origin_contract import digest
 from host_genesis_entry import GENERATED, EXECUTORS, materialize, encode
+from environment_approval import APPROVAL_RECORDS
 
 ID="a"*64
 OBJ="b"*64
@@ -32,6 +33,9 @@ class AdapterFixture:
             "backupSha256":digest(encode(back)),"objectId":OBJ,"imageDigest":IMG}
         self.journal=digest(encode(attempt))
         return plan,back,obj,attempt
+    def environment_approval_records(self,ident,journal):
+        return {n:(b"fixture",0o600) for n in APPROVAL_RECORDS}
+
     @contextlib.contextmanager
     def stage_generation(self,ident,files,seal,journal):
         self.files,self.seal=files,seal
@@ -54,12 +58,14 @@ class DriftFixture(AdapterFixture):
 class Genesis(unittest.TestCase):
     def setUp(self):
         self.files={n:(b"fixture",0o644) for n in EXECUTORS | {"launcher"} |
-                    {f"guarded/check{i}.py" for i in range(69)}}
+                    {f"guarded/check{i}.py" for i in range(67)}}
         self.files["launcher"]=(b"fixture",0o755)
         self.inventory={n:(digest(b),m) for n,(b,m) in self.files.items()} | {n:None for n in GENERATED}
+        self.disposition={n:("environment-record" if n in GENERATED else "code")
+                          for n in self.inventory if n.startswith("guarded/")}
     def test_records_sealed_before_commit_fixture_only(self):
         b=AdapterFixture()
-        self.assertEqual(materialize(b,self.inventory,self.files),"genesis-installed")
+        self.assertEqual(materialize(b,self.inventory,self.files,self.disposition),"genesis-installed")
         self.assertTrue(b.committed)
         self.assertEqual(set(b.files)-set(self.files),GENERATED)
         for n in GENERATED:
@@ -70,17 +76,17 @@ class Genesis(unittest.TestCase):
             b=AdapterFixture()
             setattr(b,attr,val)
             with self.assertRaises(ValueError):
-                materialize(b,self.inventory,self.files)
+                materialize(b,self.inventory,self.files,self.disposition)
             self.assertFalse(b.registered)
     def test_incomplete_readback_cannot_commit(self):
         b=AdapterFixture()
         b.bad_readback=True
         with self.assertRaisesRegex(ValueError,"full-readback-divergent"):
-            materialize(b,self.inventory,self.files)
+            materialize(b,self.inventory,self.files,self.disposition)
         self.assertFalse(b.committed)
 
     def test_evidence_drift_during_registration_refuses_commit(self):
         b=DriftFixture()
         with self.assertRaisesRegex(ValueError,"evidence-changed-before-commit"):
-            materialize(b,self.inventory,self.files)
+            materialize(b,self.inventory,self.files,self.disposition)
         self.assertFalse(b.committed)

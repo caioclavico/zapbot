@@ -13,7 +13,8 @@ HEX=re.compile(r"[0-9a-f]{64}\Z")
 
 def generation_key(manifest, ident, journal):
     return a.sha(a.enc({"environmentId":ident,"enrollment":manifest["enrollmentSha256"],
-                        "portable":manifest["files"],"implementation":manifest["implementation"],
+                        "portable":manifest["files"],"disposition":manifest["guardDisposition"],
+                        "implementation":manifest["implementation"],
                         "journalSha256":a.sha(journal)}))
 
 

@@ -9,6 +9,7 @@ class Contract(unittest.TestCase):
     def setUp(self):
         self.ident="a"*64
         self.m={"enrollmentSha256":"b"*64,"implementation":{"hook":"c"*64},
+                "guardDisposition":{c.EXEC:"code"},
                 "files":{c.EXEC:{"mode":0o644,"sha256":"d"*64}}}
         self.journal=c.a.enc({"objectId":"e"*64})
         self.key=c.generation_key(self.m,self.ident,self.journal)
