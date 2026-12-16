@@ -1,25 +1,19 @@
 """One same-node session using the official opener's read, claim and handoff primitives."""
-from dataclasses import asdict
-import hashlib
-
-from same_object_enrollment import wire, require
+from same_object_enrollment import require
 
 class OfficialOpenerSession:
-    def __init__(self, *, admission, journal, observe=None, claim=None, deliver=None):
-        # Test overrides are injected by the caller, never selected via argv/env.
-        if observe is None or claim is None or deliver is None:
-            from scope_opener_client import observe, claim
+    def __init__(self, *, admission, journal, client, lifecycle, descriptor_round, deliver=None):
+        if deliver is None:
             from native_scope_handoff import deliver
-        self.a,self.j,self.observe,self.claim,self.deliver=admission,journal,observe,claim,deliver
+        self.a,self.j,self.client,self.lifecycle=admission,journal,client,lifecycle
+        self.round_pin,self.deliver=descriptor_round,deliver
+        self.observe,self.claim=client.observe,client.claim
         self.listener=None
 
     def bind(self, round_no):
         before=self.a.active()
         pin=self.observe()
-        identity=asdict(pin)
-        session={"attempt":self.a.e.attempt,"enrollment":self.a.pin,
-                 "session":hashlib.sha256(wire(identity)).hexdigest(),
-                 "listener":hashlib.sha256(wire([pin.socket_device,pin.socket_inode])).hexdigest()}
+        session=self.lifecycle.native_binding(round_no,self.round_pin,pin)
         require(before["descriptorSession"]==session,"same-node-official-opener-pin-drift")
         self.a.bind_descriptor_session(round_no,session)
         return pin,session

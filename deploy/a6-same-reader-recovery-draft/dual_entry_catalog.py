@@ -10,7 +10,8 @@ DIG = re.compile(r"[0-9a-f]{64}\Z")
 ACTION = "recover-enrolled-same-node"
 DOMAIN = b"odisseu/a6/protected-two-entry-catalog/v1\n"
 MEMBERS = ("journal.py","official_same_node_opener.py","protected_same_node_entry.py",
-           "recovery.py","same_object_enrollment.py","same_node_runtime_binding.py")
+           "recovery.py","same_object_enrollment.py","same_node_runtime_binding.py",
+           "same_node_opener_lifecycle.py","same_node_opener_client.py")
 
 def need(ok,error):
     if not ok:
