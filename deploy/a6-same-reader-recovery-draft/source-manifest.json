@@ -16,6 +16,9 @@
     "test-lab-scope.cjs": "cd1957cef91295c964b23e7782bb1fe49d3341e01dc8a4a0d8bfbcbe54cd46f6",
     "test_lab_baseline.py": "74c624cb7b2454b3ff761fd8df949cab6df335f7b905fe03b6976e7a57b9dbb9",
     "check-official-recovery-contract.py": "3fd3ad6e20623a901b647e71eca7ca0dc557bb63b938064af9acbc8ddd162a4e",
-    "OFFICIAL-ENTRY-PREFLIGHT.md": "44a1b4fead552aaff96ac400b33ba09e1ad9a366376779c2236b869abd7bd0b7"
+    "OFFICIAL-ENTRY-PREFLIGHT.md": "44a1b4fead552aaff96ac400b33ba09e1ad9a366376779c2236b869abd7bd0b7",
+    "same_object_enrollment.py": "efc1dd2750ab808399459591e7dff0bd4b20c3a178a0e7bea8c0352bea0c4820",
+    "test_same_object_enrollment.py": "1bced2409ef5ae171455ed4bd2de1fe2d0cb14fd9c75da58267619d8731d410c",
+    "SAME-OBJECT-ENROLLMENT.md": "0e00a262fa1ec71fbc003380fe83a275559f84b380e95b3882de95654ad90fd7"
   }
 }
