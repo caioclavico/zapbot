@@ -2,7 +2,8 @@ import contextlib
 import unittest
 from environment_origin_contract import digest
 from host_genesis_entry import GENERATED, EXECUTORS, materialize, encode, verify_complete_inventory
-from environment_approval import APPROVAL_RECORDS
+from environment_approval import APPROVAL_RECORDS, APPROVED_READER
+from environment_runtime_recipes import RUNTIME_RECORDS
 
 ID="a"*64
 OBJ="b"*64
@@ -34,7 +35,10 @@ class AdapterFixture:
         self.journal=digest(encode(attempt))
         return plan,back,obj,attempt
     def environment_approval_records(self,ident,journal):
-        return {n:(b"fixture",0o600) for n in APPROVAL_RECORDS}
+        return {n:(b"fixture",0o644 if n==APPROVED_READER else 0o600) for n in APPROVAL_RECORDS}
+
+    def environment_runtime_records(self,ident,journal,files):
+        return {n:(b"runtimefixture",0o644) for n in RUNTIME_RECORDS}
 
     @contextlib.contextmanager
     def stage_generation(self,ident,files,seal,journal):
@@ -58,7 +62,7 @@ class DriftFixture(AdapterFixture):
 class Genesis(unittest.TestCase):
     def setUp(self):
         self.files={n:(b"fixture",0o644) for n in EXECUTORS | {"launcher"} |
-                    {f"guarded/check{i}.py" for i in range(66)} | {"guarded/launcher"}}
+                    {f"guarded/check{i}.py" for i in range(64)} | {"guarded/launcher"}}
         self.files["launcher"]=(b"fixture",0o755)
         self.inventory={n:(digest(b),m) for n,(b,m) in self.files.items()} | {n:None for n in GENERATED}
         self.disposition={n:("environment-record" if n in GENERATED else "code")
@@ -69,7 +73,8 @@ class Genesis(unittest.TestCase):
         self.assertTrue(b.committed)
         self.assertEqual(set(b.files)-set(self.files),GENERATED)
         for n in GENERATED:
-            self.assertEqual(b.seal[n],(digest(b.files[n][0]),0o600))
+            self.assertEqual(b.seal[n],(digest(b.files[n][0]),
+                             0o644 if n in RUNTIME_RECORDS or n==APPROVED_READER else 0o600))
     def test_rejects_production_enrolled_unrestored_or_cross_env(self):
         for attr,val in [("environment","production"),("generation_absent",False),
                          ("bad_restore",True),("cross_environment",True)]:

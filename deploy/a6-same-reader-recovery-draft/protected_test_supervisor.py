@@ -9,6 +9,8 @@ from pathlib import Path, PurePosixPath
 
 import environment_acceptance as a
 import environment_approval as approval
+import environment_recipe_admission as recipes
+import environment_runtime_recipes as runtime
 import host_genesis_entry as genesis
 import origin_readback_adapter as readback
 import test_opener_contract as opener
@@ -23,7 +25,8 @@ LEGACY=Path("/usr/local/lib/odisseu-a6/current")
 SYSTEMCTL="/usr/bin/systemctl"
 IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervisor.py",
     "host_genesis_entry.py","origin_readback_adapter.py","environment_acceptance.py",
-    "environment_origin_contract.py","environment_approval.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
+    "environment_origin_contract.py","environment_approval.py","environment_recipe_admission.py",
+    "environment_runtime_recipes.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
 
 
 def absent(p):
@@ -177,6 +180,9 @@ class TestSupervisor(readback.AcceptedTestInputs):
     def environment_approval_records(self,ident,journal):
         return approval.load_test_approval(ident,journal)
 
+    def environment_runtime_records(self,ident,journal,files):
+        return runtime.render(self.manifest,ident,journal,files)
+
     @contextlib.contextmanager
     def stage_generation(self,ident,files,sealed,journal):
         stage=Stage(self,ident,files,sealed,journal)
@@ -262,6 +268,7 @@ class Stage:
 
 def main():
     m,ident=signed_manifest()
+    recipes.admit(m["guardDisposition"],genesis.GENERATED)
     inv,files=reviewed_payload(m)
     p=TestSupervisor(m,ident)
     return genesis.materialize(p,inv,files,m["guardDisposition"])

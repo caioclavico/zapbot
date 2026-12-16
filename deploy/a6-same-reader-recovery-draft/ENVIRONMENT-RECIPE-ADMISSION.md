@@ -1,0 +1,11 @@
+# Receitas de origem e evidência que ainda não existe
+
+O catálogo cobre as 35 obrigações, com origem exigida por tipo: inscrição/diário e backup aceitos, painel assinado, Docker observado, procedência de build e evidência de recuperação ou reversão. Sete receitas estão implementadas. As duas novas geram a definição do leitor a partir do Docker observado e da função selada, sem transportar valores de variáveis ou rótulos, e a unidade do opener só a partir dos bytes canônicos aprovados para a geração/diário/sessão. A definição recusa um healthcheck cujo digest não seja o que o código selado já exige. A unidade gerada é o arquivo a instalar; seu conteúdo não é prova de que foi registrado. As demais 28 obrigações continuam sem receita admitida. O registrador testa a cobertura antes de qualquer gravação de unidade e não aceita registro extra.
+
+## Ponto de dependência medido em leitura
+
+No fluxo protegido homologado anteriormente, `final_ready.py` verifica associação de `guarded/production-rehearsal-proof.json` ao manifesto antes do preparo do leitor. Essa leitura verifica o hash, não compara um valor PASS. O registro histórico descreve observações de navegador, descritor, leitura de escopo, rede, caminhos de interrupção e reversão. Ele não contém a nova prova completa do Node e do opener desta VM. O backup Datomic aceito no teste mede dados, restauração e sua auditoria lógica; não observou o leitor pareado, a transferência protegida do descritor ou a reversão do candidato.
+
+O contrato atual trata o registro histórico e a futura evidência como o mesmo membro obrigatório. Nesta ordem, fabricar a prova ou copiá-la da produção para instalar a base seria incorreto. Uma evolução possível exclusivamente no teste é admitir um tipo distinto e assinado que declare **somente** a obrigação pendente na geração de origem, com todos os consumidores de prova recusando esse tipo, e selar uma segunda geração de evidências após os eventos realmente observados. Não seria uma prova antecipada, nem mudaria a produção. Essa transição e as receitas restantes não foram implementadas nesta alteração.
+
+Nenhuma instalação em systemd, abertura de rede, geração de comprovante, pareamento ou ação na produção resultou destes testes. O backup Datomic de teste aceito anteriormente foi preservado, sem repetir ensaio.

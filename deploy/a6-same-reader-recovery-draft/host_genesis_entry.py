@@ -5,11 +5,13 @@ standalone CLI, caller-supplied provider, fallback or production entry point.
 """
 import json
 import environment_approval as approval
+import environment_recipe_admission as recipes
+import environment_runtime_recipes as runtime
 from environment_origin_contract import BINDING, HEX, TX, digest, require, verify_binding, verify_origin
 
 BASELINE = "guarded/operational-baseline-evidence.json"
 ROLE = "guarded/operational-role-candidate.json"
-GENERATED = frozenset({BINDING, BASELINE, ROLE}) | approval.APPROVAL_RECORDS
+GENERATED = frozenset({BINDING, BASELINE, ROLE}) | approval.APPROVAL_RECORDS | runtime.RUNTIME_RECORDS
 EXECUTORS = frozenset({"a6_post_v3_upgrade.py", "a6_production_deploy.py", "a6_supervised_deploy.py"})
 
 
@@ -71,7 +73,10 @@ def materialize(backend, inventory, files, guard_disposition):
         }
         approval_records=backend.environment_approval_records(ident,journal)
         require(approval_records.keys()==approval.APPROVAL_RECORDS,"genesis-approval-record-set")
+        runtime_records=backend.environment_runtime_records(ident,journal,files)
+        require(runtime_records.keys()==runtime.RUNTIME_RECORDS,"genesis-runtime-record-set")
         records.update(approval_records)
+        records.update(runtime_records)
         sealed = {n:(digest(raw),mode) for n,(raw,mode) in (files|records).items()}
         verify_binding("test",ident,binding,journal,sealed[BINDING][0])
         # Backend owns transactional stage/register/reload and rollback on any exception.
@@ -84,5 +89,7 @@ def materialize(backend, inventory, files, guard_disposition):
                     "genesis-test-evidence-changed-before-commit")
             require(backend.environment_approval_records(ident,journal)==approval_records,
                     "genesis-test-approval-changed-before-commit")
+            require(backend.environment_runtime_records(ident,journal,files)==runtime_records,
+                    "genesis-test-runtime-changed-before-commit")
             stage.commit()
         return "genesis-installed"
