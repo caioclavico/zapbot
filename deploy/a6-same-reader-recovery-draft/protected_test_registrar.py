@@ -16,6 +16,11 @@ import test_opener_contract as opener_contract
 def main():
     m,ident=supervisor.signed_manifest()
     recipes.admit(m["guardDisposition"],genesis.GENERATED)
+    # A complete inventory is not permission to install a half-wired origin.
+    # The current recognized review has only two units; a protected registration
+    # must include and verify the real actuation unit before any unit is created.
+    a.need("odisseu-a6-test-same-node-dispatch.service" in m["units"],
+           "test-genesis-official-dispatcher-unit-not-reviewed")
     inv,files=supervisor.reviewed_payload(m)
     genesis.verify_complete_inventory(inv,files,m["guardDisposition"])
     _,_,_,attempt=readback.readback_input(ident)

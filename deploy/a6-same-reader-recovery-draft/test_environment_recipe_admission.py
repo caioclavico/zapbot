@@ -11,16 +11,18 @@ import environment_runtime_recipes as runtime
 from host_genesis_entry import GENERATED,EXECUTORS,verify_complete_inventory
 
 class EvidenceRecipes(unittest.TestCase):
-    def test_current_catalog_closed_but_not_ready_for_units(self):
+    def test_catalog_coverage_is_not_install_or_evidence(self):
         d=json.loads(Path(__file__).with_name("guard-disposition.json").read_bytes())["guards"]
         report=recipes.obligations(d,GENERATED)
         self.assertEqual(report["total"],35)
-        self.assertEqual(len(report["missing"]),6)
+        self.assertEqual(report["missing"],[])
         self.assertIn("guarded/production-rehearsal-proof.json",report["futureEvidence"])
         self.assertNotIn("guarded/authenticated-rollback-provenance.json",report["futureEvidence"])
         self.assertEqual(recipes.RECIPE_PHASE["guarded/authenticated-rollback-provenance.json"],
                          "test_build_provenance")
-        with self.assertRaisesRegex(ValueError,"recipe-not-admitted"):recipes.admit(d,GENERATED)
+        self.assertTrue(recipes.admit(d,GENERATED))
+        with self.assertRaisesRegex(ValueError,"recipe-not-admitted"):
+            recipes.admit(d,GENERATED-{"guarded/voluntary-deploy-evidence.json"})
         with self.assertRaisesRegex(ValueError,"outside-classification"):recipes.admit(d,GENERATED|{"other"})
     def test_reader_definition_uses_observed_health_and_never_env_values(self):
         health={"Test":["CMD","alive"],"Retries":3}
@@ -58,7 +60,9 @@ class EvidenceRecipes(unittest.TestCase):
              patch.object(runtime.registration,"render",return_value={}), \
              patch.object(runtime.build_roles,"render",return_value={}), \
              patch.object(runtime.native_identity,"render",return_value={}), \
-             patch.object(runtime.rollback_binding,"render",return_value={}):
+             patch.object(runtime.rollback_binding,"render",return_value={}), \
+             patch.object(runtime.initial_records,"render",return_value={}), \
+             patch.object(runtime.recovery_entry,"render",return_value={}):
             pending_raw,mode=runtime.render(manifest,ident,a.enc(attempt),files)[proof.PROOF]
             self.assertEqual(mode,0o600)
             self.assertEqual(a.obj(pending_raw)["state"],"pending")
@@ -77,7 +81,8 @@ class EvidenceRecipes(unittest.TestCase):
         files={n:(b"fixture only",0o644) for n in portable}
         inv={n:(hashlib.sha256(raw).hexdigest(),mode) for n,(raw,mode) in files.items()}|{n:None for n in generated}
         self.assertEqual((len(d),len(generated),len(files)),(72,35,41))
-        with self.assertRaisesRegex(ValueError,"^origin-guard-generated-recipe-not-admitted$"):
+        with patch("host_genesis_entry.GENERATED",GENERATED-{"guarded/voluntary-deploy-evidence.json"}), \
+             self.assertRaisesRegex(ValueError,"^origin-guard-generated-recipe-not-admitted$"):
             verify_complete_inventory(inv,files,d)
         malformed=dict(d)
         del malformed[next(iter(malformed))]

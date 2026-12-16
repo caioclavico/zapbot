@@ -7,6 +7,8 @@ import environment_test_registration_recipes as registration
 import environment_build_role_recipes as build_roles
 import environment_native_identity_recipes as native_identity
 import environment_rollback_binding_recipes as rollback_binding
+import environment_recovery_initial_records as initial_records
+import environment_recovery_entry_recipes as recovery_entry
 import origin_readback_adapter as readback
 import test_opener_contract as opener
 import test_build_provenance as provenance
@@ -16,7 +18,7 @@ import recovery_proof_lifecycle as proof
 DEFINITION="guarded/reader-definition-v3.json"
 DEFINITION_CODE="guarded/reader_definition_v3.py"
 OPENER_UNIT="guarded/odisseu-a6-scope-opener.service"
-RUNTIME_RECORDS=frozenset({DEFINITION,OPENER_UNIT,isolation.SUDO_POLICY,proof.PROOF,provenance.RECORD}) | facts.RECORDS | registration.REGISTRATION_RECORDS | build_roles.RECORDS | native_identity.RECORDS | rollback_binding.RECORDS
+RUNTIME_RECORDS=frozenset({DEFINITION,OPENER_UNIT,isolation.SUDO_POLICY,proof.PROOF,provenance.RECORD}) | facts.RECORDS | registration.REGISTRATION_RECORDS | build_roles.RECORDS | native_identity.RECORDS | rollback_binding.RECORDS | initial_records.RECORDS | recovery_entry.RECORDS
 HEALTH_PIN=re.compile(rb'(?m)^assert hashlib\.sha256\(canonical\(HEALTH\)\)\.hexdigest\(\)==[\x22\x27]([0-9a-f]{64})[\x22\x27]\s*$')
 
 
@@ -64,4 +66,6 @@ def render(m,ident,journal,files):
             | registration.render(m,ident,journal,unit,generation,opener_record)
             | build_roles.render(m,ident,journal))
     return (records | native_identity.render(m,ident,journal,generation,records)
-            | rollback_binding.render(ident,journal,generation,records))
+            | rollback_binding.render(ident,journal,generation,records)
+            | initial_records.render(m,ident,journal,generation,opener_record)
+            | recovery_entry.render(m,ident,journal,generation,unit,opener_record))
