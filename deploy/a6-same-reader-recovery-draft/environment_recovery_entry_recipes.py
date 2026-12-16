@@ -4,6 +4,7 @@ import environment_origin_fact_recipes as facts
 import origin_readback_adapter as readback
 import same_node_dispatcher as dispatch
 import test_opener_contract as opener
+import test_dispatch_unit_contract as dispatcher_unit
 
 ACTIVE = "guarded/active_reader_entry.py"
 RECONCILE = "guarded/reconciliation_entry_candidate.py"
@@ -30,7 +31,7 @@ def derive(m, ident, journal, generation, opener_unit, opener_record, observed, 
            and definition == attempt["definitionSha256"], "test-entry-node-journal-divergent")
     unit, key = opener.check(m, ident, journal, opener_record, opener_unit)
     d, r = (m["implementation"].get(k) for k in (DISPATCH, RUNTIME))
-    a.need(set(m["units"]) == {SUPERVISOR, OPENER} and all(hex64(x) for x in (
+    a.need(set(m["units"]) == dispatcher_unit.UNITS and all(hex64(x) for x in (
                m["units"][SUPERVISOR], d, r)) and a.sha(unit) == m["units"][OPENER] and
            key == generation, "test-entry-implementation-or-unit-divergent")
     bind = {"environmentId":ident,"generation":generation,"enrollmentSha256":m["enrollmentSha256"],
@@ -38,7 +39,7 @@ def derive(m, ident, journal, generation, opener_unit, opener_record, observed, 
     same_node = {"objectId":attempt["objectId"],"imageDigest":attempt["imageDigest"],
                  "definitionSha256":definition}
     lane = {"openerUnitSha256":a.sha(unit),"supervisorUnitSha256":m["units"][SUPERVISOR],
-            "dispatcherSha256":d,"runtimeObserverSha256":r}
+            "dispatcherUnitSha256":m["units"][dispatcher_unit.NAME],"dispatcherSha256":d,"runtimeObserverSha256":r}
     data = {
       ACTIVE: same_node | lane | {"openerSession":opener_record["session"],
                                  "readerState":"created-no-pid", "activationAuthorized":"no"},

@@ -12,21 +12,21 @@ import host_genesis_entry as genesis
 import origin_readback_adapter as readback
 import protected_test_supervisor as supervisor
 import test_opener_contract as opener_contract
+import test_dispatch_unit_contract as dispatch_unit
+import protected_test_dispatch_service as dispatch_service
 
 def main():
     m,ident=supervisor.signed_manifest()
     recipes.admit(m["guardDisposition"],genesis.GENERATED)
-    # A complete inventory is not permission to install a half-wired origin.
-    # The current recognized review has only two units; a protected registration
-    # must include and verify the real actuation unit before any unit is created.
-    a.need("odisseu-a6-test-same-node-dispatch.service" in m["units"],
+    a.need(set(m["units"])==dispatch_unit.UNITS,
            "test-genesis-official-dispatcher-unit-not-reviewed")
     inv,files=supervisor.reviewed_payload(m)
     genesis.verify_complete_inventory(inv,files,m["guardDisposition"])
     _,_,_,attempt=readback.readback_input(ident)
     a.need(supervisor.absent(supervisor.LEGACY) and
            supervisor.absent(supervisor.UNIT_DIR/supervisor.SUPERVISOR) and
-           supervisor.absent(supervisor.UNIT_DIR/supervisor.OPENER),
+           supervisor.absent(supervisor.UNIT_DIR/supervisor.OPENER) and
+           supervisor.absent(supervisor.UNIT_DIR/dispatch_unit.NAME),
            "test-genesis-registrar-host-not-empty")
     a.need(supervisor.PACKAGE.resolve(strict=True)==supervisor.PACKAGE and
            all(p.lstat().st_uid==0 and not p.lstat().st_mode & 0o022
@@ -36,6 +36,10 @@ def main():
     a.need(a.sha(raw)==m["units"][supervisor.SUPERVISOR],
            "test-genesis-supervisor-manifest-drift")
     journal=genesis.encode(attempt)
+    _,_,opener_review=opener_contract.load(m,ident,journal)
+    _, dispatcher_review=dispatch_unit.load(m,ident,journal,opener_review,
+                       broker_name=dispatch_service.BROKER,observer_name=dispatch_service.OBSERVER)
+    dispatch_service.require_registration_inputs(m,ident,journal,dispatcher_review)
     approval.load_test_approval(ident,journal)
     runtime.render(m,ident,journal,files)
     a.need(pwd.getpwuid(1000).pw_gid==1000 and grp.getgrgid(1000).gr_gid==1000,

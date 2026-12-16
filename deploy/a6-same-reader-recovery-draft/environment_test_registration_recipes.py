@@ -9,13 +9,14 @@ import re
 import environment_acceptance as a
 import environment_origin_fact_recipes as declarative
 import test_opener_contract as opener
+import test_dispatch_unit_contract as dispatcher_unit
 
 ADMISSION = "guarded/first_origin_admission.py"
 FACTORY = "guarded/first_origin_runtime_factory.py"
 SCOPE = "guarded/first_origin_scope_stage.py"
 STAGE = "guarded/stage_active_reader.py"
 REGISTRATION_RECORDS = frozenset({ADMISSION, FACTORY, SCOPE, STAGE})
-UNIT_KEYS = frozenset({"odisseu-a6-test-origin-supervisor.service", "odisseu-a6-test-origin-opener.service"})
+UNIT_KEYS = dispatcher_unit.UNITS
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -36,6 +37,7 @@ def render(m, ident, journal, expected_unit, generation, opener_record):
       ADMISSION: plan | {"acceptedPlanSha256": attempt["planSha256"], "acceptedBackupSha256": attempt["backupSha256"],
                          "authority": "test-origin-only", "actionAuthorized": "no"},
       FACTORY: plan | {"supervisorUnitSha256": m["units"]["odisseu-a6-test-origin-supervisor.service"],
+                       "dispatcherUnitSha256":m["units"][dispatcher_unit.NAME],
                        "openerUnitSha256": a.sha(canonical), "unitState": "reviewed-not-observed"},
       SCOPE: plan | {"plannedOpenerSession": opener_record["session"],
                      "openerUnitSha256": a.sha(canonical), "scopeObservation": "pending"},

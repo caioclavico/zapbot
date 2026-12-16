@@ -14,7 +14,7 @@ class RegistrationRecipes(unittest.TestCase):
            "guardDisposition":{},"implementation":{}}
         gen=opener.generation_key(m,ident,journal)
         unit=opener.render_unit(gen)
-        m["units"]={"odisseu-a6-test-origin-supervisor.service":"2"*64,"odisseu-a6-test-origin-opener.service":a.sha(unit)}
+        m["units"]={"odisseu-a6-test-origin-supervisor.service":"2"*64,"odisseu-a6-test-origin-opener.service":a.sha(unit), recipes.dispatcher_unit.NAME:"3"*64}
         config={"kind":"TEST_OPENER_CONTRACT_V1","environmentId":ident,"generation":gen,
                 "journalSha256":a.sha(journal),"node":"b"*64,"session":"3"*64,"programSha256":"1"*64}
         return m,ident,journal,unit,gen,config

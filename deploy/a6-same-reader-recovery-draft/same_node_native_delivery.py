@@ -72,7 +72,7 @@ class NativeDelivery:
         pid = scene["receiverPid"]
         a.need(os.geteuid() == os.getegid() == 0 and
                os.readlink(f"/proc/{pid}/exe") == BOOTSTRAP and
-               broker.getsockname() == HANDOFF and
+               broker.matches_native_handoff() is True and
                broker.getsockopt(socket.SOL_SOCKET,socket.SO_TYPE) == socket.SOCK_SEQPACKET and
                endpoint.getsockname() == native.SOCKET and
                endpoint.getsockopt(socket.SOL_SOCKET,socket.SO_TYPE) == socket.SOCK_STREAM and

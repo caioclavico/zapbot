@@ -83,7 +83,7 @@ def materialize(backend, inventory, files, guard_disposition):
         with backend.stage_generation(ident, files|records, sealed, journal) as stage:
             stage.register_protected_systemd_units()
             require(stage.observe_complete_install() == {"sealed":sealed,
-                "environmentId":ident,"supervisorRegistered":True,"openerRegistered":True,
+                "environmentId":ident,"supervisorRegistered":True,"openerRegistered":True,"dispatcherRegistered":True,
                 "journalSha256":digest(journal)}, "genesis-systemd-full-readback-divergent")
             require(backend.enroll_and_read_accepted_test_origin(ident)==(plan,backup,observed,attempt),
                     "genesis-test-evidence-changed-before-commit")

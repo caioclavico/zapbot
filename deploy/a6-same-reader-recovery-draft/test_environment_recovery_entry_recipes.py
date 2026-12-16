@@ -15,7 +15,7 @@ class TestContracts(unittest.TestCase):
            "enrollmentSha256":"5"*64,"implementation":{p.DISPATCH:"6"*64,p.RUNTIME:"7"*64}}
         key=opener.generation_key(m,ident,journal)
         unit=opener.render_unit(key)
-        m["units"]={p.SUPERVISOR:"8"*64,p.OPENER:a.sha(unit)}
+        m["units"]={p.SUPERVISOR:"8"*64,p.OPENER:a.sha(unit),p.dispatcher_unit.NAME:"7"*64}
         cfg={"kind":"TEST_OPENER_CONTRACT_V1","environmentId":ident,"generation":key,
              "journalSha256":a.sha(journal),"node":observed["objectId"],
              "session":"9"*64,"programSha256":"4"*64}

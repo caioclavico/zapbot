@@ -14,6 +14,8 @@ import environment_runtime_recipes as runtime
 import host_genesis_entry as genesis
 import origin_readback_adapter as readback
 import test_opener_contract as opener
+import test_dispatch_unit_contract as dispatch_unit
+import protected_test_dispatch_service as dispatch_service
 import test_origin_isolation as isolation
 
 UNIT_DIR=Path("/etc/systemd/system")
@@ -22,6 +24,7 @@ SUPERVISOR_SHIPPED_SHA256="1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473d
 SUPERVISOR_EXEC=b"ExecStart=/usr/bin/python3 -E -s -B /usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_supervisor.py"
 SUPERVISOR="odisseu-a6-test-origin-supervisor.service"
 OPENER="odisseu-a6-test-origin-opener.service"
+DISPATCHER=dispatch_unit.NAME
 LEGACY=Path("/usr/local/lib/odisseu-a6/current")
 SYSTEMCTL="/usr/bin/systemctl"
 IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervisor.py",
@@ -29,7 +32,9 @@ IMPLEMENTATION=frozenset({"protected_test_registrar.py","protected_test_supervis
     "environment_origin_contract.py","environment_approval.py","environment_recipe_admission.py",
     "environment_runtime_recipes.py","environment_origin_fact_recipes.py","environment_test_registration_recipes.py","environment_build_role_recipes.py","environment_native_identity_recipes.py","environment_rollback_binding_recipes.py","environment_recovery_initial_records.py","environment_recovery_entry_recipes.py",
     "same_node_dispatcher.py","same_node_runtime_binding.py","protected_test_same_node_actuation.py","protected_test_socket_retirement.py",
-    "protected_test_opener_endpoint_pins.py","same_node_native_delivery.py","test_build_provenance.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
+    "protected_test_opener_endpoint_pins.py","same_node_native_delivery.py","protected_test_native_broker.py",
+    "same_node_lifecycle_observer.py","test_dispatch_unit_contract.py","protected_test_dispatch_service.py",
+    "protected_dispatch_generation_entry.py","protected_test_dispatch_transport.py",dispatch_service.ACTUAL_AUTHORITY,"test_build_provenance.py","test_origin_isolation.py","recovery_proof_lifecycle.py","guard-disposition.json","test_opener_contract.py","protected_test_opener_hook.py"})
 
 
 def absent(p):
@@ -57,8 +62,8 @@ def unit_ok(name):
     return fields=={"LoadState":"loaded","FragmentPath":expected,"NeedDaemonReload":"no"}
 
 
-def install_unit(name, raw, *, reviewed_opener=None):
-    a.need(name in {SUPERVISOR,OPENER},"test-genesis-unit-name-refused")
+def install_unit(name, raw, *, reviewed_opener=None, reviewed_dispatcher=None):
+    a.need(name in dispatch_unit.UNITS,"test-genesis-unit-name-refused")
     path=UNIT_DIR/name
     a.need(absent(path),"test-genesis-unit-already-exists")
     a.need(raw.startswith(b"[Unit]\n") and b"odisseu-a6-test-origin" in raw,
@@ -67,6 +72,10 @@ def install_unit(name, raw, *, reviewed_opener=None):
         a.need(isinstance(reviewed_opener,bytes) and raw==reviewed_opener and
                b"/usr/local/lib/odisseu-a6/current" not in raw,
                "test-genesis-official-opener-contract-unavailable")
+    if name==DISPATCHER:
+        a.need(isinstance(reviewed_dispatcher,bytes) and raw==reviewed_dispatcher and
+               b"ExecStart=/usr/bin/python3 -I -B /usr/local/lib/odisseu-a6-test-origin/releases/" in raw,
+               "test-genesis-official-dispatcher-unit-not-reviewed")
     if name==SUPERVISOR:
         a.need(a.sha(raw)==SUPERVISOR_SHIPPED_SHA256 and
                [x for x in raw.splitlines() if x.startswith(b"Exec")]==[SUPERVISOR_EXEC],
@@ -104,7 +113,7 @@ def signed_manifest(*, boot_bound_observer=None):
     a.need(set(manifest)=={"kind","environmentId","enrollmentSha256","files","units","implementation","guardDisposition"} and
            manifest["kind"]=="TEST_GENESIS_PORTABLE_REVIEW_V1" and
            manifest["environmentId"]==ident and manifest["enrollmentSha256"]==enrollment_hash and
-           set(manifest["units"])=={SUPERVISOR,OPENER},
+           set(manifest["units"])==dispatch_unit.UNITS,
            "test-genesis-review-divergent")
     a.need(PACKAGE.resolve(strict=True)==PACKAGE and
            all(p.lstat().st_uid==0 and not p.lstat().st_mode & 0o022
@@ -128,6 +137,10 @@ def reviewed_payload(m):
     real={n.relative_to(portable).as_posix() for n in portable.rglob("*")
           if not n.is_dir() or n.is_symlink()}
     a.need(real==m["files"].keys(),"test-genesis-portable-members-divergent")
+    a.need(dispatch_unit.ENTRY in real and m["files"][dispatch_unit.ENTRY]["mode"]==dispatch_unit.ENTRY_MODE and
+           {n for n in real if n.startswith("runtime/")}=={dispatch_unit.ENTRY} and
+           m["files"][dispatch_unit.ENTRY]["sha256"]==m["implementation"]["protected_dispatch_generation_entry.py"],
+           "test-genesis-dispatcher-generation-entry-not-reviewed")
     inventory={n:None for n in genesis.GENERATED}
     files={}
     for name,desc in m["files"].items():
@@ -152,6 +165,7 @@ class TestSupervisor(readback.AcceptedTestInputs):
         self.active=self.base/"current"
         self.journal=self.base/"attempt.json"
         self.unit=UNIT_DIR/OPENER
+        self.dispatcher_unit=UNIT_DIR/DISPATCHER
         receipt=a.obj(a.private(self.base/"registrar-readback.json"))
         reg=a.obj(a.private(self.base/"registration.pending"))
         a.need(receipt=={"environmentId":ident,"unitSha256":m["units"][SUPERVISOR],"unitRegistered":True}
@@ -160,6 +174,10 @@ class TestSupervisor(readback.AcceptedTestInputs):
                "test-genesis-registrar-receipt-divergent")
         observed=self.enroll_and_read_accepted_test_origin(ident)
         self.opener,self.generation,self.opener_record=opener.load(m,ident,genesis.encode(observed[3]))
+        self.dispatcher,self.dispatcher_review=dispatch_unit.load(
+            m,ident,genesis.encode(observed[3]),self.opener_record,
+            broker_name=dispatch_service.BROKER,observer_name=dispatch_service.OBSERVER)
+        dispatch_service.require_registration_inputs(m,ident,genesis.encode(observed[3]),self.dispatcher_review)
         a.need(a.sha(self.opener)==m["units"][OPENER] and
                a.sha(unit_bytes(UNIT_DIR/SUPERVISOR))==m["units"][SUPERVISOR] and unit_ok(SUPERVISOR),
                "test-genesis-systemd-entry-unverified")
@@ -179,7 +197,7 @@ class TestSupervisor(readback.AcceptedTestInputs):
         a.need((m,ident)==(self.manifest,self.ident) and absent(LEGACY),"test-genesis-host-excluded")
         return {"environmentId":ident,"environment":"test","systemdPID1":True,
                 "generationAbsent":absent(self.active),
-                "enrollmentAbsent":all(map(absent,(self.pending,self.journal,self.unit)))}
+                "enrollmentAbsent":all(map(absent,(self.pending,self.journal,self.unit,self.dispatcher_unit)))}
 
     def environment_approval_records(self,ident,journal):
         return approval.load_test_approval(ident,journal)
@@ -205,13 +223,14 @@ class Stage:
                p.opener_record["journalSha256"]==a.sha(journal),"test-genesis-opener-journal-drift")
         self.path=opener.RELEASES/p.generation
         self.manifest_bytes=a.enc({"files":sealed,"generation":p.generation,
-             "openerUnitSha256":a.sha(p.opener),"openerContract":p.opener_record})
-        self.installed=False
+             "openerUnitSha256":a.sha(p.opener),"openerContract":p.opener_record,
+             "dispatcherContract":p.dispatcher_review})
+        self.installed={}
 
     def prepare(self):
         a.write_new(self.p.pending,a.enc({"stage":self.path.name,
                  "journalSha256":a.sha(self.journal),"manifestSha256":a.sha(self.manifest_bytes),
-                 "openerSha256":a.sha(self.p.opener)}))
+                 "openerSha256":a.sha(self.p.opener),"dispatcherSha256":a.sha(self.p.dispatcher)}))
         a.write_new(self.p.journal,self.journal)
         self.path.mkdir(mode=0o751)
         os.chmod(self.path,0o751)
@@ -230,8 +249,10 @@ class Stage:
 
     def register_protected_systemd_units(self):
         install_unit(OPENER,self.p.opener,reviewed_opener=self.p.opener)
-        self.installed=True
-        command("/usr/bin/systemd-analyze","verify",str(self.p.unit))
+        self.installed[self.p.unit]=self.p.opener
+        install_unit(DISPATCHER,self.p.dispatcher,reviewed_dispatcher=self.p.dispatcher)
+        self.installed[self.p.dispatcher_unit]=self.p.dispatcher
+        command("/usr/bin/systemd-analyze","verify",str(self.p.unit),str(self.p.dispatcher_unit))
         command(SYSTEMCTL,"daemon-reload")
 
     def observe_complete_install(self):
@@ -249,6 +270,7 @@ class Stage:
         return {"sealed":self.sealed,"environmentId":self.ident,
                 "supervisorRegistered":unit_ok(SUPERVISOR),
                 "openerRegistered":unit_ok(OPENER) and unit_bytes(self.p.unit)==self.p.opener,
+                "dispatcherRegistered":unit_ok(DISPATCHER) and unit_bytes(self.p.dispatcher_unit)==self.p.dispatcher,
                 "journalSha256":a.sha(a.private(self.p.journal))}
 
     def commit(self):
@@ -263,8 +285,10 @@ class Stage:
         sync_dir(self.p.base)
 
     def revert_owned_before_commit(self):
-        if absent(self.p.active) and self.installed and unit_bytes(self.p.unit)==self.p.opener:
-            self.p.unit.unlink()
+        if absent(self.p.active) and self.installed:
+            for path,expected in reversed(list(self.installed.items())):
+                if unit_bytes(path)==expected:
+                    path.unlink()
             sync_dir(UNIT_DIR)
             command(SYSTEMCTL,"daemon-reload")
         # Preserve stage, journal and pending for review; no automatic replay.

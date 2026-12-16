@@ -58,7 +58,7 @@ class AdapterFixture:
     def register_protected_systemd_units(self): self.registered=True
     def observe_complete_install(self):
         return {"sealed":self.seal,"environmentId":ID,"supervisorRegistered":True,
-                "openerRegistered":not self.bad_readback,"journalSha256":self.journal}
+                "openerRegistered":not self.bad_readback,"dispatcherRegistered":not self.bad_readback,"journalSha256":self.journal}
     def commit(self): self.committed=True
 
 class DriftFixture(AdapterFixture):
