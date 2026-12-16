@@ -1,7 +1,9 @@
 """Generation-scoped native service wiring. No production loader or shell verbs."""
 from pathlib import Path
 import os
-import importlib.util
+from types import ModuleType
+
+import protected_test_broker_layout as broker_layout
 
 import environment_acceptance as a
 import test_dispatch_unit_contract as unit
@@ -14,19 +16,49 @@ ACTUAL_AUTHORITY="protected_test_native_witness_authority.py"
 PACKAGE=Path("/usr/local/lib/odisseu-a6-test-origin-supervisor")
 
 
-def authority_factory(manifest):
-    # There is no operator-controlled module name or client-provided callback.
-    # A partially written or merely planned authority never permits registration.
-    path=PACKAGE/ACTUAL_AUTHORITY
+AUTHORITY_DOMAIN=b"odisseu/a6/test-dispatch-authority-registration/v1\n"
+
+
+def authority_descriptor(manifest,ident,journal,review):
+    record=a.obj(journal)
     expected=manifest["implementation"].get(ACTUAL_AUTHORITY)
-    a.need(isinstance(expected,str) and a.HEX.fullmatch(expected) and os.path.lexists(path),
+    a.need(isinstance(expected,str) and a.HEX.fullmatch(expected),
            "test-dispatch-native-witness-authority-unavailable")
-    a.need(path.resolve(strict=True)==path and a.sha(a.private(path))==expected,
+    generation=opener.generation_key(manifest,ident,journal)
+    a.need(record["environment"]==review["environment"]=="test" and
+           record["environmentId"]==review["environmentId"]==ident and
+           (review["generation"],review["journalSha256"],review["node"],review["definitionSha256"])==
+           (generation,a.sha(journal),record["objectId"],record["definitionSha256"]) and
+           all(isinstance(v,str) and a.HEX.fullmatch(v) for v in
+               (ident,record["objectId"],record["imageDigest"],record["definitionSha256"],review["session"])),
+           "test-dispatch-authority-registration-binding-divergent")
+    return {"kind":"TEST_NATIVE_DISPATCH_AUTHORITY_V1","environment":"test",
+            "environmentId":ident,"generation":generation,"journalSha256":a.sha(journal),
+            "enrollmentSha256":manifest["enrollmentSha256"],"openerSession":review["session"],
+            "objectId":record["objectId"],"imageDigest":record["imageDigest"],
+            "definitionSha256":record["definitionSha256"],
+            "unitReviewSha256":a.sha(a.enc(review)),
+            "brokerMount":{"source":str(broker_layout.ROOT),"destination":str(broker_layout.ROOT),
+                           "readOnly":True,"propagation":"rprivate"},
+            "authority":{"destination":str(PACKAGE/ACTUAL_AUTHORITY),"mode":0o600,"sha256":expected}}
+
+
+def verify_authority_registration(raw,signature,issuer,expected):
+    a.verify_signature(AUTHORITY_DOMAIN+raw,signature,issuer)
+    # Equality on canonical bytes freezes the field set and value types.
+    a.need(raw==a.enc(expected),"test-dispatch-authority-registration-divergent")
+
+
+def authority_factory(descriptor):
+    path=PACKAGE/ACTUAL_AUTHORITY
+    a.need(os.path.lexists(path),"test-dispatch-native-witness-authority-unavailable")
+    raw=a.private(path,2*1024*1024)
+    a.need(path.resolve(strict=True)==path and a.sha(raw)==descriptor["authority"]["sha256"],
            "test-dispatch-native-witness-authority-divergent")
-    spec=importlib.util.spec_from_file_location("reviewed_test_native_witness_authority",path)
-    a.need(spec is not None and spec.loader is not None,"test-dispatch-native-witness-loader-divergent")
-    provider=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(provider)
+    # Run the verified bytes, never a second path open or a cached .pyc.
+    provider=ModuleType("reviewed_test_native_witness_authority")
+    provider.__file__=str(path)
+    exec(compile(raw,str(path),"exec",dont_inherit=True),provider.__dict__)
     a.need(callable(getattr(provider,"serve_registered",None)) and
            callable(getattr(provider,"require_complete_test_providers",None)),
            "test-dispatch-native-witness-authority-contract")
@@ -34,7 +66,13 @@ def authority_factory(manifest):
 
 
 def require_registration_inputs(manifest,ident,journal,review):
-    provider=authority_factory(manifest)
+    descriptor=authority_descriptor(manifest,ident,journal,review)
+    issuer=a.private(a.AUTH/"issuer.pub",4096)
+    trust=a.obj(a.private(a.AUTH/"trust.json"))
+    a.need(a.sha(issuer)==trust["issuerPublicSha256"],"test-dispatch-authority-issuer-divergent")
+    verify_authority_registration(a.private(a.ROOT/"dispatcher-authority.json",16384),
+                                  a.private(a.ROOT/"dispatcher-authority.sig",128),issuer,descriptor)
+    provider=authority_factory(descriptor)
     a.need(provider.require_complete_test_providers(manifest,ident,journal,review) is True,
            "test-dispatch-native-providers-not-admitted")
     return provider
@@ -85,24 +123,37 @@ def serve(generation,installed_review):
 
     provider=require_registration_inputs(manifest,ident,journal,review)
     actuation.service_observation(review["unit"]["sha256"])
-    runtime=native_runtime.load_observer(generation)
-    runtime.verify_binding()
-    runtime.require_durable_maintenance()
-    a.need(runtime.record["definitionSha256"]==review["definitionSha256"] and
-           runtime.record["objectId"]==review["node"] and runtime.ident==ident,
-           "test-dispatch-service-runtime-binding-divergent")
     book=dispatcher.Book(a.ROOT/"genesis"/"same-node-dispatch")
-    # Instantiate the reviewed concrete observer. It measures the same Linux
-    # Docker init and durable application file; no synthesized READY or exit.
-    observed=lifecycle.NativeLifecycleObserver(runtime)
-    handoff=delivery.NativeDelivery(book,runtime)
-    # Broker creation itself remains fenced by its bound authoritative
-    # post-restart provider; passing a planned session here would be unsafe.
-    a.need(hasattr(native_broker,"NativeBroker") and observed.authority is runtime and
-           handoff.observer is runtime,"test-dispatch-native-components-divergent")
+    origin=a.obj(journal)
+
+    def read_bound_node():
+        row=native_runtime.docker_state(origin["objectId"])
+        import origin_readback_adapter as facts
+        a.need(row["Id"]==origin["objectId"] and row["Image"]=="sha256:"+origin["imageDigest"] and
+               facts.definition_digest(row)==origin["definitionSha256"] and
+               review["node"]==origin["objectId"],
+               "test-dispatch-service-runtime-binding-divergent")
+        broker_layout.validate_handoff_mount(row["Mounts"])
+        return row
+
+    def load_recovery_providers():
+        # Intentionally unavailable before the independent pairing and
+        # authenticated baseline. First-open must not invent that record.
+        runtime=native_runtime.load_observer(generation)
+        runtime.verify_binding()
+        runtime.require_durable_maintenance()
+        a.need(runtime.record["definitionSha256"]==review["definitionSha256"] and
+               runtime.record["objectId"]==review["node"] and runtime.ident==ident,
+               "test-dispatch-service-runtime-binding-divergent")
+        read_bound_node()
+        return (runtime,lifecycle.NativeLifecycleObserver(runtime),
+                delivery.NativeDelivery(book,runtime))
+
+    read_bound_node()
     provider.serve_registered(
-        review=review,runtime=runtime,book=book,observer=observed,transport_class=transport.Transport,
-        broker_class=native_broker.NativeBroker,delivery=handoff,
+        review=review,book=book,read_bound_node=read_bound_node,
+        load_recovery_providers=load_recovery_providers,transport_class=transport.Transport,
+        broker_class=native_broker.NativeBroker,
         dispatcher_class=dispatcher.Dispatcher,actuation_class=actuation.Actuation,
         first_open_class=first_open.FirstOpen,
         initial_delivery_class=initial_delivery.InitialDelivery,

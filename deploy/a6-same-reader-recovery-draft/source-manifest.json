@@ -127,7 +127,7 @@
     "test_dispatch_unit_contract.py": "96645fab8facf160ea2500b16d878a2b36ebf47a01bb49d0660c795b7419595c",
     "test_dispatch_review_contract.py": "f84b20cb1d16d44833618675983a5cce2a8fcff6c0f66396881b2126a9d1bfb7",
     "protected_dispatch_generation_entry.py": "b67832504b006052270bd474f53b58401041039de703c43ef56367cb4388f9f9",
-    "protected_test_dispatch_service.py": "a1c9e71c46233dff9fef37cec1835fa81e4da1409fe47c112c8c6c87970f47b7",
+    "protected_test_dispatch_service.py": "f4d1dd1c676ba9ac57690f642a5f8e78951940cf113dc43d4c05cfba16a48754",
     "protected_test_dispatch_transport.py": "c0826d88d5e2ab6e4cf1d976d5ce2ae59a4784c2262f5a8fdc7940f8f5232d28",
     "test_protected_test_dispatch_transport.py": "ef2e5f45099dd59c0ab4274788cd4ad37087fa37318937c8b57b389a76006c0e",
     "protected_test_native_broker.py": "49a9d7fd170d9cb368be7f3b9346f06c20e03c3ae49490808f47f1d801f3dd7b",
@@ -158,6 +158,8 @@
     "replace-stopped-linked-device-node.py": "94930eb4c97aca7cf805306a5f24c1956de805410cb755782f06e710aac34ab2",
     "verify-linked-device-oci.py": "e7f42b9c7164b882a22b8e9712536c3b1dd5ae3d5532c34ed9459865456310a9",
     "TEST-SESSION-PROOF-AND-BROKER-EXIT.md": "da3a835efc4c5d51b5d93a4e7dc4b8c8490a3cc12832dedbea7b08bbfd4f524b",
-    "TEST-LINKED-OCI-AND-BROKER-DAC-READBACK.md": "89be989ac3c6f378236535811a72a222cd9eb8318acb22d1987114e3bdcefca6"
+    "TEST-LINKED-OCI-AND-BROKER-DAC-READBACK.md": "89be989ac3c6f378236535811a72a222cd9eb8318acb22d1987114e3bdcefca6",
+    "test_dispatch_authority_admission.py": "aa323bf51dfab59dca7c683485dabba38c842288ab6e55309dad416cba33986f",
+    "TEST-DISPATCH-AUTHORITY-ADMISSION.md": "51438e996b368bce36b7b8971160c4d7ae532e38a4113890716e830d41799d54"
   }
 }
