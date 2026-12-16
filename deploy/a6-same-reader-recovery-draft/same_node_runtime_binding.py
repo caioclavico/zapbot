@@ -253,9 +253,10 @@ class ReadOnlyTestRuntime:
         key=safe.private(safe.AUTH/"issuer.pub",4096)
         trust=safe.obj(safe.private(safe.AUTH/"trust.json"))
         safe.need(safe.sha(key)==trust["issuerPublicSha256"],"same-node-runtime-issuer-divergent")
-        self.record_raw=safe.private(self.base/"same-node-runtime.json",16384)
-        safe.verify_signature(self.record_raw,safe.private(self.base/"same-node-runtime.sig",128),key)
-        r=safe.obj(self.record_raw)
+        from protected_test_runtime_renewal import selected_runtime,runtime_stamp
+        self.runtime_stamp=runtime_stamp(self.base)
+        self.record_raw,r=selected_runtime(self.base,key)
+        safe.need(runtime_stamp(self.base)==self.runtime_stamp,"same-node-runtime-selection-drift")
         expect={"kind","environmentId","enrollmentSha256","generation","originJournalSha256",
                 "openerUnitSha256","attempt","boot","objectId","imageDigest","definitionSha256",
                 "nodeStart","openerInvocation","openerPid","receiverPid","scopeSession",
@@ -276,11 +277,12 @@ class ReadOnlyTestRuntime:
         self.environment_host=host
 
     def verify_binding(self):
+        from protected_test_runtime_renewal import runtime_stamp
         safe.need(not os.path.lexists(LEGACY) and boot_id()==self.boot and
                   (self.base/"current").resolve(strict=True)==self.generation and
                   safe.private(self.generation/"generation-manifest.json",262144)==self.manifest_raw and
                   safe.private(self.base/"attempt.json")==self.journal_raw and
-                  safe.private(self.base/"same-node-runtime.json",16384)==self.record_raw,
+                  runtime_stamp(self.base)==self.runtime_stamp,
                   "same-node-runtime-live-binding-drift")
 
     def node(self):
@@ -376,7 +378,16 @@ class ReadOnlyTestRuntime:
 
 def load_observer(incoming):
     """Read-only authority; callable by a reviewed dispatcher only."""
-    return ReadOnlyTestRuntime(incoming)
+    reader=ReadOnlyTestRuntime(incoming)
+    if len(reader.runtime_stamp)!=1:
+        # A valid successor signature is not a live opener/PID observation.
+        reader.opener_state()
+        current=reader.node()["State"]
+        safe.need(current["Running"] is True and
+                  (current["Pid"],current["StartedAt"])==
+                  (reader.record["receiverPid"],reader.record["nodeStart"]),
+                  "same-node-renewal-new-incarnation-not-current")
+    return reader
 
 
 def load(incoming):

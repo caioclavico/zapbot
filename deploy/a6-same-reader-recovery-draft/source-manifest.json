@@ -57,7 +57,7 @@
     "origin_readback_adapter.py": "8c6aef9319ad60b0d93704e261353a0448404ec84eaafe402b02f13069fa8abe",
     "test_origin_readback_adapter.py": "9dbec8c182c2bf4a7a116278cfa94d8f17d4dbdeadc03f87d13eaba2affad736",
     "TEST-SYSTEMD-GENESIS.md": "78f62f6c4811ebc3b9ea7cd5ccc6e3f1f24a6c05fff428ab32d8c6645f99d20d",
-    "protected_test_supervisor.py": "ea61f048670b25d59fa379c5d99d617a2e1647167a17f312549f72d3996371ab",
+    "protected_test_supervisor.py": "19d87272cb8e1e87b5a79f960e1211260b95851d85fc8084bc45d7ee3861a1d7",
     "protected_test_registrar.py": "8c5f14be9c89b791d46ba131a8c3cba299de39fe7b6bcbcb7acdf91b625c0172",
     "test_protected_test_supervisor.py": "9d5607b0c62d6bcd429703e5e12af1f7d6457ddbd15215c13d308c83a977b7cc",
     "odisseu-a6-test-origin-supervisor.service": "1acf27920cc83b602da94d506ad2ad3fe95418dad4005d5cf473da5543185c0b",
@@ -82,7 +82,7 @@
     "environment_origin_fact_recipes.py": "5845bf004894fa20de0f3c1803a181c6dbfa2f589b133882e60f86a5ea9a33d4",
     "test_environment_origin_fact_recipes.py": "07b103af4a7d2afe8cfeb1a9beabfd2911f3a843033ae6bdf7196916e008650a",
     "SAME-NODE-RUNTIME-OBSERVERS.md": "bf030bbd60a03fb4908bbe24be30a29174756e739697b180c20a4658fa94da40",
-    "same_node_runtime_binding.py": "20a6033d5c090d4cdf2b25949917dd5e4e0b25e6a2a6873ca470f5382a19f7cc",
+    "same_node_runtime_binding.py": "2dbbb3b4e934fb8c64c5d10fd9bb99cf575685e5a6bcb4c6e0893ce96c21a8c9",
     "test_same_node_runtime_binding.py": "a9002902064e0f2e515abfa51b3373ee18ea88d97d5cf24ef7138d493bdfcbd8",
     "test_build_provenance.py": "3b87f3b8bdf65c072a58db563222a62a8035081ab702fde6c0e8d987073862b3",
     "test_test_build_provenance.py": "3f3ff7c2d3227d627dc0ff51596aef44db02a0c7aa6bdec5489460743a04ae55",
@@ -127,7 +127,7 @@
     "test_dispatch_unit_contract.py": "96645fab8facf160ea2500b16d878a2b36ebf47a01bb49d0660c795b7419595c",
     "test_dispatch_review_contract.py": "f84b20cb1d16d44833618675983a5cce2a8fcff6c0f66396881b2126a9d1bfb7",
     "protected_dispatch_generation_entry.py": "b67832504b006052270bd474f53b58401041039de703c43ef56367cb4388f9f9",
-    "protected_test_dispatch_service.py": "f4d1dd1c676ba9ac57690f642a5f8e78951940cf113dc43d4c05cfba16a48754",
+    "protected_test_dispatch_service.py": "d424932a1e163320f75cd9036feab4fb81e0db03a1a9adfc91ad1e26518b4a55",
     "protected_test_dispatch_transport.py": "c0826d88d5e2ab6e4cf1d976d5ce2ae59a4784c2262f5a8fdc7940f8f5232d28",
     "test_protected_test_dispatch_transport.py": "ef2e5f45099dd59c0ab4274788cd4ad37087fa37318937c8b57b389a76006c0e",
     "protected_test_native_broker.py": "49a9d7fd170d9cb368be7f3b9346f06c20e03c3ae49490808f47f1d801f3dd7b",
@@ -183,6 +183,15 @@
     "test_protected_test_prior_opener_stop.py": "7f1f499ade94fd145c2e758a6b6cbfeeecd8ffabf0de9b57dd1e4fd48465894e",
     "test_protected_test_retirement_readback.py": "904a308a1c67a2ffac18e7cd3ca260efaae9edffa0971c5282b4c4bd9a1a4487",
     "TEST-RECOVERY-OPENER-ROTATION.md": "9a0ee472ee85f758365e04bf1c35730e5561387e324833386ef08bf5b452a7ce",
-    "test-rotation-package-members.json": "36b7128f30c04c6a08d1cddc201f6639efc2e3a48ee710ea25acd064f4a72afc"
+    "test-rotation-package-members.json": "36b7128f30c04c6a08d1cddc201f6639efc2e3a48ee710ea25acd064f4a72afc",
+    "protected_test_runtime_renewal.py": "aedce8b195376226d29cfdf46beffc5dce2fe2ed13ba75ed1f7c48b02b721169",
+    "protected_test_pre_restart_opener.py": "84a36cfd99a26600bbea6236b4200d3978257babf07a47b73a62ddb00a534f4f",
+    "protected_test_successor_measurement.py": "eee1f4b1550530878c1ecaaa2bed175c6beb6f71cdda4ed89eb97ffd0cf94496",
+    "protected_test_renewal_dispatch_bridge.py": "60bd8292a4bd261ccf953ca988e65f47fffd1e6d5900d1b7802a1062c403ec66",
+    "test_protected_test_runtime_renewal.py": "4eeed882494c07706d1c8d27aa3d6ee14030b02ccbc534047cd539cbd78c274c",
+    "test_protected_test_pre_restart_opener.py": "b8898d8ea589c5c91f179bc11834ce3d522f0b926336c0b0a2a8f700f9eed30f",
+    "test_protected_test_successor_measurement.py": "2e888d7333af1ccbe04f7da9a2662dfd8f5f4bc68681a785899ffd1d02b7a929",
+    "TEST-ROTATED-RUNTIME-RENEWAL.md": "0cc24501b48832ca07d88eea586e97e0e730b30f23150a3cf73076daa9a2b64c",
+    "test-renewal-package-members.json": "454c34d02e776ee85d882d44153250976265deb52c0eae4fd8e7f2a0046a54d4"
   }
 }

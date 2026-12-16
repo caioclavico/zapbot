@@ -120,6 +120,8 @@ def serve(generation,installed_review):
     import protected_test_broker_exit as broker_exit
     import protected_test_broker_writer_fence as broker_fence
     import same_node_whatsapp_session as wa_session
+    import protected_test_renewal_dispatch_bridge as issuance
+    import protected_test_pre_restart_opener as pre_restart
 
     provider=require_registration_inputs(manifest,ident,journal,review)
     actuation.service_observation(review["unit"]["sha256"])
@@ -154,6 +156,8 @@ def serve(generation,installed_review):
         review=review,book=book,read_bound_node=read_bound_node,
         load_recovery_providers=load_recovery_providers,transport_class=transport.Transport,
         broker_class=native_broker.NativeBroker,
+        renewal_bridge_class=issuance.RenewalBridge,delivery_observer_class=issuance.TransferOnlyObserver,
+        observe_pre_restart_opener=pre_restart.attest,
         dispatcher_class=dispatcher.Dispatcher,actuation_class=actuation.Actuation,
         first_open_class=first_open.FirstOpen,
         initial_delivery_class=initial_delivery.InitialDelivery,

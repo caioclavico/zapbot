@@ -1,0 +1,38 @@
+{
+  "schema": "TEST_RENEWAL_PACKAGE_PUBLIC_MEMBERS_V1",
+  "testOnly": true,
+  "registrationAdmitted": false,
+  "productionAdmitted": false,
+  "members": {
+    "protected_test_runtime_renewal.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_runtime_renewal.py",
+      "mode": "0600",
+      "sha256": "aedce8b195376226d29cfdf46beffc5dce2fe2ed13ba75ed1f7c48b02b721169"
+    },
+    "protected_test_pre_restart_opener.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_pre_restart_opener.py",
+      "mode": "0600",
+      "sha256": "84a36cfd99a26600bbea6236b4200d3978257babf07a47b73a62ddb00a534f4f"
+    },
+    "protected_test_successor_measurement.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_successor_measurement.py",
+      "mode": "0600",
+      "sha256": "eee1f4b1550530878c1ecaaa2bed175c6beb6f71cdda4ed89eb97ffd0cf94496"
+    },
+    "protected_test_renewal_dispatch_bridge.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_renewal_dispatch_bridge.py",
+      "mode": "0600",
+      "sha256": "60bd8292a4bd261ccf953ca988e65f47fffd1e6d5900d1b7802a1062c403ec66"
+    },
+    "same_node_runtime_binding.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/same_node_runtime_binding.py",
+      "mode": "0600",
+      "sha256": "2dbbb3b4e934fb8c64c5d10fd9bb99cf575685e5a6bcb4c6e0893ce96c21a8c9"
+    },
+    "protected_test_dispatch_service.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_dispatch_service.py",
+      "mode": "0600",
+      "sha256": "d424932a1e163320f75cd9036feab4fb81e0db03a1a9adfc91ad1e26518b4a55"
+    }
+  }
+}
