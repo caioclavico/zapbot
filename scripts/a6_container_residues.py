@@ -5,6 +5,7 @@ com --execute e autorização explícita, containers parados, históricos e
 sem dado próprio que montam o volume Datomic. Containers live, necessários
 ao rollback, ativos ou desconhecidos são sempre recusados.
 """
+from dataclasses import dataclass
 import argparse
 import hashlib
 import json
@@ -116,10 +117,20 @@ def datomic_holders(holders):
     return [(name, state) for name, state in holders if name != "odisseu-a6-jvm"]
 
 
+@dataclass(frozen=True)
+class RetainedArchive:
+    jvm_name: str
+    datomic_mounted: bool
+
+
 def require_exclusive_holders(holders, *, observed_archive=None):
     extra = datomic_holders(holders)
     if observed_archive is not None:
-        if extra != [(observed_archive, "exited")]:
+        if isinstance(observed_archive, RetainedArchive):
+            expected = [(observed_archive.jvm_name, "exited")] if observed_archive.datomic_mounted else []
+        else:
+            expected = [(observed_archive, "exited")]
+        if extra != expected:
             raise DeployError("retained_datomic_holder_inventory_divergent")
         return
     if extra:
@@ -137,8 +148,9 @@ def observed_retained_archive(runner, prefix):
         docs = json.loads(_read(runner, prefix + ["inspect", *identities]))
         if not isinstance(docs, list) or len(docs) != 2:
             raise ArchiveError("retained_archive_identity_missing_or_duplicate")
-        witnessed_mount_exclusions(docs, receipt, DATOMIC_VOLUME)
-        return receipt["roles"]["jvm"]["after"]
+        exclusions = witnessed_mount_exclusions(docs, receipt, DATOMIC_VOLUME)
+        return RetainedArchive(
+            receipt["roles"]["jvm"]["after"], receipt["roles"]["jvm"]["id"] in exclusions)
     except ArchiveError as exc:
         raise DeployError(str(exc)) from exc
     except (OSError, ValueError, KeyError, TypeError) as exc:
