@@ -48,6 +48,9 @@
     "host_genesis_entry.py": "f5cdac9f6609305e4a79d4a6a67350adb2a3487e7946efda8e87f39b19510d75",
     "test_host_genesis_entry.py": "381e7847d1b1e3dcda5a620af1ed5804d959a3253b0fa38bbcffa58c801a7996",
     "TEST-HOST-GENESIS.md": "d47606c41600d68458899fdb2f1b289cafb417b8ba7add8b12229a8df7e4dfcc",
-    "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e"
+    "TEST-HOST-GENESIS-AUTHORITY.md": "3a5c622bfc6a5a50fcaca49a7ee345b4085d0001eba21e4518c3e4977b34202e",
+    "environment_acceptance.py": "f957b0ed888f3f54031de2fe66b117941e9221734801213add1546c372b36f4e",
+    "test_environment_acceptance.py": "fe6527ba301ee4dd54ac278aee820902790bee10cda40a258a6227b2a05de33c",
+    "TEST-ENVIRONMENT-ACCEPTANCE.md": "9ff7a230f8174383caa80f14bee6c34eb6b4d7ea9346a374ee1a8a4c2cb3dbac"
   }
 }
