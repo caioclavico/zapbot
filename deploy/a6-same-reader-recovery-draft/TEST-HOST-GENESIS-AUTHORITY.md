@@ -7,3 +7,7 @@ A leitura do código mostrou que provisionar um plano é distinto de aceitar o b
 - O instalador incremental também pressupõe predecessor e fechamento de uma janela de produção (unidade, intenção, recibo do opener, pares e papéis observados). A existência de uma geração de teste não torna válido esse predecessor.
 
 Há evidência anterior de restauração isolada e de arquivamento real em Docker no laboratório, com a observação e os papéis próprios do ensaio. Isso não inscreveu um host de teste pelo supervisor protegido. Outro ensaio foi expressamente sem assinatura e sem emissão de prova. O candidato novo continua sem o backend oficial que inscreve um plano e aceita um backup **para este host de teste**, bem como sem a ativação oficial específica de teste. A restrição não será substituída por observador sintético, flags ou recibo fabricado.
+
+**Rota fria anterior:** `a6_root_backup.backup` observa metadados GCE, hostname, contêineres e volumes e chama `a6_production_backup.execute_copy`. Este, assim como `copy_authorized_isolated`, exige que `vm_matches` confirme todos os campos da VM de produção. A consulta `status` apenas relê o artefato já concluído. Em contraste, `a6_fresh_snapshot_emission.fresh_status` requer seleção oficial, snapshot retido e selo correspondente antes de retornar `archiveLinked`. O recibo frio não substitui essa prova.
+
+Em leitura do GCE, a VM de teste estava desligada, sem interface pública; suas regras permitiam apenas a negação integral de entrada e saída. Não foi necessária abertura ou remoção de exceção.
