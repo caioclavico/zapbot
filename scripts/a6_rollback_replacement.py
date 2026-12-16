@@ -159,6 +159,9 @@ def source_fingerprint(document):
 
 def definition(doc, omit_target=False):
     host = deepcopy(doc["HostConfig"])
+    # Engine create serializes the unset kernel default as explicit false.
+    if host.get("OomKillDisable") is None:
+        host["OomKillDisable"] = False
     mounts = deepcopy(doc["Mounts"])
     if omit_target:
         host["Mounts"] = [m for m in host["Mounts"] if m["Target"] != TARGET]
@@ -170,7 +173,21 @@ def definition(doc, omit_target=False):
             "ProcessLabel":doc.get("ProcessLabel"),"AppArmorProfile":doc.get("AppArmorProfile")}
 
 
-def verify_parked(original, parked, volume):
+def equivalent_definition(original, created, *, omit_target=False, daemon_default_apparmor=False):
+    old = definition(original, omit_target)
+    new = definition(created, omit_target)
+    security = old["HostConfig"].get("SecurityOpt") or []
+    if (old["AppArmorProfile"], new["AppArmorProfile"]) == ("docker-default", ""):
+        # AppArmorProfile describes a running process; Created has none yet.
+        # Do not infer or waive an explicit or non-default policy.
+        if (daemon_default_apparmor is True and created["State"]["Status"] == "created"
+                and old["HostConfig"]["Privileged"] is False
+                and not any(opt.startswith(("apparmor=", "apparmor:")) for opt in security)):
+            new["AppArmorProfile"] = "docker-default"
+    return old == new
+
+
+def verify_parked(original, parked, volume, daemon_default_apparmor=False):
     clean_stopped(original, "exited")
     clean_stopped(parked, "created")
     original_mount(original, volume)
@@ -180,7 +197,8 @@ def verify_parked(original, parked, volume):
          and observed["Type"] == "volume" and observed["Name"] == park_volume(original)
          and observed["RW"] is False and all(m.get("Name") != volume for m in parked["Mounts"]),
          "replacement_parked_mount_divergent")
-    need(definition(original,True) == definition(parked,True), "replacement_definition_divergent")
+    need(equivalent_definition(original,parked,omit_target=True,daemon_default_apparmor=daemon_default_apparmor),
+         "replacement_definition_divergent")
     return digest(definition(parked))
 
 
@@ -216,7 +234,7 @@ def snapshot_binding(destination, volume, original, observe_snapshot):
 
 
 def park(*, book, inspect, create, remove, rename, snapshot, history, stable,
-         accept, volume, previous_name="odisseu-a6-jvm-previous", checkpoint=lambda _:None):
+         accept, volume, daemon_default_apparmor=False, previous_name="odisseu-a6-jvm-previous", checkpoint=lambda _:None):
     """Recover from any single interrupted phase by reobserving exact IDs."""
     def guard():
         need(stable() is True, "replacement_guard_changed")
@@ -262,7 +280,7 @@ def park(*, book, inspect, create, remove, rename, snapshot, history, stable,
         parked=inspect(shadow)
     need(parked is not None and parked["Name"] in ("/"+shadow,"/"+previous_name),
          "replacement_parked_alias_divergent")
-    fp=verify_parked(original,parked,volume)
+    fp=verify_parked(original,parked,volume,daemon_default_apparmor)
     record={"id":parked["Id"],"fingerprint":fp,"snapshotProofSha256":proof}
     book.seal("parked.json",record)
     claim=Parked(parked["Id"],fp,proof)
@@ -273,12 +291,12 @@ def park(*, book, inspect, create, remove, rename, snapshot, history, stable,
     if current is not None:
         guard()
         need(snapshot(original)==proof and source_fingerprint(inspect(original["Id"]))==source_fingerprint(original)
-             and verify_parked(original,inspect(parked["Id"]),volume)==fp, "replacement_pre_remove_drift")
+             and verify_parked(original,inspect(parked["Id"]),volume,daemon_default_apparmor)==fp, "replacement_pre_remove_drift")
         remove(original["Id"])  # adapter: ordinary docker rm, never force / never volumes
         checkpoint("removed")
     need(inspect(original["Id"]) is None,"replacement_original_still_present")
     doc=inspect(parked["Id"])
-    need(verify_parked(original,doc,volume)==fp, "replacement_post_remove_drift")
+    need(verify_parked(original,doc,volume,daemon_default_apparmor)==fp, "replacement_post_remove_drift")
     if doc["Name"] != "/"+previous_name:
         guard()
         need(inspect(previous_name) is None,"replacement_alias_busy")
@@ -292,14 +310,14 @@ def park(*, book, inspect, create, remove, rename, snapshot, history, stable,
 
 
 def restore(*, book, inspect, create, snapshot, stable, journal, observe_exit,
-            volume, holders, active_name="odisseu-a6-jvm", checkpoint=lambda _:None):
+            volume, holders, daemon_default_apparmor=False, active_name="odisseu-a6-jvm", checkpoint=lambda _:None):
     """Reattach Datomic on a new stopped object only after recorded voluntary exit."""
     intent, committed = book.read("definition.json"),book.read("committed.json")
     need(intent is not None and committed is not None and intent["volume"]==volume,
          "replacement_return_uncommitted")
     original=intent["original"]
     parked=inspect(committed["id"])
-    need(parked is not None and verify_parked(original,parked,volume)==committed["fingerprint"]
+    need(parked is not None and verify_parked(original,parked,volume,daemon_default_apparmor)==committed["fingerprint"]
          and snapshot(original)==intent["proof"],"replacement_return_proof_invalid")
     active=inspect(active_name)
     observed=observe_exit(active_name)
@@ -326,7 +344,8 @@ def restore(*, book, inspect, create, snapshot, stable, journal, observe_exit,
     clean_stopped(remounted,"created")
     original_mount(remounted,volume)
     need(set(holders(volume)) <= {active["Id"],remounted["Id"]}
-         and definition(remounted)==definition(original) and observe_exit(active_name)==observed
+         and equivalent_definition(original,remounted,daemon_default_apparmor=daemon_default_apparmor)
+         and observe_exit(active_name)==observed
          and stable() is True,"replacement_return_definition_divergent")
     book.seal("returned.json",{"id":remounted["Id"],"definitionSha256":digest(definition(remounted)),
                                "exit":observed})
