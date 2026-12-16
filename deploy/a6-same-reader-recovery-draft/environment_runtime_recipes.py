@@ -5,6 +5,7 @@ import environment_acceptance as a
 import environment_origin_fact_recipes as facts
 import environment_test_registration_recipes as registration
 import environment_build_role_recipes as build_roles
+import environment_native_identity_recipes as native_identity
 import origin_readback_adapter as readback
 import test_opener_contract as opener
 import test_build_provenance as provenance
@@ -14,7 +15,7 @@ import recovery_proof_lifecycle as proof
 DEFINITION="guarded/reader-definition-v3.json"
 DEFINITION_CODE="guarded/reader_definition_v3.py"
 OPENER_UNIT="guarded/odisseu-a6-scope-opener.service"
-RUNTIME_RECORDS=frozenset({DEFINITION,OPENER_UNIT,isolation.SUDO_POLICY,proof.PROOF,provenance.RECORD}) | facts.RECORDS | registration.REGISTRATION_RECORDS | build_roles.RECORDS
+RUNTIME_RECORDS=frozenset({DEFINITION,OPENER_UNIT,isolation.SUDO_POLICY,proof.PROOF,provenance.RECORD}) | facts.RECORDS | registration.REGISTRATION_RECORDS | build_roles.RECORDS | native_identity.RECORDS
 HEALTH_PIN=re.compile(rb'(?m)^assert hashlib\.sha256\(canonical\(HEALTH\)\)\.hexdigest\(\)==[\x22\x27]([0-9a-f]{64})[\x22\x27]\s*$')
 
 
@@ -56,8 +57,9 @@ def render(m,ident,journal,files):
            "origin-test-proof-definition-divergent")
     initial=proof.pending(proof_context)
     proof.check_pending(initial,proof_context,a.sha(initial))
-    return ({DEFINITION:(a.enc(definition),0o644),OPENER_UNIT:(unit,0o644),proof.PROOF:(initial,0o600)}
+    records=({DEFINITION:(a.enc(definition),0o644),OPENER_UNIT:(unit,0o644),proof.PROOF:(initial,0o600)}
             | isolation.sudo_record(ident,journal) | facts.render(m,ident,journal,generation,evidence,row)
             | provenance.render(m,ident,journal)
             | registration.render(m,ident,journal,unit,generation,opener_record)
             | build_roles.render(m,ident,journal))
+    return records | native_identity.render(m,ident,journal,generation,records)
