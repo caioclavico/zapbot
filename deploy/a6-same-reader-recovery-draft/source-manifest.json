@@ -6,6 +6,8 @@
     "journal.py": "2f3010b10b4757ed65e4afa938dfb267e285e6db47aa21cad60244f9f2802919",
     "test_recovery.py": "b0726bc0ce02299b0760d4609fcb63d61ea36a1fcf6cc931d7de7b847e3cdb86",
     "docker_lab.py": "b6ed0a581c821d14b4ceb25f2d3d2267c64e51ec2aea9fd6c16933a9cf0803de",
-    "fd_lab.py": "5f736a24dd32ca493d85b79272f2fe127408b5ad9e7f59f40c2a960ebadcb246"
+    "fd_lab.py": "5f736a24dd32ca493d85b79272f2fe127408b5ad9e7f59f40c2a960ebadcb246",
+    "protected_observation.py": "fc8075e123fefe0a7bb6f542a6a8852b5b68abf50d510cec5444a6d133df54e7",
+    "test_protected_observation.py": "48ac74deba9555e94199e35a2eb96b66e22284b04051803a6bc5ccf6f570a01c"
   }
 }
