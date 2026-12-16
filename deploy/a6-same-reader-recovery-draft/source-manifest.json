@@ -14,6 +14,8 @@
     "lab_baseline.py": "b3f5a54e8f296386032e865b1a0a46cd2420396de0efe8a58d598d069120351e",
     "lab-read-scope.py": "38d072cd286667bb02bde2f19c809a52a386a173c7e28b75fbfb82a67d908433",
     "test-lab-scope.cjs": "cd1957cef91295c964b23e7782bb1fe49d3341e01dc8a4a0d8bfbcbe54cd46f6",
-    "test_lab_baseline.py": "74c624cb7b2454b3ff761fd8df949cab6df335f7b905fe03b6976e7a57b9dbb9"
+    "test_lab_baseline.py": "74c624cb7b2454b3ff761fd8df949cab6df335f7b905fe03b6976e7a57b9dbb9",
+    "check-official-recovery-contract.py": "3fd3ad6e20623a901b647e71eca7ca0dc557bb63b938064af9acbc8ddd162a4e",
+    "OFFICIAL-ENTRY-PREFLIGHT.md": "44a1b4fead552aaff96ac400b33ba09e1ad9a366376779c2236b869abd7bd0b7"
   }
 }
