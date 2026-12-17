@@ -6,6 +6,7 @@ runtime and all certified action providers before even reserving a drain.
 """
 import http.client
 import os
+import grp
 import re
 import socket
 import stat
@@ -68,10 +69,61 @@ def service_observation(expected_unit_sha):
     return got
 
 
+def trusted_engine_peer(pid,uid,gid):
+    # Docker in this lab can inherit its listening socket from systemd.
+    # PID 1 alone is not authorization: prove both configured unit identities
+    # and the *same* listening kernel inode in PID 1 and the real dockerd.
+    guard.need(uid==gid==0,"test-engine-nonroot-peer")
+    def unit_read(name,*keys):
+        command=[SYSTEMCTL,"show","--property="+",".join(keys),name]
+        raw=subprocess.run(command,check=True,capture_output=True,text=True,timeout=3).stdout
+        pairs=[row.split("=",1) for row in raw.splitlines()]
+        fields=dict(pairs)
+        guard.need(fields.keys()==set(keys) and len(fields)==len(pairs),
+                   "test-engine-unit-observation-shape")
+        return fields
+    svc=unit_read("docker.service","MainPID","ActiveState","LoadState","DropInPaths")
+    proc=int(svc["MainPID"])
+    guard.need(proc>1 and svc["LoadState"]=="loaded" and svc["ActiveState"]=="active" and
+               not svc["DropInPaths"] and Path(f"/proc/{proc}/exe").resolve(strict=True) in
+               {Path("/usr/sbin/dockerd"),Path("/usr/bin/dockerd")},
+               "test-engine-daemon-not-protected")
+    guard.need(pid==1 and Path("/proc/1/comm").read_text().strip()=="systemd",
+               "test-engine-peer-not-daemon-or-systemd")
+    u=unit_read("docker.socket","LoadState","ActiveState","Listen","Triggers","DropInPaths")
+    guard.need(u["LoadState"]=="loaded" and u["ActiveState"]=="active" and
+               u["Triggers"]=="docker.service" and not u["DropInPaths"] and
+               u["Listen"] in {"/run/docker.sock (Stream)","/var/run/docker.sock (Stream)"},
+               "test-engine-systemd-activation-unit-divergent")
+    kernel=set()
+    for line in Path("/proc/net/unix").read_text().splitlines()[1:]:
+        v=line.split()
+        if len(v)==8 and v[-1] in ("/run/docker.sock","/var/run/docker.sock") and v[3]=="00010000" and v[4]=="0001":
+            kernel.add(v[6])
+    def owns(pid_):
+        available=set()
+        for d in Path("/proc",str(pid_),"fd").iterdir():
+            try:
+                f=os.readlink(d)
+            except FileNotFoundError:
+                continue
+            if f.startswith("socket:[") and f.endswith("]"):
+                available.add(f[8:-1])
+        return kernel<=available
+    guard.need(len(kernel)==1 and owns(1) and owns(proc) and
+               unit_read("docker.service","MainPID","ActiveState","LoadState","DropInPaths")==svc,
+               "test-engine-systemd-listener-transfer-unproven")
+    return True
+
+
 class _UnixEngine(http.client.HTTPConnection):
     def __init__(self): super().__init__("localhost",timeout=10)
     def connect(self):
         before=ENGINE.lstat()
+        expected_group=grp.getgrnam("docker").gr_gid
+        guard.need(ENGINE==Path("/run/docker.sock") and before.st_uid==0 and before.st_gid==expected_group and
+                   stat.S_IMODE(before.st_mode)==0o660 and before.st_nlink==1,
+                   "test-engine-signed-host-socket-owner-or-mode")
         guard.need(ENGINE.resolve(strict=True)==ENGINE and stat.S_ISSOCK(before.st_mode) and
                    before.st_uid==0 and not before.st_mode & 0o002,"test-actuation-docker-socket-untrusted")
         target=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
@@ -80,8 +132,11 @@ class _UnixEngine(http.client.HTTPConnection):
             target.connect(str(ENGINE))
             import struct
             pid,uid,gid=struct.unpack("3i",target.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+            guard.need(trusted_engine_peer(pid,uid,gid),"test-actuation-docker-peer-untrusted")
             after=ENGINE.lstat()
-            guard.need(pid>1 and uid==0 and (after.st_dev,after.st_ino)==(before.st_dev,before.st_ino),
+            guard.need(
+                       (after.st_dev,after.st_ino,after.st_mode,after.st_uid,after.st_gid,after.st_ctime_ns)==
+                       (before.st_dev,before.st_ino,before.st_mode,before.st_uid,before.st_gid,before.st_ctime_ns),
                        "test-actuation-docker-peer-untrusted")
         except BaseException:
             target.close()
