@@ -1,0 +1,7 @@
+# Vínculo do aceite de teste à origem
+
+A leitura da origem agora revalida o aceite persistido no mesmo host, os bytes do recibo e sua assinatura precedente, a inscrição vigente e os manifestos da restauração independente. O adaptador compara o papel assinado do Node com o Docker local: mesmo ID, imagem, definição, identidade inscrita no rótulo, estado apenas criado e sem PID, anunciador desligado, sem portas publicadas e rede ausente ou dedicada ao teste. Ele não inicia o Node. Ainda exige inscrição privada do papel com assinatura da autoridade já registrada, vinculada ao hash do aceite.
+
+O diário canônico da tentativa vai à etapa transacional junto aos três registros e é conferido na releitura. A etapa deve reobservar o aceite e a definição antes do commit, recusando divergência. Foram exercitados em memória a alteração do recibo, do estado/configuração do Node e do estado entre releitura e commit. Não se tratam de leituras Docker/systemd em VM.
+
+O adaptador só implementa o provedor de dados `AcceptedTestInputs.enroll_and_read_accepted_test_origin`; não é uma unidade registrada. Faltam o backend do supervisor oficial exclusivo de teste e os membros autenticados do pacote que implementam `exclusive_origin_lock`, `observe_test_only_empty_host`, `stage_generation` com o diário durável, `register_protected_systemd_units`, `observe_complete_install` e `commit`/reversão. O instalador V6 de produção permanece intocado e não é substituto dessa autoridade. O aceite do backup não implica registro da geração nem committed-kept.

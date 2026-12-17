@@ -1,0 +1,15 @@
+[Unit]
+Description=Odisseu A6 protected snapshot review
+After=local-fs.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -IB /var/lib/odisseu-a6/snapshot-review-v1/permissions_host.py active-ready-install
+ExecStopPost=/usr/bin/python3 -IB /var/lib/odisseu-a6/snapshot-review-v1/permissions_host.py active-ready-supervise
+TimeoutStartSec=180
+TimeoutStopSec=180
+NoNewPrivileges=yes
+ProtectHome=read-only
+PrivateTmp=yes
+

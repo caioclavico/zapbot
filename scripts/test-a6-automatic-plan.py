@@ -123,6 +123,8 @@ class PlannerTests(unittest.TestCase):
         self.hold, self.head = "true", SHA
         self.rows = f"{OLD_JVM}\ttrue\thealthy\n{OLD_NODE}\ttrue\thealthy\n"
         self.installed = self.path / (WINDOW + ".json")
+        self.aliases = "odisseu-a6-node\nodisseu-a6-jvm\n"
+        self.holders = "odisseu-a6-jvm\trunning\n"
         self.add_patch(planner.os, "geteuid", return_value=0)
         self.add_patch(planner, "PLAN_ROOT", self.path)
         self.add_patch(planner, "_private")
@@ -142,9 +144,24 @@ class PlannerTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return patcher.start()
 
+    def _runner(self, argv, **kwargs):
+        if argv[:3] == ["docker", "ps", "-a"]:
+            listing = (self.aliases if "name=odisseu-a6-" in argv else self.holders)
+            return subprocess.CompletedProcess(argv, 0, listing, "")
+        return subprocess.CompletedProcess(argv, 0, self.rows, "")
+
     def run_plan(self, check=False):
-        return planner.automatic(WINDOW, PAYLOAD, check=check, runner=lambda *args, **kwargs:
-                                 subprocess.CompletedProcess(args, 0, self.rows, ""))
+        return planner.automatic(WINDOW, PAYLOAD, check=check, runner=self._runner)
+
+    def test_receipt_refuses_occupied_staging_names_and_stray_datomic_holder(self):
+        self.aliases += "odisseu-a6-node-previous\n"
+        with self.assertRaisesRegex(DeployError, "previous_container_requires_resolution"):
+            self.run_plan(True)
+        self.aliases = "odisseu-a6-node\nodisseu-a6-jvm\n"
+        self.holders += "odisseu-a6-jvm-unproved\texited\n"
+        with self.assertRaisesRegex(DeployError, "datomic_holder_requires_resolution"):
+            self.run_plan(True)
+        self.assertFalse(self.installed.exists())
 
     def test_check_read_only_then_write_replay_without_legacy_input(self):
         checked = self.run_plan(True)
@@ -167,7 +184,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_read_only_validates_requested_announcement_before_returning(self):
         payload = json.dumps({**json.loads(PAYLOAD), "announcementPreview": "c" * 64})
-        runner = lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, self.rows, "")
+        runner = self._runner
         with patch("a6_release_announcement.approved_panel", side_effect=ValueError("wrong approval")):
             with self.assertRaisesRegex(DeployError, "announcement_approval_unavailable"):
                 planner.automatic(WINDOW, payload, check=True, runner=runner)

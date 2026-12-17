@@ -1,0 +1,28 @@
+[Unit]
+Description=Odisseu A6 same-object recovery opener
+After=local-fs.target
+ConditionPathIsDirectory=/run/odisseu-release-scope-reader-1a9b909
+
+[Service]
+Type=exec
+User=1000
+Group=1000
+RuntimeDirectory=odisseu-release-scope-reader
+RuntimeDirectoryMode=0700
+UMask=0177
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+BindPaths=/run/odisseu-release-scope-reader-1a9b909:/run/odisseu-release-scope-reader
+ReadWritePaths=/run/odisseu-release-scope-reader
+ExecStartPre=+/usr/local/libexec/odisseu-a6/same-node-opener-hook birth
+ExecStart=/usr/bin/python3 -I /usr/local/lib/odisseu-a6/current/guarded/scope_opener_service.py
+ExecStopPost=+/usr/local/libexec/odisseu-a6/same-node-opener-hook stop
+SendSIGKILL=no
+Restart=no
+KillMode=control-group
+TimeoutStopSec=5s

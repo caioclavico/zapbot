@@ -1,0 +1,6 @@
+FROM gcc:12-bookworm@sha256:8d8c85504c95e7ac3363f404aefa8a1bbb881f1ccf459abe81ff96a48df6e16a AS build
+COPY linked-bootstrap-diagnostics.c /src.c
+RUN gcc -Wall -Wextra -Werror -O2 -static /src.c -o /linked-bootstrap
+FROM scratch
+COPY --from=build /linked-bootstrap /linked-bootstrap
+ENTRYPOINT ["/linked-bootstrap"]

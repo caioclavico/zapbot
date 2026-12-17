@@ -1,0 +1,67 @@
+{
+  "basis": "Observed production durations in seconds, with conservative caps and separately measured rehearsal required.",
+  "coldWatchdogSeconds": 4200,
+  "stages": {
+    "snapshot": {
+      "observedSeconds": 111,
+      "limitSeconds": 720
+    },
+    "snapshotExactVmIamEffective": {
+      "limitSeconds": 720,
+      "includedIn": "snapshot"
+    },
+    "restoreUseIamEffective": {
+      "observedSecondsUpperBound": 84,
+      "limitSeconds": 540
+    },
+    "verifierBootAndSsh": {
+      "observedSeconds": 179,
+      "limitSeconds": 420,
+      "overlapsWith": "restoreUseIamEffective",
+      "observation": "IAP banner timed out on the first rehearsal while the guest was already at multi-user target, then the idle verifier was shut down; no disk was created."
+    },
+    "cloneCreate": {
+      "observedSeconds": 264,
+      "limitSeconds": 720,
+      "measuredRehearsalSeconds": 325.877,
+      "remainingMarginSeconds": 394.123
+    },
+    "readOnlyAttach": {
+      "limitSeconds": 210,
+      "measuredRehearsalSeconds": 6.269,
+      "remainingMarginSeconds": 203.731
+    },
+    "sourceReadAndLogic": {
+      "observedSeconds": 48,
+      "limitSeconds": 420
+    },
+    "restoredChecksumsAndLogic": {
+      "limitSeconds": 540,
+      "measuredRehearsalSeconds": 55.105,
+      "remainingMarginSeconds": 484.895
+    },
+    "publishAndAcceptProof": {
+      "limitSeconds": 150
+    },
+    "isolationCleanupAndResume": {
+      "limitSeconds": 420
+    }
+  },
+  "measuredReadOnlyRehearsal": {
+    "result": "passed without signing or issuing proof",
+    "filesChecked": 20,
+    "seconds": {
+      "bootAndSshSeconds": 50.438,
+      "cloneSeconds": 325.877,
+      "createAndSshSeconds": 330.688,
+      "attachSeconds": 6.269,
+      "auditAndSshSeconds": 55.105,
+      "firstChecksumsAndCopySeconds": 10.461,
+      "logicalSeconds": 38.204,
+      "finalChecksumsSeconds": 1.011,
+      "detachSeconds": 8.725,
+      "deleteCloneSeconds": 9.628,
+      "stopVerifierSeconds": 24.021
+    }
+  }
+}

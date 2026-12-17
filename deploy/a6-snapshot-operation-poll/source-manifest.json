@@ -1,0 +1,11 @@
+{
+  "defaultIntervalSeconds": 5,
+  "defaultLimitSeconds": 720,
+  "files": {
+    "poll_current.py": "ff5f19ec77e6ac0bf32e5b2a037f994990e477002da8516319650242ca534694",
+    "test_poll_current.py": "d1dde8e99dd3f4cac277f4b5ba804d0dfaee9f7107f1bcdc145b0890367a7451"
+  },
+  "role": "read-only operator tool; not part of the activated package",
+  "schema": "odisseu-a6-operation-poll-v1",
+  "sourceBase": "7e948dcdbb4b50f15639fde859f937d8383b1609"
+}

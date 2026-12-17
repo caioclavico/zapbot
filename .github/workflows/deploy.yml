@@ -92,6 +92,7 @@ jobs:
           python3 scripts/test-production-deploy-hold.py
           python3 scripts/test-a6-delivery.py
           python3 scripts/test-a6-datomic-writers.py
+          python3 scripts/test-a6-snapshot-backup.py
           python3 scripts/test-resolve-gce-instance.py
           node --test scripts/test-ci-registry.cjs test/odisseu-legacy-stop.test.cjs
           python3 scripts/test-deploy.py
@@ -99,6 +100,14 @@ jobs:
           python3 scripts/test-deploy-compose.py
           python3 scripts/test-load-image.py
           python3 scripts/test-deploy-ssh.py
+
+
+      - name: Homologar arquivo do rollback em Docker descartável
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+        env:
+          A6_REAL_RETAINED_LAB: "1"
+        run: python3 scripts/test-a6-retained-rollback.py
+        working-directory: .
 
   test-odisseu:
     name: Test and compile Odisseu

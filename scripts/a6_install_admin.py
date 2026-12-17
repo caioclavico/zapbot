@@ -99,7 +99,8 @@ def install(stage, bundle_sha, root=Path("/"), checkpoint=lambda _: None):
                 pending.mkdir(mode=0o755)
                 os.chmod(pending, 0o755)
                 for item in stage.iterdir():
-                    atomic(pending / item.name, item.read_bytes(), 0o644)
+                    mode = 0o400 if item.name == "a6_snapshot_seed_audit.clj" else 0o644
+                    atomic(pending / item.name, item.read_bytes(), mode)
                 for path in pending.glob("*.py"):
                     py_compile.compile(str(path), doraise=True)
                 os.rename(pending, release)
@@ -135,7 +136,7 @@ def install(stage, bundle_sha, root=Path("/"), checkpoint=lambda _: None):
         rules = root / "etc/sudoers.d"
         rules.mkdir(parents=True, exist_ok=True, mode=0o750)
         private(rules)
-        verbs = ("preflight", "status", "ensure", "backup", "post-v3-preflight",
+        verbs = ("preflight", "status", "ensure", "backup", "snapshot-status", "post-v3-preflight",
                  "post-v3-backup", "post-v3-audit", "post-v3-status", "post-v3-live-gate",
                  "post-v3-gate-status", "post-v3-provision-plan",
                  "post-v3-auto-plan", "post-v3-auto-plan-check")

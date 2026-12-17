@@ -1,0 +1,33 @@
+{
+  "schema": "TEST_ROTATION_PACKAGE_PUBLIC_MEMBERS_V1",
+  "testOnly": true,
+  "registrationAdmitted": false,
+  "productionAdmitted": false,
+  "members": {
+    "protected_test_recovery_opener_rotation.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_recovery_opener_rotation.py",
+      "mode": "0600",
+      "sha256": "518fdc8c217feffe4825123530a1b35e7c2479c1955cd7a5ddb65f7504a4ef64"
+    },
+    "protected_test_recovery_opener_hook.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_recovery_opener_hook.py",
+      "mode": "0600",
+      "sha256": "4080c111b53e554cd31de2a472a4d893b7efe0367c78300a34dd69642311f5c7"
+    },
+    "protected_test_prior_opener_stop.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_prior_opener_stop.py",
+      "mode": "0600",
+      "sha256": "c700af09f12c3a12b199f67aa6c1851972505ad04052ca29ada3e98c825a3908"
+    },
+    "protected_test_retirement_readback.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_retirement_readback.py",
+      "mode": "0600",
+      "sha256": "1eb410a72f64ce9137f8079a194211a0bf26352a68687f5bb1a4341262468fcd"
+    },
+    "protected_test_opener_hook.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_opener_hook.py",
+      "mode": "0600",
+      "sha256": "54ece199edec926deb90dd93b6792d6f37fda4f7f0d053ad3d86b844460ecb80"
+    }
+  }
+}
