@@ -1,6 +1,7 @@
 {
   "files": {
     "DUAL-ENTRY.md": "3db3db30a8074c03c025d1731f61de6c6f4668a605ac35a2b35c713a48c3aba1",
+    "Dockerfile.bootstrap-diagnostics": "03e25f9b354a2d527a51ac811a1141f0c3870087e3e26a16573dead28063feb0",
     "Dockerfile.native-test-candidate": "3ba4e0924eed71044a0e4b71040cc724eb66a530edb5052f0df7a19d1046b4bb",
     "ENVIRONMENT-APPROVAL.md": "2c88ef5f9962bca579cc23ec4b2751f0574b6029772180b3fd5f372cefe1d118",
     "ENVIRONMENT-ORIGIN-MEASURED.md": "2cbf6b8d5916fe5c8b2512478ae5bd4ba794ab63a01b1ec8c45a0a2927b7c994",
@@ -15,6 +16,7 @@
     "SAME-NODE-RUNTIME-OBSERVERS.md": "bf030bbd60a03fb4908bbe24be30a29174756e739697b180c20a4658fa94da40",
     "SAME-OBJECT-ENROLLMENT.md": "0e00a262fa1ec71fbc003380fe83a275559f84b380e95b3882de95654ad90fd7",
     "TEST-ACCEPTANCE-RUNBOOK.md": "4fabf92fca8416964245894846b23070b729605f3db80cbba44ecb06dd525f36",
+    "TEST-ACTIVE-ORIGIN-REENROLLMENT.md": "9799a5ce3a5ff56aae35cc1bfe5e29e391774c156968c2ed6d4cfb11a4d2c47b",
     "TEST-BOOTSTRAP-43-DEFINITION-FIELD-AUDIT.md": "d5d897b15bc0854444e9eb6e125251f6f5287fef3498ebeb2b711efc29c28a5a",
     "TEST-BROKER-WRITER-FENCE.md": "fd375a494c419f95d8d95b232c3eb2fbc19ace2b195e637b49d2d046f386fea2",
     "TEST-CONTROL-SOCKET-REVISION.md": "4370499b1c9f9483bf95b53abb76c5e0545b0fb9891fa8b66cce0e8df7c673e1",
@@ -100,6 +102,7 @@
     "lab-read-scope.py": "38d072cd286667bb02bde2f19c809a52a386a173c7e28b75fbfb82a67d908433",
     "lab-scope-provider.cjs": "e38a9925dfc0a9e32ecd48be8766c32592c22c5defed2ccf723af0bc915f2c25",
     "lab_baseline.py": "b3f5a54e8f296386032e865b1a0a46cd2420396de0efe8a58d598d069120351e",
+    "linked-bootstrap-diagnostics.c": "e7d1586899f8bed967cd5422a048fdea9009e666368eed97a81feec96d225b0e",
     "native-exit-readonly.py": "88b5d89799a8d5484a56077857ed573e2f85f21616674389c04ffea7902e4ddd",
     "observe-engine-peer.py": "0490b66b0262c8990e598e72a46e96da5f585a37ba222b230ad50db72c159dc1",
     "oci_lab_docker_archive.py": "500d30de0290cfda55850712f385f3ea54f7e3d3b43a72c951a1a5e00b0310a1",
@@ -192,6 +195,8 @@
     "test-test-native-linked-device.cjs": "e81dc079c08747fdbb0e249f5f56d7effc3bfa236cab2aebfbe50b5668bac310",
     "test-wa-session-observer.cjs": "c4039d01bf1178f5a3ca32a559691f0615fec11f0b58fa3842d1d439965e3933",
     "test-witness-package-members.json": "8f3085647b9bdfcdfe13f5156c836dd63c0d952ed3191ca45ae114a311daf5ed",
+    "test_active_origin_reenrollment_preflight.py": "cebf79c74529505379db41cee764de1be59a4b6e2fc23983bcdf69fb50b7b002",
+    "test_bootstrap_diagnostic_contract.py": "7e5b3ff8ec3c2f31d3dd12b8d3be5548528f5f331e0ac2e19101a952bf245a9d",
     "test_broker_layout_linux.py": "79426fd9e03ccc4420daf7e31d40479febf3797e790e28d6f9afa534f10fbe46",
     "test_build_provenance.py": "3b87f3b8bdf65c072a58db563222a62a8035081ab702fde6c0e8d987073862b3",
     "test_build_test_enrollment_records.py": "88462fbe7cb92924e439ba8153d8212341759b8ce0b3f29fbaf8af78eb3f3ca0",
