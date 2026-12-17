@@ -79,7 +79,8 @@ def collisions(rows, value, state, observation, service=None):
         own = (state.get("proof") and row["identityVerified"] and row["notWriter"]
                and observation[kind]["imageId"] == value[kind + "Digest"]
                and row["imageId"] == value["rollback" + kind.capitalize() + "Digest"]
-               and row["revision"] == value["rollbackSha"]
+               and row["revision"] == (value.get("rollbackNodeSha", value["rollbackSha"])
+                                       if kind == "node" else value["rollbackSha"])
                and row["containerId"] == originals.get("odisseu-a6-" + kind))
         if not own:
             conflicts.append(row)
@@ -205,7 +206,7 @@ def plan_resolution(runner, prefix, required):
 
 def required_from_plan(plan):
     return {"images": {plan[k] for k in ("jvmDigest", "nodeDigest", "rollbackJvmDigest", "rollbackNodeDigest")},
-            "revisions": {plan["imageSha"], plan["rollbackSha"]}}
+            "revisions": {plan["imageSha"], plan["rollbackSha"], plan.get("rollbackNodeSha", plan["rollbackSha"])}}
 
 
 def _public(row):
