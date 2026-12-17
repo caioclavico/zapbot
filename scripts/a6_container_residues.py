@@ -17,7 +17,8 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from a6_production_contract import DATOMIC_VOLUME, JVM_MOUNTS, NODE_MOUNTS
+from a6_production_contract import (
+    DATOMIC_VOLUME, JVM_MOUNTS, NODE_MOUNTS, preserved_legacy_container_name)
 from a6_production_deploy import DeployError
 from a6_window_journal import atomic_write_json, state_dir
 
@@ -87,7 +88,9 @@ def collisions(rows, value, state, observation, service=None):
 
 
 LIVE_NAMES = ("odisseu-a6-jvm", "odisseu-a6-node")
+ROLLBACK_SLOTS = ("odisseu-a6-jvm-previous", "odisseu-a6-node-previous")
 STOPPED = ("exited", "created", "dead")
+CONTAINER_ID = re.compile(r"(?<![0-9a-f:])([0-9a-f]{64})(?![0-9a-f])")
 AUTHORIZATION = "autorizar-remocao-residuos-a6"
 EVIDENCE_ROOT = "/var/backups/odisseu-a6-residues"
 SENSITIVE = re.compile(r"TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL", re.I)
@@ -165,8 +168,52 @@ def describe(runner, prefix, container_id):
     }
 
 
-def classify(record, required):
-    """Retorna (veredito, motivo). Só 'historical' pode ser removido."""
+def image_retention(record, required):
+    """A imagem citada pelo plano permanece. Isso não retém o container que a usa."""
+    if record["imageId"] in required["images"] or record["revision"] in required["revisions"]:
+        return "required_for_rollback"
+    return None
+
+
+def referenced_container_ids(documents):
+    """IDs de container citados por completo. O hex de um digest sha256: não entra."""
+    found = set()
+    for document in documents or []:
+        found.update(CONTAINER_ID.findall(document or ""))
+    return found
+
+
+def in_use_usage(journal_dir, plan_root):
+    """Diário ativo e planos instalados. Arquivos arquivados não estão em uso."""
+    try:
+        journal = Path(journal_dir) / "a6-window-checkpoint.json"
+        active = journal.is_file() and not journal.is_symlink()
+        documents = [journal.read_text(encoding="utf-8")] if active else []
+        root = Path(plan_root)
+        if root.is_symlink():
+            raise DeployError("residue_usage_unreadable")
+        if root.is_dir():
+            for path in sorted(root.glob("*.json")):
+                if path.is_symlink() or not path.is_file():
+                    raise DeployError("residue_usage_unreadable")
+                documents.append(path.read_text(encoding="utf-8"))
+        elif root.exists():
+            raise DeployError("residue_usage_unreadable")
+    except OSError as exc:
+        raise DeployError("residue_usage_unreadable") from exc
+    return {"activeWindow": active, "containerIds": referenced_container_ids(documents)}
+
+
+def _active_slot(name):
+    return name in ROLLBACK_SLOTS or preserved_legacy_container_name(name)
+
+
+def classify(record, required, referenced=()):
+    """Retorna (veredito, motivo). Só 'historical' pode ser removido.
+
+    required_for_rollback fica em imageRetention. Um container parado fora
+    dos slots ativos pode ser histórico mesmo quando a imagem é retida.
+    """
     if record["name"] in LIVE_NAMES:
         return "live", "live_container"
     if (record["running"] is not False or record["pid"] != 0
@@ -177,8 +224,8 @@ def classify(record, required):
             or not re.fullmatch(r"[0-9a-f]{40}", str(record["revision"] or ""))
             or not record["imageTags"]):
         return "refused", "identity_unknown"
-    if record["imageId"] in required["images"] or record["revision"] in required["revisions"]:
-        return "rollback", "required_for_rollback"
+    if _active_slot(record["name"]):
+        return "rollback", "active_rollback_slot"
     if record["restart"] != "no":
         return "refused", "restart_policy_not_disabled"
     for mount in record["mounts"]:
@@ -189,17 +236,41 @@ def classify(record, required):
         kind, _, path = line.partition(" ")
         if kind not in ("A", "C") or path not in stubs:
             return "refused", "writable_layer_has_data"
+    if record["containerId"] in set(referenced or ()):
+        return "refused", "operational_reference"
     return "historical", "obsolete_stopped_historical"
 
 
-def plan_resolution(runner, prefix, required):
+def discard_justification(row):
+    if row.get("verdict") != "historical":
+        return None
+    text = ("container parado, restart no, sem dados próprios na camada gravável "
+            "e fora dos slots ativos de cutover ou rollback")
+    if row.get("imageRetention") == "required_for_rollback":
+        text += "; a imagem permanece required_for_rollback"
+    return text
+
+
+def _removal_command(container_id):
+    command = ["docker", "rm", container_id]
+    if command != ["docker", "rm", container_id] or any(
+            flag in command for flag in ("-v", "-f", "--volumes", "--force")):
+        raise DeployError("destructive_command")
+    return command
+
+
+def plan_resolution(runner, prefix, required, referenced=()):
     ids = _docker(runner, prefix, ["ps", "-a", "-q", "--no-trunc",
                                    "--filter", "volume=" + DATOMIC_VOLUME]).split()
+    referenced = set(referenced or ())
     rows = []
     for container_id in ids:
         record = describe(runner, prefix, container_id)
-        verdict, reason = classify(record, required)
-        rows.append({**record, "verdict": verdict, "reason": reason})
+        verdict, reason = classify(record, required, referenced)
+        rows.append({**record, "verdict": verdict, "reason": reason,
+                     "imageRetention": image_retention(record, required),
+                     "discardJustification": None})
+        rows[-1]["discardJustification"] = discard_justification(rows[-1])
     return rows
 
 
@@ -229,15 +300,25 @@ def _finalize_interrupted(runner, prefix, directory, present):
     return finished
 
 
-def resolve(runner, prefix, plan, evidence_dir, execute=False, authorization=None):
+def resolve(runner, prefix, plan, evidence_dir, execute=False, authorization=None, usage=None):
+    usage = usage or {}
+    if usage.get("activeWindow"):
+        raise DeployError("residue_active_window")
     required = required_from_plan(plan)
-    rows = plan_resolution(runner, prefix, required)
+    referenced = set(usage.get("containerIds") or ())
+    rows = plan_resolution(runner, prefix, required, referenced)
     removable = [r for r in rows if r["verdict"] == "historical"]
+    commands = [_removal_command(r["containerId"]) for r in removable]
     report = {"window": plan["windowId"], "dryRun": not execute, "datomicVolume": DATOMIC_VOLUME,
               "holders": [_public(r) for r in rows], "removed": [], "refused": [
                   {"containerId": r["containerId"], "name": r["name"], "reason": r["reason"]}
                   for r in rows if r["verdict"] not in ("historical", "live")],
-              "finalized": []}
+              "selection": [{"containerId": r["containerId"], "name": r["name"],
+                             "imageId": r["imageId"], "imageRetention": r["imageRetention"],
+                             "discardJustification": r["discardJustification"],
+                             "command": _removal_command(r["containerId"])}
+                            for r in removable],
+              "commands": commands, "finalized": []}
     if not execute:
         report["wouldRemove"] = [r["containerId"] for r in removable]
         return report
@@ -252,7 +333,7 @@ def resolve(runner, prefix, plan, evidence_dir, execute=False, authorization=Non
                                                     "specSha256": row["specSha256"]})
         fresh = describe(runner, prefix, container_id)
         if (fresh["specSha256"] != row["specSha256"] or fresh["envSha256"] != row["envSha256"]
-                or classify(fresh, required)[0] != "historical"):
+                or classify(fresh, required, referenced)[0] != "historical"):
             raise DeployError("residue_changed_before_removal")
         command = ["rm", container_id]
         if any(flag in command for flag in ("-v", "-f", "--volumes", "--force")):
@@ -264,7 +345,7 @@ def resolve(runner, prefix, plan, evidence_dir, execute=False, authorization=Non
             raise DeployError("residue_removal_unconfirmed")
         _record(directory, container_id, "done", {"containerId": container_id, "result": "removed"})
         report["removed"].append(container_id)
-    remaining = [r for r in plan_resolution(runner, prefix, required)]
+    remaining = [r for r in plan_resolution(runner, prefix, required, referenced)]
     report["remainingHolders"] = [{"name": r["name"], "verdict": r["verdict"]} for r in remaining]
     report["residuesResolved"] = all(r["name"] == "odisseu-a6-jvm" for r in remaining)
     atomic_write_json(Path(directory) / "report.json", report)
@@ -287,8 +368,10 @@ def main(argv=None):
     import a6_post_v3_backup as post
     try:
         plan = post.plan(args.window_id)
+        journal_dir = os.environ.get("A6_STATE_DIR", "/home/caioclavico/.odisseu-a6-window")
         report = resolve(_run, ["docker"], plan, Path(EVIDENCE_ROOT) / args.window_id,
-                         args.execute, args.authorization)
+                         args.execute, args.authorization,
+                         in_use_usage(journal_dir, post.PLAN_ROOT))
     except (DeployError, post.ProductionBackupError, OSError, ValueError, KeyError) as exc:
         raise SystemExit("residue_resolution_blocked:" + (str(exc) or type(exc).__name__))
     print(json.dumps(report, sort_keys=True, indent=2))
