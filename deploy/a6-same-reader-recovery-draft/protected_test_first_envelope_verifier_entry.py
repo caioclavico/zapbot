@@ -390,7 +390,8 @@ def first_review_chain(a,v1,issuer,ident,journal,tx,expected,old,terminal,Book):
     allowed(a.obj(genesis)["stage"]!=expected["generation"],"first-envelope-v1-verifier-required")
     used=set()
     pairs=[]
-    with Book(GEN/"registered-update-book").lock() as ledger:
+    ledger=Book(GEN/"registered-update-book")
+    with ledger.lock():
         while len(used)<12:
             allowed(isinstance(tx,str) and HEX.fullmatch(tx) and tx not in used,
                  "first-envelope-review-chain-cycle")

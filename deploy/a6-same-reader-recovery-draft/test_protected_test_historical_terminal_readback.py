@@ -61,3 +61,27 @@ class HistoricalTerminal(unittest.TestCase):
         with patch("protected_test_first_envelope_verifier_entry.Path.is_file",return_value=True), \
              self.assertRaisesRegex(ValueError,"remaining-definition"):
             first_historical(**args)
+
+    def test_installed_lock_need_not_yield_book(self):
+        from contextlib import contextmanager
+        from pathlib import Path
+        from types import SimpleNamespace
+        import protected_test_first_envelope_verifier_entry as entry
+        h=lambda x:x*64
+        class Book:
+            def __init__(self,root): self.root=root
+            @contextmanager
+            def lock(self): yield
+            def get(self,key): return stamp if key.endswith(".committed") else None
+        review=dict(candidateGeneration=h("1"),baseGeneration=h("2"),candidate=dict(
+            generationManifestSha256=h("3"),helperSha256=h("4")),
+            base=dict(generationManifestSha256=h("5")),transaction=h("6"),commitRequested=True)
+        stamp={"intentSha256":a.sha(a.enc(dict(record={"example":True},commitRequested=True)))}
+        def rd(path,**kw):
+            return a.enc({"stage":h("2")}) if path.name=="genesis-complete.json" else b"fixture"
+        adapter=SimpleNamespace(obj=a.obj,enc=a.enc,sha=a.sha,private_dir=lambda _p:None)
+        v1=SimpleNamespace(read_review=lambda *_args:review,transaction_record=lambda *_args:{"example":True})
+        with patch.object(entry,"read",rd):
+            _,_,seen=entry.first_review_chain(adapter,v1,b"issuer",h("7"),b"journal",h("6"),
+                dict(generation=h("1"),manifest=h("3"),helper=h("4")),dict(generation=h("2")),b"obs",Book)
+        self.assertEqual(a.obj(seen),stamp)
