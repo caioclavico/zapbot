@@ -93,7 +93,7 @@ jobs:
           python3 scripts/test-a6-delivery.py
           python3 scripts/test-a6-datomic-writers.py
           python3 scripts/test-resolve-gce-instance.py
-          node --test scripts/test-ci-registry.cjs test/odisseu-legacy-stop.test.cjs
+          node --test scripts/test-ci-registry.cjs test/odisseu-legacy-stop.test.cjs test/release-scope-reader.test.cjs
           python3 scripts/test-deploy.py
           python3 scripts/test-deploy-recovery.py
           python3 scripts/test-deploy-compose.py
