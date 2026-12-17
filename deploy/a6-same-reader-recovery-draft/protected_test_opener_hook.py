@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import environment_acceptance as a
+import protected_test_installed_activation as activation
 import environment_origin_contract as origin
 import protected_test_supervisor as supervisor
 import test_opener_contract as contract
@@ -75,29 +76,34 @@ def boot_bound_host_fact():
 def main(verb,key):
     a.need(verb in {"birth","exit"} and re.fullmatch(r"[0-9a-f]{64}",key),
            "test-opener-hook-arguments-refused")
-    m,ident=supervisor.signed_manifest(boot_bound_observer=boot_bound_host_fact)
     basedir=a.ROOT/"genesis"
     a.private_dir(basedir)
     with os.fdopen(os.open(basedir/"origin.lock",os.O_RDONLY|os.O_NOFOLLOW),"rb") as lock:
         a.need(os.fstat(lock.fileno()).st_uid==0,"test-opener-lock-owner-divergent")
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        journal=a.private(basedir/"attempt.json")
-        unit,key_now,cfg=contract.load(m,ident,journal)
-        generation=contract.RELEASES/key
-        active=basedir/"current"
-        a.need(key==key_now and active.is_symlink() and active.lstat().st_uid==0 and
-               active.resolve(strict=True)==generation and not os.path.lexists(LEGACY) and
-               not os.path.lexists(supervisor.LEGACY) and
-               supervisor.unit_bytes(supervisor.UNIT_DIR/supervisor.OPENER)==unit,
-               "test-opener-installed-generation-divergent")
-        manifest=a.obj(a.private(generation/"generation-manifest.json"))
-        a.need(manifest["openerContract"]==cfg and manifest["generation"]==key and
-               manifest["openerUnitSha256"]==a.sha(unit) and
-               manifest["files"][contract.EXEC][0]==cfg["programSha256"] and
+        def selected():
+            return activation.snapshot_for("opener",requested_generation=key,
+                                          boot_bound_observer=boot_bound_host_fact)
+        snap=selected()
+        ident=snap["role"]["environmentId"]
+        m=activation.verified_portable(snap)
+        generation=snap["release"]
+        manifest=a.obj(snap["manifest"])
+        cfg=manifest["openerContract"]
+        unit=contract.render_unit(key)
+        actual=supervisor.unit_bytes(supervisor.UNIT_DIR/supervisor.OPENER)
+        a.need(actual==unit and a.sha(actual)==m["units"][supervisor.OPENER]==manifest["openerUnitSha256"]
+               and not os.path.lexists(LEGACY) and not os.path.lexists(supervisor.LEGACY)
+               and manifest["files"][contract.EXEC][0]==cfg["programSha256"] and
                a.sha(supervisor.unit_bytes(generation/contract.EXEC))==cfg["programSha256"],
                "test-opener-installed-program-divergent")
         binding=a.private(generation/origin.BINDING)
-        origin.verify_binding("test",ident,binding,journal,manifest["files"][origin.BINDING][0])
+        origin.verify_binding("test",ident,binding,snap["journalAnchor"],
+                              manifest["files"][origin.BINDING][0])
+
+        def checked_fields():
+            a.need(selected()==snap,"test-opener-envelope-changed")
+            return fields()
         issuer=a.private(a.AUTH/"issuer.pub",4096)
         trust=a.obj(a.private(a.AUTH/"trust.json"))
         a.need(a.sha(issuer)==trust["issuerPublicSha256"],"test-opener-reservation-authority-divergent")
@@ -107,20 +113,22 @@ def main(verb,key):
         rotating=[os.path.lexists(x) for x in (SELECTION,INTENT,SIGNATURE)]
         if any(rotating):
             a.need(all(rotating),"test-recovery-opener-partial-marker")
-            observed=fields()
+            observed=checked_fields()
             a.need(observed["FragmentPath"]==str(supervisor.UNIT_DIR/supervisor.OPENER) and
                    observed["NeedDaemonReload"]=="no" and no_live_mount_holder(),
                    "test-recovery-opener-systemd-or-dependent-divergent")
-            return run(verb,cfg=cfg,journal=journal,unit_sha=a.sha(unit),issuer=issuer,
+            # The existing rotation evaluator only decodes the role from this
+            # argument. The signed journal digest remains the original anchor.
+            return run(verb,cfg=cfg,journal=a.enc(snap["role"]),unit_sha=a.sha(unit),issuer=issuer,
                        invocation=os.environ.get("INVOCATION_ID",""),
                        boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-                       current=observed,live_fields=fields)
+                       current=observed,live_fields=checked_fields)
         reserve=a.private(basedir/"opener-reservation.json")
         a.verify_signature(reserve,a.private(basedir/"opener-reservation.sig",128),issuer)
         record=a.obj(reserve)
         invocation=os.environ.get("INVOCATION_ID","")
         boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        current=fields()
+        current=checked_fields()
         a.need(current["FragmentPath"]==str(supervisor.UNIT_DIR/supervisor.OPENER) and
                current["NeedDaemonReload"]=="no" and no_live_mount_holder(),
                "test-opener-systemd-or-dependent-divergent")
@@ -130,7 +138,7 @@ def main(verb,key):
                   "reservationSha256":a.sha(reserve),"invocation":invocation,"boot":boot}
         if verb=="birth":
             a.need(not any(os.path.lexists(SCOPE/name) for name in ("announcement-scope.sock","opener-claim.sock")) and
-                   fields()==current and no_live_mount_holder(),"test-opener-endpoints-or-birth-drift")
+                   checked_fields()==current and no_live_mount_holder(),"test-opener-endpoints-or-birth-drift")
             a.write_new(birth,a.enc(expected))
         else:
             stop=a.private(basedir/"opener-stop-reservation.json")
@@ -138,7 +146,7 @@ def main(verb,key):
             a.need(a.obj(stop)==expected|{"kind":"TEST_OPENER_STOP_RESERVATION_V1",
                     "pid":int(current["ExecMainPID"])}, "test-opener-stop-reservation-divergent")
             a.need(a.obj(a.private(birth))==expected and int(current["ExecMainPID"])>1 and
-                   not Path("/proc",current["ExecMainPID"]).exists() and fields()==current and
+                   not Path("/proc",current["ExecMainPID"]).exists() and checked_fields()==current and
                    no_live_mount_holder(),"test-opener-exit-identity-divergent")
             a.write_new(basedir/("opener-exit-"+cfg["session"]+".json"),a.enc(expected|
                         {"systemdCode":current["ExecMainCode"],"systemdStatus":current["ExecMainStatus"]}))

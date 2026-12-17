@@ -2,6 +2,7 @@
 import os
 
 import environment_acceptance as a
+import protected_test_installed_activation as activation
 import origin_readback_adapter as roles
 import same_node_native_delivery as native
 import same_node_runtime_binding as runtime
@@ -36,9 +37,10 @@ def attest(dispatcher,authority,attempt):
     a.need(b["environment"]=="test" and b["attempt"]==attempt,"test-prestart-opener-foreign-binding")
 
     def sample():
+        snap=activation.snapshot_for_binding("recovery",b)
         a.need(dispatcher.scene(registered)==b and authority.observe_locked_test_binding()==b and
                authority.observe_no_legacy_lane() is True and runtime.boot_id()==b["boot"] and
-               a.sha(a.private(a.ROOT/"genesis"/"attempt.json"))==b["journalSha256"] and
+               snap["role"]["journalSha256"]==b["journalSha256"] and
                book.get(prefix+".step.start.reserved") is None,
                "test-prestart-opener-binding-or-start-divergent")
         retired=checked_retirements(book,prefix,b)
@@ -74,7 +76,7 @@ def attest(dispatcher,authority,attempt):
         node=authority.observe_exact_test_node(b)
         state=node["State"]
         a.need(node["Id"]==b["objectId"] and node["Image"]=="sha256:"+b["imageDigest"] and
-               roles.definition_digest(node)==b["definitionSha256"] and state["Running"] is False and
+               activation.normalized_digest(node,snap["bridgeId"])==b["definitionSha256"] and state["Running"] is False and
                state["Pid"]==0 and state["Status"]=="exited","test-prestart-opener-node-not-stopped")
         return {"kind":"TEST_ROTATED_OPENER_PRE_RESTART_V1","environment":"test",
                 "bindingSha256":a.sha(a.enc(b)),"attempt":attempt,"generation":b["generation"],"boot":b["boot"],

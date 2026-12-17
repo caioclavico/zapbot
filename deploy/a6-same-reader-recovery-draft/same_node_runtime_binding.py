@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 import environment_acceptance as safe
+import protected_test_installed_activation as activation
 import origin_readback_adapter as readback
 import test_opener_contract as opener
 
@@ -231,25 +232,21 @@ class ReadOnlyTestRuntime:
         safe.need(os.geteuid()==0 and not os.path.lexists(LEGACY),
                   "same-node-test-host-not-authorized")
         self.base=ROOT/"genesis"
-        root=self.base/"current"
-        safe.need(root.is_symlink() and root.lstat().st_uid==0,"same-node-current-not-protected")
-        self.generation=root.resolve(strict=True)
         incoming=Path(incoming)
-        safe.need(incoming.resolve(strict=True)==self.generation and
-                  self.generation.parent==opener.RELEASES and regex(HEX,self.generation.name),
-                  "same-node-runtime-generation-divergent")
-        _,_,host,enrollment_hash=safe.enrollment()
-        self.ident=safe.sha(safe.enc(host))
-        self.manifest_raw=safe.private(self.generation/"generation-manifest.json",262144)
+        snap=activation.snapshot_for("recovery",requested_generation=incoming.name)
+        self.generation=snap["release"]
+        safe.need(incoming.resolve(strict=True)==self.generation,"same-node-runtime-generation-divergent")
+        self.activation=snap
+        enrollment_hash=snap["enrollment"]
+        self.manifest_raw=snap["manifest"]
         manifest=safe.obj(self.manifest_raw)
-        self.journal_raw=safe.private(self.base/"attempt.json")
-        origin=safe.obj(self.journal_raw)
+        origin=snap["role"]
+        self.ident=origin["environmentId"]
         self.boot=boot_id()
         contract=manifest["openerContract"]
         safe.need(manifest["generation"]==self.generation.name and contract["environmentId"]==self.ident
-                  and contract["journalSha256"]==safe.sha(self.journal_raw)
-                  and origin["environment"]=="test" and origin["environmentId"]==self.ident,
-                  "same-node-runtime-origin-binding-divergent")
+                  and contract["journalSha256"]==origin["journalSha256"]
+                  and origin["environment"]=="test","same-node-runtime-envelope-divergent")
         key=safe.private(safe.AUTH/"issuer.pub",4096)
         trust=safe.obj(safe.private(safe.AUTH/"trust.json"))
         safe.need(safe.sha(key)==trust["issuerPublicSha256"],"same-node-runtime-issuer-divergent")
@@ -264,7 +261,7 @@ class ReadOnlyTestRuntime:
         safe.need(r.keys()==expect and r["kind"]=="TEST_SAME_NODE_RUNTIME_V1" and
                   (r["environmentId"],r["enrollmentSha256"],r["generation"],r["originJournalSha256"],
                    r["boot"],r["objectId"],r["imageDigest"],r["openerUnitSha256"])==
-                  (self.ident,enrollment_hash,self.generation.name,safe.sha(self.journal_raw),self.boot,
+                  (self.ident,enrollment_hash,self.generation.name,origin["journalSha256"],self.boot,
                    origin["objectId"],origin["imageDigest"],manifest["openerUnitSha256"]) and
                   r["definitionSha256"]==origin["definitionSha256"] and
                   all(regex(HEX,r[k]) for k in ("attempt","scopeSession","scopeKeySha256","scopeSha256","waSessionSha256",
@@ -279,9 +276,8 @@ class ReadOnlyTestRuntime:
     def verify_binding(self):
         from protected_test_runtime_renewal import runtime_stamp
         safe.need(not os.path.lexists(LEGACY) and boot_id()==self.boot and
-                  (self.base/"current").resolve(strict=True)==self.generation and
-                  safe.private(self.generation/"generation-manifest.json",262144)==self.manifest_raw and
-                  safe.private(self.base/"attempt.json")==self.journal_raw and
+                  activation.snapshot_for("recovery",requested_generation=self.generation.name,
+                      requested_object=self.record["objectId"])==self.activation and
                   runtime_stamp(self.base)==self.runtime_stamp,
                   "same-node-runtime-live-binding-drift")
 
@@ -290,7 +286,7 @@ class ReadOnlyTestRuntime:
         r=self.record
         row=docker_state(r["objectId"])
         safe.need(row["Id"]==r["objectId"] and row["Image"]=="sha256:"+r["imageDigest"] and
-                  readback.definition_digest(row)==r["definitionSha256"] and
+                  activation.normalized_digest(row,self.activation["bridgeId"])==r["definitionSha256"] and
                   row["Config"]["User"]=="1000:1000" and row["HostConfig"]["Privileged"] is False and
                   not row["HostConfig"].get("CapAdd") and row["HostConfig"]["RestartPolicy"]["Name"]=="no",
                   "same-node-runtime-object-divergent")

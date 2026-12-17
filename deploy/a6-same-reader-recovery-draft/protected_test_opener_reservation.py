@@ -7,6 +7,7 @@ import re
 import stat
 
 import environment_acceptance as a
+import protected_test_installed_activation as activation
 import protected_test_first_open as lane
 import protected_test_opener_hook as hook
 
@@ -47,11 +48,12 @@ def scene(book,authority,booking):
            book.get(prefix+".reserved")==booking and authority.observe_first_open_binding(b["objectId"])==b and
            authority.observe_no_legacy_lane() is True and not os.path.lexists(hook.LEGACY),
            "test-opener-first-reservation-divergent")
+    snap=activation.snapshot_for_binding("first-open",b)
     cfg=authority.observe_registered_test_opener_contract(b)
     want=expected_start(b)
     a.need(all(cfg[k]==want[k] for k in ("environmentId","generation","journalSha256","node","session")) and
            cfg["boot"]==b["boot"] and lane.HEX.fullmatch(cfg["unitSha256"]) and
-           a.sha(a.private(BASE/"attempt.json"))==b["originJournalSha256"],
+           snap["role"]["journalSha256"]==b["originJournalSha256"],
            "test-opener-first-contract-divergent")
     return b,prefix,cfg
 

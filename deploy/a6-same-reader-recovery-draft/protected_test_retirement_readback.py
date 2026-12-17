@@ -5,6 +5,7 @@ import stat
 from pathlib import Path
 
 import environment_acceptance as a
+import protected_test_installed_activation as activation
 import protected_test_socket_retirement as r
 import same_node_runtime_binding as n
 import test_opener_contract as opener
@@ -63,14 +64,12 @@ class RetirementObserver:
                (former["session"],former["attempt"])==(binding["session"],binding["attempt"]),
                "test-retirement-opener-authority-invalid")
         a.private_dir(BASE)
-        gen=opener.RELEASES/binding["generation"]
-        manifest=a.obj(a.private(gen/"generation-manifest.json",262144))
-        current=BASE/"current"
+        snap=activation.snapshot_for_binding("recovery",binding)
+        manifest=a.obj(snap["manifest"])
         unit=Path(n.OPENER_FRAGMENT)
         st=unit.lstat()
-        a.need(current.is_symlink() and current.lstat().st_uid==0 and current.resolve(strict=True)==gen and
-               manifest["generation"]==binding["generation"] and
-               a.sha(a.private(BASE/"attempt.json"))==binding["journalSha256"] and
+        a.need(manifest["generation"]==binding["generation"] and
+               snap["role"]["journalSha256"]==binding["journalSha256"] and
                stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and st.st_nlink==1 and
                stat.S_IMODE(st.st_mode)==0o644 and a.sha(unit.read_bytes())==manifest["openerUnitSha256"],
                "test-retirement-installed-opener-divergent")
@@ -95,7 +94,7 @@ class RetirementObserver:
         before=systemd()
         verify_stopped(before,former,mark)
         a.need(not (Path("/proc")/str(former["pid"])).exists() and not r.live_docker_dependents() and
-               protected_snapshot()==(birth,stop,mark) and systemd()==before and n.boot_id()==binding["boot"],
+               protected_snapshot()==(birth,stop,mark) and activation.snapshot_for_binding("recovery",binding)==snap and systemd()==before and n.boot_id()==binding["boot"],
                "test-retirement-opener-exit-observation-drift")
         return {"attempt":binding["attempt"],"session":binding["session"],
                 "exitMarkerSha256":a.sha(a.enc(mark))}

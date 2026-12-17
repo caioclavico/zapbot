@@ -3,6 +3,7 @@ import os
 import re
 
 import environment_acceptance as a
+import protected_test_installed_activation as activation
 import protected_test_runtime_renewal as renewal
 import same_node_dispatcher as d
 
@@ -58,10 +59,11 @@ def observe(generation,review,book,attempt,*,concluded_only=False):
     trust=a.obj(a.private(a.AUTH/"trust.json"))
     a.need(a.sha(key)==trust["issuerPublicSha256"],"test-proof-readback-issuer-divergent")
     b,receipts,registered=verified_attempt(book,attempt,key,historical=concluded_only)
+    snap=activation.snapshot_for_binding("recovery",b)
     a.need(review["environment"]=="test" and
            (b["generation"],b["environmentId"],b["objectId"],b["journalSha256"],b["definitionSha256"])==
            (review["generation"],review["environmentId"],review["node"],review["journalSha256"],review["definitionSha256"]) and
-           (base/"current").resolve(strict=True)==generation,
+           snap["release"]==generation,
            "test-proof-readback-installed-binding-divergent")
     original_raw,_=renewal.signed_original(base,key)
     active_raw,active=renewal.selected_runtime(base,key)
@@ -70,6 +72,7 @@ def observe(generation,review,book,attempt,*,concluded_only=False):
            active_claim["kind"]==renewal.KIND,"test-proof-readback-renewal-is-not-current")
     measured=measure(book,b,receipts)
     a.need(verified_attempt(book,attempt,key,historical=concluded_only)==(b,receipts,registered) and
+           activation.snapshot_for_binding("recovery",b)==snap and
            renewal.selected_runtime(base,key)==(active_raw,active) and
            (measured["attempt"],measured["scopeSession"],measured["boot"],
             measured["originalSha256"],measured["renewalSha256"],measured["renewalReadIds"],

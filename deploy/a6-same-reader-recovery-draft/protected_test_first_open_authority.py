@@ -10,6 +10,7 @@ import subprocess
 import time
 
 import environment_acceptance as a
+import protected_test_installed_activation as activation
 import protected_test_broker_layout as layout
 import protected_test_first_open as first
 import protected_test_opener_hook as opener_hook
@@ -87,7 +88,9 @@ class FirstOpenAuthority:
     def observe_exact_test_node(self,b):
         a.need(self.observe_first_open_binding(b["objectId"])==b,
                "test-first-authority-wrong-bound-node")
-        return self.read_bound_node()
+        snap=activation.snapshot_for_binding("first-open",b)
+        row=self.read_bound_node()
+        return activation.normalized_readback(row,snap)
 
     def observe_empty_unpaired_test_profile(self,b):
         row=self.observe_exact_test_node(b)
@@ -136,12 +139,8 @@ class FirstOpenAuthority:
 
     def observe_registered_test_opener_contract(self,b):
         self.observe_first_open_binding(b["objectId"])
-        base=a.ROOT/"genesis"
-        active=base/"current"
-        approved=opener_hook.contract.RELEASES/b["generation"]
-        a.need(active.is_symlink() and active.resolve(strict=True)==approved,
-               "test-first-authority-not-active-test-generation")
-        m=a.obj(a.private(approved/"generation-manifest.json"))
+        snap=activation.snapshot_for_binding("first-open",b)
+        m=a.obj(snap["manifest"])
         cfg=m["openerContract"]
         u=m["openerUnitSha256"]
         a.need(m["generation"]==b["generation"] and

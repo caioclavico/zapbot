@@ -4,6 +4,7 @@ import stat
 from pathlib import Path
 
 import environment_acceptance as a
+import protected_test_installed_activation as activation
 import origin_readback_adapter as roles
 import protected_test_post_pair_baseline as baseline
 import protected_test_recovery_opener_hook as hook
@@ -32,13 +33,11 @@ class SuccessorMeasurement:
                binding["environment"]=="test" and n.boot_id()==binding["boot"],
                "test-successor-readback-outside-protected-test-lane")
         base=hook.BASE
-        active=base/"current"
-        gen=opener.RELEASES/binding["generation"]
-        a.need(active.is_symlink() and active.lstat().st_uid==0 and active.resolve(strict=True)==gen,
-               "test-successor-active-generation-divergent")
-        manifest_raw=a.private(gen/"generation-manifest.json",262144)
+        snap=activation.snapshot_for_binding("recovery",binding)
+        gen=snap["release"]
+        role=snap["role"]
+        manifest_raw=snap["manifest"]
         manifest=a.obj(manifest_raw)
-        journal=a.private(base/"attempt.json")
         original_raw=a.private(baseline.BASELINE,16384)
         original=a.obj(original_raw)
         pub=a.private(a.AUTH/"issuer.pub",4096)
@@ -48,7 +47,7 @@ class SuccessorMeasurement:
         _,_,host,enrolled=a.enrollment()
         a.need(a.sha(a.enc(host))==binding["environmentId"]==original["environmentId"] and
                enrolled==original["enrollmentSha256"] and
-               a.sha(journal)==binding["journalSha256"]==original["originJournalSha256"] and
+               role["journalSha256"]==binding["journalSha256"]==original["originJournalSha256"] and
                original["kind"]=="TEST_SAME_NODE_RUNTIME_V1" and wa._valid(prior_wa) and
                (original["scopeSession"],original["nodeStart"],original["receiverPid"],
                 original["waSessionSha256"])==(prior_wa["scopeSession"],prior_wa["nodeStart"],
@@ -68,7 +67,7 @@ class SuccessorMeasurement:
             raw=a.private(hook.INTENT,16384)
             a.verify_signature(rotate.DOMAIN+raw,a.private(hook.SIGNATURE,128),pub)
             selected=a.obj(a.private(hook.SELECTION,4096))
-            intent=hook.validate_selection(selected,raw,manifest["openerContract"],a.obj(journal),
+            intent=hook.validate_selection(selected,raw,manifest["openerContract"],role,
                                            binding["boot"],manifest["openerUnitSha256"])
             a.need(intent["binding"]==binding and intent["prior"]["session"]==original["scopeSession"] and
                    intent["prior"]["invocation"]==original["openerInvocation"],
@@ -111,7 +110,7 @@ class SuccessorMeasurement:
             s=row["State"]
             pid=s["Pid"]
             a.need(row["Id"]==binding["objectId"] and row["Image"]=="sha256:"+binding["imageDigest"] and
-                   roles.definition_digest(row)==binding["definitionSha256"] and
+                   activation.normalized_digest(row,snap["bridgeId"])==binding["definitionSha256"] and
                    row["Config"]["Labels"].get("io.odisseu.test.wa-linked-v1")=="required" and
                    (pid,s["StartedAt"],fd.incarnation(pid),n.proc_group(pid))==
                      (restarted["pid"],restarted["startedAt"],restarted["procBirth"],restarted["cgroup"]) and
@@ -144,11 +143,11 @@ class SuccessorMeasurement:
         wa.compare_authenticated(prior_wa|{"attempt":binding["attempt"]},post,restarted)
         a.need(end_target()==(system,sent) and actual_node()["State"]["Pid"]==pid and
                fd.fd_inode(pid,3)==sent["listenerKernelInode"] and baseline.profile()==profile and
-               active.resolve(strict=True)==gen and a.private(base/"attempt.json")==journal and
+               activation.snapshot_for_binding("recovery",binding)==snap and
                a.private(gen/"generation-manifest.json",262144)==manifest_raw and n.boot_id()==binding["boot"],
                "test-successor-live-readback-drift")
         record={"kind":"TEST_SAME_NODE_RUNTIME_V1","environmentId":binding["environmentId"],
-                "enrollmentSha256":enrolled,"generation":binding["generation"],"originJournalSha256":a.sha(journal),
+                "enrollmentSha256":enrolled,"generation":binding["generation"],"originJournalSha256":role["journalSha256"],
                 "openerUnitSha256":manifest["openerUnitSha256"],"attempt":binding["attempt"],"boot":binding["boot"],
                 "objectId":binding["objectId"],"imageDigest":binding["imageDigest"],
                 "definitionSha256":binding["definitionSha256"],"nodeStart":restarted["startedAt"],

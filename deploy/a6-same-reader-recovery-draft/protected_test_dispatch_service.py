@@ -6,6 +6,7 @@ from types import ModuleType
 import protected_test_broker_layout as broker_layout
 
 import environment_acceptance as a
+import protected_test_installed_activation as activation
 import test_dispatch_unit_contract as unit
 import test_opener_contract as opener
 import test_origin_isolation as isolation
@@ -19,8 +20,12 @@ PACKAGE=Path("/usr/local/lib/odisseu-a6-test-origin-supervisor")
 AUTHORITY_DOMAIN=b"odisseu/a6/test-dispatch-authority-registration/v1\n"
 
 
-def authority_descriptor(manifest,ident,journal,review):
-    record=a.obj(journal)
+def authority_descriptor(manifest,ident,journal,review,*,selected_role=None):
+    # Only first-origin/offline signing omits an envelope; the running
+    # dispatcher always supplies its verified selected role.
+    record=a.obj(journal) if selected_role is None else selected_role
+    if selected_role is not None:
+        a.need(record["journalSha256"]==a.sha(journal),"test-dispatch-envelope-journal-divergent")
     expected=manifest["implementation"].get(ACTUAL_AUTHORITY)
     a.need(isinstance(expected,str) and a.HEX.fullmatch(expected),
            "test-dispatch-native-witness-authority-unavailable")
@@ -65,8 +70,8 @@ def authority_factory(descriptor):
     return provider
 
 
-def require_registration_inputs(manifest,ident,journal,review):
-    descriptor=authority_descriptor(manifest,ident,journal,review)
+def require_registration_inputs(manifest,ident,journal,review,*,selected_role=None):
+    descriptor=authority_descriptor(manifest,ident,journal,review,selected_role=selected_role)
     issuer=a.private(a.AUTH/"issuer.pub",4096)
     trust=a.obj(a.private(a.AUTH/"trust.json"))
     a.need(a.sha(issuer)==trust["issuerPublicSha256"],"test-dispatch-authority-issuer-divergent")
@@ -82,26 +87,17 @@ def reviewed_context(generation,installed_review):
     # All files below are test-only and enrolled through the same reviewed
     # installer that supplies the unit. A matching hash is not a runtime fact.
     import protected_test_supervisor as protected
-    manifest,ident=protected.signed_manifest()
-    journal=a.private(a.ROOT/"genesis"/"attempt.json")
-    attempt=a.obj(journal)
-    role_raw=a.private(a.ROOT/"node-role.json")
-    role=a.obj(role_raw)
-    authority=a.private(a.AUTH/"issuer.pub",4096)
-    trust=a.obj(a.private(a.AUTH/"trust.json"))
-    a.need(a.sha(authority)==trust["issuerPublicSha256"], "test-dispatch-role-issuer-divergent")
-    a.verify_signature(role_raw,a.private(a.ROOT/"node-role.sig",128),authority)
-    a.need(role["kind"]=="TEST_GENESIS_NODE_ROLE_V1" and
-           role["environmentId"]==attempt["environmentId"]==ident and
-           role["objectId"]==attempt["objectId"] and role["imageDigest"]==attempt["imageDigest"] and
-           role["definitionSha256"]==attempt["definitionSha256"] and role["transaction"]==attempt["transaction"] and
-           a.sha(role_raw)==attempt["requestSha256"],"test-dispatch-service-origin-journal-drift")
-    _,key,opener_record=opener.load(manifest,ident,journal)
-    raw,review=unit.load(manifest,ident,journal,opener_record,broker_name=BROKER,observer_name=OBSERVER)
-    a.need(review==installed_review and str(generation)==str(opener.RELEASES/key) and
-           protected.unit_bytes(Path(unit.UNIT_PATH))==raw and protected.unit_ok(unit.NAME),
-           "test-dispatch-service-activation-divergent")
-    return manifest,ident,journal,review
+    snap=activation.snapshot_for("first-open",requested_generation=Path(generation).name,
+                                 requested_object=installed_review["node"])
+    ident=snap["role"]["environmentId"]
+    manifest=activation.verified_portable(snap)
+    candidate=a.obj(snap["manifest"])
+    review=candidate["dispatcherContract"]
+    a.need(snap["role"]["environmentId"]==ident and snap["release"]==Path(generation) and
+           review==installed_review and
+           a.sha(protected.unit_bytes(Path(unit.UNIT_PATH)))==review["unit"]["sha256"] and
+           protected.unit_ok(unit.NAME),"test-dispatch-service-activation-divergent")
+    return manifest,ident,snap["journalAnchor"],review
 
 
 def serve(generation,installed_review):
@@ -123,16 +119,21 @@ def serve(generation,installed_review):
     import protected_test_renewal_dispatch_bridge as issuance
     import protected_test_pre_restart_opener as pre_restart
 
-    provider=require_registration_inputs(manifest,ident,journal,review)
+    def selected():
+        return activation.snapshot_for("first-open",requested_generation=Path(generation).name,
+                                       requested_object=review["node"])
+    snap=selected()
+    a.need(snap["journalAnchor"]==journal,"test-dispatch-envelope-drift")
+    provider=require_registration_inputs(manifest,ident,journal,review,selected_role=snap["role"])
     actuation.service_observation(review["unit"]["sha256"])
     book=dispatcher.Book(a.ROOT/"genesis"/"same-node-dispatch")
-    origin=a.obj(journal)
+    origin=snap["role"]
 
     def read_bound_node():
+        a.need(selected()==snap,"test-dispatch-envelope-drift")
         row=native_runtime.docker_state(origin["objectId"])
-        import origin_readback_adapter as facts
         a.need(row["Id"]==origin["objectId"] and row["Image"]=="sha256:"+origin["imageDigest"] and
-               facts.definition_digest(row)==origin["definitionSha256"] and
+               activation.normalized_digest(row,snap["bridgeId"])==origin["definitionSha256"] and
                review["node"]==origin["objectId"],
                "test-dispatch-service-runtime-binding-divergent")
         broker_layout.validate_handoff_mount(row["Mounts"])

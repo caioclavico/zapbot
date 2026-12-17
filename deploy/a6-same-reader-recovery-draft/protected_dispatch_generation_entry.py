@@ -34,12 +34,16 @@ def sha(raw):
 def launch():
     entry=Path(__file__).absolute()
     gen=entry.parents[1]
-    current=ROOT/"genesis"/"current"
     require(os.geteuid()==0 and not sys.argv[1:] and sys.flags.isolated==1 and
             entry.resolve(strict=True)==entry and entry.parent.name=="runtime" and entry.name=="dispatch.py" and
-            gen.parent==RELEASES and current.is_symlink() and current.resolve(strict=True)==gen and
+            gen.parent==RELEASES and
             not os.path.lexists("/usr/local/lib/odisseu-a6"),"test-dispatch-entry-not-current-test-generation")
-    manifest=json.loads(private(gen/"generation-manifest.json"))
+    require(PACKAGE.resolve(strict=True)==PACKAGE and all(p.lstat().st_uid==0 and not p.lstat().st_mode&0o022
+                   for p in (PACKAGE,*PACKAGE.parents)), "test-dispatch-entry-code-root-divergent")
+    sys.path.insert(0,str(PACKAGE))
+    import protected_test_installed_activation as activation
+    selected=activation.snapshot_for("first-open",requested_generation=gen.name)
+    manifest=json.loads(selected["manifest"])
     review=manifest["dispatcherContract"]
     require(manifest["generation"]==review["generation"]==gen.name and review["environment"]=="test" and
             review["entry"]=={"destination":str(entry),"mode":0o600,"sha256":sha(private(entry))} and
