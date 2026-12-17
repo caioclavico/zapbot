@@ -109,6 +109,10 @@ def handle(peer,open_first,observe_first,prepare_baseline,commit_baseline,recove
     if peer.send(reply)!=len(reply):
         raise Pending("test-control-reply-uncertain-observe-only")
 
+def endpoint_pin(st):
+    return (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_mtime_ns,st.st_ctime_ns)
+
+
 def serve(verify_unit,open_first,observe_first,prepare_baseline,commit_baseline,recovery=None):
     verify_unit()
     a.need(os.geteuid()==os.getegid()==0,"test-control-service-not-root")
@@ -128,7 +132,8 @@ def serve(verify_unit,open_first,observe_first,prepare_baseline,commit_baseline,
             with peer:
                 try:
                     verify_unit()
-                    a.need(CONTROL.lstat()==node,"test-control-endpoint-drift")
+                    a.need(endpoint_pin(CONTROL.lstat())==endpoint_pin(node) and
+                           owner(a.private_dir(CONTROL.parent))==directory,"test-control-endpoint-drift")
                     handle(peer,open_first,observe_first,prepare_baseline,commit_baseline,recovery)
                 except (ValueError,OSError,Pending):
                     # No redelivery or second Engine action on lost replies.

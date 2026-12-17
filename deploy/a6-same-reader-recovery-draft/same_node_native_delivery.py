@@ -1,6 +1,7 @@
 """Test-only native SCM_RIGHTS send and independent receiver confirmation."""
 import array
 import os
+from protected_test_native_broker import socket_pin
 import socket
 import stat
 from pathlib import Path
@@ -94,7 +95,8 @@ class NativeDelivery:
             a.need(native.CRED.unpack(credentials) == (pid,1000,1000) and peer.recv(2) == b"S",
                    "test-fd-native-peer-divergent")
             a.need(self.binding(runtime) == scene and os.readlink(f"/proc/{pid}/exe") == BOOTSTRAP and
-                   Path(HANDOFF).lstat() == broker_stat and os.fstat(endpoint.fileno()) == endpoint_stat,
+                   socket_pin(Path(HANDOFF).lstat()) == socket_pin(broker_stat) and
+                   socket_pin(os.fstat(endpoint.fileno())) == socket_pin(endpoint_stat),
                    "test-fd-native-peer-drift")
             # Durable before sendmsg. Never record the syscall as receiver success.
             self.book.put(k+".native-send",{"reserveSha256":a.sha(a.enc(reserve)),

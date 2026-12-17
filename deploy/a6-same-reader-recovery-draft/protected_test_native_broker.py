@@ -16,6 +16,10 @@ HANDOFF = "handoff.sock"
 CLAIM = "opener-claim.sock"
 
 
+def socket_pin(st):
+    return (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_mtime_ns,st.st_ctime_ns)
+
+
 def received_listener(control):
     """Accept exactly one CLOEXEC fd from the sealed opener's native L frame."""
     size = array.array("i").itemsize
@@ -47,8 +51,7 @@ class Lease:
     def matches_native_handoff(self):
         self._check_directory()
         st=os.stat(HANDOFF,dir_fd=self._directory,follow_symlinks=False)
-        return self.sock.getsockname()==self._path and retirement.pinned_stat(st)==self._pin and (
-            ROOT/HANDOFF).lstat()==st and stat.S_ISSOCK(st.st_mode) and st.st_nlink==1 and (
+        return self.sock.getsockname()==self._path and retirement.pinned_stat(st)==self._pin and socket_pin((ROOT/HANDOFF).lstat())==socket_pin(st) and stat.S_ISSOCK(st.st_mode) and st.st_nlink==1 and (
             st.st_uid,st.st_gid,stat.S_IMODE(st.st_mode))==(0,1000,0o660)
 
     def getsockopt(self, *args):
@@ -141,7 +144,7 @@ class NativeBroker:
             try:
                 st=os.fstat(pin_fd)
                 a.need(stat.S_ISSOCK(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and
-                       st==os.stat(HANDOFF,dir_fd=d,follow_symlinks=False),
+                       socket_pin(st)==socket_pin(os.stat(HANDOFF,dir_fd=d,follow_symlinks=False)),
                        "test-broker-created-endpoint-divergent")
                 fixed="/proc/self/fd/"+str(pin_fd)
                 os.chown(fixed,0,1000)
