@@ -63,9 +63,30 @@ class ReviewedPredecessor(live.SystemdSuccessor):
             all(self.book.get(prefix+"."+x) is None for x in ("failed","restore-reserved","restored")),
             "test-v1-committed-predecessor-not-authentic")
         obs=a.obj(self.terminal)
+        cur,cur_raw,cur_path=prior,self.prior_raw,previous
+        for _ in range(12):
+            if cur["baseGeneration"]==obs["generation"]: break
+            proof_raw=a.private(cur_path/"predecessor.json")
+            a.verify_signature(DOMAIN+proof_raw,a.private(cur_path/"predecessor.sig",128),self.issuer)
+            chain=a.obj(proof_raw)
+            a.need(admission.hex64(chain["priorTransaction"]) and chain["freshReviewSha256"]==a.sha(cur_raw)
+              and chain["terminalObservationSha256"]==a.sha(self.terminal)
+              and chain["historicalGenesisSha256"]==a.sha(self.original),"test-v1-historical-proof-divergent")
+            ancestor=cur_path.parent/chain["priorTransaction"]
+            ancestor_raw=a.private(ancestor/"review.json")
+            ar=admission.read_review(ancestor_raw,a.private(ancestor/"review.sig",128),self.issuer,self.ident,self.journal)
+            intent={"record":admission.transaction_record(ar,ancestor_raw),"commitRequested":True}
+            mark="candidate-update."+ar["transaction"]
+            a.need(chain["priorReviewSha256"]==a.sha(ancestor_raw) and ar["candidateGeneration"]==cur["baseGeneration"]
+              and ar["candidate"]==cur["base"] and ar["commitRequested"] is True
+              and self.book.get(mark+".committed")=={"intentSha256":a.sha(a.enc(intent))}
+              and all(self.book.get(mark+"."+k) is None for k in ("failed","restore-reserved","restored")),
+              "test-v1-historical-ancestor-divergent")
+            cur,cur_raw,cur_path=ar,ancestor_raw,ancestor
+        else: raise ValueError("test-v1-historical-depth")
         path=live.BASE/"failed-bootstrap-observations"/(obs["attempt"]+".json")
         a.need(a.private(path)==self.terminal and obs["objectId"]==a.obj(self.journal)["objectId"] and
-            obs["generation"]==self.r["baseGeneration"] and obs["descriptorSent"] is False and
+            obs["generation"]==cur["baseGeneration"] and obs["descriptorSent"] is False and
             obs["noReplay"] is True and obs["restartAuthorized"] is False,
             "test-v1-terminal-observation-drift")
         return True
