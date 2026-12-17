@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Odisseu: Pokébola com rosa dos ventos</title>
+  <defs>
+    <clipPath id="orb"><circle cx="512" cy="520" r="277"/></clipPath>
+  </defs>
+  <rect x="72" y="78" width="880" height="880" rx="216" fill="#0a1223"/>
+  <rect x="72" y="62" width="880" height="880" rx="216" fill="#152a49"/>
+  <rect x="88" y="78" width="848" height="848" rx="201" fill="none" stroke="#345371" stroke-width="10"/>
+  <circle cx="512" cy="520" r="380" fill="none" stroke="#41607a" stroke-width="7" stroke-dasharray="11 18"/>
+  <path d="M512 102v63m0 710v42M100 520h61m702 0h61" stroke="#88a3be" stroke-width="12" stroke-linecap="round"/>
+  <path d="M512 103l13 30 30 13-30 13-13 30-13-30-30-13 30-13z" fill="#ffd45a"/>
+  <circle cx="512" cy="532" r="303" fill="#091727" opacity=".75"/>
+  <g clip-path="url(#orb)">
+    <circle cx="512" cy="520" r="277" fill="#fff5dc"/>
+    <path d="M230 239h564v281H230z" fill="#e94b54"/>
+    <path d="M284 430Q338 320 465 287" fill="none" stroke="#ff8584" stroke-width="23" stroke-linecap="round"/>
+    <path d="M269 715Q456 815 647 721q92-46 155-131v234H269z" fill="#eddbac"/>
+    <path d="M215 520h590" stroke="#10223d" stroke-width="55"/>
+  </g>
+  <circle cx="512" cy="520" r="281" fill="none" stroke="#10223d" stroke-width="31"/>
+  <circle cx="512" cy="520" r="114" fill="#10223d" stroke="#fff5dc" stroke-width="11"/>
+  <circle cx="512" cy="520" r="81" fill="#244566"/>
+  <path d="M512 437l19 64 64 19-64 19-19 64-19-64-64-19 64-19z" fill="#ffe175"/>
+  <path d="M512 437l19 64-19 19-19-19z" fill="#fff5dc"/>
+  <path d="M512 520l19 19-19 64-19-64z" fill="#e6ab38"/>
+  <circle cx="512" cy="520" r="13" fill="#10223d"/>
+</svg>
