@@ -158,3 +158,47 @@ test('large opening artwork survives the next hunt, gym and raid turn with the n
   assert.equal(raidTurn.base64, raidOpening.base64);
   assert.equal(calls,1);
 });
+
+test('raid opened reveal rehydrates a missing URL and warms the first combat turn', async (t) => {
+  const originals = { warn: console.warn, fetch: global.fetch, dir: process.env.ODISSEU_SPRITE_CACHE_DIR };
+  const directory = await fs.mkdtemp(path.join(tmpdir(), 'odisseu-raid-opened-sprite-'));
+  const mediaPath = require.resolve('../scripts/lib/pokemon-jvm-media.cjs');
+  const pokeapi = require('../scripts/lib/pokemon-pokeapi.cjs');
+  const fetchPokemonByName = pokeapi.fetchPokemonByName;
+  t.after(async () => {
+    console.warn = originals.warn;
+    global.fetch = originals.fetch;
+    pokeapi.fetchPokemonByName = fetchPokemonByName;
+    if (originals.dir === undefined) delete process.env.ODISSEU_SPRITE_CACHE_DIR;
+    else process.env.ODISSEU_SPRITE_CACHE_DIR = originals.dir;
+    delete require.cache[mediaPath];
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  process.env.ODISSEU_SPRITE_CACHE_DIR = directory;
+  delete require.cache[mediaPath];
+  const renderer = require(mediaPath);
+  const sharp = require('sharp');
+  const image = await sharp({ create: { width: 24, height: 24, channels: 4, background: '#f80f95' } }).png().toBuffer();
+  const url = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/876.png';
+  const boss = { species: 'indeedee', nome: 'Indeedee' };
+  let lookups = 0, downloads = 0;
+  pokeapi.fetchPokemonByName = async (name) => {
+    assert.equal(name, 'indeedee');
+    lookups++;
+    return { imagem: url };
+  };
+  global.fetch = async () => {
+    downloads++;
+    return new Response(image, { headers: { 'Content-Type': 'image/png' } });
+  };
+  const diag = [];
+  console.warn = (line) => { try { diag.push(JSON.parse(line)); } catch (_) { /* ignore */ } };
+  assert.ok(await renderer.renderRaidOpenedReveal({ ...boss, tipo: 'psychic' }));
+  assert.equal(lookups, 1, 'recover a missing URL instead of rendering a placeholder');
+  assert.equal(downloads, 1);
+  assert.ok(diag.some(x => x.phase === 'raid-opened-reveal' && x.placeholder === false));
+  assert.ok(await renderer.renderRaidBattleCard({ chefe: boss, hpChefe: 90, hpMax: 100, renderPhase: 'raid-attack' }));
+  assert.equal(lookups, 1);
+  assert.equal(downloads, 1);
+  assert.ok(diag.some(x => x.phase === 'raid-attack' && x.chefePlaceholder === false));
+});
