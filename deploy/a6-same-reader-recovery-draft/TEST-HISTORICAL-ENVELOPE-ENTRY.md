@@ -1,6 +1,6 @@
 # Test-only first envelope verifier entry
 
-Only the dispatch helper is replaced through the signed V1 helper-only lane.
+This verifier source is staged under the canonical dispatch helper filename for the V1 review. The separate runtime dispatch candidate remains unchanged. Only the installed dispatch helper is replaced through the signed V1 helper-only lane.
 This entry keeps different operations disjoint: it either reads the existing
 installer request or the first-envelope registration request, never both.
 The first request is authenticated against the already trusted Ed25519 public

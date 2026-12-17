@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import environment_acceptance as a
-from protected_dispatch_generation_entry import first_historical
+from protected_test_first_envelope_verifier_entry import first_historical
 
 
 class HistoricalTerminal(unittest.TestCase):
@@ -38,11 +38,11 @@ class HistoricalTerminal(unittest.TestCase):
 
     def test_history_not_bound_to_active_generation(self):
         args=self.fixture()
-        with patch("protected_dispatch_generation_entry.Path.is_file",return_value=True):
+        with patch("protected_test_first_envelope_verifier_entry.Path.is_file",return_value=True):
             self.assertEqual(first_historical(**args),args["old"]["observedDefinition"])
 
     def test_divergent_generation_attempt_outcome_or_live_exit_rejected(self):
-        with patch("protected_dispatch_generation_entry.Path.is_file",return_value=True):
+        with patch("protected_test_first_envelope_verifier_entry.Path.is_file",return_value=True):
             for target,key,val in (("old","generation","7"*64),("old","attempt","8"*64),
                                    ("old","finishedAt","changed"),("bridge","Id","0"*64)):
                 args=self.fixture()
@@ -58,6 +58,6 @@ class HistoricalTerminal(unittest.TestCase):
         args=self.fixture()
         args["projection"]["Config"]["Hostname"]="different"
         args["old"]["observedDefinition"]=a.sha(a.enc(args["projection"]))
-        with patch("protected_dispatch_generation_entry.Path.is_file",return_value=True), \
+        with patch("protected_test_first_envelope_verifier_entry.Path.is_file",return_value=True), \
              self.assertRaisesRegex(ValueError,"remaining-definition"):
             first_historical(**args)
