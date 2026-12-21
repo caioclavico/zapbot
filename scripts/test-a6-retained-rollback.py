@@ -16,6 +16,7 @@ from a6_mount_policy import Collection, LIVE_VOLUME, assess_observed
 from a6_production_backup import _active_writer, _quiescence_reason
 from a6_production_contract import VM
 from a6_production_deploy import DeployError
+from a6_rollback_replacement import equivalent_definition
 
 REV = "a"*40
 
@@ -57,6 +58,43 @@ class Fixture:
 
 
 class ArchiveContract(unittest.TestCase):
+    def test_retained_archive_accepts_both_default_apparmor_report_formats(self):
+        for option in ("name=apparmor", "name=apparmor,profile=default"):
+            with self.subTest(option=option):
+                self.assertTrue(a._daemon_has_default_apparmor(["name=seccomp,profile=builtin", option]))
+
+    def test_retained_archive_rejects_unknown_ambiguous_or_malformed_apparmor(self):
+        for options in (None, {"name=apparmor": True}, ["name=apparmor", None],
+                        ["name=apparmor,profile=unconfined"], ["name=apparmor,profile=custom"],
+                        ["name=apparmor,profile=default,profile=custom"],
+                        ["name=apparmor", "name=apparmor,profile=default"],
+                        ["name=apparmor,profile=default", "name=apparmor,profile=custom"],
+                        ["name=apparmor-relaxed,profile=default"], ["name=seccomp,profile=builtin"]):
+            with self.subTest(options=options):
+                self.assertFalse(a._daemon_has_default_apparmor(options))
+
+    def test_observed_apparmor_report_still_enforces_state_policy_and_mounts(self):
+        old = row("jvm") | {
+            "AppArmorProfile":"docker-default", "NetworkSettings":{"Networks":{}},
+            "Path":"/bin/true", "Args":[], "Driver":"overlay2", "Platform":"linux",
+        }
+        old["HostConfig"]["SecurityOpt"] = ["no-new-privileges:true"]
+        created = deepcopy(old)
+        created["State"]["Status"] = "created"
+        created["AppArmorProfile"] = ""
+        default = a._daemon_has_default_apparmor(["name=apparmor,profile=default"])
+        self.assertTrue(equivalent_definition(old, created, daemon_default_apparmor=default))
+        for key, value in (("AppArmorProfile", "unconfined"), ("State", {"Status":"exited"})):
+            changed = deepcopy(created)
+            changed[key] = value
+            self.assertFalse(equivalent_definition(old, changed, daemon_default_apparmor=default))
+        changed = deepcopy(created)
+        changed["Mounts"][0]["RW"] = False
+        self.assertFalse(equivalent_definition(old, changed, daemon_default_apparmor=default))
+        for item in (old, created):
+            item["HostConfig"]["SecurityOpt"].append("apparmor=custom")
+        self.assertFalse(equivalent_definition(old, created, daemon_default_apparmor=default))
+
     def test_renames_both_with_no_force_and_only_sealed_jvm_is_excepted(self):
         f=Fixture()
         with tempfile.TemporaryDirectory() as d:

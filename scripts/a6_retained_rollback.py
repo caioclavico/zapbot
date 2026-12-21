@@ -26,6 +26,14 @@ class _CommittedIntent(dict):
     """Constructed only after the root-owned intent and receipt agree."""
 
 
+def _daemon_has_default_apparmor(security_options):
+    """Recognize only Docker's legacy and observed default-profile reports."""
+    if type(security_options) is not list or any(type(option) is not str for option in security_options):
+        return False
+    apparmor = [option for option in security_options if option.partition(",")[0] == "name=apparmor"]
+    return apparmor in (["name=apparmor"], ["name=apparmor,profile=default"])
+
+
 def _need(ok, code):
     if not ok:
         raise ArchiveError(code)
@@ -398,7 +406,8 @@ def main(argv=None):
                       and inspect(evidence["jvm"]["containerId"]) is None, "retained_replacement_journal_divergent")
                 provider = ComputeRead(VM["project"],VM["zone"])
                 link = FreshArchiveBinding(backup,VOLUME,args.failed_window,provider)
-                default_apparmor = "name=apparmor" in json.loads(docker_read("info","--format","{{json .SecurityOptions}}"))
+                default_apparmor = _daemon_has_default_apparmor(
+                    json.loads(docker_read("info", "--format", "{{json .SecurityOptions}}")))
                 replacement = link.parked(replacement_book,inspect(committed["id"]),
                                            daemon_apparmor=default_apparmor,committed=True)
             except ProductionBackupError as exc:
