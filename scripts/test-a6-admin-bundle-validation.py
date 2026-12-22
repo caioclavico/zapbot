@@ -174,6 +174,21 @@ class AdministrativeBundleValidationTest(unittest.TestCase):
         make_archive(archive, overrides={EXPECTED[0]: (tarfile.REGTYPE, 16 * 1024 * 1024 + 1, "")})
         self.assert_rejected_without_staging(archive)
 
+    def test_build_without_git_binary_falls_back_to_synthetic_revision_list(self):
+        from unittest.mock import patch
+        import a6_build_admin_bundle
+        out_dir = self.root / "built-no-git"
+        out_dir.mkdir()
+        with patch.object(a6_build_admin_bundle.shutil, "which", return_value=None):
+            kit = a6_build_admin_bundle.build(out_dir, "a" * 40)
+        self.assertEqual(kit["revision"], "a" * 40)
+        result = self.validate(out_dir / "admin.tar", kit["bundleSha256"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stage = pathlib.Path(json.loads(result.stdout)["stage"])
+        manifest = json.loads((stage / "bundle-manifest.json").read_text())
+        self.assertEqual(manifest["compatibleRuntimeReleases"], ["a" * 40])
+        shutil.rmtree(stage)
+
 
 if __name__ == "__main__":
     unittest.main()
