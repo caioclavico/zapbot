@@ -97,6 +97,13 @@ def _verify_installed_admin_generation(current_link: Path = ADMIN_CURRENT) -> tu
     return resolved, resolved.name, manifest
 
 
+def _default_runner(args, **kwargs):
+    # a6_post_v3_plan chama o runner como subprocess.run (check/capture_output/text).
+    options = {"capture_output": True, "text": True, "check": False, "timeout": 90}
+    options.update(kwargs)
+    return subprocess.run(args, **options)
+
+
 def _verify_candidate_version_in_image(runner, node_digest: str, expected_version: str) -> None:
     res = runner([
         "docker", "run", "--rm", "--pull=never", "--network=none",
@@ -309,7 +316,7 @@ def seal_web_release(
     _need(1 <= int(ttl_hours) <= 168, "release_seal_ttl_invalid")
 
     if runner is None:
-        runner = lambda args: subprocess.run(args, capture_output=True, text=True, check=False, timeout=90)
+        runner = _default_runner
     if hold_reader is None:
         from a6_operational_window import github_hold
         hold_reader = github_hold().read
