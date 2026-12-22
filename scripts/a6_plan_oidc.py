@@ -51,17 +51,24 @@ def _decode(value):
     return raw
 
 
-def binding(window, sha, jvm, node, announcement_preview="", *, check_only=False):
+def binding(window, sha, jvm, node, announcement_preview="", *, check_only=False, workflow_head=""):
     if not (WINDOW.fullmatch(window) and SHA.fullmatch(sha) and DIGEST.fullmatch(jvm)
             and DIGEST.fullmatch(node) and jvm != node):
         raise DeployError("post_v3_auto_binding_invalid")
-    fields = [window, sha, jvm, node]
-    domain = "urn:odisseu:a6:plan:v1:"
+    if workflow_head != "" and (not isinstance(workflow_head, str) or not SHA.fullmatch(workflow_head)):
+        raise DeployError("post_v3_auto_binding_invalid")
+    lineage_head = workflow_head if workflow_head and workflow_head != sha else ""
+    fields = [window, sha, lineage_head, jvm, node] if lineage_head else [window, sha, jvm, node]
+    domain = "urn:odisseu:a6:plan-lineage:v1:" if lineage_head else "urn:odisseu:a6:plan:v1:"
     if announcement_preview != "":
         if type(announcement_preview) is not str or not re.fullmatch(r"[a-f0-9]{64}", announcement_preview):
             raise DeployError("post_v3_auto_binding_invalid")
         fields.append(announcement_preview)
-        domain = "urn:odisseu:a6:plan-with-announcement:v1:"
+        domain = (
+            "urn:odisseu:a6:plan-lineage-with-announcement:v1:"
+            if lineage_head
+            else "urn:odisseu:a6:plan-with-announcement:v1:"
+        )
     if check_only is True:
         domain = domain[:-1] + ":check-only:"
     elif check_only is not False:
@@ -168,12 +175,13 @@ def _verify_rsa(key, message, signature):
             input=message, capture_output=True, check=False, timeout=10).returncode == 0
 
 
-def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", check_only=False,
-           workflow_head=None, now=time.time, fetch=_fetch, signature_check=_verify_rsa):
+def _verify_oidc(token, window, sha, jvm, node, *, policy=None, announcement_preview="",
+                 check_only=False, workflow_head=None, infer_head_from_token=False,
+                 now=None, fetch=None, signature_check=None):
+    now = time.time if now is None else now
+    fetch = _fetch if fetch is None else fetch
+    signature_check = _verify_rsa if signature_check is None else signature_check
     try:
-        head_sha = sha if workflow_head is None else workflow_head
-        if not isinstance(head_sha, str) or not SHA.fullmatch(head_sha):
-            raise ValueError()
         if not isinstance(token, str) or len(token) > LIMIT or not TOKEN.fullmatch(token):
             raise ValueError()
         first, second, sig = token.split(".")
@@ -181,14 +189,37 @@ def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", ch
         if (set(header) - {"alg", "kid", "typ", "x5t"} or header.get("alg") != "RS256"
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(header.get("kid", "")))):
             raise ValueError()
+        if workflow_head is not None:
+            head_sha = workflow_head
+        elif infer_head_from_token:
+            head_sha = claims.get("sha")
+        else:
+            head_sha = sha
+        if not isinstance(head_sha, str) or not SHA.fullmatch(head_sha):
+            raise ValueError()
+        lineage_head = head_sha if head_sha != sha else ""
         expected = {
-            "iss": ISSUER, "aud": binding(window, sha, jvm, node, announcement_preview, check_only=check_only),
-            "repository": REPO, "repository_id": policy["repositoryId"],
-            "ref": REF, "sha": head_sha, "workflow_ref": WORKFLOW, "workflow_sha": head_sha,
-            "event_name": "workflow_dispatch", "run_id": WINDOW.fullmatch(window)[1],
-            "run_attempt": "1", "actor_id": policy["actorId"],
+            "iss": ISSUER,
+            "aud": binding(window, sha, jvm, node, announcement_preview,
+                           check_only=check_only, workflow_head=lineage_head),
+            "repository": REPO,
+            "ref": REF,
+            "sha": head_sha,
+            "workflow_ref": WORKFLOW,
+            "workflow_sha": head_sha,
+            "event_name": "workflow_dispatch",
+            "run_id": WINDOW.fullmatch(window)[1],
+            "run_attempt": "1",
             "runner_environment": "github-hosted",
         }
+        if policy is not None:
+            expected["repository_id"] = policy["repositoryId"]
+            expected["actor_id"] = policy["actorId"]
+        else:
+            for numeric_claim in ("repository_id", "actor_id"):
+                val = claims.get(numeric_claim)
+                if type(val) is not str or not re.fullmatch(r"[0-9]{1,20}", val):
+                    raise ValueError()
         t = int(now())
         issued, before, expires = (claims.get(k) for k in ("iat", "nbf", "exp"))
         if (any(claims.get(k) != v for k, v in expected.items())
@@ -203,7 +234,27 @@ def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", ch
                 or match[0].get("alg", "RS256") != "RS256"
                 or not signature_check(match[0], (first + "." + second).encode(), _decode(sig))):
             raise ValueError()
-        return expires
+        return head_sha, expires
     except (KeyError, ValueError, TypeError, AttributeError, OSError,
             subprocess.SubprocessError) as exc:
         raise DeployError("post_v3_auto_proof_invalid") from exc
+
+
+def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", check_only=False,
+           workflow_head=None, now=None, fetch=None, signature_check=None):
+    _, expires = _verify_oidc(
+        token, window, sha, jvm, node,
+        policy=policy, announcement_preview=announcement_preview, check_only=check_only,
+        workflow_head=workflow_head, now=now, fetch=fetch, signature_check=signature_check,
+    )
+    return expires
+
+
+def verify_token_head(token, window, sha, jvm, node, *, announcement_preview="", check_only=False,
+                      now=None, fetch=None, signature_check=None):
+    head_sha, _ = _verify_oidc(
+        token, window, sha, jvm, node,
+        policy=None, announcement_preview=announcement_preview, check_only=check_only,
+        infer_head_from_token=True, now=now, fetch=fetch, signature_check=signature_check,
+    )
+    return head_sha

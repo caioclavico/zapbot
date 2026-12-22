@@ -9,6 +9,11 @@ on:
         description: SHA completo confirmado no painel para produção
         required: true
         type: string
+      workflow_head_sha:
+        description: HEAD administrativo exato da master validado no painel (obrigatório quando approved_sha != GITHUB_SHA)
+        required: false
+        type: string
+        default: ""
       request_id:
         description: Identificador único da decisão confirmada no painel
         required: true
@@ -107,6 +112,7 @@ jobs:
       - name: Confirmar a revisão exata aprovada
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           REQUEST_ID: ${{ inputs.request_id }}
           ANNOUNCEMENT_PREVIEW: ${{ inputs.announcement_preview }}
           AUTOMATIC_PLAN: ${{ vars.ODISSEU_A6_AUTOMATIC_PLAN_ENABLED }}
@@ -123,10 +129,16 @@ jobs:
             test "$AUTOMATIC_PLAN" = true
           fi
           if test "$APPROVED_SHA" = "$GITHUB_SHA"; then
+            if [[ -n "$WORKFLOW_HEAD_SHA" ]]; then
+              [[ "$WORKFLOW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+              test "$WORKFLOW_HEAD_SHA" = "$GITHUB_SHA"
+            fi
             test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
           else
-            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-            python3 scripts/a6_admin_lineage.py --verify-candidate "$APPROVED_SHA" --head "$GITHUB_SHA"
+            [[ "$WORKFLOW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$WORKFLOW_HEAD_SHA" = "$GITHUB_SHA"
+            test "$(git rev-parse HEAD)" = "$WORKFLOW_HEAD_SHA"
+            python3 scripts/a6_admin_lineage.py --verify-candidate "$APPROVED_SHA" --head "$WORKFLOW_HEAD_SHA"
           fi
       - name: Validar o fluxo em memória
         run: python3 scripts/test-a6-auto-deploy.py
@@ -134,6 +146,7 @@ jobs:
         id: hold
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
         run: python3 scripts/a6_auto_deploy.py --read-hold
       - name: Esperar o CI/CD deste SHA
@@ -141,6 +154,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json
         run: python3 scripts/a6_auto_deploy.py --wait-checks
       - name: Confirmar checks, HEAD e o hold
@@ -148,6 +162,7 @@ jobs:
         if: steps.hold.outputs.continue == 'true'
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json
         run: python3 scripts/a6_auto_deploy.py --gate
@@ -183,6 +198,7 @@ jobs:
       - name: Conferir o SHA e as imagens exatas da sondagem
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           REQUEST_ID: ${{ inputs.request_id }}
           NODE: ${{ inputs.validation_node_digest }}
           JVM: ${{ inputs.validation_jvm_digest }}
@@ -192,15 +208,22 @@ jobs:
           [[ "$REQUEST_ID" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
           [[ "$NODE" =~ ^sha256:[a-f0-9]{64}$ && "$JVM" =~ ^sha256:[a-f0-9]{64}$ && "$NODE" != "$JVM" ]]
           if test "$APPROVED_SHA" = "$GITHUB_SHA"; then
+            if [[ -n "$WORKFLOW_HEAD_SHA" ]]; then
+              [[ "$WORKFLOW_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+              test "$WORKFLOW_HEAD_SHA" = "$GITHUB_SHA"
+            fi
             test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
           else
-            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-            python3 scripts/a6_admin_lineage.py --verify-candidate "$APPROVED_SHA" --head "$GITHUB_SHA"
+            [[ "$WORKFLOW_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+            test "$WORKFLOW_HEAD_SHA" = "$GITHUB_SHA"
+            test "$(git rev-parse HEAD)" = "$WORKFLOW_HEAD_SHA"
+            python3 scripts/a6_admin_lineage.py --verify-candidate "$APPROVED_SHA" --head "$WORKFLOW_HEAD_SHA"
           fi
       - name: Conferir CI/CD do SHA exato
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-validation-checks.json
           A6_CHECKS_TIMEOUT_SECONDS: "900"
         run: python3 scripts/a6_auto_deploy.py --wait-checks
@@ -228,6 +251,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           A6_NODE_DIGEST: ${{ inputs.validation_node_digest }}
           A6_JVM_DIGEST: ${{ inputs.validation_jvm_digest }}
           A6_ANNOUNCEMENT_PREVIEW: ${{ inputs.announcement_preview }}
@@ -272,6 +296,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
           A6_REFRESH: live
           A6_IMAGES_DEFERRED: yes
@@ -287,14 +312,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           A6_APPROVED_NODE: ${{ inputs.approved_node_digest }}
           A6_APPROVED_JVM: ${{ inputs.approved_jvm_digest }}
           A6_IMAGE_DIR: ${{ runner.temp }}/a6-images
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          if [[ "$SOURCE_SHA" != "$GITHUB_SHA" ]]; then
-            python3 scripts/a6_admin_lineage.py --verify-candidate "$SOURCE_SHA" --head "$GITHUB_SHA"
+          if [[ "$SOURCE_SHA" = "$GITHUB_SHA" ]]; then
+            if [[ -n "$WORKFLOW_HEAD_SHA" ]]; then
+              [[ "$WORKFLOW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+              test "$WORKFLOW_HEAD_SHA" = "$GITHUB_SHA"
+            fi
+          else
+            [[ "$WORKFLOW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$WORKFLOW_HEAD_SHA" = "$GITHUB_SHA"
+            python3 scripts/a6_admin_lineage.py --verify-candidate "$SOURCE_SHA" --head "$WORKFLOW_HEAD_SHA"
           fi
           python3 scripts/a6_fetch_homologated_images.py
       - name: Autenticar com identidade efêmera
@@ -313,6 +346,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
           A6_REFRESH: live
           A6_WINDOW_ID: ${{ needs.gates.outputs.window }}

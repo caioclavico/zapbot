@@ -1487,9 +1487,13 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         self.assertEqual(len(tree_sha), 64)
         self.assertEqual(compat, [admin_sha, cand_sha])
 
-        # OIDC aceita workflow_head=admin_sha mantendo aud vinculado a cand_sha!
+        # OIDC aceita workflow_head=admin_sha vinculando criptograficamente cand_sha + admin_sha no aud!
         policy = {"repositoryId": "12", "actorId": "45", "bootstrapWindow": "bootstrap"}
-        aud = oidc.binding("gha-777", cand_sha, JVM_0231_DIGEST, NODE_0231_DIGEST, PREVIEW_HASH, check_only=True)
+        aud = oidc.binding(
+            "gha-777", cand_sha, JVM_0231_DIGEST, NODE_0231_DIGEST, PREVIEW_HASH,
+            check_only=True, workflow_head=admin_sha,
+        )
+        self.assertTrue(aud.startswith("urn:odisseu:a6:plan-lineage-with-announcement:v1:check-only:"))
         import base64
         enc = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
         tok = ".".join([
@@ -1529,6 +1533,62 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             signature_check=lambda _k, _m, s: s == b"sig",
         )
         self.assertEqual(exp, 1200)
+        self.assertEqual(
+            oidc.verify_token_head(
+                tok,
+                "gha-777",
+                cand_sha,
+                JVM_0231_DIGEST,
+                NODE_0231_DIGEST,
+                announcement_preview=PREVIEW_HASH,
+                check_only=True,
+                now=lambda: 1000,
+                fetch=lambda *_: {"keys": [{"kid": "k1", "kty": "RSA"}]},
+                signature_check=lambda _k, _m, s: s == b"sig",
+            ),
+            admin_sha,
+        )
+        # Token com aud sem workflow_head (exact-head aud) não pode ser usado quando sha != cand_sha
+        unbound_aud = oidc.binding(
+            "gha-777", cand_sha, JVM_0231_DIGEST, NODE_0231_DIGEST, PREVIEW_HASH, check_only=True
+        )
+        unbound_tok = ".".join([
+            enc(json.dumps({"alg": "RS256", "kid": "k1", "typ": "JWT"}).encode()),
+            enc(json.dumps({
+                "iss": oidc.ISSUER,
+                "aud": unbound_aud,
+                "repository": oidc.REPO,
+                "repository_id": "12",
+                "ref": oidc.REF,
+                "sha": admin_sha,
+                "workflow_ref": oidc.WORKFLOW,
+                "workflow_sha": admin_sha,
+                "event_name": "workflow_dispatch",
+                "run_id": "777",
+                "run_attempt": "1",
+                "actor_id": "45",
+                "runner_environment": "github-hosted",
+                "iat": 990,
+                "nbf": 990,
+                "exp": 1200,
+            }).encode()),
+            enc(b"sig"),
+        ])
+        with self.assertRaisesRegex(oidc.DeployError, "post_v3_auto_proof_invalid"):
+            oidc.verify(
+                unbound_tok,
+                "gha-777",
+                cand_sha,
+                JVM_0231_DIGEST,
+                NODE_0231_DIGEST,
+                policy,
+                announcement_preview=PREVIEW_HASH,
+                check_only=True,
+                workflow_head=admin_sha,
+                now=lambda: 1000,
+                fetch=lambda *_: {"keys": [{"kid": "k1", "kty": "RSA"}]},
+                signature_check=lambda _k, _m, s: s == b"sig",
+            )
 
         # Agora altera 1 byte em arquivo funcional do bot -> DEVE recusar!
         (repo / "src" / "zapbot" / "core.cljs").write_text("(ns zapbot.core)\n(def x 1)\n", encoding="utf-8")
