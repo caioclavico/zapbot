@@ -18,6 +18,8 @@ if __name__ == "__main__" or __package__ is None:
 
 ROOT = Path("/etc/odisseu-a6/retained-rollback-v1")
 KIND = "odisseu-a6-retained-rollback-v1"
+ATTESTATION = "selection-attestation.json"
+ATTESTATION_KIND = "odisseu-a6-retained-selection-attestation-v1"
 ROLES = ("node", "jvm")
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 SHA = re.compile(r"[a-f0-9]{40}\Z")
@@ -200,6 +202,13 @@ def load_committed(root=ROOT, owner=0, volume=VOLUME, backup_root=Path("/var/bac
     _need(receipt == {"result": "archived-stopped-pair", "intentSha256": _digest(intent)},
           "retained_archive_recovery_pending")
     if "replacement" in intent:
+        if os.geteuid() != 0 and not os.access(backup_root, os.R_OK | os.X_OK):
+            # O operador não lê /var/backups (root 0700). A seleção só pode ser
+            # reverificada por root; aqui vale a atestação root-owned, ligada
+            # byte a byte à intenção e à prova do snapshot.
+            _need(_read(root, ATTESTATION, owner) == _attestation(intent, volume),
+                  "retained_fresh_snapshot_selection_unattested")
+            return _CommittedIntent(intent)
         from a6_fresh_snapshot_emission import require_committed_selection
         from a6_production_backup import ProductionBackupError
         try:
@@ -208,6 +217,25 @@ def load_committed(root=ROOT, owner=0, volume=VOLUME, backup_root=Path("/var/bac
         except (ProductionBackupError, OSError, ValueError, TypeError) as exc:
             raise ArchiveError("retained_fresh_snapshot_selection_unverified") from exc
     return _CommittedIntent(intent)
+
+
+def _attestation(intent, volume):
+    return {"kind": ATTESTATION_KIND, "intentSha256": _digest(intent), "volume": volume,
+            "snapshotProofSha256": intent["replacement"]["snapshotProofSha256"]}
+
+
+def attest_selection(root=ROOT, owner=0, volume=VOLUME, backup_root=Path("/var/backups/odisseu-a6")):
+    """Somente root: reverifica a seleção completa e publica a atestação legível ao operador."""
+    _need(os.geteuid() == 0, "retained_attestation_requires_root")
+    committed = load_committed(root, owner, volume, backup_root)
+    _need(committed is not None and "replacement" in committed, "retained_attestation_not_applicable")
+    expected = _attestation(committed, volume)
+    existing = _read(Path(root), ATTESTATION, owner)
+    if existing is None:
+        _publish(Path(root), ATTESTATION, expected)
+    else:
+        _need(existing == expected, "retained_attestation_divergent")
+    return expected
 
 
 def witnessed_mount_exclusions(documents, receipt, volume=VOLUME, replacement=None):
@@ -496,6 +524,8 @@ def main(argv=None):
         verdict = transition(root=ROOT, owner=0, revision=revision, inspect=inspect,
                              rename=only_rename, stable=stable, rollback=args.return_original_names,
                              replacement=replacement)
+        if replacement is not None and verdict == "archived-stopped-pair":
+            attest_selection(ROOT, 0, VOLUME)
         print(json.dumps({"result": verdict, "containersRetained": 2, "datomicUnchanged": True, "hold": True}))
         return 0
 
