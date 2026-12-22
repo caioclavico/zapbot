@@ -1600,6 +1600,58 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                              side_effect=lambda *a: {"phase": "open", "activeOperations": 0}):
             self.assertFalse(baseline.wait_until_idle(lambda *a, **k: None))
 
+    def test_09_operator_uses_root_attestation_for_fresh_snapshot_selection(self):
+        owner = os.geteuid()
+        root = Path(self.tmp.name).resolve() / "retained-attest"
+        root.mkdir(mode=0o755)
+        revision = REV_PREV
+        rows = {}
+        for index, role in enumerate(retained.ROLES):
+            rows[role] = {"id": str(index + 1) * 64, "image": "sha256:" + str(index + 3) * 64,
+                          "before": retained.previous(role), "after": retained.archived(role, revision),
+                          "fingerprint": str(index + 5) * 64}
+        intent = {"kind": retained.KIND, "revision": revision, "volume": retained.VOLUME, "roles": rows,
+                  "replacement": {"definitionSha256": "a" * 64, "snapshotProofSha256": "b" * 64}}
+        retained._publish(root, "intent.json", intent)
+        retained._publish(root, "receipt.json",
+                          {"result": "archived-stopped-pair", "intentSha256": retained._digest(intent)})
+        backup_root = Path(self.tmp.name).resolve() / "backups-root-only"
+        backup_root.mkdir(mode=0o700)
+        as_operator = (patch.object(retained.os, "geteuid", return_value=1002),
+                       patch.object(retained.os, "access", return_value=False))
+
+        # Operador sem leitura de /var/backups: sem atestação, recusa.
+        with as_operator[0], as_operator[1]:
+            with self.assertRaisesRegex(retained.ArchiveError, "selection_unattested"):
+                retained.load_committed(root, owner, retained.VOLUME, backup_root)
+
+        # Root reverifica a seleção completa e só então publica a atestação.
+        with patch.object(retained.os, "geteuid", return_value=0), \
+                patch("a6_fresh_snapshot_emission.require_committed_selection") as full_check:
+            attested = retained.attest_selection(root, owner, retained.VOLUME, backup_root)
+            full_check.assert_called_once_with(backup_root, retained.VOLUME, "b" * 64)
+            self.assertEqual(attested["snapshotProofSha256"], "b" * 64)
+            self.assertEqual(retained.attest_selection(root, owner, retained.VOLUME, backup_root), attested)
+
+        with as_operator[0], as_operator[1]:
+            committed = retained.load_committed(root, owner, retained.VOLUME, backup_root)
+            self.assertEqual(committed["revision"], revision)
+
+        # Atestação divergente (outra prova de snapshot) nunca é aceita.
+        forged = dict(attested, snapshotProofSha256="c" * 64)
+        (root / retained.ATTESTATION).unlink()
+        retained._publish(root, retained.ATTESTATION, forged)
+        with as_operator[0], as_operator[1]:
+            with self.assertRaisesRegex(retained.ArchiveError, "selection_unattested"):
+                retained.load_committed(root, owner, retained.VOLUME, backup_root)
+
+        # Root nunca usa a atestação: a verificação completa continua obrigatória.
+        with patch.object(retained.os, "geteuid", return_value=0), \
+                patch("a6_fresh_snapshot_emission.require_committed_selection",
+                      side_effect=ValueError("selection_missing")):
+            with self.assertRaisesRegex(retained.ArchiveError, "selection_unverified"):
+                retained.load_committed(root, owner, retained.VOLUME, backup_root)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
