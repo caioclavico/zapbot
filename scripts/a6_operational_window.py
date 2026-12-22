@@ -42,6 +42,7 @@ from a6_window_journal import (
     binding_mismatch,
     load,
     retire_aborted,
+    retire_reconciled_pre_cutover,
     retire_unstarted,
     state_dir,
     _contains_secret_material,
@@ -1029,6 +1030,131 @@ def abort_before_cutover(state, window_id, runner, plan, evidence=None):
             "journal": target.name, "backupPreserved": True, "evidence": evidence_report}
 
 
+RECONCILE_AUTHORIZATION = "autorizar-reconciliar-checkpoint-a6"
+PRE_MAINTENANCE_STEPS = frozenset({"authorization", "preflight", "images"})
+
+
+def reconcile_interrupted_checkpoint(
+    state,
+    window_id,
+    runner=None,
+    hold=None,
+    authorization=None,
+):
+    """Arquiva um checkpoint bloqueado antes de manutenção após resolução das colisões.
+
+    Exige:
+    - autorização explícita (autorizar-reconciliar-checkpoint-a6)
+    - hold observado == true (não altera o hold)
+    - deployComplete == false, pending == None, nenhuma etapa de manutenção/backup/cutover iniciada
+    - require_new_window_slots aprovado (sem *-previous e único holder ativo do Datomic)
+    - JVM e Node vivos saudáveis, fase open e WhatsApp READY
+    Preserva o histórico renomeando para a6-window-<windowId>.reconciled-before-cutover.json.
+    """
+    if authorization != RECONCILE_AUTHORIZATION:
+        raise DeployError("reconcile_authorization_required")
+    if not re.fullmatch(
+        r"gha-[0-9]{1,20}|gha-[A-Za-z0-9][A-Za-z0-9_-]{0,59}|odisseu-[a-z0-9-]{3,55}",
+        str(window_id or ""),
+    ):
+        raise DeployError("window_reconcile_refused")
+    runner = runner or _subprocess_runner
+    hold = hold or github_hold()
+    if str(hold.read()).strip().lower() != "true":
+        raise DeployError("reconcile_requires_hold_true")
+
+    directory = state_dir(state)
+    with WindowLock(directory):
+        record = load(directory)
+        if not isinstance(record, dict):
+            raise DeployError("window_reconcile_refused")
+        if (
+            record.get("windowId") != window_id
+            or record.get("deployComplete") is not False
+            or record.get("pending") is not None
+            or record.get("maintenanceEntered") is True
+            or record.get("cutoverStarted") is True
+        ):
+            raise DeployError("window_reconcile_refused")
+        steps = record.get("steps")
+        if not isinstance(steps, list) or not set(steps) <= PRE_MAINTENANCE_STEPS:
+            raise DeployError("window_reconcile_refused")
+        last_completed = record.get("lastCompleted")
+        if last_completed is not None and last_completed not in PRE_MAINTENANCE_STEPS:
+            raise DeployError("window_reconcile_refused")
+
+        direct = getattr(runner(["docker", "info"]), "returncode", 1) == 0
+        if not direct and getattr(runner(["sudo", "-n", "docker", "info"]), "returncode", 1) != 0:
+            raise DeployError("reconcile_docker_unavailable")
+        prefix = ["docker"] if direct else ["sudo", "-n", "docker"]
+        from a6_container_residues import require_new_window_slots
+        from a6_maintenance_ops import jvm_health
+        slots_retained = require_new_window_slots(runner, prefix)
+
+        for service in ("jvm", "node"):
+            name = "odisseu-a6-" + service
+            res_run = runner(prefix + ["inspect", "--format", "{{.State.Running}}", name])
+            res_health = runner(prefix + ["inspect", "--format", "{{.State.Health.Status}}", name])
+            if (
+                getattr(res_run, "returncode", 1) != 0
+                or str(getattr(res_run, "stdout", "") or "").strip() != "true"
+                or getattr(res_health, "returncode", 1) != 0
+                or str(getattr(res_health, "stdout", "") or "").strip() != "healthy"
+            ):
+                raise DeployError("reconcile_live_runtime_unhealthy")
+        if jvm_health(runner, prefix).get("phase") != "open":
+            raise DeployError("reconcile_jvm_not_open")
+        ready = runner(prefix + ["exec", "odisseu-a6-node", "node", "/app/scripts/healthcheck.js"])
+        try:
+            body = json.loads(str(getattr(ready, "stdout", "") or ""))
+        except ValueError as exc:
+            raise DeployError("reconcile_whatsapp_not_ready") from exc
+        if getattr(ready, "returncode", 1) != 0 or body.get("whatsapp") != "READY":
+            raise DeployError("reconcile_whatsapp_not_ready")
+
+        prior_blocked = list(record.get("blocked") or [])
+        binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+        WindowJournal(directory, window_id, binding, data=record).update(
+            reconciledBeforeCutover=True,
+            reconciledBlocked=prior_blocked,
+            deployComplete=False,
+        )
+        saved = load(directory)
+        if (
+            saved is None
+            or saved.get("reconciledBeforeCutover") is not True
+            or saved.get("deployComplete") is True
+        ):
+            raise DeployError("checkpoint_write_failed")
+        target = retire_reconciled_pre_cutover(directory, saved)
+        if (directory / JOURNAL).exists() or not target.is_file():
+            raise DeployError("checkpoint_write_failed")
+        audit_path = write_audit(
+            directory,
+            {
+                "kind": "checkpoint-reconciled-before-cutover",
+                "windowId": window_id,
+                "journal": target.name,
+                "priorBlocked": prior_blocked,
+                "priorSteps": list(steps),
+                "retainedArchiveVerified": bool(slots_retained),
+                "hold": "true",
+                "deployComplete": False,
+            },
+        )
+    return {
+        "windowId": window_id,
+        "archived": True,
+        "deleted": False,
+        "deployComplete": False,
+        "containersTouched": False,
+        "holdChanged": False,
+        "retainedArchiveVerified": bool(slots_retained),
+        "journal": target.name,
+        "audit": Path(audit_path).name,
+    }
+
+
 def close_before_authorization(state):
     """Arquiva a janela aberta antes de authorization. Preserva o diário e não mexe no hold."""
     directory = state_dir(state)
@@ -1095,6 +1221,28 @@ def cli(argv=None):
             result = close_before_authorization(_state_from_env())
             print(json.dumps(result, ensure_ascii=False))
             return 0
+        if (
+            len(argv) == 4
+            and argv[0] == "--reconcile-interrupted-checkpoint"
+            and argv[2] == "--authorization"
+        ):
+            result = reconcile_interrupted_checkpoint(
+                _state_from_env(),
+                argv[1],
+                authorization=argv[3],
+            )
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if argv[:1] == ["--snapshot-proof-finish"] and len(argv) == 2:
+            from a6_snapshot_window_producer import finish_snapshot_proof
+            result = finish_snapshot_proof(
+                argv[1],
+                state=_state_from_env(),
+                runner=_subprocess_runner,
+                hold=github_hold(),
+            )
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         if argv[:1] == ["--verify-github-app"]:
             result = verify_github_app(_state_from_env())
             print(json.dumps(result, ensure_ascii=False))
@@ -1127,11 +1275,27 @@ def cli(argv=None):
         digest = os.environ.get("A6_" + service.upper() + "_SECCOMP_SHA256")
         if path and digest:
             profiles[service] = (path, digest)
+    announcement_mode = os.environ.get("A6_RELEASE_ANNOUNCEMENT")
+    panel_approval = None
     batch_scope = os.environ.get("A6_RELEASE_BATCH_SCOPE")
-    if batch_scope is not None:
+    if announcement_mode == "after-verified-panel-receipt":
+        from a6_release_announcement import approved_panel
+        try:
+            panel_approval = approved_panel(
+                os.environ.get("A6_WINDOW_ID") or "",
+                os.environ.get("A6_IMAGE_SHA") or "",
+                os.environ.get("A6_RELEASE_ANNOUNCEMENT_PREVIEW") or "",
+            )
+            if batch_scope is not None and batch_scope != panel_approval["batchScope"]:
+                raise ValueError("announcement_batch_scope_invalid")
+            batch_scope = panel_approval["batchScope"]
+        except (OSError, ValueError, KeyError, TypeError):
+            print("announcement_approval_unavailable", file=sys.stderr)
+            return 2
+    elif batch_scope is not None:
         from a6_release_announcement import _approved
         try:
-            if os.environ.get("A6_RELEASE_ANNOUNCEMENT") != "after-verified-receipt":
+            if announcement_mode != "after-verified-receipt":
                 raise ValueError("announcement_batch_scope_invalid")
             approved = _approved(os.environ.get("A6_WINDOW_ID"), os.environ.get("A6_IMAGE_SHA"))
             release = approved["announcement"]["release"]
@@ -1140,6 +1304,7 @@ def cli(argv=None):
         except (OSError, ValueError, KeyError, TypeError):
             print("announcement_batch_scope_invalid", file=sys.stderr)
             return 2
+    announce_enabled = announcement_mode in ("after-verified-receipt", "after-verified-panel-receipt")
     materializer = Materializer(prefix, profiles=profiles,
                                v3_release=os.environ.get(RELEASE_ENV) == RELEASE_MODE,
                                private_dashboard_profile=os.environ.get("A6_PRIVATE_DASHBOARD_PROFILE"),
@@ -1147,10 +1312,8 @@ def cli(argv=None):
                                retrospective_group=os.environ.get("A6_RETROSPECTIVA_LIVE_GROUP"),
                                retrospective_all=os.environ.get("A6_RETROSPECTIVA_ALL_GROUPS"),
                                retrospective_require_history=os.environ.get("A6_RETROSPECTIVA_REQUIRE_HISTORY_GROUPS"),
-                               announcement_window=os.environ.get("A6_WINDOW_ID") if
-                               os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None,
-                               announcement_sha=os.environ.get("A6_IMAGE_SHA") if
-                               os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt" else None,
+                               announcement_window=os.environ.get("A6_WINDOW_ID") if announce_enabled else None,
+                               announcement_sha=os.environ.get("A6_IMAGE_SHA") if announce_enabled else None,
                                announcement_batch_scope=batch_scope)
     window_hold = MemoryHold("true") if protection_stage else github_hold()
     report = execute_window(
@@ -1171,12 +1334,12 @@ def cli(argv=None):
         key: report.get(key)
         for key in ("deployComplete", "blocked", "hold", "steps", "next", "datomicRestored", "decisions")
     }
-    if (not protection_stage and os.environ.get("A6_RELEASE_ANNOUNCEMENT") == "after-verified-receipt"
-            and report.get("deployComplete") is True):
+    if (not protection_stage and announce_enabled and report.get("deployComplete") is True):
         try:
             from a6_release_announcement import post_confirmed
             public["announcement"] = post_confirmed(report, dict(os.environ), _state_from_env(),
-                                                      prefix, window_hold)
+                                                      prefix, window_hold,
+                                                      panel_approval=panel_approval)
         except (DeployError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             public["announcement"] = "announcement-verification-pending"
     print(json.dumps(public, ensure_ascii=False))

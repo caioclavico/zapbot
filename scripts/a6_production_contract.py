@@ -61,10 +61,12 @@ NODE_ENV_KEYS = (
 
 
 def preserved_legacy_container_name(name):
-    """Names of archived rollback containers that must remain stopped and preserved."""
+    """Names of archived rollback or preserved historical containers that must remain stopped."""
     return bool(re.fullmatch(
-        r"odisseu-a6-(?:jvm|node)-(?:previous-archived-janela-[0-9]{8}-[0-9]{4}"
-        r"|rollback-[0-9a-f]{7,40})",
+        r"odisseu-a6-(?:(?:jvm|node)-(?:previous-archived-janela-[A-Za-z0-9_-]+"
+        r"|rollback-[0-9a-f]{7,40})"
+        r"|scope-reader-[a-z0-9-]+"
+        r"|guarded-(?:reader|rollback)-[a-z0-9-]+)",
         str(name or ""),
     ))
 

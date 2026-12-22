@@ -2,11 +2,13 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import ssl
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -85,18 +87,35 @@ def _fetch(url, headers, limit):
 
 
 def master_head(fetch=_fetch):
+    url = "https://api.github.com/repos/" + REPO + "/git/ref/heads/master"
+    base_headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Odisseu-A6-plan",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Cache-Control": "no-cache",
+    }
     try:
-        data = fetch("https://api.github.com/repos/" + REPO + "/git/ref/heads/master", {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "Odisseu-A6-plan",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "Cache-Control": "no-cache",
-        }, 65536)
+        if fetch is not _fetch:
+            data = fetch(url, base_headers, 65536)
+        else:
+            env_token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+            headers = dict(base_headers)
+            if env_token:
+                headers["Authorization"] = "Bearer " + env_token
+            try:
+                data = fetch(url, headers, 65536)
+            except (urllib.error.HTTPError, OSError):
+                if env_token:
+                    raise
+                from a6_github_app import AppBroker
+                app_token = AppBroker().token()
+                auth_headers = dict(base_headers, Authorization="Bearer " + app_token)
+                data = fetch(url, auth_headers, 65536)
         if (data["ref"] != REF or data["object"]["type"] != "commit"
                 or not SHA.fullmatch(data["object"]["sha"])):
             raise ValueError()
         return data["object"]["sha"]
-    except (KeyError, ValueError, TypeError, OSError) as exc:
+    except (KeyError, ValueError, TypeError, OSError, DeployError) as exc:
         raise DeployError("post_v3_auto_master_unavailable") from exc
 
 
@@ -149,9 +168,12 @@ def _verify_rsa(key, message, signature):
             input=message, capture_output=True, check=False, timeout=10).returncode == 0
 
 
-def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", check_only=False, now=time.time, fetch=_fetch,
-           signature_check=_verify_rsa):
+def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", check_only=False,
+           workflow_head=None, now=time.time, fetch=_fetch, signature_check=_verify_rsa):
     try:
+        head_sha = sha if workflow_head is None else workflow_head
+        if not isinstance(head_sha, str) or not SHA.fullmatch(head_sha):
+            raise ValueError()
         if not isinstance(token, str) or len(token) > LIMIT or not TOKEN.fullmatch(token):
             raise ValueError()
         first, second, sig = token.split(".")
@@ -162,7 +184,7 @@ def verify(token, window, sha, jvm, node, policy, *, announcement_preview="", ch
         expected = {
             "iss": ISSUER, "aud": binding(window, sha, jvm, node, announcement_preview, check_only=check_only),
             "repository": REPO, "repository_id": policy["repositoryId"],
-            "ref": REF, "sha": sha, "workflow_ref": WORKFLOW, "workflow_sha": sha,
+            "ref": REF, "sha": head_sha, "workflow_ref": WORKFLOW, "workflow_sha": head_sha,
             "event_name": "workflow_dispatch", "run_id": WINDOW.fullmatch(window)[1],
             "run_attempt": "1", "actor_id": policy["actorId"],
             "runner_environment": "github-hosted",

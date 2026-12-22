@@ -158,7 +158,14 @@ def _collect():
     else:
         node_state = _stopped_node_state(node)
     marker = (Path(DATOMIC_SOURCE) / '.a6-maintenance/bridge-maintenance.edn').read_text()
-    return Collection('docker-inspect-subprocess', tuple(docs), _read(['ps', '-eo', 'args']),
+    try:
+        from a6_retained_rollback import load_committed, witnessed_mount_exclusions
+        committed = load_committed()
+        excluded = witnessed_mount_exclusions(docs, committed, DATOMIC_VOLUME) if committed is not None else frozenset()
+    except Exception:
+        excluded = frozenset()
+    filtered_docs = tuple(d for d in docs if d.get('Id') not in excluded)
+    return Collection('docker-inspect-subprocess', filtered_docs, _read(['ps', '-eo', 'args']),
                       _token(marker, ':phase').lstrip(':'), node_state.get('phase'),
                       _jvm_active_writes(marker), _node_active_operations(node_state),
                       DATOMIC_VOLUME, 'odisseu-a6-jvm'), vm
@@ -326,7 +333,28 @@ def cli(argv=None):
     post_ops = ('--post-v3-preflight', '--post-v3-backup', '--post-v3-audit', '--post-v3-status',
                 '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan',
                 '--post-v3-auto-plan', '--post-v3-auto-plan-check')
-    if len(args) != 2 or args[0] not in ('--backup', '--ensure', '--preflight', '--status', *post_ops):
+    actions = {
+        '--snapshot-proof-begin': 'begin',
+        '--snapshot-proof-source': 'source',
+        '--snapshot-proof-submit': 'submit',
+        '--snapshot-proof-seal': 'seal',
+        '--snapshot-proof-finish': 'finish',
+        '--snapshot-proof-drain': 'drain',
+        '--snapshot-proof-reopen': 'reopen',
+    }
+    if len(args) == 2 and args[0] in actions:
+        from a6_snapshot_window_host import main as snapshot_host_main
+        try:
+            result = snapshot_host_main(args[1], action=actions[args[0]])
+        except (ProductionBackupError, DeployError, OSError, KeyError, TypeError, ValueError) as exc:
+            reason = str(exc)
+            if not re.fullmatch(r'snapshot_[a-z0-9_]{2,90}', reason):
+                reason = 'snapshot_protected_window_refused'
+            print('backup_admin_blocked ' + reason, file=sys.stderr)
+            return 2
+        print(json.dumps(result))
+        return 0
+    if len(args) != 2 or args[0] not in ('--backup', '--ensure', '--preflight', '--status', '--snapshot-status', *post_ops):
         print('uso: a6-root-backup --preflight|--backup|--ensure|--status WINDOW_ID', file=sys.stderr)
         return 2
     try:
@@ -347,6 +375,13 @@ def cli(argv=None):
                     import a6_post_v3_backup as post
                     result = post.preflight(args[1]) if action == 'preflight' else (
                         getattr(post, action)(sys.modules[__name__], args[1]))
+            elif args[0] == '--snapshot-status':
+                from a6_fresh_snapshot_emission import fresh_status
+                from a6_snapshot_archive_link import ComputeRead
+                from a6_production_contract import VM
+                destination = _destination(args[1])
+                preflight(destination / 'data')
+                result = fresh_status(destination, DATOMIC_VOLUME, ComputeRead(VM["project"], VM["zone"]))
             else:
                 result = ({'ready': True, **preflight(BACKUP_ROOT / args[1] / 'data')}
                       if args[0] == '--preflight' else

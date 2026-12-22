@@ -52,12 +52,13 @@ def _approved(window, sha):
         raise ValueError('wrong_approval')
     return v
 
-def approved_panel(window, sha, preview):
+def approved_panel(window, sha, preview, *, panel_path=PANEL_CONFIG):
     """Load private root-enrolled text and recipient scope; no group IDs are returned to the panel."""
-    v=_trusted_config(PANEL_CONFIG,24000)
+    v=_trusted_config(Path(panel_path),24000)
     keys={'imageSha','expectedPreview','approvalMessageId','announcement','groups'}
     if (type(v) is not dict or set(v)!=keys or v['imageSha']!=sha or v['expectedPreview']!=preview
-        or not re.fullmatch(r'[a-f0-9]{40}',sha) or not re.fullmatch(r'gha-[1-9][0-9]{0,19}',window)
+        or not re.fullmatch(r'[a-f0-9]{40}',sha)
+        or not re.fullmatch(r'(?:gha-[1-9][0-9]{0,19}|odisseu-[a-z0-9-]{3,55})',window)
         or not re.fullmatch(r'[a-f0-9]{64}',preview)
         or type(v['approvalMessageId']) is not str or not 1<=len(v['approvalMessageId'].strip())<=200):
         raise ValueError('announcement_approval_mismatch')

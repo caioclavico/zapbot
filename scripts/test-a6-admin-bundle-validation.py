@@ -22,6 +22,12 @@ EXPECTED = (
     "a6_post_v3_upgrade.py", "a6_window_journal.py", "a6_v3_release_gate.py",
     "a6_admin_backup_client.py", "a6_auto_deploy.py", "a6_container_residues.py", "a6_runtime_materialize.py", "a6_release_announcement.py",
     "a6_oauth_scope_transition.py", "a6_post_v3_plan.py", "a6_plan_oidc.py",
+    "a6_recovery_admission.py", "a6_admin_lineage.py", "a6_operational_baseline.py",
+    "a6_retained_rollback.py", "a6_node_topology_normalize.py", "a6_web_release_package.py",
+    "a6_snapshot_backup.py", "a6_rollback_replacement.py", "a6_snapshot_archive_link.py",
+    "a6_fresh_snapshot_emission.py", "a6_restore_disk_observation.py",
+    "a6_snapshot_audit_coordinator.py", "a6_snapshot_operation_poll.py",
+    "a6_snapshot_window_producer.py", "a6_snapshot_window_host.py",
     "a6-operational-window.sh", "a6-hold-recovery.sh", "bundle-manifest.json",
 )
 

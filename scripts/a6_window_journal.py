@@ -177,6 +177,10 @@ class WindowLock:
     def acquire(self):
         try:
             fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o600)
+            if os.geteuid() == 0:
+                parent_st = self.path.parent.stat()
+                if os.fstat(fd).st_uid != parent_st.st_uid:
+                    os.fchown(fd, parent_st.st_uid, parent_st.st_gid)
         except OSError as exc:
             raise DeployError("checkpoint_write_failed") from exc
         try:
@@ -421,6 +425,22 @@ def retire_aborted(directory, data):
     if not window_id or Path(window_id).name != window_id:
         raise DeployError("window_abort_refused")
     target = Path(directory) / ("a6-window-%s.aborted-before-cutover.json" % window_id)
+    if target.exists() or target.is_symlink():
+        raise DeployError("checkpoint_indeterminate")
+    try:
+        os.replace(Path(directory) / JOURNAL, target)
+    except OSError as exc:
+        raise DeployError("checkpoint_write_failed") from exc
+    _fsync_dir(directory)
+    return target
+
+
+def retire_reconciled_pre_cutover(directory, data):
+    """Arquiva um checkpoint interrompido antes de manutenção após resolução das colisões."""
+    window_id = str(data.get("windowId") or "")
+    if not window_id or Path(window_id).name != window_id:
+        raise DeployError("window_reconcile_refused")
+    target = Path(directory) / ("a6-window-%s.reconciled-before-cutover.json" % window_id)
     if target.exists() or target.is_symlink():
         raise DeployError("checkpoint_indeterminate")
     try:
