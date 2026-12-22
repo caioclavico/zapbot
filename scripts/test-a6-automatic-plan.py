@@ -218,6 +218,73 @@ class CheckTransportTests(unittest.TestCase):
             with self.assertRaisesRegex(client.ProductionBackupError, "post_v3_auto_check_invalid"):
                 client.automatic_plan_check(source, spec, "dry-proof")
 
+    def test_oidc_binding_and_verify_token_head_preserve_exact_mode_and_pin_lineage_head(self):
+        admin_head = "c" * 40
+        other_head = "d" * 40
+        preview = "9" * 64
+        header = {"alg": "RS256", "kid": "k1", "typ": "JWT"}
+
+        def make_tok(aud, head_sha):
+            claims = {
+                "iss": proof.ISSUER, "aud": aud,
+                "repository": proof.REPO, "repository_id": POLICY["repositoryId"],
+                "ref": proof.REF, "sha": head_sha, "workflow_ref": proof.WORKFLOW, "workflow_sha": head_sha,
+                "event_name": "workflow_dispatch", "run_id": "123", "run_attempt": "1",
+                "actor_id": POLICY["actorId"], "runner_environment": "github-hosted",
+                "nbf": 950, "iat": 950, "exp": 1250,
+            }
+            body = ".".join(enc(json.dumps(part).encode()) for part in (header, claims))
+            return body + "." + enc(b"sig")
+
+        # Modo exact-head preserva domínios originais sem regressão
+        self.assertTrue(proof.binding(WINDOW, SHA, JVM, NODE).startswith("urn:odisseu:a6:plan:v1:"))
+        self.assertEqual(proof.binding(WINDOW, SHA, JVM, NODE), proof.binding(WINDOW, SHA, JVM, NODE, workflow_head=SHA))
+        self.assertTrue(
+            proof.binding(WINDOW, SHA, JVM, NODE, preview, check_only=True).startswith(
+                "urn:odisseu:a6:plan-with-announcement:v1:check-only:"
+            )
+        )
+        # Modo admin-lineage usa domínio separado vinculado a workflow_head
+        lin_aud = proof.binding(WINDOW, SHA, JVM, NODE, preview, workflow_head=admin_head)
+        self.assertTrue(lin_aud.startswith("urn:odisseu:a6:plan-lineage-with-announcement:v1:"))
+        self.assertNotEqual(lin_aud, proof.binding(WINDOW, SHA, JVM, NODE, preview, workflow_head=other_head))
+
+        tok_exact = make_tok(proof.binding(WINDOW, SHA, JVM, NODE, preview), SHA)
+        self.assertEqual(
+            proof.verify_token_head(
+                tok_exact, WINDOW, SHA, JVM, NODE,
+                announcement_preview=preview, now=lambda: 1000,
+                fetch=lambda *_: {"keys": [{"kid": "k1", "kty": "RSA"}]},
+                signature_check=lambda _k, _m, s: s == b"sig",
+            ),
+            SHA,
+        )
+        tok_lin = make_tok(lin_aud, admin_head)
+        self.assertEqual(
+            proof.verify_token_head(
+                tok_lin, WINDOW, SHA, JVM, NODE,
+                announcement_preview=preview, now=lambda: 1000,
+                fetch=lambda *_: {"keys": [{"kid": "k1", "kty": "RSA"}]},
+                signature_check=lambda _k, _m, s: s == b"sig",
+            ),
+            admin_head,
+        )
+        # Replay de token admin_head contra other_head ou assinatura inválida é recusado
+        with self.assertRaisesRegex(DeployError, "post_v3_auto_proof_invalid"):
+            proof.verify(
+                tok_lin, WINDOW, SHA, JVM, NODE, POLICY,
+                announcement_preview=preview, workflow_head=other_head, now=lambda: 1000,
+                fetch=lambda *_: {"keys": [{"kid": "k1", "kty": "RSA"}]},
+                signature_check=lambda _k, _m, s: s == b"sig",
+            )
+        with self.assertRaisesRegex(DeployError, "post_v3_auto_proof_invalid"):
+            proof.verify_token_head(
+                tok_lin, WINDOW, SHA, JVM, NODE,
+                announcement_preview=preview, now=lambda: 1000,
+                fetch=lambda *_: {"keys": [{"kid": "k1", "kty": "RSA"}]},
+                signature_check=lambda *_: False,
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

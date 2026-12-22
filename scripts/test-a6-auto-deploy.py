@@ -1269,7 +1269,9 @@ class AdminLineageWorkflowTests(unittest.TestCase):
         self.runtime_sha = git("rev-parse", "HEAD")
         git("checkout", "master")
 
-    def _base_check_env(self, auto, workflow_sha, approved_sha, hold="true", preview=""):
+    def _base_check_env(self, auto, workflow_sha, approved_sha, hold="true", preview="", workflow_head_sha=None):
+        if workflow_head_sha is None:
+            workflow_head_sha = workflow_sha if (approved_sha and approved_sha != workflow_sha) else ""
         env = {
             "GITHUB_ACTIONS": "true",
             "GITHUB_EVENT_NAME": "workflow_dispatch",
@@ -1279,6 +1281,7 @@ class AdminLineageWorkflowTests(unittest.TestCase):
             "GITHUB_RUN_ID": "77",
             "GITHUB_SHA": workflow_sha,
             "APPROVED_SHA": approved_sha,
+            "WORKFLOW_HEAD_SHA": workflow_head_sha,
             "A6_PLAN_VALIDATION_ENABLED": "true",
             auto.HOLD: hold,
             "A6_CHECKS_PATH": str(Path(self.tmp.name) / "checks.json"),
@@ -1334,7 +1337,7 @@ class AdminLineageWorkflowTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, json.dumps(receipt), "")
 
         # 1. Caso admin-lineage válido: master_head() retorna workflow_sha (admin_sha) antes e depois do SSH,
-        #    enquanto OIDC audience, A6_IMAGE_SHA e receipt permanecem vinculados a cand_sha.
+        #    OIDC audience vincula cand_sha + admin_sha, e A6_IMAGE_SHA/receipt permanecem vinculados a cand_sha.
         head_reads = [self.admin_sha, self.admin_sha]
         stdout = io.StringIO()
         with (patch.object(auto, "__file__", str(fake_script)),
@@ -1348,9 +1351,34 @@ class AdminLineageWorkflowTests(unittest.TestCase):
         self.assertIn("A6_IMAGE_SHA=" + self.cand_sha, calls[0][0][-1])
         self.assertIn("A6_AUTO_DEPLOY=check-plan-oidc", calls[0][0][-1])
         self.assertEqual(json.loads(calls[0][1]["input"]), {"proof": "hdr.pay.sig", "announcementPreview": preview})
-        self.assertIn("urn:odisseu:a6:plan-with-announcement:v1:check-only:", mint.call_args.args[2])
+        self.assertIn("urn:odisseu:a6:plan-lineage-with-announcement:v1:check-only:", mint.call_args.args[2])
         emitted = json.loads(stdout.getvalue().strip())
         self.assertEqual(emitted["sha"], self.cand_sha)
+
+        # 1b. Modo exact-head sem regressão: aceita WORKFLOW_HEAD_SHA="" e WORKFLOW_HEAD_SHA==GITHUB_SHA,
+        #     preservando domínio OIDC original urn:odisseu:a6:plan-with-announcement:v1:check-only:.
+        self._write_checks(self.admin_sha)
+        exact_receipt = {**receipt, "sha": self.admin_sha}
+        for exact_wf_head in ("", self.admin_sha):
+            exact_env = self._base_check_env(
+                auto, self.admin_sha, self.admin_sha, hold="true", preview=preview, workflow_head_sha=exact_wf_head
+            )
+            exact_reads = [self.admin_sha, self.admin_sha]
+            exact_out = io.StringIO()
+            with (patch.object(auto, "__file__", str(fake_script)),
+                  patch("a6_plan_oidc.master_head", side_effect=lambda: exact_reads.pop(0)),
+                  patch("a6_plan_oidc.mint", return_value="hdr.pay.sig") as exact_mint,
+                  patch.object(auto, "assess_provisioning", return_value={"ok": True}),
+                  contextlib.redirect_stdout(exact_out)):
+                self.assertEqual(
+                    auto._runner_check_plan(
+                        exact_env, lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, json.dumps(exact_receipt), "")
+                    ),
+                    0,
+                )
+            self.assertIn("urn:odisseu:a6:plan-with-announcement:v1:check-only:", exact_mint.call_args.args[2])
+            self.assertEqual(json.loads(exact_out.getvalue().strip())["sha"], self.admin_sha)
+        self._write_checks(self.cand_sha)
 
         # 2. Recusa se master_head() mudar na releitura final (mesmo que mude para outro commit admin ou reverta para cand_sha).
         for drifted in (self.future_admin_sha, self.cand_sha):
@@ -1364,10 +1392,14 @@ class AdminLineageWorkflowTests(unittest.TestCase):
                 self.assertEqual(auto._runner_check_plan(env, remote), 2)
             self.assertEqual(err.getvalue().strip(), "post_v3_auto_check_invalid")
 
-        # 3. Recusa antes do SSH se master_head() inicial divergir de workflow_sha, se HOLD != true,
-        #    se APPROVED_SHA não for ancestral (sibling) ou se houver mutação de runtime (runtime_sha).
+        # 3. Recusa antes do SSH se WORKFLOW_HEAD_SHA estiver ausente/alterado, se master_head() inicial divergir,
+        #    se HOLD != true, se APPROVED_SHA não for ancestral (sibling) ou se houver mutação de runtime (runtime_sha).
         calls.clear()
         for bad_env, initial_head, expected_err in (
+            (self._base_check_env(auto, self.admin_sha, self.cand_sha, workflow_head_sha=""), self.admin_sha, "post_v3_auto_check_target_changed"),
+            (self._base_check_env(auto, self.admin_sha, self.cand_sha, workflow_head_sha=self.future_admin_sha), self.admin_sha, "post_v3_auto_check_target_changed"),
+            (self._base_check_env(auto, self.admin_sha, self.cand_sha, workflow_head_sha=self.cand_sha), self.admin_sha, "post_v3_auto_check_target_changed"),
+            (self._base_check_env(auto, self.admin_sha, self.admin_sha, workflow_head_sha=self.cand_sha), self.admin_sha, "post_v3_auto_check_target_changed"),
             (env, self.cand_sha, "post_v3_auto_check_target_changed"),
             (env, self.future_admin_sha, "post_v3_auto_check_target_changed"),
             (self._base_check_env(auto, self.admin_sha, self.cand_sha, hold="false"), self.admin_sha, "post_v3_auto_check_not_authorized"),
@@ -1398,6 +1430,108 @@ class AdminLineageWorkflowTests(unittest.TestCase):
                 2,
             )
         self.assertEqual(err.getvalue().strip(), "post_v3_auto_check_invalid")
+
+    def test_workflow_head_sha_input_contract_exact_and_admin_lineage_and_yaml(self):
+        import contextlib
+        import io
+        import a6_auto_deploy as auto
+
+        fake_script = self.repo / "scripts" / "a6_auto_deploy.py"
+        workflow_file = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "a6-auto-deploy.yml"
+        yaml_text = workflow_file.read_text(encoding="utf-8")
+        for expected_snippet in (
+            "approved_sha:",
+            "workflow_head_sha:",
+            "approved_node_digest:",
+            "approved_jvm_digest:",
+            "announcement_preview:",
+            "validate_plan:",
+            "WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}",
+            "name: a6-plan-validation-${{ github.sha }}-${{ github.run_id }}",
+            "path: ${{ runner.temp }}/a6-plan-validation.json",
+        ):
+            self.assertIn(expected_snippet, yaml_text)
+        self.assertGreaterEqual(yaml_text.count("WORKFLOW_HEAD_SHA: ${{ inputs.workflow_head_sha }}"), 8)
+
+        with patch.object(auto, "__file__", str(fake_script)):
+            # Exact-head aceita WORKFLOW_HEAD_SHA vazio ou idêntico a GITHUB_SHA
+            self.assertEqual(
+                auto._candidate_and_head_sha({"GITHUB_SHA": self.cand_sha, "APPROVED_SHA": self.cand_sha, "WORKFLOW_HEAD_SHA": ""}),
+                (self.cand_sha, self.cand_sha),
+            )
+            self.assertEqual(
+                auto._candidate_and_head_sha({"GITHUB_SHA": self.cand_sha, "APPROVED_SHA": self.cand_sha, "WORKFLOW_HEAD_SHA": self.cand_sha}),
+                (self.cand_sha, self.cand_sha),
+            )
+            # Exact-head recusa WORKFLOW_HEAD_SHA divergente ou malformado
+            for bad_declared in (self.admin_sha, "invalido"):
+                with self.assertRaisesRegex(DeployError, "workflow_head_mismatch"):
+                    auto._candidate_and_head_sha({
+                        "GITHUB_SHA": self.cand_sha,
+                        "APPROVED_SHA": self.cand_sha,
+                        "WORKFLOW_HEAD_SHA": bad_declared,
+                    })
+            # Admin-lineage exige WORKFLOW_HEAD_SHA == GITHUB_SHA (recusa ausente ou alterado)
+            for bad_declared in ("", self.cand_sha, self.future_admin_sha, "not-a-sha"):
+                with self.assertRaisesRegex(DeployError, "workflow_head_mismatch"):
+                    auto._candidate_and_head_sha({
+                        "GITHUB_SHA": self.admin_sha,
+                        "APPROVED_SHA": self.cand_sha,
+                        "WORKFLOW_HEAD_SHA": bad_declared,
+                    })
+            self.assertEqual(
+                auto._candidate_and_head_sha({
+                    "GITHUB_SHA": self.admin_sha,
+                    "APPROVED_SHA": self.cand_sha,
+                    "WORKFLOW_HEAD_SHA": self.admin_sha,
+                }),
+                (self.cand_sha, self.admin_sha),
+            )
+
+            # CLI --read-hold, --wait-checks, --gate e --cutover recusam WORKFLOW_HEAD_SHA ausente/alterado antes de seguir
+            self._write_checks(self.cand_sha)
+            for cli_args in (
+                ["--read-hold"],
+                ["--wait-checks"],
+                ["--gate"],
+                ["--cutover"],
+            ):
+                for bad_declared in ("", self.future_admin_sha):
+                    bad_cli_env = {
+                        **self._base_check_env(auto, self.admin_sha, self.cand_sha, hold="false", workflow_head_sha=bad_declared),
+                        "A6_WINDOW_ID": "gha-77",
+                        "ODISSEU_GCP_PROJECT": VM["project"],
+                        "ODISSEU_GCP_ZONE": VM["zone"],
+                        "ODISSEU_GCP_INSTANCE": VM["instance"],
+                        "ODISSEU_GCP_WIF_PROVIDER": "projects/123456/locations/global/workloadIdentityPools/p/providers/gh",
+                        "ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT": "odisseu-a6-deploy@project-0c376d92-b0fe-4bf0-a4f.iam.gserviceaccount.com",
+                    }
+                    err = io.StringIO()
+                    out = io.StringIO()
+                    with (patch.dict(os.environ, bad_cli_env, clear=True),
+                          contextlib.redirect_stdout(out),
+                          contextlib.redirect_stderr(err)):
+                        rc = auto.cli(cli_args)
+                    self.assertEqual(rc, 2)
+                    self.assertIn("workflow_head_mismatch", err.getvalue() + out.getvalue())
+                # E em modo exact-head, WORKFLOW_HEAD_SHA divergente também é recusado
+                bad_exact_env = {
+                    **self._base_check_env(auto, self.cand_sha, self.cand_sha, hold="false", workflow_head_sha=self.admin_sha),
+                    "A6_WINDOW_ID": "gha-77",
+                    "ODISSEU_GCP_PROJECT": VM["project"],
+                    "ODISSEU_GCP_ZONE": VM["zone"],
+                    "ODISSEU_GCP_INSTANCE": VM["instance"],
+                    "ODISSEU_GCP_WIF_PROVIDER": "projects/123456/locations/global/workloadIdentityPools/p/providers/gh",
+                    "ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT": "odisseu-a6-deploy@project-0c376d92-b0fe-4bf0-a4f.iam.gserviceaccount.com",
+                }
+                err = io.StringIO()
+                out = io.StringIO()
+                with (patch.dict(os.environ, bad_exact_env, clear=True),
+                      contextlib.redirect_stdout(out),
+                      contextlib.redirect_stderr(err)):
+                    rc = auto.cli(cli_args)
+                self.assertEqual(rc, 2)
+                self.assertIn("workflow_head_mismatch", err.getvalue() + out.getvalue())
 
     def test_effective_candidate_head_rejects_revert_to_candidate_when_workflow_is_descendant(self):
         import a6_auto_deploy as auto
@@ -1471,14 +1605,18 @@ class AdminLineageWorkflowTests(unittest.TestCase):
         ).split(b"=")[1].strip().decode()
         enc_b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
         jwks_doc = {"keys": [{"kid": "k1", "kty": "RSA", "n": enc_b64(bytes.fromhex(modulus_hex)), "e": "AQAB"}]}
-        real_oidc_verify = oidc.verify
 
-        def make_oidc(workflow_head, cand_sha, window="gha-88", jvm=JVM, node=NODE, ann=preview, check_only=False):
+        def make_oidc(workflow_head, cand_sha, window="gha-88", jvm=JVM, node=NODE,
+                      ann=preview, check_only=False, aud_override=None):
             now_ts = int(__import__("time").time())
             header = {"alg": "RS256", "kid": "k1", "typ": "JWT"}
+            lineage_head = workflow_head if workflow_head != cand_sha else ""
+            aud = aud_override or oidc.binding(
+                window, cand_sha, jvm, node, ann, check_only=check_only, workflow_head=lineage_head
+            )
             claims = {
                 "iss": oidc.ISSUER,
-                "aud": oidc.binding(window, cand_sha, jvm, node, ann, check_only=check_only),
+                "aud": aud,
                 "repository": oidc.REPO,
                 "repository_id": policy["repositoryId"],
                 "ref": oidc.REF,
@@ -1577,6 +1715,11 @@ class AdminLineageWorkflowTests(unittest.TestCase):
                 return {**panel_result, "windowId": win, "imageSha": sha}
 
             started = []
+            prepared = []
+
+            def fake_prepare(item, *_args):
+                prepared.append(item["sha"])
+                return True
 
             def fake_starter(item, gate, env, _dir):
                 self.assertEqual(gate.read(), "true")
@@ -1596,8 +1739,7 @@ class AdminLineageWorkflowTests(unittest.TestCase):
                     patch("a6_production_deploy.observe_gce", return_value={"instance": "odisseu-core"}),
                     patch("a6_operational_window.github_hold", return_value=hold),
                     patch("a6_plan_oidc.master_head", side_effect=next_head),
-                    patch("a6_plan_oidc.verify",
-                          side_effect=lambda *a, **kw: real_oidc_verify(*a, fetch=lambda *_: jwks_doc, **kw)),
+                    patch("a6_plan_oidc._fetch", side_effect=lambda *_: jwks_doc),
                     patch.object(post_plan.os, "geteuid", return_value=0),
                     patch.object(post_plan, "PLAN_ROOT", plan_dir),
                     patch.object(post_plan, "_private"),
@@ -1610,7 +1752,7 @@ class AdminLineageWorkflowTests(unittest.TestCase):
                                  else json.loads((plan_dir / (w + ".json")).read_text(encoding="utf-8"))),
                     patch("a6_admin_backup_client.automatic_plan", side_effect=fake_auto_plan),
                     patch.object(auto, "bound_post_v3_plan", side_effect=fake_bound),
-                    patch.object(auto, "prepare_for_window", return_value=True),
+                    patch.object(auto, "prepare_for_window", side_effect=fake_prepare),
                     patch.object(auto, "official_starter", side_effect=fake_starter),
                     patch("a6_release_announcement.approved_panel", side_effect=fake_panel),
                     patch("a6_release_announcement.post_confirmed", return_value="sent"),
@@ -1619,15 +1761,16 @@ class AdminLineageWorkflowTests(unittest.TestCase):
                 ):
                     stack.enter_context(cm)
                 rc = auto.cli(["--on-vm"])
-            return rc, out.getvalue(), err.getvalue(), hold, started
+            return rc, out.getvalue(), err.getvalue(), hold, started, prepared
 
-        # A. Sucesso em modo admin-lineage (cand_sha com live_head == admin_sha)
+        # A. Sucesso em modo admin-lineage (cand_sha com live_head == admin_sha provado por OIDC)
         valid_lineage_stdin = json.dumps({
             "proof": make_oidc(self.admin_sha, self.cand_sha),
             "announcementPreview": preview,
         })
-        rc, out, err, hold, started = run_vm_cli(self.cand_sha, [self.admin_sha], valid_lineage_stdin)
+        rc, out, err, hold, started, prepared = run_vm_cli(self.cand_sha, [self.admin_sha], valid_lineage_stdin)
         self.assertEqual(rc, 0, msg=out + "\n" + err)
+        self.assertEqual(prepared, [self.cand_sha])
         self.assertEqual(started, [self.cand_sha])
         self.assertEqual(hold.read(), "true")
         self.assertIn("Motivo: `deployed`", out)
@@ -1641,59 +1784,99 @@ class AdminLineageWorkflowTests(unittest.TestCase):
             "proof": make_oidc(self.admin_sha, self.admin_sha),
             "announcementPreview": preview,
         })
-        rc, out, err, hold, started = run_vm_cli(self.admin_sha, [self.admin_sha], valid_exact_stdin)
+        rc, out, err, hold, started, prepared = run_vm_cli(self.admin_sha, [self.admin_sha], valid_exact_stdin)
         self.assertEqual(rc, 0, msg=out + "\n" + err)
+        self.assertEqual(prepared, [self.admin_sha])
         self.assertEqual(started, [self.admin_sha])
         self.assertEqual(hold.read(), "true")
         (plan_dir / "gha-88.json").unlink()
 
-        # C. Recusa de HEAD alterado na entrada ou durante prepare_images
+        # C. Recusa de HEAD alterado na entrada ou durante prepare_images; na entrada bloqueia antes de prepare_images
+        rc, out, _err, _hold, started, prepared = run_vm_cli(self.cand_sha, [self.future_admin_sha], valid_lineage_stdin)
+        self.assertEqual(rc, 2)
+        self.assertEqual(prepared, [])
+        self.assertEqual(started, [])
+        self.assertIn("Motivo: `stale_candidate`", out)
+        self.assertIn("Produção alterada: `False`", out)
+
         for bad_heads in (
-            [self.future_admin_sha],
             [self.admin_sha, self.future_admin_sha],
             [self.admin_sha, self.cand_sha],
         ):
-            rc, out, _err, _hold, started = run_vm_cli(self.cand_sha, bad_heads, valid_lineage_stdin)
+            rc, out, _err, _hold, started, _prepared = run_vm_cli(self.cand_sha, bad_heads, valid_lineage_stdin)
             self.assertEqual(rc, 2)
             self.assertEqual(started, [])
             self.assertIn("Motivo: `stale_candidate`", out)
             self.assertIn("Produção alterada: `False`", out)
 
-        # D. Recusa de candidata incompatível com o bundle instalado (sibling_sha / runtime_sha)
+        # C2. Prova OIDC fixa o HEAD exato na VM sem confiar em valor cliente isolado:
+        #     mesmo se o bundle instalado aceitasse future_admin_sha, um OIDC assinado para admin_sha
+        #     é recusado antes de prepare_images se master_head() for future_admin_sha; e um OIDC exact-head
+        #     para cand_sha é recusado quando master_head() for admin_sha!
+        future_manifest = {
+            "revision": self.future_admin_sha,
+            "runtimeTreeSha256": lineage.runtime_tree_sha256(self.repo, self.future_admin_sha),
+            "compatibleRuntimeReleases": [self.future_admin_sha, self.admin_sha, self.cand_sha],
+        }
+        manifest_path.write_text(json.dumps(future_manifest), encoding="utf-8")
+        os.chmod(manifest_path, 0o644)
+        rc, out, _err, _hold, started, prepared = run_vm_cli(self.cand_sha, [self.future_admin_sha], valid_lineage_stdin)
+        self.assertEqual(rc, 2)
+        self.assertEqual(prepared, [])
+        self.assertEqual(started, [])
+        self.assertIn("Motivo: `stale_candidate`", out)
+        manifest_path.write_text(json.dumps(manifest_doc), encoding="utf-8")
+        os.chmod(manifest_path, 0o644)
+
+        exact_cand_stdin = json.dumps({
+            "proof": make_oidc(self.cand_sha, self.cand_sha),
+            "announcementPreview": preview,
+        })
+        rc, out, _err, _hold, started, prepared = run_vm_cli(self.cand_sha, [self.admin_sha], exact_cand_stdin)
+        self.assertEqual(rc, 2)
+        self.assertEqual(prepared, [])
+        self.assertEqual(started, [])
+        self.assertIn("Motivo: `stale_candidate`", out)
+
+        # D. Recusa de candidata incompatível com o bundle instalado (sibling_sha / runtime_sha) antes de prepare_images
         for bad_cand in (self.sibling_sha, self.runtime_sha):
             bad_stdin = json.dumps({
                 "proof": make_oidc(self.admin_sha, bad_cand),
                 "announcementPreview": preview,
             })
-            rc, out, _err, _hold, started = run_vm_cli(bad_cand, [self.admin_sha], bad_stdin)
+            rc, out, _err, _hold, started, prepared = run_vm_cli(bad_cand, [self.admin_sha], bad_stdin)
             self.assertEqual(rc, 2)
+            self.assertEqual(prepared, [])
             self.assertEqual(started, [])
             self.assertIn("Motivo: `stale_candidate`", out)
             self.assertIn("Produção alterada: `False`", out)
 
-        # E. Recusa de OIDC incorreto (check-only replayed, workflow_head errado, digest errado), anúncio inválido e rollback inválido
-        for bad_stdin, expected_reason in (
-            (json.dumps({"proof": make_oidc(self.admin_sha, self.cand_sha, check_only=True), "announcementPreview": preview}), "post_v3_auto_proof_invalid"),
-            (json.dumps({"proof": make_oidc(self.cand_sha, self.cand_sha), "announcementPreview": preview}), "post_v3_auto_proof_invalid"),
-            (json.dumps({"proof": make_oidc(self.admin_sha, self.cand_sha, jvm=NODE, node=JVM), "announcementPreview": preview}), "post_v3_auto_proof_invalid"),
+        # E. Recusa de OIDC incorreto antes mesmo de prepare_images ou armar HOLD (check-only replayed, aud sem workflow_head, digest errado)
+        unbound_aud = oidc.binding("gha-88", self.cand_sha, JVM, NODE, preview)
+        for bad_stdin in (
+            json.dumps({"proof": make_oidc(self.admin_sha, self.cand_sha, check_only=True), "announcementPreview": preview}),
+            json.dumps({"proof": make_oidc(self.admin_sha, self.cand_sha, aud_override=unbound_aud), "announcementPreview": preview}),
+            json.dumps({"proof": make_oidc(self.admin_sha, self.cand_sha, jvm=NODE, node=JVM), "announcementPreview": preview}),
         ):
-            rc, out, _err, hold, started = run_vm_cli(self.cand_sha, [self.admin_sha], bad_stdin)
+            rc, out, _err, hold, started, prepared = run_vm_cli(self.cand_sha, [self.admin_sha], bad_stdin)
             self.assertEqual(rc, 2)
+            self.assertEqual(prepared, [])
             self.assertEqual(started, [])
-            self.assertEqual(hold.read(), "true")
-            self.assertIn(f"Motivo: `{expected_reason}`", out)
+            self.assertEqual(hold.read(), "false")
+            self.assertIn("Motivo: `post_v3_auto_proof_invalid`", out)
             self.assertIn("Produção alterada: `False`", out)
 
         # Anúncio recusado antes mesmo da janela
-        rc, _out, err, _hold, started = run_vm_cli(
+        rc, _out, err, _hold, started, prepared = run_vm_cli(
             self.cand_sha, [self.admin_sha], valid_lineage_stdin, allow_panel=False
         )
         self.assertEqual(rc, 2)
+        self.assertEqual(prepared, [])
         self.assertEqual(started, [])
         self.assertIn("announcement_approval_unavailable", err)
 
         # Rollback live não saudável recusado com hold restaurado para true
-        rc, out, _err, hold, started = run_vm_cli(
+        rc, out, _err, hold, started, _prepared = run_vm_cli(
             self.cand_sha,
             [self.admin_sha],
             valid_lineage_stdin,
@@ -1706,18 +1889,20 @@ class AdminLineageWorkflowTests(unittest.TestCase):
         self.assertIn("Produção alterada: `False`", out)
 
         # F. HOLD=true na entrada não executa deploy; HOLD inválido bloqueia com rc=2
-        rc_skip, out_skip, _err, _hold, started = run_vm_cli(
+        rc_skip, out_skip, _err, _hold, started, prepared = run_vm_cli(
             self.cand_sha, [self.admin_sha], valid_lineage_stdin, hold_initial="true"
         )
         self.assertEqual(rc_skip, 0)
+        self.assertEqual(prepared, [])
         self.assertEqual(started, [])
         self.assertIn("Motivo: `hold_active`", out_skip)
         self.assertIn("Produção alterada: `False`", out_skip)
 
-        rc_abs, out_abs, err_abs, _hold, started = run_vm_cli(
+        rc_abs, out_abs, err_abs, _hold, started, prepared = run_vm_cli(
             self.cand_sha, [self.admin_sha], valid_lineage_stdin, hold_initial=""
         )
         self.assertEqual(rc_abs, 2)
+        self.assertEqual(prepared, [])
         self.assertEqual(started, [])
         self.assertTrue("hold" in err_abs or "Motivo: `hold_absent`" in out_abs)
 
