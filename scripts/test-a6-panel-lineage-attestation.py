@@ -71,6 +71,14 @@ OPENSSL_BIN = _find_ed25519_openssl()
 OWNER_UUID = "05859af0-c0c8-47d1-aa36-bd0e184d6b39"
 PREV_REQ_ID = "11111111-2222-4333-8444-555555555555"
 BASELINE_SHA = "e" * 40
+PLAN_WINDOW = "odisseu-0231-125306c-20261222"
+TARGET_NODE_HEX = "2" * 64
+TARGET_JVM_HEX = "f" * 64
+ROLLBACK_NODE_HEX = "5" * 64
+ROLLBACK_JVM_HEX = "1" * 64
+BASELINE_NODE_DIGEST = "sha256:" + ROLLBACK_NODE_HEX
+BASELINE_JVM_DIGEST = "sha256:" + ROLLBACK_JVM_HEX
+PLAN_VALID_UNTIL = 1_766_500_000
 
 
 def _gen_ed25519_pair(directory: Path, name: str) -> tuple[Path, Path, bytes]:
@@ -220,6 +228,14 @@ class PanelLineageAttestationTests(unittest.TestCase):
         self.bundle_current = self.admin_lib / "current"
         self._install_synthetic_bundle(self.admin_sha)
 
+        # Release web selada sintética (/etc/odisseu-web-deploy/release/plan.json) e diário de link
+        self.web_deploy_root = self.root / "web-deploy"
+        self.release_dir = self.web_deploy_root / "release"
+        self.release_dir.mkdir(parents=True, mode=0o750)
+        self.link_journal_dir = self.root / "window-link-journal"
+        self.link_journal_dir.mkdir(mode=0o700)
+        self.plan_hash = self._install_synthetic_web_plan(self.cand_sha, valid_until=PLAN_VALID_UNTIL)
+
         # Garante que os pais de self.root passem na checagem de trusted_uid em ambiente de teste
         real_lstat = Path.lstat
         outside_parents = set(self.root.parents)
@@ -275,6 +291,50 @@ class PanelLineageAttestationTests(unittest.TestCase):
         self.bundle_current.symlink_to(Path("releases") / gen_hash)
         return gen_dir, hashlib.sha256(manifest_bytes).hexdigest()
 
+    def _install_synthetic_web_plan(
+        self,
+        sha: str,
+        *,
+        window: str = PLAN_WINDOW,
+        valid_until: int = PLAN_VALID_UNTIL,
+        rollback_node_hex: str = ROLLBACK_NODE_HEX,
+        rollback_jvm_hex: str = ROLLBACK_JVM_HEX,
+    ) -> str:
+        launcher_bytes = b"#!/usr/bin/env bash\nexit 0\n"
+        preflight_bytes = b"#!/usr/bin/env bash\necho OK\n"
+        (self.release_dir / "official-window.sh").write_bytes(launcher_bytes)
+        (self.release_dir / "official-preflight.sh").write_bytes(preflight_bytes)
+        os.chmod(self.release_dir / "official-window.sh", 0o640)
+        os.chmod(self.release_dir / "official-preflight.sh", 0o640)
+        plan_doc = {
+            "window": window,
+            "sha": sha,
+            "node": TARGET_NODE_HEX,
+            "jvm": TARGET_JVM_HEX,
+            "rollbackNode": rollback_node_hex,
+            "rollbackJvm": rollback_jvm_hex,
+            "launcherSha256": hashlib.sha256(launcher_bytes).hexdigest(),
+            "preflightSha256": hashlib.sha256(preflight_bytes).hexdigest(),
+            "validUntil": valid_until,
+        }
+        plan_bytes = (json.dumps(plan_doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        plan_path = self.release_dir / "plan.json"
+        plan_path.write_bytes(plan_bytes)
+        os.chmod(plan_path, 0o640)
+        return hashlib.sha256(plan_bytes).hexdigest()
+
+    def _default_post_v3_plan(self, window_id: str) -> dict:
+        return {
+            "protocol": "POST_V3_UPGRADE",
+            "windowId": window_id,
+            "imageSha": self.cand_sha,
+            "nodeDigest": "sha256:" + TARGET_NODE_HEX,
+            "jvmDigest": "sha256:" + TARGET_JVM_HEX,
+            "rollbackSha": BASELINE_SHA,
+            "rollbackNodeDigest": BASELINE_NODE_DIGEST,
+            "rollbackJvmDigest": BASELINE_JVM_DIGEST,
+        }
+
     def _common_kwargs(self, **overrides):
         base = {
             "repo_root": self.repo,
@@ -282,6 +342,8 @@ class PanelLineageAttestationTests(unittest.TestCase):
             "signing_key": self.runner_priv,
             "bundle_current": self.bundle_current,
             "window_state": self.window_state,
+            "release_dir": self.release_dir,
+            "link_journal_dir": self.link_journal_dir,
             "guard_dir": self.guard_dir,
             "site_authority": self.site_pub_path,
             "sites_bearer": self.sites_bearer,
@@ -289,6 +351,7 @@ class PanelLineageAttestationTests(unittest.TestCase):
             "trusted_uid": self.uid,
             "require_root_euid": False,
             "master_head_reader": lambda: self.admin_sha,
+            "post_v3_verifier": self._default_post_v3_plan,
             "clock": lambda: 1_766_430_000,
         }
         base.update(overrides)
@@ -471,6 +534,7 @@ class PanelLineageAttestationTests(unittest.TestCase):
         uid = self.uid
         cand_sha = self.cand_sha
         prev_admin_sha = self.prev_admin_sha
+        plan_hash = self.plan_hash
 
         class FakeResponse:
             def __init__(self, body_bytes: bytes, url: str, code: int):
@@ -521,8 +585,18 @@ class PanelLineageAttestationTests(unittest.TestCase):
                     "nonce": nonce,
                     "issuedAt": 1_766_429_995,
                     "expiresAt": 1_766_430_025,
+                    "window": PLAN_WINDOW,
+                    "planHash": plan_hash,
+                    "targetSha": cand_sha,
+                    "planSha": cand_sha,
+                    "validUntil": PLAN_VALID_UNTIL,
+                    "rollbackNode": ROLLBACK_NODE_HEX,
+                    "rollbackJvm": ROLLBACK_JVM_HEX,
+                    "releaseInfo": {"lastVerifiedSha": BASELINE_SHA, "version": "0.23.0"},
+                    "referenceStable": True,
+                    "nextTicket": None,
+                    "nextPlanHash": None,
                     "deployStarted": False,
-                    "candidateSha": cand_sha,
                     "previousRequestId": req_json["previousRequestId"],
                     "previousWorkflowHeadSha": prev_admin_sha,
                     "previousConclusion": "failure",
@@ -543,6 +617,28 @@ class PanelLineageAttestationTests(unittest.TestCase):
 
         return FakeOpener()
 
+    def _make_panel_reader(self, opener=None):
+        op = opener or self._make_panel_opener()
+        return lambda: att.query_panel_retry_state(
+            window_id=PLAN_WINDOW,
+            plan_hash=self.plan_hash,
+            candidate_sha=self.cand_sha,
+            workflow_head_sha=self.admin_sha,
+            previous_request_id=PREV_REQ_ID,
+            expected_baseline_sha=BASELINE_SHA,
+            expected_baseline_node_digest=BASELINE_NODE_DIGEST,
+            expected_baseline_jvm_digest=BASELINE_JVM_DIGEST,
+            expected_valid_until=PLAN_VALID_UNTIL,
+            expected_owner=OWNER_UUID,
+            signing_key=self.runner_priv,
+            site_authority=self.site_pub_path,
+            sites_bearer=self.sites_bearer,
+            openssl_bin=self.openssl_wrapper,
+            trusted_uid=self.uid,
+            clock=lambda: 1_766_430_000,
+            opener=op,
+        )
+
     def test_04_retry_positive_and_negative_active_window_uncertain_state_and_panel_guards(self):
         # Diário reconciliado aquiescente da tentativa anterior
         reconciled = self.window_state / "a6-window-gha-49497555146.reconciled-before-cutover.json"
@@ -550,26 +646,15 @@ class PanelLineageAttestationTests(unittest.TestCase):
 
         healthy_local = lambda: {
             "baselineSha": BASELINE_SHA,
+            "baselineNodeDigest": BASELINE_NODE_DIGEST,
+            "baselineJvmDigest": BASELINE_JVM_DIGEST,
             "baselineHealthy": True,
             "rollbackPreserved": True,
         }
 
-        # 1. Positivo completo para previousConclusion = "failure" e "cancelled"
+        # 1. Positivo completo para previousConclusion = "failure" e "cancelled" (esquema congelado de 13 campos)
         for conclusion in ("failure", "cancelled"):
-            opener = self._make_panel_opener({"previousConclusion": conclusion})
-            panel_reader = lambda op=opener: att.query_panel_retry_state(
-                candidate_sha=self.cand_sha,
-                workflow_head_sha=self.admin_sha,
-                previous_request_id=PREV_REQ_ID,
-                expected_owner=OWNER_UUID,
-                signing_key=self.runner_priv,
-                site_authority=self.site_pub_path,
-                sites_bearer=self.sites_bearer,
-                openssl_bin=self.openssl_wrapper,
-                trusted_uid=self.uid,
-                clock=lambda: 1_766_430_000,
-                opener=op,
-            )
+            panel_reader = self._make_panel_reader(self._make_panel_opener({"previousConclusion": conclusion}))
             env = att.produce_lineage_attestation(
                 self.cand_sha,
                 retry_request_id=PREV_REQ_ID,
@@ -593,13 +678,19 @@ class PanelLineageAttestationTests(unittest.TestCase):
                 openssl_bin=self.openssl_wrapper,
                 trusted_uid=self.uid,
             )
+            # Nenhum outro campo novo no topo nem em retry
+            self.assertEqual(set(body), set(att.BASE_BODY_KEYS) | {"retry"})
             self.assertEqual(
                 body["retry"],
                 {
+                    "window": PLAN_WINDOW,
+                    "planHash": self.plan_hash,
                     "previousRequestId": PREV_REQ_ID,
                     "previousWorkflowHeadSha": self.prev_admin_sha,
                     "previousConclusion": conclusion,
                     "baselineSha": BASELINE_SHA,
+                    "baselineNodeDigest": BASELINE_NODE_DIGEST,
+                    "baselineJvmDigest": BASELINE_JVM_DIGEST,
                     "baselineHealthy": True,
                     "previousAttemptQuiescent": True,
                     "rollbackPreserved": True,
@@ -607,20 +698,12 @@ class PanelLineageAttestationTests(unittest.TestCase):
                     "noActiveDeployApproval": True,
                 },
             )
+            # Rejeita qualquer campo extra dentro de retry ou fora dele
+            extra_retry = {**body, "retry": {**body["retry"], "extraField": True}}
+            with self.assertRaisesRegex(att.LineageAttestationError, "attestation_retry_keys_invalid"):
+                att.validate_attestation_body(extra_retry, now=1_766_430_010, require_retry=True)
 
-        valid_panel_reader = lambda: att.query_panel_retry_state(
-            candidate_sha=self.cand_sha,
-            workflow_head_sha=self.admin_sha,
-            previous_request_id=PREV_REQ_ID,
-            expected_owner=OWNER_UUID,
-            signing_key=self.runner_priv,
-            site_authority=self.site_pub_path,
-            sites_bearer=self.sites_bearer,
-            openssl_bin=self.openssl_wrapper,
-            trusted_uid=self.uid,
-            clock=lambda: 1_766_430_000,
-            opener=self._make_panel_opener(),
-        )
+        valid_panel_reader = self._make_panel_reader()
 
         # 2. Negativo: janela ativa segurando WindowLock em outro processo
         lock_holder = subprocess.Popen(
@@ -723,6 +806,8 @@ class PanelLineageAttestationTests(unittest.TestCase):
                     hold_reader=lambda: "true",
                     local_baseline_verifier=lambda: {
                         "baselineSha": BASELINE_SHA,
+                        "baselineNodeDigest": BASELINE_NODE_DIGEST,
+                        "baselineJvmDigest": BASELINE_JVM_DIGEST,
                         "baselineHealthy": True,
                         "rollbackPreserved": False,
                     },
@@ -745,19 +830,7 @@ class PanelLineageAttestationTests(unittest.TestCase):
             (self._make_panel_opener({"previousWorkflowHeadSha": self.future_admin_sha}), "retry_previous_head_lineage_invalid"),
         ]
         for bad_opener, expected_code in remote_failures:
-            bad_reader = lambda op=bad_opener: att.query_panel_retry_state(
-                candidate_sha=self.cand_sha,
-                workflow_head_sha=self.admin_sha,
-                previous_request_id=PREV_REQ_ID,
-                expected_owner=OWNER_UUID,
-                signing_key=self.runner_priv,
-                site_authority=self.site_pub_path,
-                sites_bearer=self.sites_bearer,
-                openssl_bin=self.openssl_wrapper,
-                trusted_uid=self.uid,
-                clock=lambda: 1_766_430_000,
-                opener=op,
-            )
+            bad_reader = self._make_panel_reader(bad_opener)
             with self.assertRaisesRegex(att.LineageAttestationError, expected_code):
                 att.produce_lineage_attestation(
                     self.cand_sha,
@@ -768,6 +841,188 @@ class PanelLineageAttestationTests(unittest.TestCase):
                         panel_retry_reader=bad_reader,
                     ),
                 )
+
+    def test_04b_retry_delta_plan_hash_digests_last_verified_sha_stability_and_no_next_ticket(self):
+        reconciled = self.window_state / "a6-window-gha-49497555146.reconciled-before-cutover.json"
+        reconciled.write_text('{"reconciled":true}\n', encoding="utf-8")
+
+        healthy_local = lambda: {
+            "baselineSha": BASELINE_SHA,
+            "baselineNodeDigest": BASELINE_NODE_DIGEST,
+            "baselineJvmDigest": BASELINE_JVM_DIGEST,
+            "baselineHealthy": True,
+            "rollbackPreserved": True,
+        }
+        valid_panel_reader = self._make_panel_reader()
+
+        # 1. Negativos locais: plano expirado, sha diferente da candidata, script adulterado,
+        #    pending-<ticket> presente, link.json presente, digests divergentes do plano
+        self._install_synthetic_web_plan(self.cand_sha, valid_until=1_766_430_000)
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_plan_expired"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=healthy_local,
+                    panel_retry_reader=valid_panel_reader,
+                ),
+            )
+        self.plan_hash = self._install_synthetic_web_plan(self.cand_sha, valid_until=PLAN_VALID_UNTIL)
+
+        self._install_synthetic_web_plan(self.prev_admin_sha)
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_plan_candidate_mismatch"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=healthy_local,
+                    panel_retry_reader=valid_panel_reader,
+                ),
+            )
+        self.plan_hash = self._install_synthetic_web_plan(self.cand_sha, valid_until=PLAN_VALID_UNTIL)
+
+        (self.release_dir / "official-preflight.sh").write_bytes(b"#!/usr/bin/env bash\necho TAMPERED\n")
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_plan_preflight_hash_mismatch"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=healthy_local,
+                    panel_retry_reader=valid_panel_reader,
+                ),
+            )
+        self.plan_hash = self._install_synthetic_web_plan(self.cand_sha, valid_until=PLAN_VALID_UNTIL)
+
+        pending_slot = self.web_deploy_root / "pending-deadbeef12345678"
+        pending_slot.mkdir(mode=0o700)
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_local_next_plan_pending"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=healthy_local,
+                    panel_retry_reader=valid_panel_reader,
+                ),
+            )
+        pending_slot.rmdir()
+
+        link_file = self.link_journal_dir / "link.json"
+        link_file.write_text('{"phase":"claimed"}\n', encoding="utf-8")
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_local_next_ticket_pending"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=healthy_local,
+                    panel_retry_reader=valid_panel_reader,
+                ),
+            )
+        link_file.unlink()
+
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_baseline_node_digest_mismatch"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=lambda: {
+                        "baselineSha": BASELINE_SHA,
+                        "baselineNodeDigest": "sha256:" + ("9" * 64),
+                        "baselineJvmDigest": BASELINE_JVM_DIGEST,
+                        "baselineHealthy": True,
+                        "rollbackPreserved": True,
+                    },
+                    panel_retry_reader=valid_panel_reader,
+                ),
+            )
+
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_baseline_jvm_digest_mismatch"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=lambda: {
+                        "baselineSha": BASELINE_SHA,
+                        "baselineNodeDigest": BASELINE_NODE_DIGEST,
+                        "baselineJvmDigest": "sha256:" + ("8" * 64),
+                        "baselineHealthy": True,
+                        "rollbackPreserved": True,
+                    },
+                    panel_retry_reader=valid_panel_reader,
+                ),
+            )
+
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_baseline_sha_plan_mismatch"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=lambda: {
+                        "baselineSha": "d" * 40,
+                        "baselineNodeDigest": BASELINE_NODE_DIGEST,
+                        "baselineJvmDigest": BASELINE_JVM_DIGEST,
+                        "baselineHealthy": True,
+                        "rollbackPreserved": True,
+                    },
+                    panel_retry_reader=valid_panel_reader,
+                ),
+            )
+
+        # 2. Negativos do cotejo autenticado do painel: window, planHash, targetSha/planSha,
+        #    validUntil, rollbackNode/rollbackJvm, releaseInfo.lastVerifiedSha, referenceStable,
+        #    nextTicket/nextPlanHash e mudança de plan.json antes da assinatura.
+        delta_panel_failures = [
+            ({"window": "odisseu-outro-plano-20261222"}, "retry_panel_window_mismatch"),
+            ({"planHash": "0" * 64}, "retry_panel_plan_hash_mismatch"),
+            ({"targetSha": self.prev_admin_sha}, "retry_panel_target_sha_mismatch"),
+            ({"planSha": self.prev_admin_sha}, "retry_panel_target_sha_mismatch"),
+            ({"validUntil": 1_766_430_000}, "retry_panel_plan_expired_or_mismatch"),
+            ({"validUntil": PLAN_VALID_UNTIL + 60}, "retry_panel_plan_expired_or_mismatch"),
+            ({"rollbackNode": "7" * 64}, "retry_panel_rollback_node_mismatch"),
+            ({"rollbackJvm": "6" * 64}, "retry_panel_rollback_jvm_mismatch"),
+            ({"releaseInfo": {"lastVerifiedSha": "c" * 40}}, "retry_panel_last_verified_sha_mismatch"),
+            ({"releaseInfo": {}}, "retry_panel_last_verified_sha_mismatch"),
+            ({"referenceStable": False}, "retry_panel_reference_not_stable"),
+            ({"nextTicket": "ticket-next-001"}, "retry_panel_next_ticket_or_plan_present"),
+            ({"nextPlanHash": "a" * 64}, "retry_panel_next_ticket_or_plan_present"),
+        ]
+        for overrides, expected_code in delta_panel_failures:
+            bad_reader = self._make_panel_reader(self._make_panel_opener(overrides))
+            with self.assertRaisesRegex(att.LineageAttestationError, expected_code):
+                att.produce_lineage_attestation(
+                    self.cand_sha,
+                    retry_request_id=PREV_REQ_ID,
+                    **self._common_kwargs(
+                        hold_reader=lambda: "true",
+                        local_baseline_verifier=healthy_local,
+                        panel_retry_reader=bad_reader,
+                    ),
+                )
+
+        # Mutação concorrente de plan.json durante a verificação remoto -> local (TOCTOU antes de assinar)
+        def mutating_panel_reader():
+            obs = valid_panel_reader()
+            self._install_synthetic_web_plan(self.cand_sha, valid_until=PLAN_VALID_UNTIL + 3600)
+            return obs
+
+        with self.assertRaisesRegex(att.LineageAttestationError, "retry_plan_changed_before_sign"):
+            att.produce_lineage_attestation(
+                self.cand_sha,
+                retry_request_id=PREV_REQ_ID,
+                **self._common_kwargs(
+                    hold_reader=lambda: "true",
+                    local_baseline_verifier=healthy_local,
+                    panel_retry_reader=mutating_panel_reader,
+                ),
+            )
+        self.plan_hash = self._install_synthetic_web_plan(self.cand_sha, valid_until=PLAN_VALID_UNTIL)
 
     def test_05_cli_emits_only_compact_envelope_and_never_leaks_secret_material(self):
         secret_bytes = self.runner_priv.read_bytes().decode("utf-8", errors="ignore").strip()
@@ -780,6 +1035,8 @@ class PanelLineageAttestationTests(unittest.TestCase):
                 signing_key=self.runner_priv,
                 bundle_current=self.bundle_current,
                 window_state=self.window_state,
+                release_dir=self.release_dir,
+                link_journal_dir=self.link_journal_dir,
                 guard_dir=self.guard_dir,
                 site_authority=self.site_pub_path,
                 sites_bearer=self.sites_bearer,
@@ -787,6 +1044,16 @@ class PanelLineageAttestationTests(unittest.TestCase):
                 trusted_uid=self.uid,
                 require_root_euid=False,
                 master_head_reader=lambda: self.admin_sha,
+                post_v3_verifier=self._default_post_v3_plan,
+                hold_reader=lambda: "true",
+                local_baseline_verifier=lambda: {
+                    "baselineSha": BASELINE_SHA,
+                    "baselineNodeDigest": BASELINE_NODE_DIGEST,
+                    "baselineJvmDigest": BASELINE_JVM_DIGEST,
+                    "baselineHealthy": True,
+                    "rollbackPreserved": True,
+                },
+                panel_retry_reader=self._make_panel_reader(self._make_panel_opener(status=409)),
                 clock=lambda: 1_766_430_000,
             )
             return real_produce(*args, **kwargs)
@@ -821,6 +1088,23 @@ class PanelLineageAttestationTests(unittest.TestCase):
         self.assertRegex(err_err.getvalue().strip(), r"^lineage_invalid:")
         self.assertNotIn(secret_bytes[:24], err_err.getvalue())
         self.assertNotIn(bearer_text, err_err.getvalue())
+
+        # Quando --retry-request-id não puder ser confirmado pela fonte autenticada,
+        # recusa explicitamente (rc=2, stdout vazio, sem emitir envelope parcial nem base).
+        out_retry_err = io.StringIO()
+        err_retry_err = io.StringIO()
+        with patch.object(att, "produce_lineage_attestation", side_effect=_cli_call):
+            with patch("sys.stdout", out_retry_err), patch("sys.stderr", err_retry_err):
+                rc_retry_fail = att.main([
+                    "--candidate-sha", self.cand_sha,
+                    "--retry-request-id", PREV_REQ_ID,
+                    "--repo", str(self.repo),
+                ])
+        self.assertEqual(rc_retry_fail, 2)
+        self.assertEqual(out_retry_err.getvalue(), "")
+        self.assertEqual(err_retry_err.getvalue().strip(), "retry_panel_confirmation_unavailable")
+        self.assertNotIn(secret_bytes[:24], err_retry_err.getvalue())
+        self.assertNotIn(bearer_text, err_retry_err.getvalue())
 
 
 if __name__ == "__main__":

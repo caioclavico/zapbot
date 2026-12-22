@@ -68,15 +68,31 @@ DEFAULT_SITE_AUTHORITY = Path("/etc/odisseu-window-link/next-live-identity/site-
 DEFAULT_SITES_BEARER = Path("/etc/odisseu-web-deploy/sites-bearer")
 DEFAULT_BUNDLE_CURRENT = Path("/usr/local/lib/odisseu-a6/current")
 DEFAULT_WINDOW_STATE = Path("/home/caioclavico/.odisseu-a6-window")
+DEFAULT_RELEASE_DIR = Path("/etc/odisseu-web-deploy/release")
+DEFAULT_LINK_JOURNAL_DIR = Path("/var/lib/odisseu-window-link")
 DEFAULT_OPENSSL = Path("/usr/bin/openssl")
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}\Z")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 NONCE48_RE = re.compile(r"^[0-9a-f]{48}\Z")
 BEARER_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{1,4096}\Z")
 WINDOW_ID_RE = re.compile(r"^gha-[0-9]{1,20}\Z")
+PLAN_WINDOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,63}\Z")
+
+SEALED_WEB_PLAN_KEYS = frozenset({
+    "window",
+    "sha",
+    "node",
+    "jvm",
+    "rollbackNode",
+    "rollbackJvm",
+    "launcherSha256",
+    "preflightSha256",
+    "validUntil",
+})
 
 BASE_BODY_KEYS = frozenset({
     "purpose",
@@ -95,10 +111,14 @@ BASE_BODY_KEYS = frozenset({
 })
 
 RETRY_KEYS = frozenset({
+    "window",
+    "planHash",
     "previousRequestId",
     "previousWorkflowHeadSha",
     "previousConclusion",
     "baselineSha",
+    "baselineNodeDigest",
+    "baselineJvmDigest",
     "baselineHealthy",
     "previousAttemptQuiescent",
     "rollbackPreserved",
@@ -113,8 +133,18 @@ PANEL_RETRY_OBS_KEYS = frozenset({
     "nonce",
     "issuedAt",
     "expiresAt",
+    "window",
+    "planHash",
+    "targetSha",
+    "planSha",
+    "validUntil",
+    "rollbackNode",
+    "rollbackJvm",
+    "releaseInfo",
+    "referenceStable",
+    "nextTicket",
+    "nextPlanHash",
     "deployStarted",
-    "candidateSha",
     "previousRequestId",
     "previousWorkflowHeadSha",
     "previousConclusion",
@@ -514,6 +544,98 @@ def _verify_window_directory_quiescent(
             )
 
 
+def _verify_local_release_plan(
+    release_dir: Path,
+    candidate_sha: str,
+    *,
+    now: int,
+    link_journal_dir: Path | None = DEFAULT_LINK_JOURNAL_DIR,
+    post_v3_verifier=None,
+    trusted_uid: int = 0,
+) -> dict:
+    """Mede independentemente `plan.json` selado, scripts acompanhantes, validade e ausência de plano seguinte."""
+    release_dir = Path(release_dir)
+    _check_trusted_parents(release_dir, trusted_uid=trusted_uid)
+    st_dir = release_dir.lstat()
+    _need(
+        stat.S_ISDIR(st_dir.st_mode) and st_dir.st_uid == trusted_uid and not (st_dir.st_mode & 0o022),
+        "retry_release_dir_untrusted",
+    )
+
+    # Garante ausência local de qualquer slot de plano seguinte (`pending-<ticket>`) ou diário de link pendente.
+    for sibling in release_dir.parent.iterdir():
+        _need(not sibling.name.startswith("pending-"), "retry_local_next_plan_pending")
+    if link_journal_dir is not None and Path(link_journal_dir).exists():
+        lj_dir = Path(link_journal_dir)
+        _check_trusted_parents(lj_dir, trusted_uid=trusted_uid)
+        _need(not os.path.lexists(lj_dir / "link.json"), "retry_local_next_ticket_pending")
+
+    plan_raw = _read_trusted_file(
+        release_dir / "plan.json",
+        4096,
+        {0o400, 0o440, 0o444, 0o600, 0o640, 0o644},
+        trusted_uid=trusted_uid,
+    )
+    plan_hash = hashlib.sha256(plan_raw).hexdigest()
+    plan_doc = strict_json_loads(plan_raw)
+    _need(set(plan_doc) == SEALED_WEB_PLAN_KEYS, "retry_plan_keys_invalid")
+
+    window_id = plan_doc["window"]
+    _need(type(window_id) is str and PLAN_WINDOW_RE.fullmatch(window_id) is not None, "retry_plan_window_invalid")
+    _need(plan_doc["sha"] == candidate_sha, "retry_plan_candidate_mismatch")
+    for hex_key in ("node", "jvm", "rollbackNode", "rollbackJvm", "launcherSha256", "preflightSha256"):
+        _need(type(plan_doc[hex_key]) is str and HEX64_RE.fullmatch(plan_doc[hex_key]) is not None,
+              f"retry_plan_field_invalid:{hex_key}")
+    _need(
+        plan_doc["node"] != plan_doc["rollbackNode"] and plan_doc["jvm"] != plan_doc["rollbackJvm"],
+        "retry_plan_target_equals_rollback",
+    )
+    valid_until = plan_doc["validUntil"]
+    _need(type(valid_until) is int and type(now) is int and valid_until > now, "retry_plan_expired")
+
+    script_modes = {0o400, 0o440, 0o444, 0o500, 0o550, 0o600, 0o640, 0o644, 0o700, 0o750}
+    launcher_raw = _read_trusted_file(release_dir / "official-window.sh", 65_536, script_modes, trusted_uid=trusted_uid)
+    preflight_raw = _read_trusted_file(release_dir / "official-preflight.sh", 65_536, script_modes, trusted_uid=trusted_uid)
+    _need(hashlib.sha256(launcher_raw).hexdigest() == plan_doc["launcherSha256"], "retry_plan_launcher_hash_mismatch")
+    _need(hashlib.sha256(preflight_raw).hexdigest() == plan_doc["preflightSha256"], "retry_plan_preflight_hash_mismatch")
+
+    node_digest = "sha256:" + plan_doc["node"]
+    jvm_digest = "sha256:" + plan_doc["jvm"]
+    rollback_node_digest = "sha256:" + plan_doc["rollbackNode"]
+    rollback_jvm_digest = "sha256:" + plan_doc["rollbackJvm"]
+
+    if post_v3_verifier is None:
+        import a6_post_v3_backup as post_v3
+        post_v3_verifier = post_v3.plan
+    try:
+        pv3 = post_v3_verifier(window_id)
+    except Exception as exc:
+        raise LineageAttestationError("retry_post_v3_plan_unverified") from exc
+    _need(
+        type(pv3) is dict
+        and pv3.get("windowId") == window_id
+        and pv3.get("imageSha") == candidate_sha
+        and type(pv3.get("rollbackSha")) is str and SHA40_RE.fullmatch(pv3["rollbackSha"]) is not None
+        and pv3.get("nodeDigest") == node_digest
+        and pv3.get("jvmDigest") == jvm_digest
+        and pv3.get("rollbackNodeDigest") == rollback_node_digest
+        and pv3.get("rollbackJvmDigest") == rollback_jvm_digest,
+        "retry_post_v3_plan_mismatch",
+    )
+
+    return {
+        "window": window_id,
+        "planHash": plan_hash,
+        "sha": candidate_sha,
+        "nodeDigest": node_digest,
+        "jvmDigest": jvm_digest,
+        "rollbackSha": pv3["rollbackSha"],
+        "rollbackNodeDigest": rollback_node_digest,
+        "rollbackJvmDigest": rollback_jvm_digest,
+        "validUntil": valid_until,
+    }
+
+
 def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD) -> dict:
     from a6_operational_baseline import BaselineError, verify_active_baseline
     import a6_retained_rollback as retained
@@ -527,11 +649,16 @@ def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD) -> di
     jvm_info = state.get("jvm") or {}
     node_info = state.get("node") or {}
     baseline_sha = jvm_info.get("revision")
+    baseline_node_digest = node_info.get("imageDigest")
+    baseline_jvm_digest = jvm_info.get("imageDigest")
     _need(
         verified.get("verified") is True
         and state.get("hold") == "true"
         and state.get("recoveryPending") is False
         and type(baseline_sha) is str and SHA40_RE.fullmatch(baseline_sha) is not None
+        and node_info.get("revision") == baseline_sha
+        and type(baseline_node_digest) is str and DIGEST_RE.fullmatch(baseline_node_digest) is not None
+        and type(baseline_jvm_digest) is str and DIGEST_RE.fullmatch(baseline_jvm_digest) is not None
         and jvm_info.get("health") == "healthy" and jvm_info.get("phase") == "open"
         and jvm_info.get("activeWrites") == 0
         and node_info.get("health") == "healthy" and node_info.get("phase") == "open"
@@ -555,6 +682,18 @@ def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD) -> di
     docs = json.loads(insp_res.stdout)
     by_name = {d["Name"].lstrip("/"): d for d in docs if isinstance(d, dict) and d.get("Name")}
 
+    # Medição direta independente dos containers vivos contra os digests medidos do baseline
+    _need(
+        "odisseu-a6-node" in by_name and "odisseu-a6-jvm" in by_name
+        and by_name["odisseu-a6-node"].get("Image") == baseline_node_digest
+        and (by_name["odisseu-a6-node"].get("State") or {}).get("Running") is True
+        and ((by_name["odisseu-a6-node"].get("State") or {}).get("Health") or {}).get("Status") == "healthy"
+        and by_name["odisseu-a6-jvm"].get("Image") == baseline_jvm_digest
+        and (by_name["odisseu-a6-jvm"].get("State") or {}).get("Running") is True
+        and ((by_name["odisseu-a6-jvm"].get("State") or {}).get("Health") or {}).get("Status") == "healthy",
+        "retry_live_container_digest_mismatch",
+    )
+
     for role in ("node", "jvm"):
         prev_name = retained.previous(role)
         if prev_name in by_name:
@@ -567,6 +706,8 @@ def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD) -> di
 
     return {
         "baselineSha": baseline_sha,
+        "baselineNodeDigest": baseline_node_digest,
+        "baselineJvmDigest": baseline_jvm_digest,
         "baselineHealthy": True,
         "rollbackPreserved": True,
     }
@@ -574,9 +715,15 @@ def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD) -> di
 
 def query_panel_retry_state(
     *,
+    window_id: str,
+    plan_hash: str,
     candidate_sha: str,
     workflow_head_sha: str,
     previous_request_id: str,
+    expected_baseline_sha: str,
+    expected_baseline_node_digest: str,
+    expected_baseline_jvm_digest: str,
+    expected_valid_until: int,
     expected_owner: str,
     signing_key: Path = DEFAULT_SIGNING_KEY,
     site_authority: Path = DEFAULT_SITE_AUTHORITY,
@@ -588,10 +735,18 @@ def query_panel_retry_state(
     opener=None,
 ) -> dict:
     """Consulta somente leitura autenticada do painel (`site-authority.der`) para `retry`."""
-    _need(SHA40_RE.fullmatch(candidate_sha) is not None
-          and SHA40_RE.fullmatch(workflow_head_sha) is not None
-          and UUID_RE.fullmatch(previous_request_id) is not None,
-          "retry_query_parameters_invalid")
+    _need(
+        type(window_id) is str and PLAN_WINDOW_RE.fullmatch(window_id) is not None
+        and type(plan_hash) is str and HEX64_RE.fullmatch(plan_hash) is not None
+        and SHA40_RE.fullmatch(candidate_sha) is not None
+        and SHA40_RE.fullmatch(workflow_head_sha) is not None
+        and UUID_RE.fullmatch(previous_request_id) is not None
+        and SHA40_RE.fullmatch(expected_baseline_sha) is not None
+        and DIGEST_RE.fullmatch(expected_baseline_node_digest) is not None
+        and DIGEST_RE.fullmatch(expected_baseline_jvm_digest) is not None
+        and type(expected_valid_until) is int,
+        "retry_query_parameters_invalid",
+    )
     authority_der = _read_trusted_file(site_authority, 256, {0o400, 0o440, 0o444}, trusted_uid=trusted_uid)
     _need(len(authority_der) == 44, "site_authority_not_ed25519_der")
     bearer = _read_trusted_file(
@@ -605,6 +760,8 @@ def query_panel_retry_state(
 
     req_body = canonical_json_bytes({
         "purpose": PANEL_RETRY_QUERY_PURPOSE,
+        "window": window_id,
+        "planHash": plan_hash,
         "candidateSha": candidate_sha,
         "workflowHeadSha": workflow_head_sha,
         "previousRequestId": previous_request_id,
@@ -661,19 +818,51 @@ def query_panel_retry_state(
     obs = strict_json_loads(obs_payload)
     now = int(clock())
     _need(set(obs) == PANEL_RETRY_OBS_KEYS, "retry_panel_observation_fields_invalid")
-    _need(obs["purpose"] == PANEL_RETRY_OBS_PURPOSE
-          and obs["owner"] == expected_owner
-          and obs["runner"] == RUNNER
-          and obs["nonce"] == nonce
-          and obs["deployStarted"] is False
-          and obs["candidateSha"] == candidate_sha
-          and obs["previousRequestId"] == previous_request_id,
-          "retry_panel_observation_binding_mismatch")
+    _need(
+        obs["purpose"] == PANEL_RETRY_OBS_PURPOSE
+        and obs["owner"] == expected_owner
+        and obs["runner"] == RUNNER
+        and obs["nonce"] == nonce
+        and obs["deployStarted"] is False
+        and obs["previousRequestId"] == previous_request_id,
+        "retry_panel_observation_binding_mismatch",
+    )
     issued_at = obs["issuedAt"]
     expires_at = obs["expiresAt"]
     _need(type(issued_at) is int and type(expires_at) is int
           and issued_at <= now + 5 and now < expires_at <= issued_at + 60,
           "retry_panel_observation_expired")
+
+    # Cotejo obrigatório de plano estável, validade, ausência de ticket/plano seguinte,
+    # targetSha/plan.sha, rollbackNode/rollbackJvm e releaseInfo.lastVerifiedSha.
+    _need(obs["window"] == window_id, "retry_panel_window_mismatch")
+    _need(obs["planHash"] == plan_hash, "retry_panel_plan_hash_mismatch")
+    _need(obs["targetSha"] == candidate_sha and obs["planSha"] == candidate_sha,
+          "retry_panel_target_sha_mismatch")
+    _need(type(obs["validUntil"]) is int and obs["validUntil"] == expected_valid_until and obs["validUntil"] > now,
+          "retry_panel_plan_expired_or_mismatch")
+    _need(
+        type(obs["rollbackNode"]) is str and HEX64_RE.fullmatch(obs["rollbackNode"]) is not None
+        and ("sha256:" + obs["rollbackNode"]) == expected_baseline_node_digest,
+        "retry_panel_rollback_node_mismatch",
+    )
+    _need(
+        type(obs["rollbackJvm"]) is str and HEX64_RE.fullmatch(obs["rollbackJvm"]) is not None
+        and ("sha256:" + obs["rollbackJvm"]) == expected_baseline_jvm_digest,
+        "retry_panel_rollback_jvm_mismatch",
+    )
+    rel_info = obs["releaseInfo"]
+    _need(
+        type(rel_info) is dict
+        and type(rel_info.get("lastVerifiedSha")) is str
+        and SHA40_RE.fullmatch(rel_info["lastVerifiedSha"]) is not None
+        and rel_info["lastVerifiedSha"] == expected_baseline_sha,
+        "retry_panel_last_verified_sha_mismatch",
+    )
+    _need(obs["referenceStable"] is True, "retry_panel_reference_not_stable")
+    _need(obs["nextTicket"] is None and obs["nextPlanHash"] is None,
+          "retry_panel_next_ticket_or_plan_present")
+
     prev_head = obs["previousWorkflowHeadSha"]
     prev_conc = obs["previousConclusion"]
     prev_win = obs["previousWindowId"]
@@ -749,6 +938,10 @@ def validate_attestation_body(
     if has_retry:
         retry = body["retry"]
         _need(type(retry) is dict and set(retry) == RETRY_KEYS, "attestation_retry_keys_invalid")
+        _need(type(retry["window"]) is str and PLAN_WINDOW_RE.fullmatch(retry["window"]) is not None,
+              "attestation_retry_window_invalid")
+        _need(type(retry["planHash"]) is str and HEX64_RE.fullmatch(retry["planHash"]) is not None,
+              "attestation_retry_plan_hash_invalid")
         _need(type(retry["previousRequestId"]) is str and UUID_RE.fullmatch(retry["previousRequestId"]) is not None,
               "attestation_retry_request_id_invalid")
         _need(type(retry["previousWorkflowHeadSha"]) is str and SHA40_RE.fullmatch(retry["previousWorkflowHeadSha"]) is not None,
@@ -758,6 +951,10 @@ def validate_attestation_body(
         _need(type(retry["baselineSha"]) is str and SHA40_RE.fullmatch(retry["baselineSha"]) is not None
               and retry["baselineSha"] != cand_sha,
               "attestation_retry_baseline_invalid")
+        _need(type(retry["baselineNodeDigest"]) is str and DIGEST_RE.fullmatch(retry["baselineNodeDigest"]) is not None,
+              "attestation_retry_baseline_node_digest_invalid")
+        _need(type(retry["baselineJvmDigest"]) is str and DIGEST_RE.fullmatch(retry["baselineJvmDigest"]) is not None,
+              "attestation_retry_baseline_jvm_digest_invalid")
         for flag in (
             "baselineHealthy",
             "previousAttemptQuiescent",
@@ -818,6 +1015,8 @@ def produce_lineage_attestation(
     signing_key: Path = DEFAULT_SIGNING_KEY,
     bundle_current: Path = DEFAULT_BUNDLE_CURRENT,
     window_state: Path = DEFAULT_WINDOW_STATE,
+    release_dir: Path = DEFAULT_RELEASE_DIR,
+    link_journal_dir: Path | None = DEFAULT_LINK_JOURNAL_DIR,
     guard_dir: Path = GUARD,
     site_authority: Path = DEFAULT_SITE_AUTHORITY,
     sites_bearer: Path = DEFAULT_SITES_BEARER,
@@ -825,6 +1024,7 @@ def produce_lineage_attestation(
     trusted_uid: int = 0,
     require_root_euid: bool = True,
     master_head_reader=github_master_head,
+    post_v3_verifier=None,
     local_baseline_verifier=None,
     panel_retry_reader=None,
     github_run_reader=None,
@@ -894,6 +1094,15 @@ def produce_lineage_attestation(
                 hold_reader = github_hold().read
             _need(hold_reader() == "true", "retry_hold_not_protected")
 
+            local_plan = _verify_local_release_plan(
+                release_dir,
+                candidate_sha,
+                now=int(clock()),
+                link_journal_dir=link_journal_dir,
+                post_v3_verifier=post_v3_verifier,
+                trusted_uid=trusted_uid,
+            )
+
             baseline_check = local_baseline_verifier or (
                 lambda: _default_local_baseline_and_rollback_check(guard_dir=guard_dir)
             )
@@ -903,16 +1112,37 @@ def produce_lineage_attestation(
                 and type(local_state.get("baselineSha")) is str
                 and SHA40_RE.fullmatch(local_state["baselineSha"]) is not None
                 and local_state["baselineSha"] != candidate_sha
+                and type(local_state.get("baselineNodeDigest")) is str
+                and DIGEST_RE.fullmatch(local_state["baselineNodeDigest"]) is not None
+                and type(local_state.get("baselineJvmDigest")) is str
+                and DIGEST_RE.fullmatch(local_state["baselineJvmDigest"]) is not None
                 and local_state.get("baselineHealthy") is True
                 and local_state.get("rollbackPreserved") is True,
                 "retry_local_baseline_or_rollback_unverified",
             )
+            _need(local_state["baselineSha"] == local_plan["rollbackSha"],
+                  "retry_baseline_sha_plan_mismatch")
+            _need(local_state["baselineNodeDigest"] == local_plan["rollbackNodeDigest"],
+                  "retry_baseline_node_digest_mismatch")
+            _need(local_state["baselineJvmDigest"] == local_plan["rollbackJvmDigest"],
+                  "retry_baseline_jvm_digest_mismatch")
+            _need(
+                local_state["baselineNodeDigest"] != local_plan["nodeDigest"]
+                and local_state["baselineJvmDigest"] != local_plan["jvmDigest"],
+                "retry_live_already_on_target_digest",
+            )
 
             remote_query = panel_retry_reader or (
                 lambda: query_panel_retry_state(
+                    window_id=local_plan["window"],
+                    plan_hash=local_plan["planHash"],
                     candidate_sha=candidate_sha,
                     workflow_head_sha=head_before,
                     previous_request_id=retry_request_id,
+                    expected_baseline_sha=local_state["baselineSha"],
+                    expected_baseline_node_digest=local_state["baselineNodeDigest"],
+                    expected_baseline_jvm_digest=local_state["baselineJvmDigest"],
+                    expected_valid_until=local_plan["validUntil"],
                     expected_owner=owner,
                     signing_key=signing_key,
                     site_authority=site_authority,
@@ -923,13 +1153,30 @@ def produce_lineage_attestation(
                 )
             )
             panel_obs = remote_query()
+            now_after_panel = int(clock())
+            rel_info = panel_obs.get("releaseInfo") if type(panel_obs) is dict else None
             _need(
                 type(panel_obs) is dict
                 and panel_obs.get("purpose") == PANEL_RETRY_OBS_PURPOSE
                 and panel_obs.get("owner") == owner
                 and panel_obs.get("runner") == RUNNER
                 and panel_obs.get("deployStarted") is False
-                and panel_obs.get("candidateSha") == candidate_sha
+                and panel_obs.get("window") == local_plan["window"]
+                and panel_obs.get("planHash") == local_plan["planHash"]
+                and panel_obs.get("targetSha") == candidate_sha
+                and panel_obs.get("planSha") == candidate_sha
+                and type(panel_obs.get("validUntil")) is int
+                and panel_obs["validUntil"] == local_plan["validUntil"]
+                and panel_obs["validUntil"] > now_after_panel
+                and type(panel_obs.get("rollbackNode")) is str
+                and ("sha256:" + panel_obs["rollbackNode"]) == local_state["baselineNodeDigest"]
+                and type(panel_obs.get("rollbackJvm")) is str
+                and ("sha256:" + panel_obs["rollbackJvm"]) == local_state["baselineJvmDigest"]
+                and type(rel_info) is dict
+                and rel_info.get("lastVerifiedSha") == local_state["baselineSha"]
+                and panel_obs.get("referenceStable") is True
+                and panel_obs.get("nextTicket") is None
+                and panel_obs.get("nextPlanHash") is None
                 and panel_obs.get("previousRequestId") == retry_request_id
                 and panel_obs.get("previousConclusion") in ("failure", "cancelled")
                 and panel_obs.get("noActiveWindow") is True
@@ -968,10 +1215,14 @@ def produce_lineage_attestation(
                 )
 
             retry_block = {
+                "window": local_plan["window"],
+                "planHash": local_plan["planHash"],
                 "previousRequestId": retry_request_id,
                 "previousWorkflowHeadSha": prev_wf_head,
                 "previousConclusion": panel_obs["previousConclusion"],
                 "baselineSha": local_state["baselineSha"],
+                "baselineNodeDigest": local_state["baselineNodeDigest"],
+                "baselineJvmDigest": local_state["baselineJvmDigest"],
                 "baselineHealthy": True,
                 "previousAttemptQuiescent": True,
                 "rollbackPreserved": True,
@@ -989,6 +1240,20 @@ def produce_lineage_attestation(
             "installed_bundle_changed_before_sign",
         )
         if retry_block is not None:
+            rechecked_plan = _verify_local_release_plan(
+                release_dir,
+                candidate_sha,
+                now=int(clock()),
+                link_journal_dir=link_journal_dir,
+                post_v3_verifier=post_v3_verifier,
+                trusted_uid=trusted_uid,
+            )
+            _need(
+                rechecked_plan["window"] == local_plan["window"]
+                and rechecked_plan["planHash"] == local_plan["planHash"]
+                and rechecked_plan["validUntil"] == local_plan["validUntil"],
+                "retry_plan_changed_before_sign",
+            )
             _verify_window_directory_quiescent(window_state, previous_window_id=panel_obs.get("previousWindowId"))
             try:
                 require_recovery_clear(guard_dir)
