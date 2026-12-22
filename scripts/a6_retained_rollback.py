@@ -46,6 +46,13 @@ def _digest(data):
     return hashlib.sha256(_wire(data)).hexdigest()
 
 
+def daemon_default_apparmor(security_options):
+    """`docker info` lista `name=apparmor,profile=default`; só o perfil padrão vale."""
+    return isinstance(security_options, list) and any(
+        isinstance(item, str) and item in ("name=apparmor", "name=apparmor,profile=default")
+        for item in security_options)
+
+
 def previous(role):
     _need(role in ROLES, "retained_role_invalid")
     return "odisseu-a6-" + role + "-previous"
@@ -435,7 +442,8 @@ def main(argv=None):
                       and inspect(evidence["jvm"]["containerId"]) is None, "retained_replacement_journal_divergent")
                 provider = ComputeRead(VM["project"], VM["zone"])
                 link = FreshArchiveBinding(backup, VOLUME, args.failed_window, provider)
-                default_apparmor = "name=apparmor" in json.loads(docker_read("info", "--format", "{{json .SecurityOptions}}"))
+                default_apparmor = daemon_default_apparmor(
+                    json.loads(docker_read("info", "--format", "{{json .SecurityOptions}}")))
                 replacement = link.parked(replacement_book, inspect(committed["id"]),
                                           daemon_apparmor=default_apparmor, committed=True)
             except ProductionBackupError as exc:

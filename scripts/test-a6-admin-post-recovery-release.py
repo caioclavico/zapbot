@@ -1524,6 +1524,82 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         self.assertEqual(len(manifest["runtimeTreeSha256"]), 64)
         self.assertIn(head_sha, manifest["compatibleRuntimeReleases"])
 
+    def test_07_live_findings_chromium_locks_apparmor_and_transient_writes(self):
+        # Travas do Chromium vivo: só o formato exato, só na sessão do WhatsApp.
+        session = Path(self.tmp.name).resolve() / "session-live"
+        profile = session / "session-core"
+        profile.mkdir(parents=True)
+        (profile / "Cookies").write_text("x")
+        os.symlink("/tmp/org.chromium.Chromium.ng5KbK/SingletonSocket", profile / "SingletonSocket")
+        os.symlink("16322048554013593796", profile / "SingletonCookie")
+        os.symlink("9f30682b2349-19", profile / "SingletonLock")
+        out = baseline._check_directory_integrity(session, "whatsapp_session")
+        self.assertTrue(out["verified"])
+        self.assertEqual(out["sampledFiles"], 1)
+        os.symlink("/etc/shadow", profile / "Escape")
+        with self.assertRaisesRegex(baseline.BaselineError, "whatsapp_session_symlink_entry"):
+            baseline._check_directory_integrity(session, "whatsapp_session")
+        os.unlink(profile / "Escape")
+        os.unlink(profile / "SingletonLock")
+        os.symlink("/etc/shadow", profile / "SingletonLock")
+        with self.assertRaisesRegex(baseline.BaselineError, "whatsapp_session_symlink_entry"):
+            baseline._check_directory_integrity(session, "whatsapp_session")
+        os.unlink(profile / "SingletonLock")
+        # O mesmo symlink válido é recusado fora da sessão do WhatsApp.
+        other = Path(self.tmp.name).resolve() / "datomic-live"
+        other.mkdir()
+        (other / "f").write_text("x")
+        os.symlink("16322048554013593796", other / "SingletonCookie")
+        with self.assertRaisesRegex(baseline.BaselineError, "datomic_storage_symlink_entry"):
+            baseline._check_directory_integrity(other, "datomic_storage")
+
+        # `docker info` real: name=apparmor,profile=default.
+        self.assertTrue(retained.daemon_default_apparmor(
+            ["name=apparmor,profile=default", "name=seccomp,profile=builtin", "name=cgroupns"]))
+        self.assertTrue(retained.daemon_default_apparmor(["name=apparmor"]))
+        self.assertFalse(retained.daemon_default_apparmor(
+            ["name=apparmor,profile=custom", "name=seccomp,profile=builtin"]))
+        self.assertFalse(retained.daemon_default_apparmor(["name=seccomp,profile=builtin"]))
+        self.assertFalse(retained.daemon_default_apparmor("name=apparmor"))
+        self.assertFalse(retained.daemon_default_apparmor(None))
+
+    def test_08_idle_probe_tolerates_only_transient_writes(self):
+        calls = {"n": 0}
+
+        def busy_then_idle():
+            calls["n"] += 1
+            return 1 if calls["n"] < 3 else 0
+
+        sleeps = []
+        with patch.object(baseline.time, "sleep", side_effect=sleeps.append), \
+                patch.object(baseline, "jvm_health", side_effect=lambda *a: {"phase": "open"}), \
+                patch.object(baseline, "jvm_status",
+                             side_effect=lambda *a: {"phase": "open", "activeWrites": busy_then_idle()}), \
+                patch.object(baseline, "node_status",
+                             side_effect=lambda *a: {"phase": "open", "activeOperations": 0}):
+            self.assertTrue(baseline.wait_until_idle(lambda *a, **k: None))
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(len(sleeps), 2)
+
+        sleeps.clear()
+        with patch.object(baseline.time, "sleep", side_effect=sleeps.append), \
+                patch.object(baseline, "jvm_health", side_effect=lambda *a: {"phase": "open"}), \
+                patch.object(baseline, "jvm_status",
+                             side_effect=lambda *a: {"phase": "open", "activeWrites": 1}), \
+                patch.object(baseline, "node_status",
+                             side_effect=lambda *a: {"phase": "open", "activeOperations": 0}):
+            self.assertFalse(baseline.wait_until_idle(lambda *a, **k: None))
+        self.assertEqual(len(sleeps), baseline.IDLE_ATTEMPTS - 1)
+
+        # Uma fase que não é open nunca é tratada como ociosa.
+        with patch.object(baseline.time, "sleep"), \
+                patch.object(baseline, "jvm_health", side_effect=lambda *a: {"phase": "quiescent"}), \
+                patch.object(baseline, "jvm_status",
+                             side_effect=lambda *a: {"phase": "quiescent", "activeWrites": 0}), \
+                patch.object(baseline, "node_status",
+                             side_effect=lambda *a: {"phase": "open", "activeOperations": 0}):
+            self.assertFalse(baseline.wait_until_idle(lambda *a, **k: None))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
