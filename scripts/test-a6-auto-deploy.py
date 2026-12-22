@@ -908,6 +908,10 @@ class AutoDeployTests(unittest.TestCase):
         source = Path(backup.__file__).read_text(encoding="utf-8")
         self.assertNotIn("--memory=1g", source)
         self.assertIn('"--memory=" + AUDIT_MEMORY', source)
+        self.assertIn(
+            '"--env=CLJ_JVM_OPTS=-Daether.syncContext.named.factory=rwlock-local"',
+            source,
+        )
         document = json.dumps({
             "status": "BLOCKED", "blocked": 1,
             "blockedReasons": {"partial-v3-progress": 1},

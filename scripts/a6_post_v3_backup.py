@@ -277,6 +277,7 @@ def _audit_image(value, image, restored, work_parent):
                    "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                    "--workdir=/tmp",
                    "--env=POKEMON_PROGRESSIVE_XP_V3=true",
+                   "--env=CLJ_JVM_OPTS=-Daether.syncContext.named.factory=rwlock-local",
                    "--mount=type=bind,src=" + str(work) + ",dst=/audit-storage",
                    "--mount=type=bind,src=" + str(CODE_ROOT) + ",dst=/audit-code,readonly",
                    "--entrypoint=sh", image, "-c",
