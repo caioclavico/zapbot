@@ -1,0 +1,1070 @@
+#!/usr/bin/env python3
+"""Produtor fail-closed de atestação Ed25519 de linhagem administrativa para o painel.
+
+Assina com a chave Ed25519 já cadastrada do runner `odisseu-window-link-vm`
+(`/etc/odisseu-window-link/next-live-identity/transport.key`, sem criar chaves
+nem ler/expor bytes privados em memória Python) um envelope
+`{"payload": <base64url>, "sig": <base64url>}` com validade de 5 minutos (`300s`).
+
+Garantias de segurança:
+- Nenhum valor derivado de entrada cliente é aceito como fato: `owner` vem de
+  `/etc/odisseu-web-deploy/operator.json` (`root:root`), `runner` é fixo em
+  `odisseu-window-link-vm`, `workflowHeadSha` é lido de `refs/heads/master` real
+  no GitHub e reconfirmado imediatamente antes da assinatura, o manifesto e
+  todos os arquivos instalados em `/usr/local/lib/odisseu-a6/current` são
+  verificados com `uid=0` e `SHA-256`, e a linhagem/árvore de runtime é provada
+  por `a6_admin_lineage` sobre objetos Git reais.
+- O bloco opcional `retry` só é assinado se TODAS as flags puderem ser provadas
+  simultaneamente por evidência local/serviços (`WindowLock`, ausência de
+  checkpoint pendente, `HOLD=true`, `require_recovery_clear`, baseline ativo
+  saudável/ocioso e rollback preservado) E por observação remota somente leitura
+  assinada pela autoridade Ed25519 do painel (`site-authority.der`). Se qualquer
+  flag não puder ser verificada, nenhuma assinatura é emitida.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+if __name__ == "__main__" or __package__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import a6_admin_lineage as lineage
+from a6_plan_oidc import master_head as github_master_head
+from a6_recovery_admission import GUARD, RecoveryBlocked, require_recovery_clear
+from a6_window_journal import JOURNAL, WindowLock
+
+PURPOSE = "odisseu-panel-admin-lineage-v1"
+RUNNER = "odisseu-window-link-vm"
+VALIDITY_SECONDS = 300
+MAX_SIGN_DURATION_SECONDS = 25
+MAX_PAYLOAD_BYTES = 16_384
+
+PANEL_ORIGIN = "https://deploy-odisseu-clavico.ovalcord9.chatgpt.site"
+PANEL_RETRY_PATH = "/api/window-link/retry-state"
+PANEL_RETRY_QUERY_PURPOSE = "odisseu-panel-retry-state-query-v1"
+PANEL_RETRY_OBS_PURPOSE = "odisseu-panel-retry-state-v1"
+TRANSPORT_PURPOSE = "odisseu-link-vm-transport-v1"
+REPO_HTTPS_URL = "https://github.com/caioclavico/zapbot.git"
+
+DEFAULT_OPERATOR_CONFIG = Path("/etc/odisseu-web-deploy/operator.json")
+DEFAULT_SIGNING_KEY = Path("/etc/odisseu-window-link/next-live-identity/transport.key")
+DEFAULT_SITE_AUTHORITY = Path("/etc/odisseu-window-link/next-live-identity/site-authority.der")
+DEFAULT_SITES_BEARER = Path("/etc/odisseu-web-deploy/sites-bearer")
+DEFAULT_BUNDLE_CURRENT = Path("/usr/local/lib/odisseu-a6/current")
+DEFAULT_WINDOW_STATE = Path("/home/caioclavico/.odisseu-a6-window")
+DEFAULT_OPENSSL = Path("/usr/bin/openssl")
+
+SHA40_RE = re.compile(r"^[0-9a-f]{40}\Z")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
+NONCE48_RE = re.compile(r"^[0-9a-f]{48}\Z")
+BEARER_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{1,4096}\Z")
+WINDOW_ID_RE = re.compile(r"^gha-[0-9]{1,20}\Z")
+
+BASE_BODY_KEYS = frozenset({
+    "purpose",
+    "owner",
+    "runner",
+    "checkedAt",
+    "candidateSha",
+    "workflowHeadSha",
+    "ancestorVerified",
+    "candidateRuntimeTreeSha256",
+    "workflowRuntimeTreeSha256",
+    "installedBundleRuntimeTreeSha256",
+    "installedBundleRevision",
+    "installedBundleManifestSha256",
+    "compatibleRuntimeReleases",
+})
+
+RETRY_KEYS = frozenset({
+    "previousRequestId",
+    "previousWorkflowHeadSha",
+    "previousConclusion",
+    "baselineSha",
+    "baselineHealthy",
+    "previousAttemptQuiescent",
+    "rollbackPreserved",
+    "noActiveWindow",
+    "noActiveDeployApproval",
+})
+
+PANEL_RETRY_OBS_KEYS = frozenset({
+    "purpose",
+    "owner",
+    "runner",
+    "nonce",
+    "issuedAt",
+    "expiresAt",
+    "deployStarted",
+    "candidateSha",
+    "previousRequestId",
+    "previousWorkflowHeadSha",
+    "previousConclusion",
+    "previousWindowId",
+    "noActiveWindow",
+    "noActiveDeployApproval",
+})
+
+QUIESCENT_JOURNAL_SUFFIXES = (
+    ".reconciled-before-cutover.json",
+    ".closed-before-authorization.json",
+    ".aborted-before-preflight.json",
+    ".aborted-before-backup.json",
+    ".aborted-before-cutover.json",
+    ".aborted-after-rollback.json",
+)
+
+
+class LineageAttestationError(ValueError):
+    pass
+
+
+def _need(condition: bool, reason: str) -> None:
+    if not condition:
+        raise LineageAttestationError(reason)
+
+
+class _DisallowRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise LineageAttestationError("unexpected_redirect")
+
+
+def encode_b64url(raw: bytes) -> str:
+    _need(type(raw) is bytes and len(raw) > 0, "b64url_encode_invalid")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_b64url(value: str, max_bytes: int) -> bytes:
+    _need(type(value) is str and 0 < len(value) <= max_bytes * 2 and B64URL_RE.fullmatch(value) is not None,
+          "b64url_invalid")
+    try:
+        padded = value + "=" * (-len(value) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (ValueError, UnicodeError) as exc:
+        raise LineageAttestationError("b64url_invalid") from exc
+    _need(0 < len(decoded) <= max_bytes and encode_b64url(decoded) == value, "b64url_noncanonical")
+    return decoded
+
+
+def canonical_json_bytes(document: dict) -> bytes:
+    raw = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    _need(0 < len(raw) <= MAX_PAYLOAD_BYTES, "payload_size_invalid")
+    return raw
+
+
+def strict_json_loads(raw: bytes) -> dict:
+    _need(type(raw) is bytes and 0 < len(raw) <= MAX_PAYLOAD_BYTES, "json_size_invalid")
+
+    def unique_pairs(items):
+        out = {}
+        for key, val in items:
+            if key in out:
+                raise LineageAttestationError("json_duplicate_key")
+            out[key] = val
+        return out
+
+    def reject_constant(_token):
+        raise LineageAttestationError("json_nonfinite_constant")
+
+    try:
+        parsed = json.loads(
+            raw.decode("utf-8", "strict"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=reject_constant,
+        )
+    except LineageAttestationError:
+        raise
+    except (UnicodeError, ValueError) as exc:
+        raise LineageAttestationError("json_malformed") from exc
+    _need(type(parsed) is dict, "json_object_required")
+    return parsed
+
+
+def _check_trusted_parents(path: Path, *, trusted_uid: int = 0) -> None:
+    _need(path.is_absolute(), "path_not_absolute")
+    for parent in path.parents:
+        st = parent.lstat()
+        _need(not stat.S_ISLNK(st.st_mode) and st.st_uid == trusted_uid and not (st.st_mode & 0o022),
+              "parent_permissions_untrusted")
+
+
+def _read_trusted_file(
+    path: Path,
+    max_bytes: int,
+    allowed_modes: set[int],
+    *,
+    trusted_uid: int = 0,
+) -> bytes:
+    path = Path(path)
+    _check_trusted_parents(path, trusted_uid=trusted_uid)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise LineageAttestationError("trusted_file_unavailable") from exc
+    with os.fdopen(fd, "rb") as handle:
+        st = os.fstat(handle.fileno())
+        _need(stat.S_ISREG(st.st_mode) and st.st_uid == trusted_uid
+              and stat.S_IMODE(st.st_mode) in allowed_modes
+              and 1 <= st.st_size <= max_bytes,
+              "trusted_file_permissions_invalid")
+        data = handle.read(max_bytes + 1)
+    _need(len(data) == st.st_size, "trusted_file_changed_during_read")
+    return data
+
+
+def _verify_private_key_metadata(key_path: Path, *, trusted_uid: int = 0) -> Path:
+    """Confere propriedade e modo 0400 sem nunca ler bytes da chave privada."""
+    key_path = Path(key_path)
+    _check_trusted_parents(key_path, trusted_uid=trusted_uid)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(str(key_path), flags)
+    except OSError as exc:
+        raise LineageAttestationError("runner_signing_key_unavailable") from exc
+    try:
+        st = os.fstat(fd)
+        _need(stat.S_ISREG(st.st_mode) and st.st_uid == trusted_uid
+              and stat.S_IMODE(st.st_mode) == 0o400
+              and 1 <= st.st_size <= 2048,
+              "runner_signing_key_permissions_invalid")
+    finally:
+        os.close(fd)
+    return key_path
+
+
+def _verify_openssl_binary(openssl_bin: Path, *, trusted_uid: int = 0) -> Path:
+    openssl_bin = Path(openssl_bin)
+    _need(openssl_bin.is_absolute(), "openssl_path_invalid")
+    resolved = openssl_bin.resolve(strict=True)
+    for item in (resolved, *resolved.parents):
+        st = item.lstat()
+        _need(st.st_uid in (0, trusted_uid) and not (st.st_mode & 0o022), "openssl_permissions_untrusted")
+    st_leaf = resolved.lstat()
+    _need(stat.S_ISREG(st_leaf.st_mode) and bool(st_leaf.st_mode & 0o111), "openssl_not_executable")
+    return resolved
+
+
+def verify_ed25519_signature(
+    public_key_bytes: bytes,
+    message: bytes,
+    signature: bytes,
+    *,
+    keyform: str = "DER",
+    openssl_bin: Path = DEFAULT_OPENSSL,
+    trusted_uid: int = 0,
+) -> bool:
+    _need(keyform in ("DER", "PEM"), "public_key_format_invalid")
+    if (type(public_key_bytes) is not bytes or not (32 <= len(public_key_bytes) <= 2048)
+            or type(message) is not bytes or not (1 <= len(message) <= MAX_PAYLOAD_BYTES)
+            or type(signature) is not bytes or len(signature) != 64):
+        return False
+    exe = _verify_openssl_binary(openssl_bin, trusted_uid=trusted_uid)
+    with tempfile.TemporaryDirectory(prefix=".a6-ed25519-verify-") as tmp:
+        td = Path(tmp)
+        os.chmod(td, 0o700)
+        pub_file = td / "pub"
+        msg_file = td / "msg"
+        sig_file = td / "sig"
+        pub_file.write_bytes(public_key_bytes)
+        msg_file.write_bytes(message)
+        sig_file.write_bytes(signature)
+        proc = subprocess.run(
+            [
+                str(exe), "pkeyutl", "-verify", "-pubin", "-keyform", keyform,
+                "-inkey", str(pub_file), "-rawin", "-in", str(msg_file), "-sigfile", str(sig_file),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=6,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        )
+        return proc.returncode == 0
+
+
+def _sign_with_registered_runner_key(
+    key_path: Path,
+    message: bytes,
+    *,
+    openssl_bin: Path = DEFAULT_OPENSSL,
+    trusted_uid: int = 0,
+) -> tuple[bytes, bytes]:
+    """Assina `message` com `key_path` via OpenSSL sem carregar a chave privada em Python."""
+    _need(type(message) is bytes and 1 <= len(message) <= MAX_PAYLOAD_BYTES, "sign_message_invalid")
+    exe = _verify_openssl_binary(openssl_bin, trusted_uid=trusted_uid)
+    checked_key = _verify_private_key_metadata(key_path, trusted_uid=trusted_uid)
+    with tempfile.TemporaryDirectory(prefix=".a6-ed25519-sign-") as tmp:
+        td = Path(tmp)
+        os.chmod(td, 0o700)
+        msg_file = td / "payload.bin"
+        sig_file = td / "sig.bin"
+        pub_file = td / "pub.der"
+        msg_file.write_bytes(message)
+        sign_proc = subprocess.run(
+            [
+                str(exe), "pkeyutl", "-sign", "-rawin",
+                "-inkey", str(checked_key), "-in", str(msg_file), "-out", str(sig_file),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=6,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        )
+        if sign_proc.returncode != 0 or not sig_file.is_file():
+            raise LineageAttestationError("runner_signature_failed")
+        sig = sig_file.read_bytes()
+        _need(len(sig) == 64, "runner_signature_size_invalid")
+
+        pub_proc = subprocess.run(
+            [
+                str(exe), "pkey", "-in", str(checked_key),
+                "-pubout", "-outform", "DER", "-out", str(pub_file),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=6,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        )
+        if pub_proc.returncode != 0 or not pub_file.is_file():
+            raise LineageAttestationError("runner_public_key_derivation_failed")
+        pub_der = pub_file.read_bytes()
+        _need(len(pub_der) == 44, "runner_public_key_not_ed25519")
+    _need(
+        verify_ed25519_signature(
+            pub_der, message, sig, keyform="DER", openssl_bin=openssl_bin, trusted_uid=trusted_uid
+        ),
+        "runner_self_verification_failed",
+    )
+    return sig, pub_der
+
+
+def _read_registered_owner(operator_config: Path, *, trusted_uid: int = 0) -> str:
+    raw = _read_trusted_file(
+        operator_config,
+        4096,
+        {0o400, 0o440, 0o444, 0o600, 0o640, 0o644},
+        trusted_uid=trusted_uid,
+    )
+    doc = strict_json_loads(raw)
+    _need(doc.get("enabled") is True, "operator_not_enabled")
+    owner = doc.get("owner")
+    _need(type(owner) is str and UUID_RE.fullmatch(owner) is not None, "operator_owner_invalid")
+    return owner
+
+
+def _verify_installed_bundle(
+    bundle_current: Path,
+    expected_revision: str,
+    *,
+    trusted_uid: int = 0,
+) -> dict:
+    bundle_current = Path(bundle_current)
+    _check_trusted_parents(bundle_current, trusted_uid=trusted_uid)
+    try:
+        link_st = bundle_current.lstat()
+    except OSError as exc:
+        raise LineageAttestationError("installed_bundle_missing") from exc
+    _need(stat.S_ISLNK(link_st.st_mode) and link_st.st_uid == trusted_uid, "installed_bundle_not_symlink")
+    try:
+        resolved = bundle_current.resolve(strict=True)
+    except OSError as exc:
+        raise LineageAttestationError("installed_bundle_broken_symlink") from exc
+    _need(resolved.parent == bundle_current.parent / "releases"
+          and HEX64_RE.fullmatch(resolved.name) is not None,
+          "installed_bundle_generation_invalid")
+    for directory in (bundle_current.parent, resolved.parent, resolved):
+        st = directory.lstat()
+        _need(stat.S_ISDIR(st.st_mode) and st.st_uid == trusted_uid and not (st.st_mode & 0o022),
+              "installed_bundle_permissions_invalid")
+
+    manifest_path = resolved / "bundle-manifest.json"
+    manifest_raw = _read_trusted_file(
+        manifest_path,
+        262_144,
+        {0o400, 0o440, 0o444, 0o600, 0o640, 0o644},
+        trusted_uid=trusted_uid,
+    )
+    manifest_sha256 = hashlib.sha256(manifest_raw).hexdigest()
+    manifest = strict_json_loads(manifest_raw)
+
+    revision = manifest.get("revision")
+    tree_sha = manifest.get("runtimeTreeSha256")
+    compat = manifest.get("compatibleRuntimeReleases")
+    files = manifest.get("files")
+
+    _need(type(revision) is str and SHA40_RE.fullmatch(revision) is not None,
+          "installed_bundle_revision_invalid")
+    _need(revision == expected_revision, "installed_bundle_revision_mismatch")
+    _need(type(tree_sha) is str and HEX64_RE.fullmatch(tree_sha) is not None,
+          "installed_bundle_runtime_tree_missing")
+    _need(isinstance(compat, list) and 1 <= len(compat) <= 64
+          and len(set(compat)) == len(compat)
+          and all(type(x) is str and SHA40_RE.fullmatch(x) is not None for x in compat)
+          and compat[0] == revision,
+          "installed_bundle_compatible_releases_invalid")
+    _need(type(files) is dict and len(files) >= 1, "installed_bundle_files_invalid")
+
+    for name, expected_file_sha in files.items():
+        _need(type(name) is str and "/" not in name and name not in ("", ".", "..")
+              and type(expected_file_sha) is str and HEX64_RE.fullmatch(expected_file_sha) is not None,
+              "installed_bundle_file_entry_invalid")
+        member_bytes = _read_trusted_file(
+            resolved / name,
+            16 * 1024 * 1024,
+            {0o400, 0o440, 0o444, 0o500, 0o550, 0o555, 0o600, 0o640, 0o644, 0o700, 0o750, 0o755},
+            trusted_uid=trusted_uid,
+        )
+        _need(hashlib.sha256(member_bytes).hexdigest() == expected_file_sha,
+              f"installed_bundle_file_hash_mismatch:{name}")
+
+    return {
+        "resolvedDir": resolved,
+        "manifestSha256": manifest_sha256,
+        "revision": revision,
+        "runtimeTreeSha256": tree_sha,
+        "compatibleRuntimeReleases": list(compat),
+    }
+
+
+@contextlib.contextmanager
+def _verified_git_repo(repo_root: Path | None, workflow_head_sha: str, *, trusted_uid: int = 0):
+    if repo_root is not None:
+        repo = Path(repo_root)
+        _need(repo.is_absolute(), "repo_path_not_absolute")
+        resolved = repo.resolve(strict=True)
+        for item in (resolved, *resolved.parents):
+            st = item.lstat()
+            _need(st.st_uid == trusted_uid and not (st.st_mode & 0o022), "repo_permissions_untrusted")
+        _need((resolved / ".git").exists() or (resolved / "objects").is_dir(), "repo_git_missing")
+        yield resolved
+        return
+
+    _need(shutil.which("git") is not None, "git_unavailable")
+    with tempfile.TemporaryDirectory(prefix=".a6-lineage-git-") as tmp:
+        bare = Path(tmp) / "repo.git"
+        bare.mkdir(mode=0o700)
+        git_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "GIT_TERMINAL_PROMPT": "0"}
+        init_res = subprocess.run(
+            ["git", "init", "--bare", "--quiet"],
+            cwd=str(bare), env=git_env, capture_output=True, text=True, check=False, timeout=15,
+        )
+        _need(init_res.returncode == 0, "ephemeral_git_init_failed")
+        fetch_res = subprocess.run(
+            ["git", "fetch", "--quiet", "--no-tags", "--depth=64", REPO_HTTPS_URL, workflow_head_sha],
+            cwd=str(bare), env=git_env, capture_output=True, text=True, check=False, timeout=60,
+        )
+        _need(fetch_res.returncode == 0, "ephemeral_git_fetch_failed")
+        yield bare
+
+
+def _verify_git_ancestry(repo: Path, ancestor_sha: str, descendant_sha: str) -> None:
+    res = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor_sha, descendant_sha],
+        cwd=str(repo),
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+    _need(res.returncode == 0, "candidate_not_ancestor_of_head")
+
+
+def _verify_window_directory_quiescent(
+    window_state: Path,
+    previous_window_id: str | None = None,
+) -> None:
+    window_state = Path(window_state)
+    _need(window_state.is_absolute() and window_state.is_dir() and not window_state.is_symlink(),
+          "retry_window_state_unavailable")
+    _need(window_state.resolve(strict=True) == window_state, "retry_window_state_symlink_parent")
+    checkpoint = window_state / JOURNAL
+    _need(not os.path.lexists(checkpoint), "retry_active_or_unreconciled_checkpoint")
+
+    for entry in window_state.iterdir():
+        name = entry.name
+        if ".uncertain" in name:
+            raise LineageAttestationError("retry_previous_attempt_uncertain")
+        if name.endswith(".abort-audit.json") or name.endswith(".aborted.json"):
+            if previous_window_id and previous_window_id in name:
+                raise LineageAttestationError("retry_previous_attempt_uncertain")
+        if previous_window_id and name.startswith(f"a6-window-{previous_window_id}"):
+            _need(
+                any(name == f"a6-window-{previous_window_id}{suffix}" for suffix in QUIESCENT_JOURNAL_SUFFIXES),
+                "retry_previous_attempt_uncertain",
+            )
+
+
+def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD) -> dict:
+    from a6_operational_baseline import BaselineError, verify_active_baseline
+    import a6_retained_rollback as retained
+
+    try:
+        verified = verify_active_baseline(guard_dir=guard_dir)
+    except BaselineError as exc:
+        raise LineageAttestationError(f"retry_baseline_unhealthy:{exc}") from exc
+
+    state = verified.get("state") or {}
+    jvm_info = state.get("jvm") or {}
+    node_info = state.get("node") or {}
+    baseline_sha = jvm_info.get("revision")
+    _need(
+        verified.get("verified") is True
+        and state.get("hold") == "true"
+        and state.get("recoveryPending") is False
+        and type(baseline_sha) is str and SHA40_RE.fullmatch(baseline_sha) is not None
+        and jvm_info.get("health") == "healthy" and jvm_info.get("phase") == "open"
+        and jvm_info.get("activeWrites") == 0
+        and node_info.get("health") == "healthy" and node_info.get("phase") == "open"
+        and node_info.get("activeOperations") == 0,
+        "retry_baseline_unhealthy",
+    )
+
+    ps_res = subprocess.run(
+        ["docker", "ps", "-aq", "--no-trunc", "--filter", "name=odisseu-a6-"],
+        capture_output=True, text=True, check=False, timeout=20,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+    )
+    _need(ps_res.returncode == 0 and bool((ps_res.stdout or "").strip()), "retry_docker_ps_failed")
+    ids = (ps_res.stdout or "").split()
+    insp_res = subprocess.run(
+        ["docker", "inspect", *ids],
+        capture_output=True, text=True, check=False, timeout=20,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+    )
+    _need(insp_res.returncode == 0, "retry_docker_inspect_failed")
+    docs = json.loads(insp_res.stdout)
+    by_name = {d["Name"].lstrip("/"): d for d in docs if isinstance(d, dict) and d.get("Name")}
+
+    for role in ("node", "jvm"):
+        prev_name = retained.previous(role)
+        if prev_name in by_name:
+            prev_doc = by_name[prev_name]
+            _need((prev_doc.get("State") or {}).get("Running") is False, "retry_previous_container_running")
+            try:
+                retained.fingerprint(prev_doc, role)
+            except retained.ArchiveError as exc:
+                raise LineageAttestationError("retry_rollback_not_preserved") from exc
+
+    return {
+        "baselineSha": baseline_sha,
+        "baselineHealthy": True,
+        "rollbackPreserved": True,
+    }
+
+
+def query_panel_retry_state(
+    *,
+    candidate_sha: str,
+    workflow_head_sha: str,
+    previous_request_id: str,
+    expected_owner: str,
+    signing_key: Path = DEFAULT_SIGNING_KEY,
+    site_authority: Path = DEFAULT_SITE_AUTHORITY,
+    sites_bearer: Path = DEFAULT_SITES_BEARER,
+    openssl_bin: Path = DEFAULT_OPENSSL,
+    trusted_uid: int = 0,
+    clock=time.time,
+    nonce_factory=lambda: secrets.token_hex(24),
+    opener=None,
+) -> dict:
+    """Consulta somente leitura autenticada do painel (`site-authority.der`) para `retry`."""
+    _need(SHA40_RE.fullmatch(candidate_sha) is not None
+          and SHA40_RE.fullmatch(workflow_head_sha) is not None
+          and UUID_RE.fullmatch(previous_request_id) is not None,
+          "retry_query_parameters_invalid")
+    authority_der = _read_trusted_file(site_authority, 256, {0o400, 0o440, 0o444}, trusted_uid=trusted_uid)
+    _need(len(authority_der) == 44, "site_authority_not_ed25519_der")
+    bearer = _read_trusted_file(
+        sites_bearer, 4096, {0o400, 0o440, 0o640}, trusted_uid=trusted_uid
+    ).strip().decode("ascii", "strict")
+    _need(BEARER_RE.fullmatch(bearer) is not None, "sites_bearer_invalid")
+
+    at = int(clock())
+    nonce = nonce_factory()
+    _need(type(nonce) is str and NONCE48_RE.fullmatch(nonce) is not None, "retry_nonce_invalid")
+
+    req_body = canonical_json_bytes({
+        "purpose": PANEL_RETRY_QUERY_PURPOSE,
+        "candidateSha": candidate_sha,
+        "workflowHeadSha": workflow_head_sha,
+        "previousRequestId": previous_request_id,
+    })
+    transport_msg = "\n".join((
+        TRANSPORT_PURPOSE,
+        "POST " + PANEL_RETRY_PATH,
+        RUNNER,
+        str(at),
+        nonce,
+        hashlib.sha256(req_body).hexdigest(),
+        "",
+    )).encode("ascii")
+    transport_sig, _ = _sign_with_registered_runner_key(
+        signing_key, transport_msg, openssl_bin=openssl_bin, trusted_uid=trusted_uid
+    )
+    headers = {
+        "Content-Type": "application/json",
+        "X-Odisseu-Link-Runner": RUNNER,
+        "X-Odisseu-Link-At": str(at),
+        "X-Odisseu-Link-Nonce": nonce,
+        "X-Odisseu-Link-Signature": encode_b64url(transport_sig),
+        "OAI-Sites-Authorization": "Bearer " + bearer,
+    }
+    target_url = PANEL_ORIGIN + PANEL_RETRY_PATH
+    client = opener or urllib.request.build_opener(_DisallowRedirect(), urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(target_url, data=req_body, headers=headers, method="POST")
+    try:
+        with client.open(request, timeout=9) as response:
+            if response.status != 200 or response.geturl() != target_url:
+                raise LineageAttestationError("retry_panel_confirmation_unavailable")
+            raw_reply = response.read(8193)
+    except LineageAttestationError:
+        raise
+    except (urllib.error.URLError, OSError) as exc:
+        raise LineageAttestationError("retry_panel_confirmation_unavailable") from exc
+
+    _need(0 < len(raw_reply) <= 8192, "retry_panel_reply_oversize")
+    reply = strict_json_loads(raw_reply)
+    _need(set(reply) == {"observation"} and type(reply["observation"]) is dict
+          and set(reply["observation"]) == {"payload", "sig"},
+          "retry_panel_reply_malformed")
+
+    obs_payload = decode_b64url(reply["observation"]["payload"], 4096)
+    obs_sig = decode_b64url(reply["observation"]["sig"], 64)
+    _need(
+        len(obs_sig) == 64 and verify_ed25519_signature(
+            authority_der, obs_payload, obs_sig,
+            keyform="DER", openssl_bin=openssl_bin, trusted_uid=trusted_uid,
+        ),
+        "retry_panel_signature_invalid",
+    )
+
+    obs = strict_json_loads(obs_payload)
+    now = int(clock())
+    _need(set(obs) == PANEL_RETRY_OBS_KEYS, "retry_panel_observation_fields_invalid")
+    _need(obs["purpose"] == PANEL_RETRY_OBS_PURPOSE
+          and obs["owner"] == expected_owner
+          and obs["runner"] == RUNNER
+          and obs["nonce"] == nonce
+          and obs["deployStarted"] is False
+          and obs["candidateSha"] == candidate_sha
+          and obs["previousRequestId"] == previous_request_id,
+          "retry_panel_observation_binding_mismatch")
+    issued_at = obs["issuedAt"]
+    expires_at = obs["expiresAt"]
+    _need(type(issued_at) is int and type(expires_at) is int
+          and issued_at <= now + 5 and now < expires_at <= issued_at + 60,
+          "retry_panel_observation_expired")
+    prev_head = obs["previousWorkflowHeadSha"]
+    prev_conc = obs["previousConclusion"]
+    prev_win = obs["previousWindowId"]
+    _need(type(prev_head) is str and SHA40_RE.fullmatch(prev_head) is not None,
+          "retry_previous_workflow_head_invalid")
+    _need(prev_conc in ("failure", "cancelled"), "retry_previous_conclusion_invalid")
+    _need(prev_win is None or (type(prev_win) is str and WINDOW_ID_RE.fullmatch(prev_win) is not None),
+          "retry_previous_window_id_invalid")
+    _need(obs["noActiveWindow"] is True, "retry_panel_active_window_reported")
+    _need(obs["noActiveDeployApproval"] is True, "retry_panel_active_approval_reported")
+    return obs
+
+
+def validate_attestation_body(
+    body: dict,
+    *,
+    now: int,
+    validity_seconds: int = VALIDITY_SECONDS,
+    expected_owner: str | None = None,
+    expected_candidate_sha: str | None = None,
+    expected_workflow_head_sha: str | None = None,
+    require_retry: bool = False,
+) -> dict:
+    _need(type(body) is dict, "attestation_body_invalid")
+    keys = set(body)
+    has_retry = "retry" in keys
+    _need(keys == BASE_BODY_KEYS or keys == (BASE_BODY_KEYS | {"retry"}), "attestation_keys_invalid")
+    if require_retry:
+        _need(has_retry, "attestation_retry_missing")
+
+    _need(body["purpose"] == PURPOSE, "attestation_purpose_invalid")
+    _need(type(body["owner"]) is str and UUID_RE.fullmatch(body["owner"]) is not None, "attestation_owner_invalid")
+    if expected_owner is not None:
+        _need(body["owner"] == expected_owner, "attestation_owner_mismatch")
+    _need(body["runner"] == RUNNER, "attestation_runner_invalid")
+
+    checked_at = body["checkedAt"]
+    _need(type(checked_at) is int and type(now) is int, "attestation_checked_at_invalid")
+    _need(checked_at <= now, "attestation_checked_at_in_future")
+    _need(now - checked_at < validity_seconds, "attestation_expired")
+
+    cand_sha = body["candidateSha"]
+    wf_sha = body["workflowHeadSha"]
+    _need(type(cand_sha) is str and SHA40_RE.fullmatch(cand_sha) is not None, "attestation_candidate_invalid")
+    _need(type(wf_sha) is str and SHA40_RE.fullmatch(wf_sha) is not None, "attestation_workflow_head_invalid")
+    if expected_candidate_sha is not None:
+        _need(cand_sha == expected_candidate_sha, "attestation_candidate_mismatch")
+    if expected_workflow_head_sha is not None:
+        _need(wf_sha == expected_workflow_head_sha, "attestation_workflow_head_mismatch")
+
+    _need(body["ancestorVerified"] is True, "attestation_ancestor_unverified")
+
+    cand_tree = body["candidateRuntimeTreeSha256"]
+    wf_tree = body["workflowRuntimeTreeSha256"]
+    bundle_tree = body["installedBundleRuntimeTreeSha256"]
+    manifest_sha = body["installedBundleManifestSha256"]
+    _need(
+        all(type(h) is str and HEX64_RE.fullmatch(h) is not None for h in (cand_tree, wf_tree, bundle_tree, manifest_sha))
+        and cand_tree == wf_tree == bundle_tree,
+        "attestation_runtime_tree_mismatch",
+    )
+    _need(body["installedBundleRevision"] == wf_sha, "attestation_bundle_revision_mismatch")
+
+    compat = body["compatibleRuntimeReleases"]
+    _need(
+        isinstance(compat, list) and 1 <= len(compat) <= 64
+        and len(set(compat)) == len(compat)
+        and all(type(x) is str and SHA40_RE.fullmatch(x) is not None for x in compat)
+        and cand_sha in compat and wf_sha in compat,
+        "attestation_compatible_releases_invalid",
+    )
+
+    if has_retry:
+        retry = body["retry"]
+        _need(type(retry) is dict and set(retry) == RETRY_KEYS, "attestation_retry_keys_invalid")
+        _need(type(retry["previousRequestId"]) is str and UUID_RE.fullmatch(retry["previousRequestId"]) is not None,
+              "attestation_retry_request_id_invalid")
+        _need(type(retry["previousWorkflowHeadSha"]) is str and SHA40_RE.fullmatch(retry["previousWorkflowHeadSha"]) is not None,
+              "attestation_retry_workflow_head_invalid")
+        _need(retry["previousConclusion"] in ("failure", "cancelled"),
+              "attestation_retry_conclusion_invalid")
+        _need(type(retry["baselineSha"]) is str and SHA40_RE.fullmatch(retry["baselineSha"]) is not None
+              and retry["baselineSha"] != cand_sha,
+              "attestation_retry_baseline_invalid")
+        for flag in (
+            "baselineHealthy",
+            "previousAttemptQuiescent",
+            "rollbackPreserved",
+            "noActiveWindow",
+            "noActiveDeployApproval",
+        ):
+            _need(retry[flag] is True, f"attestation_retry_flag_not_true:{flag}")
+
+    return body
+
+
+def verify_attestation_envelope(
+    envelope: dict,
+    public_key_bytes: bytes,
+    *,
+    keyform: str = "DER",
+    now: int | None = None,
+    validity_seconds: int = VALIDITY_SECONDS,
+    expected_owner: str | None = None,
+    expected_candidate_sha: str | None = None,
+    expected_workflow_head_sha: str | None = None,
+    require_retry: bool = False,
+    openssl_bin: Path = DEFAULT_OPENSSL,
+    trusted_uid: int = 0,
+) -> dict:
+    _need(type(envelope) is dict and set(envelope) == {"payload", "sig"}, "envelope_fields_invalid")
+    payload_bytes = decode_b64url(envelope["payload"], MAX_PAYLOAD_BYTES)
+    sig_bytes = decode_b64url(envelope["sig"], 64)
+    _need(len(sig_bytes) == 64, "envelope_signature_length_invalid")
+    _need(
+        verify_ed25519_signature(
+            public_key_bytes, payload_bytes, sig_bytes,
+            keyform=keyform, openssl_bin=openssl_bin, trusted_uid=trusted_uid,
+        ),
+        "envelope_signature_invalid",
+    )
+    body = strict_json_loads(payload_bytes)
+    current_now = int(time.time()) if now is None else now
+    return validate_attestation_body(
+        body,
+        now=current_now,
+        validity_seconds=validity_seconds,
+        expected_owner=expected_owner,
+        expected_candidate_sha=expected_candidate_sha,
+        expected_workflow_head_sha=expected_workflow_head_sha,
+        require_retry=require_retry,
+    )
+
+
+def produce_lineage_attestation(
+    candidate_sha: str,
+    *,
+    expected_workflow_head: str = "",
+    retry_request_id: str = "",
+    repo_root: Path | None = None,
+    operator_config: Path = DEFAULT_OPERATOR_CONFIG,
+    signing_key: Path = DEFAULT_SIGNING_KEY,
+    bundle_current: Path = DEFAULT_BUNDLE_CURRENT,
+    window_state: Path = DEFAULT_WINDOW_STATE,
+    guard_dir: Path = GUARD,
+    site_authority: Path = DEFAULT_SITE_AUTHORITY,
+    sites_bearer: Path = DEFAULT_SITES_BEARER,
+    openssl_bin: Path = DEFAULT_OPENSSL,
+    trusted_uid: int = 0,
+    require_root_euid: bool = True,
+    master_head_reader=github_master_head,
+    local_baseline_verifier=None,
+    panel_retry_reader=None,
+    github_run_reader=None,
+    hold_reader=None,
+    clock=time.time,
+) -> dict:
+    """Gera e assina o envelope `odisseu-panel-admin-lineage-v1` com rechecagem pré-assinatura."""
+    if require_root_euid and os.geteuid() != 0:
+        raise LineageAttestationError("attestation_requires_root")
+    _need(type(candidate_sha) is str and SHA40_RE.fullmatch(candidate_sha) is not None,
+          "candidate_sha_invalid")
+    if expected_workflow_head != "":
+        _need(type(expected_workflow_head) is str and SHA40_RE.fullmatch(expected_workflow_head) is not None,
+              "expected_workflow_head_invalid")
+    if retry_request_id != "":
+        _need(type(retry_request_id) is str and UUID_RE.fullmatch(retry_request_id) is not None,
+              "retry_request_id_invalid")
+
+    started_at = int(clock())
+    owner = _read_registered_owner(operator_config, trusted_uid=trusted_uid)
+    _verify_private_key_metadata(signing_key, trusted_uid=trusted_uid)
+
+    head_before = master_head_reader()
+    _need(type(head_before) is str and SHA40_RE.fullmatch(head_before) is not None,
+          "live_master_head_unavailable")
+    if expected_workflow_head and head_before != expected_workflow_head:
+        raise LineageAttestationError("workflow_head_mismatch")
+
+    bundle_before = _verify_installed_bundle(bundle_current, head_before, trusted_uid=trusted_uid)
+
+    with contextlib.ExitStack() as stack:
+        repo = stack.enter_context(_verified_git_repo(repo_root, head_before, trusted_uid=trusted_uid))
+        try:
+            lineage_report = lineage.verify_runtime_preserved(repo, candidate_sha, head_before)
+            _verify_git_ancestry(repo, candidate_sha, head_before)
+            cand_tree = lineage.runtime_tree_sha256(repo, candidate_sha)
+            wf_tree, computed_compat = lineage.compatible_runtime_releases(repo, head_before)
+        except lineage.LineageError as exc:
+            raise LineageAttestationError(f"lineage_invalid:{exc}") from exc
+
+        _need(
+            lineage_report.get("valid") is True
+            and cand_tree == wf_tree == bundle_before["runtimeTreeSha256"]
+            and computed_compat == bundle_before["compatibleRuntimeReleases"]
+            and candidate_sha in bundle_before["compatibleRuntimeReleases"]
+            and head_before in bundle_before["compatibleRuntimeReleases"],
+            "lineage_bundle_mismatch",
+        )
+
+        retry_block = None
+        held_lock = None
+        if retry_request_id:
+            _verify_window_directory_quiescent(window_state)
+            try:
+                held_lock = WindowLock(Path(window_state)).acquire()
+            except Exception as exc:
+                raise LineageAttestationError("retry_active_window_present") from exc
+            stack.callback(held_lock.release)
+
+            try:
+                require_recovery_clear(guard_dir)
+            except RecoveryBlocked as exc:
+                raise LineageAttestationError(f"retry_recovery_not_clear:{exc}") from exc
+
+            if hold_reader is None:
+                from a6_operational_window import github_hold
+                hold_reader = github_hold().read
+            _need(hold_reader() == "true", "retry_hold_not_protected")
+
+            baseline_check = local_baseline_verifier or (
+                lambda: _default_local_baseline_and_rollback_check(guard_dir=guard_dir)
+            )
+            local_state = baseline_check()
+            _need(
+                type(local_state) is dict
+                and type(local_state.get("baselineSha")) is str
+                and SHA40_RE.fullmatch(local_state["baselineSha"]) is not None
+                and local_state["baselineSha"] != candidate_sha
+                and local_state.get("baselineHealthy") is True
+                and local_state.get("rollbackPreserved") is True,
+                "retry_local_baseline_or_rollback_unverified",
+            )
+
+            remote_query = panel_retry_reader or (
+                lambda: query_panel_retry_state(
+                    candidate_sha=candidate_sha,
+                    workflow_head_sha=head_before,
+                    previous_request_id=retry_request_id,
+                    expected_owner=owner,
+                    signing_key=signing_key,
+                    site_authority=site_authority,
+                    sites_bearer=sites_bearer,
+                    openssl_bin=openssl_bin,
+                    trusted_uid=trusted_uid,
+                    clock=clock,
+                )
+            )
+            panel_obs = remote_query()
+            _need(
+                type(panel_obs) is dict
+                and panel_obs.get("purpose") == PANEL_RETRY_OBS_PURPOSE
+                and panel_obs.get("owner") == owner
+                and panel_obs.get("runner") == RUNNER
+                and panel_obs.get("deployStarted") is False
+                and panel_obs.get("candidateSha") == candidate_sha
+                and panel_obs.get("previousRequestId") == retry_request_id
+                and panel_obs.get("previousConclusion") in ("failure", "cancelled")
+                and panel_obs.get("noActiveWindow") is True
+                and panel_obs.get("noActiveDeployApproval") is True,
+                "retry_panel_confirmation_invalid",
+            )
+            prev_wf_head = panel_obs.get("previousWorkflowHeadSha")
+            _need(type(prev_wf_head) is str and SHA40_RE.fullmatch(prev_wf_head) is not None,
+                  "retry_previous_workflow_head_invalid")
+            try:
+                prev_cand_rep = lineage.verify_runtime_preserved(repo, candidate_sha, prev_wf_head)
+                prev_head_rep = lineage.verify_runtime_preserved(repo, prev_wf_head, head_before)
+                _verify_git_ancestry(repo, candidate_sha, prev_wf_head)
+                _verify_git_ancestry(repo, prev_wf_head, head_before)
+            except lineage.LineageError as exc:
+                raise LineageAttestationError(f"retry_previous_head_lineage_invalid:{exc}") from exc
+            _need(prev_cand_rep.get("valid") is True and prev_head_rep.get("valid") is True,
+                  "retry_previous_head_lineage_invalid")
+
+            prev_window_id = panel_obs.get("previousWindowId")
+            _need(
+                prev_window_id is None
+                or (type(prev_window_id) is str and WINDOW_ID_RE.fullmatch(prev_window_id) is not None),
+                "retry_previous_window_id_invalid",
+            )
+            _verify_window_directory_quiescent(window_state, previous_window_id=prev_window_id)
+            if prev_window_id and github_run_reader is not None:
+                run_id = prev_window_id.split("-", 1)[1]
+                gh_run = github_run_reader(run_id)
+                _need(
+                    type(gh_run) is dict
+                    and gh_run.get("status") == "completed"
+                    and gh_run.get("conclusion") == panel_obs["previousConclusion"]
+                    and gh_run.get("headSha") == prev_wf_head,
+                    "retry_github_run_mismatch",
+                )
+
+            retry_block = {
+                "previousRequestId": retry_request_id,
+                "previousWorkflowHeadSha": prev_wf_head,
+                "previousConclusion": panel_obs["previousConclusion"],
+                "baselineSha": local_state["baselineSha"],
+                "baselineHealthy": True,
+                "previousAttemptQuiescent": True,
+                "rollbackPreserved": True,
+                "noActiveWindow": True,
+                "noActiveDeployApproval": True,
+            }
+
+        # Rechecagem obrigatória imediatamente antes de assinar (elimina TOCTOU).
+        head_after = master_head_reader()
+        _need(head_after == head_before, "master_head_changed_before_sign")
+        bundle_after = _verify_installed_bundle(bundle_current, head_after, trusted_uid=trusted_uid)
+        _need(
+            bundle_after["resolvedDir"] == bundle_before["resolvedDir"]
+            and bundle_after["manifestSha256"] == bundle_before["manifestSha256"],
+            "installed_bundle_changed_before_sign",
+        )
+        if retry_block is not None:
+            _verify_window_directory_quiescent(window_state, previous_window_id=panel_obs.get("previousWindowId"))
+            try:
+                require_recovery_clear(guard_dir)
+            except RecoveryBlocked as exc:
+                raise LineageAttestationError(f"retry_recovery_changed_before_sign:{exc}") from exc
+            _need(hold_reader() == "true", "retry_hold_changed_before_sign")
+
+        checked_at = int(clock())
+        _need(started_at <= checked_at <= started_at + MAX_SIGN_DURATION_SECONDS,
+              "attestation_clock_skew_or_timeout")
+
+        body = {
+            "purpose": PURPOSE,
+            "owner": owner,
+            "runner": RUNNER,
+            "checkedAt": checked_at,
+            "candidateSha": candidate_sha,
+            "workflowHeadSha": head_after,
+            "ancestorVerified": True,
+            "candidateRuntimeTreeSha256": cand_tree,
+            "workflowRuntimeTreeSha256": wf_tree,
+            "installedBundleRuntimeTreeSha256": bundle_after["runtimeTreeSha256"],
+            "installedBundleRevision": bundle_after["revision"],
+            "installedBundleManifestSha256": bundle_after["manifestSha256"],
+            "compatibleRuntimeReleases": bundle_after["compatibleRuntimeReleases"],
+        }
+        if retry_block is not None:
+            body["retry"] = retry_block
+
+        payload_bytes = canonical_json_bytes(body)
+        sig_bytes, pub_der = _sign_with_registered_runner_key(
+            signing_key, payload_bytes, openssl_bin=openssl_bin, trusted_uid=trusted_uid
+        )
+        envelope = {
+            "payload": encode_b64url(payload_bytes),
+            "sig": encode_b64url(sig_bytes),
+        }
+        verify_Now = int(clock())
+        verify_attestation_envelope(
+            envelope,
+            pub_der,
+            keyform="DER",
+            now=verify_Now,
+            validity_seconds=VALIDITY_SECONDS,
+            expected_owner=owner,
+            expected_candidate_sha=candidate_sha,
+            expected_workflow_head_sha=head_after,
+            require_retry=(retry_block is not None),
+            openssl_bin=openssl_bin,
+            trusted_uid=trusted_uid,
+        )
+        return envelope
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate-sha", required=True, help="SHA de 40 hex da candidata de runtime")
+    parser.add_argument("--expected-workflow-head", default="", help="Guarda adicional opcional contra o HEAD da master")
+    parser.add_argument("--retry-request-id", default="", help="UUID da tentativa anterior falhada/cancelada no painel")
+    parser.add_argument("--repo", default="", help="Caminho opcional de repositório Git root-owned local")
+    args = parser.parse_args(argv)
+    try:
+        envelope = produce_lineage_attestation(
+            args.candidate_sha,
+            expected_workflow_head=args.expected_workflow_head,
+            retry_request_id=args.retry_request_id,
+            repo_root=Path(args.repo) if args.repo else None,
+        )
+    except (LineageAttestationError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, LineageAttestationError) else "lineage_attestation_failed"
+        safe_reason = reason if re.fullmatch(r"[a-z][a-z0-9_:-]{1,120}", reason) else "lineage_attestation_failed"
+        print(safe_reason, file=sys.stderr)
+        return 2
+    print(json.dumps(envelope, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
