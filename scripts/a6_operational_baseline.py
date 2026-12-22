@@ -57,6 +57,8 @@ from a6_window_journal import WindowLock
 
 KIND = "odisseu-a6-operational-baseline-v2"
 AUTHORIZATION = "autorizar-resselar-baseline-a6"
+IDLE_ATTEMPTS = 6
+IDLE_DELAY_SECONDS = 1.0
 HISTORICAL_ORIGIN = Path("/etc/odisseu-a6/official-operational-baseline-e9403a0.json")
 ACTIVE_BASELINE = Path("/etc/odisseu-a6/official-operational-baseline.json")
 ROOT_UID = 0
@@ -210,6 +212,45 @@ def _default_http_json(url: str, timeout: int = 8) -> tuple[int, dict]:
         raise BaselineError("baseline_http_probe_failed") from exc
 
 
+def wait_until_idle(runner, prefix=("docker",)) -> bool:
+    """A JVM viva atende jogadores: uma escrita em voo é transitória.
+
+    Só uma observação completa e ociosa é aceita (JVM, status e Node em `open`,
+    zero escritas e zero operações); nunca se força nem se pausa o estado.
+    """
+    prefix = list(prefix)
+    for attempt in range(IDLE_ATTEMPTS):
+        jh = jvm_health(runner, prefix)
+        js = jvm_status(runner, prefix)
+        ns = node_status(runner, prefix)
+        if (jh.get("phase") == "open" and js.get("phase") == "open"
+                and js.get("activeWrites") == 0
+                and ns.get("phase") == "open" and ns.get("activeOperations") == 0):
+            return True
+        if attempt + 1 < IDLE_ATTEMPTS:
+            time.sleep(IDLE_DELAY_SECONDS)
+    return False
+
+
+# Travas que o Chromium vivo mantém no perfil; são os únicos symlinks aceitos,
+# apenas na sessão do WhatsApp e só com o formato exato gerado pelo navegador.
+CHROMIUM_SINGLETONS = {
+    "SingletonLock": re.compile(r"[A-Za-z0-9_.-]{1,128}-[0-9]{1,10}\Z"),
+    "SingletonCookie": re.compile(r"[0-9]{1,32}\Z"),
+    "SingletonSocket": re.compile(r"/tmp/\.?org\.chromium\.Chromium\.[A-Za-z0-9_.-]{1,64}/SingletonSocket\Z"),
+}
+
+
+def _allowed_chromium_singleton(label: str, directory: Path, name: str) -> bool:
+    pattern = CHROMIUM_SINGLETONS.get(name)
+    if label != "whatsapp_session" or pattern is None:
+        return False
+    try:
+        return pattern.fullmatch(os.readlink(directory / name)) is not None
+    except OSError:
+        return False
+
+
 def _check_directory_integrity(path: Path, label: str, *, require_nonempty: bool = True) -> dict:
     path = Path(path)
     _need(path.exists() and not path.is_symlink() and path.is_dir(), f"baseline_{label}_missing")
@@ -223,7 +264,9 @@ def _check_directory_integrity(path: Path, label: str, *, require_nonempty: bool
             _need(not stat.S_ISLNK(st.st_mode), f"baseline_{label}_symlink_entry")
         for fname in files:
             st = (base / fname).lstat()
-            _need(not stat.S_ISLNK(st.st_mode), f"baseline_{label}_symlink_entry")
+            if stat.S_ISLNK(st.st_mode):
+                _need(_allowed_chromium_singleton(label, base, fname), f"baseline_{label}_symlink_entry")
+                continue
             file_count += 1
             if file_count >= 512:
                 break
@@ -561,14 +604,7 @@ def observe_validated_state(
           "baseline_node_security_posture_invalid")
 
     # Saúde funcional de JVM, Datomic, Node e WhatsApp.
-    prefix = ["docker"]
-    jh = jvm_health(runner, prefix)
-    js = jvm_status(runner, prefix)
-    ns = node_status(runner, prefix)
-    _need(jh.get("phase") == "open" and js.get("phase") == "open"
-          and js.get("activeWrites") == 0
-          and ns.get("phase") == "open" and ns.get("activeOperations") == 0,
-          "baseline_maintenance_not_open_and_idle")
+    _need(wait_until_idle(runner), "baseline_maintenance_not_open_and_idle")
 
     hc_exec = runner(["docker", "exec", "odisseu-a6-node", "node", "/app/scripts/healthcheck.js"])
     _need(hc_exec.returncode == 0, "baseline_node_healthcheck_failed")
