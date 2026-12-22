@@ -1208,5 +1208,519 @@ class PlanCheckTransportTests(unittest.TestCase):
                 self.assertEqual(auto._runner_check_plan(env,remote),2)
 
 
+class AdminLineageWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir(mode=0o755)
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+
+        def git(*args):
+            return subprocess.run(
+                ["git", *args], cwd=self.repo, env=git_env, check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+        self.git = git
+        git("init", "-b", "master")
+        (self.repo / "src" / "zapbot").mkdir(parents=True)
+        (self.repo / "src" / "zapbot" / "core.cljs").write_text("(ns zapbot.core)\n", encoding="utf-8")
+        (self.repo / "Dockerfile").write_text("FROM node:22\n", encoding="utf-8")
+        (self.repo / "scripts").mkdir(parents=True)
+        (self.repo / "scripts" / "a6_auto_deploy.py").write_text("# v1\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-m", "candidata runtime 0.23.1")
+        self.cand_sha = git("rev-parse", "HEAD")
+
+        # Branch paralela não-ancestral (mesma árvore runtime, mas sem ancestralidade)
+        git("checkout", "-b", "sibling")
+        (self.repo / "scripts" / "a6_other.py").write_text("# sibling\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-m", "commit paralelo")
+        self.sibling_sha = git("rev-parse", "HEAD")
+
+        # Retorna à master e adiciona commit estritamente administrativo
+        git("checkout", "master")
+        (self.repo / "scripts" / "a6_auto_deploy.py").write_text("# v2 admin lineage fix\n", encoding="utf-8")
+        (self.repo / ".github" / "workflows").mkdir(parents=True)
+        (self.repo / ".github" / "workflows" / "a6-auto-deploy.yml").write_text("name: deploy\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-m", "fix(a6): guarda de linhagem administrativa")
+        self.admin_sha = git("rev-parse", "HEAD")
+
+        # Segundo commit administrativo posterior (simula avanço inesperado da master)
+        git("checkout", "-b", "future-master")
+        (self.repo / "scripts" / "a6_auto_deploy.py").write_text("# v3 newer master\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-m", "chore(a6): commit administrativo futuro")
+        self.future_admin_sha = git("rev-parse", "HEAD")
+
+        # Commit que altera runtime (incompatível com linhagem administrativa)
+        git("checkout", "-b", "runtime-change", self.admin_sha)
+        (self.repo / "src" / "zapbot" / "core.cljs").write_text("(ns zapbot.core)\n(def changed true)\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-m", "feat: altera runtime")
+        self.runtime_sha = git("rev-parse", "HEAD")
+        git("checkout", "master")
+
+    def _base_check_env(self, auto, workflow_sha, approved_sha, hold="true", preview=""):
+        env = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REF": "refs/heads/master",
+            "GITHUB_REPOSITORY": auto.REPO,
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_RUN_ID": "77",
+            "GITHUB_SHA": workflow_sha,
+            "APPROVED_SHA": approved_sha,
+            "A6_PLAN_VALIDATION_ENABLED": "true",
+            auto.HOLD: hold,
+            "A6_CHECKS_PATH": str(Path(self.tmp.name) / "checks.json"),
+            "A6_JVM_DIGEST": JVM,
+            "A6_NODE_DIGEST": NODE,
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://vstoken.actions.githubusercontent.com/_apis/pipelines/1",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "token",
+        }
+        if preview:
+            env["A6_ANNOUNCEMENT_PREVIEW"] = preview
+        return env
+
+    def _write_checks(self, target_sha):
+        checks_file = Path(self.tmp.name) / "checks.json"
+        checks_file.write_text(json.dumps({
+            "run": {
+                "repository": REPO,
+                "headSha": target_sha,
+                "path": WORKFLOW,
+                "status": "completed",
+                "conclusion": "success",
+            },
+            "jobs": [
+                {"name": "Validate deployment scripts (Python 3.12)", "conclusion": "success"},
+                {"name": ODISSEU_JOB, "conclusion": "success"},
+                {"name": POKEMON_JOB, "conclusion": "success"},
+            ],
+        }), encoding="utf-8")
+
+    def test_runner_check_plan_accepts_admin_lineage_and_exact_and_rejects_head_drift_or_bad_lineage(self):
+        import io
+        import contextlib
+        import a6_auto_deploy as auto
+
+        fake_script = self.repo / "scripts" / "a6_auto_deploy.py"
+        preview = "9" * 64
+        self._write_checks(self.cand_sha)
+        env = self._base_check_env(auto, self.admin_sha, self.cand_sha, hold="true", preview=preview)
+        receipt = {
+            "valid": True,
+            "holdProtected": True,
+            "mode": "check-only",
+            "sha": self.cand_sha,
+            "jvmDigest": JVM,
+            "nodeDigest": NODE,
+            "windowId": "gha-77",
+            "candidatePlanSha256": "c" * 64,
+        }
+        calls = []
+
+        def remote(command, **kwargs):
+            calls.append((command, kwargs))
+            return subprocess.CompletedProcess(command, 0, json.dumps(receipt), "")
+
+        # 1. Caso admin-lineage válido: master_head() retorna workflow_sha (admin_sha) antes e depois do SSH,
+        #    enquanto OIDC audience, A6_IMAGE_SHA e receipt permanecem vinculados a cand_sha.
+        head_reads = [self.admin_sha, self.admin_sha]
+        stdout = io.StringIO()
+        with (patch.object(auto, "__file__", str(fake_script)),
+              patch("a6_plan_oidc.master_head", side_effect=lambda: head_reads.pop(0)),
+              patch("a6_plan_oidc.mint", return_value="hdr.pay.sig") as mint,
+              patch.object(auto, "assess_provisioning", return_value={"ok": True}),
+              contextlib.redirect_stdout(stdout)):
+            self.assertEqual(auto._runner_check_plan(env, remote), 0)
+        self.assertEqual(head_reads, [])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("A6_IMAGE_SHA=" + self.cand_sha, calls[0][0][-1])
+        self.assertIn("A6_AUTO_DEPLOY=check-plan-oidc", calls[0][0][-1])
+        self.assertEqual(json.loads(calls[0][1]["input"]), {"proof": "hdr.pay.sig", "announcementPreview": preview})
+        self.assertIn("urn:odisseu:a6:plan-with-announcement:v1:check-only:", mint.call_args.args[2])
+        emitted = json.loads(stdout.getvalue().strip())
+        self.assertEqual(emitted["sha"], self.cand_sha)
+
+        # 2. Recusa se master_head() mudar na releitura final (mesmo que mude para outro commit admin ou reverta para cand_sha).
+        for drifted in (self.future_admin_sha, self.cand_sha):
+            seq = [self.admin_sha, drifted]
+            err = io.StringIO()
+            with (patch.object(auto, "__file__", str(fake_script)),
+                  patch("a6_plan_oidc.master_head", side_effect=lambda: seq.pop(0)),
+                  patch("a6_plan_oidc.mint", return_value="hdr.pay.sig"),
+                  patch.object(auto, "assess_provisioning", return_value={"ok": True}),
+                  contextlib.redirect_stderr(err)):
+                self.assertEqual(auto._runner_check_plan(env, remote), 2)
+            self.assertEqual(err.getvalue().strip(), "post_v3_auto_check_invalid")
+
+        # 3. Recusa antes do SSH se master_head() inicial divergir de workflow_sha, se HOLD != true,
+        #    se APPROVED_SHA não for ancestral (sibling) ou se houver mutação de runtime (runtime_sha).
+        calls.clear()
+        for bad_env, initial_head, expected_err in (
+            (env, self.cand_sha, "post_v3_auto_check_target_changed"),
+            (env, self.future_admin_sha, "post_v3_auto_check_target_changed"),
+            (self._base_check_env(auto, self.admin_sha, self.cand_sha, hold="false"), self.admin_sha, "post_v3_auto_check_not_authorized"),
+            (self._base_check_env(auto, self.admin_sha, ""), self.admin_sha, "post_v3_auto_check_target_changed"),
+            (self._base_check_env(auto, self.admin_sha, self.sibling_sha), self.admin_sha, "post_v3_auto_check_target_changed"),
+            (self._base_check_env(auto, self.runtime_sha, self.cand_sha), self.runtime_sha, "post_v3_auto_check_target_changed"),
+        ):
+            err = io.StringIO()
+            with (patch.object(auto, "__file__", str(fake_script)),
+                  patch("a6_plan_oidc.master_head", return_value=initial_head),
+                  patch("a6_plan_oidc.mint", return_value="hdr.pay.sig"),
+                  patch.object(auto, "assess_provisioning", return_value={"ok": True}),
+                  contextlib.redirect_stderr(err)):
+                self.assertEqual(auto._runner_check_plan(bad_env, remote), 2)
+            self.assertEqual(err.getvalue().strip(), expected_err)
+        self.assertEqual(calls, [])
+
+        # 4. Recusa se o recibo remoto devolver workflow_sha em vez de cand_sha.
+        wrong_sha_wire = json.dumps({**receipt, "sha": self.admin_sha})
+        err = io.StringIO()
+        with (patch.object(auto, "__file__", str(fake_script)),
+              patch("a6_plan_oidc.master_head", return_value=self.admin_sha),
+              patch("a6_plan_oidc.mint", return_value="hdr.pay.sig"),
+              patch.object(auto, "assess_provisioning", return_value={"ok": True}),
+              contextlib.redirect_stderr(err)):
+            self.assertEqual(
+                auto._runner_check_plan(env, lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, wrong_sha_wire, "")),
+                2,
+            )
+        self.assertEqual(err.getvalue().strip(), "post_v3_auto_check_invalid")
+
+    def test_effective_candidate_head_rejects_revert_to_candidate_when_workflow_is_descendant(self):
+        import a6_auto_deploy as auto
+
+        # Modo exato
+        self.assertEqual(auto._effective_candidate_head(self.cand_sha, self.cand_sha, self.cand_sha), self.cand_sha)
+        self.assertEqual(auto._effective_candidate_head(self.cand_sha, self.cand_sha, self.admin_sha), self.admin_sha)
+        # Modo admin-lineage: somente observed_head == workflow_sha (admin_sha) autoriza cand_sha
+        self.assertEqual(auto._effective_candidate_head(self.cand_sha, self.admin_sha, self.admin_sha), self.cand_sha)
+        self.assertEqual(auto._effective_candidate_head(self.cand_sha, self.admin_sha, ""), "")
+        for wrong_live in (self.cand_sha, self.future_admin_sha):
+            eff = auto._effective_candidate_head(self.cand_sha, self.admin_sha, wrong_live)
+            self.assertNotEqual(eff, self.cand_sha)
+            blocked = gate_decision(self.cand_sha, eff, "false", checks(), "gha-77")
+            self.assertEqual(blocked["action"], "block")
+            self.assertEqual(blocked["reason"], "stale_candidate")
+
+    def test_on_vm_and_cli_official_plan_oidc_enforce_bundle_lineage_oidc_hold_digests_and_rollback(self):
+        import base64
+        import contextlib
+        import io
+        import a6_admin_lineage as lineage
+        import a6_auto_deploy as auto
+        import a6_plan_oidc as oidc
+        import a6_post_v3_plan as post_plan
+
+        preview = "9" * 64
+        old_sha = "e" * 40
+        old_jvm = "sha256:" + "4" * 64
+        old_node = "sha256:" + "5" * 64
+        policy = {"repositoryId": "1317446134", "actorId": "367771298", "bootstrapWindow": "bootstrap"}
+        anchor = {
+            "windowId": "bootstrap",
+            "imageSha": old_sha,
+            "jvmDigest": old_jvm,
+            "nodeDigest": old_node,
+            "rollbackSha": old_sha,
+            "rollbackJvmDigest": old_jvm,
+            "rollbackNodeDigest": old_node,
+            "auditCodeSha256": "0" * 64,
+            "system": "production",
+            "database": "game",
+        }
+        plan_dir = Path(self.tmp.name) / "plans"
+        plan_dir.mkdir(mode=0o700)
+        manifest_path = Path(self.tmp.name) / "bundle-manifest.json"
+        manifest_doc = {
+            "revision": self.admin_sha,
+            "runtimeTreeSha256": lineage.runtime_tree_sha256(self.repo, self.admin_sha),
+            "compatibleRuntimeReleases": [self.admin_sha, self.cand_sha],
+        }
+        manifest_path.write_text(json.dumps(manifest_doc), encoding="utf-8")
+        os.chmod(manifest_path, 0o644)
+
+        real_lstat = Path.lstat
+        manifest_chain = {manifest_path.resolve(), *manifest_path.resolve().parents}
+
+        def root_owned_lstat(path_self):
+            st = real_lstat(path_self)
+            if path_self in manifest_chain:
+                return SimpleNamespace(st_uid=0, st_mode=(st.st_mode & ~0o022))
+            return st
+
+        key_file = str(Path(self.tmp.name) / "oidc-test.pem")
+        subprocess.run(
+            ["openssl", "genpkey", "-algorithm", "RSA", "-out", key_file, "-pkeyopt", "rsa_keygen_bits:2048"],
+            check=True, capture_output=True,
+        )
+        modulus_hex = subprocess.check_output(
+            ["openssl", "rsa", "-in", key_file, "-modulus", "-noout"]
+        ).split(b"=")[1].strip().decode()
+        enc_b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+        jwks_doc = {"keys": [{"kid": "k1", "kty": "RSA", "n": enc_b64(bytes.fromhex(modulus_hex)), "e": "AQAB"}]}
+        real_oidc_verify = oidc.verify
+
+        def make_oidc(workflow_head, cand_sha, window="gha-88", jvm=JVM, node=NODE, ann=preview, check_only=False):
+            now_ts = int(__import__("time").time())
+            header = {"alg": "RS256", "kid": "k1", "typ": "JWT"}
+            claims = {
+                "iss": oidc.ISSUER,
+                "aud": oidc.binding(window, cand_sha, jvm, node, ann, check_only=check_only),
+                "repository": oidc.REPO,
+                "repository_id": policy["repositoryId"],
+                "ref": oidc.REF,
+                "sha": workflow_head,
+                "workflow_ref": oidc.WORKFLOW,
+                "workflow_sha": workflow_head,
+                "event_name": "workflow_dispatch",
+                "run_id": window.split("-", 1)[1],
+                "run_attempt": "1",
+                "actor_id": policy["actorId"],
+                "runner_environment": "github-hosted",
+                "iat": now_ts - 5,
+                "nbf": now_ts - 5,
+                "exp": now_ts + 300,
+            }
+            body = ".".join(enc_b64(json.dumps(part).encode()) for part in (header, claims))
+            sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", key_file], input=body.encode())
+            return body + "." + enc_b64(sig)
+
+        # Verifica installed_bundle_allows_candidate real com checagem de uid=0/permissões
+        with patch.object(Path, "lstat", root_owned_lstat):
+            self.assertTrue(lineage.installed_bundle_allows_candidate(self.cand_sha, self.admin_sha, manifest_path))
+            self.assertTrue(lineage.installed_bundle_allows_candidate(self.admin_sha, self.admin_sha, manifest_path))
+            self.assertFalse(lineage.installed_bundle_allows_candidate(self.sibling_sha, self.admin_sha, manifest_path))
+            self.assertFalse(lineage.installed_bundle_allows_candidate(self.cand_sha, self.future_admin_sha, manifest_path))
+        # Permissão gravável por grupo (0o664) deve falhar imediatamente
+        os.chmod(manifest_path, 0o664)
+        with patch.object(Path, "lstat", lambda p: SimpleNamespace(st_uid=0, st_mode=real_lstat(p).st_mode)):
+            self.assertFalse(lineage.installed_bundle_allows_candidate(self.cand_sha, self.admin_sha, manifest_path))
+        os.chmod(manifest_path, 0o644)
+
+        # Sem planner/bundle_allows_candidate (modo não-OIDC), on_vm NUNCA aceita live_head != cand_sha
+        plain_dir = Path(self.tmp.name) / "plain-state"
+        plain_dir.mkdir(mode=0o700)
+        plain_res = on_vm(
+            {"sha": self.cand_sha, "nodeDigest": NODE, "jvmDigest": JVM, "windowId": "gha-88"},
+            MemoryHold("false"),
+            plain_dir,
+            lambda: self.admin_sha,
+            lambda _s: self.fail("prepare_images should not run"),
+            lambda *_a: self.fail("starter should not run"),
+        )
+        self.assertEqual(plain_res["action"], "block")
+        self.assertEqual(plain_res["reason"], "stale_candidate")
+        self.assertEqual(auto._exit(plain_res), 2)
+        self.assertFalse(plain_res["productionChanged"])
+
+        # Roda _on_vm_cli completo em modo AUTO_PLAN_MODE integrado com a6_post_v3_plan.automatic + OIDC
+        rows_healthy = f"{old_jvm}\ttrue\thealthy\n{old_node}\ttrue\thealthy\n"
+
+        real_allows = lineage.installed_bundle_allows_candidate
+
+        def run_vm_cli(image_sha, live_heads, stdin_payload, *, hold_initial="false",
+                       rows=rows_healthy, allow_panel=True, bound_override=None):
+            state_dir = Path(tempfile.mkdtemp(dir=self.tmp.name))
+            os.chmod(state_dir, 0o700)
+            hold = MemoryHold(hold_initial)
+            heads = list(live_heads)
+            last_head = heads[-1]
+
+            def next_head():
+                return heads.pop(0) if heads else last_head
+
+            vm_env = {
+                "A6_AUTO_DEPLOY": auto.AUTO_PLAN_MODE,
+                "A6_HOLD_STORE": "github",
+                "A6_IMAGE_SHA": image_sha,
+                "A6_JVM_DIGEST": JVM,
+                "A6_NODE_DIGEST": NODE,
+                "A6_WINDOW_ID": "gha-88",
+                "A6_STATE_DIR": str(state_dir),
+            }
+            docker_runner = lambda *a, **_k: subprocess.CompletedProcess(a, 0, rows, "")
+
+            def fake_auto_plan(destination, item, tok):
+                window = destination.rstrip("/").split("/")[-2]
+                req = {"sha": item["sha"], "jvmDigest": item["jvmDigest"], "nodeDigest": item["nodeDigest"], "proof": tok}
+                if "announcementPreview" in item:
+                    req["announcementPreview"] = item["announcementPreview"]
+                return post_plan.automatic(window, json.dumps(req), check=False, runner=docker_runner)
+
+            def fake_bound(item):
+                if bound_override is not None:
+                    return bound_override(item)
+                installed = json.loads((plan_dir / (item["windowId"] + ".json")).read_text(encoding="utf-8"))
+                if (installed["windowId"] != item["windowId"] or installed["imageSha"] != item["sha"]
+                        or installed["jvmDigest"] != item["jvmDigest"] or installed["nodeDigest"] != item["nodeDigest"]):
+                    raise DeployError("post_v3_plan_binding_mismatch")
+                return installed
+
+            panel_result = {"windowId": "gha-88", "imageSha": self.cand_sha, "expectedPreview": preview, "batchScope": ["g1@g.us"]}
+
+            def fake_panel(win, sha, prev):
+                if not allow_panel or sha != image_sha or prev != preview:
+                    raise ValueError("announcement mismatch")
+                return {**panel_result, "windowId": win, "imageSha": sha}
+
+            started = []
+
+            def fake_starter(item, gate, env, _dir):
+                self.assertEqual(gate.read(), "true")
+                self.assertEqual(env[HOLD], "false")
+                started.append(item["sha"])
+                return {"deployComplete": True, "steps": ["validate_game"], "live": {"writer": "odisseu-a6-jvm"}}
+
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.ExitStack() as stack:
+                for cm in (
+                    patch.dict(os.environ, vm_env, clear=True),
+                    patch.object(sys, "stdin", io.StringIO(stdin_payload)),
+                    patch.object(Path, "lstat", root_owned_lstat),
+                    patch("a6_admin_lineage.installed_bundle_allows_candidate",
+                          side_effect=lambda c, h: real_allows(c, h, manifest_path)),
+                    patch("a6_production_deploy.observe_gce", return_value={"instance": "odisseu-core"}),
+                    patch("a6_operational_window.github_hold", return_value=hold),
+                    patch("a6_plan_oidc.master_head", side_effect=next_head),
+                    patch("a6_plan_oidc.verify",
+                          side_effect=lambda *a, **kw: real_oidc_verify(*a, fetch=lambda *_: jwks_doc, **kw)),
+                    patch.object(post_plan.os, "geteuid", return_value=0),
+                    patch.object(post_plan, "PLAN_ROOT", plan_dir),
+                    patch.object(post_plan, "_private"),
+                    patch.object(post_plan, "_auto_policy", return_value=policy),
+                    patch.object(post_plan, "_verify_audit_code"),
+                    patch.object(post_plan, "_capacity", return_value={"sufficient": True}),
+                    patch.object(post_plan.post, "verify_images"),
+                    patch.object(post_plan.post, "plan",
+                                 side_effect=lambda w: anchor if w == "bootstrap"
+                                 else json.loads((plan_dir / (w + ".json")).read_text(encoding="utf-8"))),
+                    patch("a6_admin_backup_client.automatic_plan", side_effect=fake_auto_plan),
+                    patch.object(auto, "bound_post_v3_plan", side_effect=fake_bound),
+                    patch.object(auto, "prepare_for_window", return_value=True),
+                    patch.object(auto, "official_starter", side_effect=fake_starter),
+                    patch("a6_release_announcement.approved_panel", side_effect=fake_panel),
+                    patch("a6_release_announcement.post_confirmed", return_value="sent"),
+                    contextlib.redirect_stdout(out),
+                    contextlib.redirect_stderr(err),
+                ):
+                    stack.enter_context(cm)
+                rc = auto.cli(["--on-vm"])
+            return rc, out.getvalue(), err.getvalue(), hold, started
+
+        # A. Sucesso em modo admin-lineage (cand_sha com live_head == admin_sha)
+        valid_lineage_stdin = json.dumps({
+            "proof": make_oidc(self.admin_sha, self.cand_sha),
+            "announcementPreview": preview,
+        })
+        rc, out, err, hold, started = run_vm_cli(self.cand_sha, [self.admin_sha], valid_lineage_stdin)
+        self.assertEqual(rc, 0, msg=out + "\n" + err)
+        self.assertEqual(started, [self.cand_sha])
+        self.assertEqual(hold.read(), "true")
+        self.assertIn("Motivo: `deployed`", out)
+        installed_plan = json.loads((plan_dir / "gha-88.json").read_text(encoding="utf-8"))
+        self.assertEqual(installed_plan["imageSha"], self.cand_sha)
+        self.assertEqual(installed_plan["rollbackSha"], old_sha)
+        (plan_dir / "gha-88.json").unlink()
+
+        # B. Sucesso em modo exato (admin_sha == live_head == image_sha)
+        valid_exact_stdin = json.dumps({
+            "proof": make_oidc(self.admin_sha, self.admin_sha),
+            "announcementPreview": preview,
+        })
+        rc, out, err, hold, started = run_vm_cli(self.admin_sha, [self.admin_sha], valid_exact_stdin)
+        self.assertEqual(rc, 0, msg=out + "\n" + err)
+        self.assertEqual(started, [self.admin_sha])
+        self.assertEqual(hold.read(), "true")
+        (plan_dir / "gha-88.json").unlink()
+
+        # C. Recusa de HEAD alterado na entrada ou durante prepare_images
+        for bad_heads in (
+            [self.future_admin_sha],
+            [self.admin_sha, self.future_admin_sha],
+            [self.admin_sha, self.cand_sha],
+        ):
+            rc, out, _err, _hold, started = run_vm_cli(self.cand_sha, bad_heads, valid_lineage_stdin)
+            self.assertEqual(rc, 2)
+            self.assertEqual(started, [])
+            self.assertIn("Motivo: `stale_candidate`", out)
+            self.assertIn("Produção alterada: `False`", out)
+
+        # D. Recusa de candidata incompatível com o bundle instalado (sibling_sha / runtime_sha)
+        for bad_cand in (self.sibling_sha, self.runtime_sha):
+            bad_stdin = json.dumps({
+                "proof": make_oidc(self.admin_sha, bad_cand),
+                "announcementPreview": preview,
+            })
+            rc, out, _err, _hold, started = run_vm_cli(bad_cand, [self.admin_sha], bad_stdin)
+            self.assertEqual(rc, 2)
+            self.assertEqual(started, [])
+            self.assertIn("Motivo: `stale_candidate`", out)
+            self.assertIn("Produção alterada: `False`", out)
+
+        # E. Recusa de OIDC incorreto (check-only replayed, workflow_head errado, digest errado), anúncio inválido e rollback inválido
+        for bad_stdin, expected_reason in (
+            (json.dumps({"proof": make_oidc(self.admin_sha, self.cand_sha, check_only=True), "announcementPreview": preview}), "post_v3_auto_proof_invalid"),
+            (json.dumps({"proof": make_oidc(self.cand_sha, self.cand_sha), "announcementPreview": preview}), "post_v3_auto_proof_invalid"),
+            (json.dumps({"proof": make_oidc(self.admin_sha, self.cand_sha, jvm=NODE, node=JVM), "announcementPreview": preview}), "post_v3_auto_proof_invalid"),
+        ):
+            rc, out, _err, hold, started = run_vm_cli(self.cand_sha, [self.admin_sha], bad_stdin)
+            self.assertEqual(rc, 2)
+            self.assertEqual(started, [])
+            self.assertEqual(hold.read(), "true")
+            self.assertIn(f"Motivo: `{expected_reason}`", out)
+            self.assertIn("Produção alterada: `False`", out)
+
+        # Anúncio recusado antes mesmo da janela
+        rc, _out, err, _hold, started = run_vm_cli(
+            self.cand_sha, [self.admin_sha], valid_lineage_stdin, allow_panel=False
+        )
+        self.assertEqual(rc, 2)
+        self.assertEqual(started, [])
+        self.assertIn("announcement_approval_unavailable", err)
+
+        # Rollback live não saudável recusado com hold restaurado para true
+        rc, out, _err, hold, started = run_vm_cli(
+            self.cand_sha,
+            [self.admin_sha],
+            valid_lineage_stdin,
+            rows=rows_healthy.replace("healthy", "unhealthy"),
+        )
+        self.assertEqual(rc, 2)
+        self.assertEqual(started, [])
+        self.assertEqual(hold.read(), "true")
+        self.assertIn("Motivo: `post_v3_auto_baseline_invalid`", out)
+        self.assertIn("Produção alterada: `False`", out)
+
+        # F. HOLD=true na entrada não executa deploy; HOLD inválido bloqueia com rc=2
+        rc_skip, out_skip, _err, _hold, started = run_vm_cli(
+            self.cand_sha, [self.admin_sha], valid_lineage_stdin, hold_initial="true"
+        )
+        self.assertEqual(rc_skip, 0)
+        self.assertEqual(started, [])
+        self.assertIn("Motivo: `hold_active`", out_skip)
+        self.assertIn("Produção alterada: `False`", out_skip)
+
+        rc_abs, out_abs, err_abs, _hold, started = run_vm_cli(
+            self.cand_sha, [self.admin_sha], valid_lineage_stdin, hold_initial=""
+        )
+        self.assertEqual(rc_abs, 2)
+        self.assertEqual(started, [])
+        self.assertTrue("hold" in err_abs or "Motivo: `hold_absent`" in out_abs)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

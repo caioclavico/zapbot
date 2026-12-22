@@ -457,7 +457,29 @@ def bound_post_v3_plan(spec):
     return value
 
 
-def on_vm(spec, hold, lock_dir, head, prepare_images, starter, *, planner=None):
+def _live_head_allows_candidate(candidate_sha, live_head, *, allow_bundle_lineage=False, bundle_check=None):
+    if not (isinstance(candidate_sha, str) and SHA.fullmatch(candidate_sha)
+            and isinstance(live_head, str) and SHA.fullmatch(live_head)):
+        return False
+    if live_head == candidate_sha:
+        return True
+    if allow_bundle_lineage is not True:
+        return False
+    if bundle_check is None:
+        from a6_admin_lineage import installed_bundle_allows_candidate
+        bundle_check = installed_bundle_allows_candidate
+    return bundle_check(candidate_sha, live_head) is True
+
+
+def _effective_candidate_head(candidate_sha, workflow_sha, observed_head):
+    if workflow_sha == candidate_sha:
+        return observed_head
+    if not observed_head:
+        return ""
+    return candidate_sha if observed_head == workflow_sha else workflow_sha
+
+
+def on_vm(spec, hold, lock_dir, head, prepare_images, starter, *, planner=None, bundle_allows_candidate=None):
     """Uma janela. A segunda execução concorrente não cancela a primeira."""
     decision = _base(spec.get("sha"), spec.get("windowId"), None, {})
     decision["nodeDigest"] = spec.get("nodeDigest")
@@ -474,8 +496,20 @@ def on_vm(spec, hold, lock_dir, head, prepare_images, starter, *, planner=None):
         return decision
     armed = False
     try:
-        if head() != spec.get("sha"):
-            decision.update(reason="stale_candidate", hold=hold.read())
+        candidate_sha = spec.get("sha")
+        observed_head = head()
+        allow_lineage = planner is not None or bundle_allows_candidate is not None
+        if not _live_head_allows_candidate(
+            candidate_sha,
+            observed_head,
+            allow_bundle_lineage=allow_lineage,
+            bundle_check=bundle_allows_candidate,
+        ):
+            decision.update(
+                action="block",
+                reason="stale_candidate" if observed_head else "master_unknown",
+                hold=hold.read(),
+            )
             return decision
         current = hold.read()
         blocked = classify_hold(current)
@@ -484,6 +518,14 @@ def on_vm(spec, hold, lock_dir, head, prepare_images, starter, *, planner=None):
             return decision
         if prepare_images(spec) is not True:
             decision.update(action="block", reason="images_not_ready", hold=hold.read())
+            return decision
+        rechecked_head = head()
+        if rechecked_head != observed_head:
+            decision.update(
+                action="block",
+                reason="stale_candidate" if rechecked_head else "master_unknown",
+                hold=hold.read(),
+            )
             return decision
         current = hold.read()
         blocked = classify_hold(current)
@@ -974,6 +1016,8 @@ def _runner_check_plan(env, execute=None):
             raise DeployError("post_v3_auto_check_not_authorized")
         workflow_sha, jvm, node = (env[k] for k in ("GITHUB_SHA", "A6_JVM_DIGEST", "A6_NODE_DIGEST"))
         approved_sha = env.get("APPROVED_SHA", "")
+        if not (SHA.fullmatch(str(workflow_sha or "")) and SHA.fullmatch(str(approved_sha or ""))):
+            raise DeployError("post_v3_auto_check_target_changed")
         if approved_sha != workflow_sha:
             try:
                 sha, _ = _candidate_and_head_sha(env)
@@ -1005,7 +1049,7 @@ def _runner_check_plan(env, execute=None):
                 or any(receipt.get(k) != v for k,v in expected.items())
                 or not isinstance(receipt.get("candidatePlanSha256"), str)
                 or not re.fullmatch(r"[a-f0-9]{64}", receipt["candidatePlanSha256"])
-                or master_head() != sha):
+                or master_head() != workflow_sha):
             raise DeployError("post_v3_auto_check_invalid")
         print(json.dumps(receipt, separators=(",", ":")))
         return 0
@@ -1034,16 +1078,22 @@ def _on_vm_cli():
             "windowId": os.environ["A6_WINDOW_ID"],
             "runner": runner,
         }
+        if not (SHA.fullmatch(spec["sha"]) and DIGEST.fullmatch(spec["jvmDigest"])
+                and DIGEST.fullmatch(spec["nodeDigest"]) and spec["jvmDigest"] != spec["nodeDigest"]
+                and WINDOW.fullmatch(spec["windowId"])):
+            raise DeployError("candidate_invalid")
         state = os.path.expanduser(os.environ.get("A6_STATE_DIR") or "~/.odisseu-a6-window")
         Path(state).mkdir(mode=0o700, exist_ok=True)
-        planner, head = None, lambda: spec["sha"]
+        planner, head, bundle_allows_candidate = None, (lambda: spec["sha"]), None
         if os.environ.get("A6_AUTO_DEPLOY") == AUTO_PLAN_MODE:
             from a6_admin_backup_client import automatic_plan
+            from a6_admin_lineage import installed_bundle_allows_candidate
             from a6_plan_oidc import LIMIT, master_head
             from a6_release_announcement import approved_panel
-            head = master_head
             from a6_production_backup import ProductionBackupError
 
+            head = master_head
+            bundle_allows_candidate = installed_bundle_allows_candidate
             proof, preview = _vm_plan_input(sys.stdin.read(LIMIT + 161))
             if preview:
                 try:
@@ -1071,7 +1121,8 @@ def _on_vm_cli():
 
         decision = on_vm(
             spec, hold, state, head,
-            lambda item: prepare_for_window(item, runner), start, planner=planner,
+            lambda item: prepare_for_window(item, runner), start,
+            planner=planner, bundle_allows_candidate=bundle_allows_candidate,
         )
         if spec.get("panelAnnouncement") and (decision.get("live") or {}).get("deployComplete") is True:
             from a6_production_deploy import _prefix
@@ -1282,7 +1333,7 @@ def cli(argv):
             print(str(exc), file=sys.stderr)
             return 2
         master_ref = os.environ.get("A6_MASTER_HEAD", "")
-        effective_head = sha if (workflow_sha != sha and master_ref == workflow_sha) else master_ref
+        effective_head = _effective_candidate_head(sha, workflow_sha, master_ref)
         checks_raw = os.environ.get("A6_CHECKS_JSON")
         if not checks_raw and os.environ.get("A6_CHECKS_PATH"):
             checks_raw = Path(os.environ["A6_CHECKS_PATH"]).read_text(encoding="utf-8")
@@ -1319,7 +1370,7 @@ def cli(argv):
             hold_known = refreshed["known"] or hold_known
             if not refreshed["known"] and hold_value != "false":
                 hold_known = False
-        effective_head = candidate_sha if (workflow_sha != candidate_sha and head == workflow_sha) else head
+        effective_head = _effective_candidate_head(candidate_sha, workflow_sha, head)
         decision = prepare_cutover(
             candidate_sha,
             effective_head,
