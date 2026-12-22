@@ -1253,7 +1253,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         self.assertEqual(self.host.max_simultaneous_whatsapp_clients, 1)
         self.assertEqual(self.host._find_container("odisseu-a6-node")["Id"], READER_ID)
 
-    def test_04_sealed_web_release_package_preserves_announcement_and_satisfies_gate_contract(self):
+    def _seal_canonical_0231(self, runner):
         # Prepara topologia canonical 0.23.0 ativa
         self.host.containers.pop(PREV_NODE_ID)
         self.host.containers.pop(PREV_JVM_ID)
@@ -1355,7 +1355,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 plan_install_root=plan_inst_root,
                 guard_dir=self.host.guard_dir,
                 operator_group=operator_grp,
-                runner=self.host.runner,
+                runner=runner,
                 hold_reader=lambda: self.host.hold,
                 baseline_verifier=lambda: baseline.verify_active_baseline(
                     expected_topology="canonical",
@@ -1366,6 +1366,10 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 ),
                 clock=lambda: 1_800_000_000,
             )
+        return sealed, panel_bytes_before, plan_inst_root
+
+    def test_04_sealed_web_release_package_preserves_announcement_and_satisfies_gate_contract(self):
+        sealed, panel_bytes_before, _ = self._seal_canonical_0231(self.host.runner)
 
         self.assertTrue(sealed["sealed"])
         self.assertEqual(sealed["announcementGroups"], 10)
@@ -1410,6 +1414,38 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         stale_approval = {"window": "old-e9403a0", "planHash": "0" * 64, "expiry": 1_799_999_999}
         self.assertNotEqual(stale_approval["planHash"], sealed["planHash"])
         self.assertNotEqual(stale_approval["window"], plan_doc["window"])
+
+    def test_04b_seal_default_runner_honors_subprocess_run_contract_of_post_v3_plan(self):
+        # Regressão do selador real em odisseu-core: o runner padrão era `lambda args: ...` e
+        # `a6_post_v3_plan._source_containers` o chama como subprocess.run (check=..., etc).
+        calls = []
+
+        def fake_subprocess_run(args, *, capture_output=False, text=False, check=False, timeout=None):
+            self.assertTrue(capture_output)
+            self.assertTrue(text)
+            self.assertFalse(check)
+            self.assertIsNotNone(timeout)
+            calls.append(list(args))
+            return self.host.runner(args)
+
+        with patch.object(web_pkg.subprocess, "run", side_effect=fake_subprocess_run):
+            sealed, _, plan_inst_root = self._seal_canonical_0231(None)
+
+        self.assertTrue(sealed["sealed"])
+        source_inspect = ["docker", "inspect", "--format",
+                          "{{.Image}}\t{{.State.Running}}\t{{.State.Health.Status}}",
+                          "odisseu-a6-jvm", "odisseu-a6-node"]
+        self.assertIn(source_inspect, calls)
+        installed = json.loads((plan_inst_root / "odisseu-0231-125306c26929-announce.json").read_text())
+        self.assertEqual(installed["rollbackJvmDigest"], self.host._find_container("odisseu-a6-jvm")["Image"])
+        self.assertEqual(installed["rollbackNodeDigest"], self.host._find_container("odisseu-a6-node")["Image"])
+
+    def test_04c_default_runner_applies_safe_defaults_and_forwards_kwargs(self):
+        with patch.object(web_pkg.subprocess, "run", return_value="ok") as run:
+            web_pkg._default_runner(["docker", "ps"])
+            run.assert_called_with(["docker", "ps"], capture_output=True, text=True, check=False, timeout=90)
+            web_pkg._default_runner(["docker", "inspect"], check=False, capture_output=True, text=True, timeout=20)
+            run.assert_called_with(["docker", "inspect"], capture_output=True, text=True, check=False, timeout=20)
 
     def test_05_admin_lineage_allows_admin_descendant_and_blocks_any_runtime_change(self):
         repo = Path(self.tmp.name) / "git-lineage"
