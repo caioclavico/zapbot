@@ -100,6 +100,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 50
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -121,25 +122,32 @@ jobs:
             [[ "$ANNOUNCEMENT_PREVIEW" =~ ^[0-9a-f]{64}$ ]]
             test "$AUTOMATIC_PLAN" = true
           fi
-          test "$APPROVED_SHA" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+          if test "$APPROVED_SHA" = "$GITHUB_SHA"; then
+            test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+          else
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            python3 scripts/a6_admin_lineage.py --verify-candidate "$APPROVED_SHA" --head "$GITHUB_SHA"
+          fi
       - name: Validar o fluxo em memória
         run: python3 scripts/test-a6-auto-deploy.py
       - name: Ler o hold antes dos checks
         id: hold
         env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
         run: python3 scripts/a6_auto_deploy.py --read-hold
       - name: Esperar o CI/CD deste SHA
         if: steps.hold.outputs.continue == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json
         run: python3 scripts/a6_auto_deploy.py --wait-checks
       - name: Confirmar checks, HEAD e o hold
         id: decision
         if: steps.hold.outputs.continue == 'true'
         env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-checks.json
         run: python3 scripts/a6_auto_deploy.py --gate
@@ -168,6 +176,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 50
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
@@ -182,11 +191,16 @@ jobs:
           [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$REQUEST_ID" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
           [[ "$NODE" =~ ^sha256:[a-f0-9]{64}$ && "$JVM" =~ ^sha256:[a-f0-9]{64}$ && "$NODE" != "$JVM" ]]
-          test "$APPROVED_SHA" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+          if test "$APPROVED_SHA" = "$GITHUB_SHA"; then
+            test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+          else
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            python3 scripts/a6_admin_lineage.py --verify-candidate "$APPROVED_SHA" --head "$GITHUB_SHA"
+          fi
       - name: Conferir CI/CD do SHA exato
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           A6_CHECKS_PATH: ${{ runner.temp }}/a6-validation-checks.json
           A6_CHECKS_TIMEOUT_SECONDS: "900"
         run: python3 scripts/a6_auto_deploy.py --wait-checks
@@ -212,6 +226,7 @@ jobs:
           ssh-keygen -q -t rsa -N '' -f "$key" >&2
       - name: Sondar a VM sem abrir janela nem tocar nos contêineres
         env:
+          GH_TOKEN: ${{ github.token }}
           APPROVED_SHA: ${{ inputs.approved_sha }}
           A6_NODE_DIGEST: ${{ inputs.validation_node_digest }}
           A6_JVM_DIGEST: ${{ inputs.validation_jvm_digest }}
@@ -249,12 +264,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 50
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
       - name: Reler hold, HEAD e provisionamento antes das imagens
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
           A6_REFRESH: live
           A6_IMAGES_DEFERRED: yes
@@ -269,13 +286,16 @@ jobs:
         id: bind
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_SHA: ${{ inputs.approved_sha }}
           A6_APPROVED_NODE: ${{ inputs.approved_node_digest }}
           A6_APPROVED_JVM: ${{ inputs.approved_jvm_digest }}
           A6_IMAGE_DIR: ${{ runner.temp }}/a6-images
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+            python3 scripts/a6_admin_lineage.py --verify-candidate "$SOURCE_SHA" --head "$GITHUB_SHA"
+          fi
           python3 scripts/a6_fetch_homologated_images.py
       - name: Autenticar com identidade efêmera
         if: vars.ODISSEU_GCP_WIF_PROVIDER != '' && vars.ODISSEU_GCP_DEPLOY_SERVICE_ACCOUNT != ''
@@ -292,6 +312,7 @@ jobs:
       - name: Reler o hold imediatamente antes do cutover
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           ODISSEU_PRODUCTION_DEPLOY_HOLD: ${{ vars.ODISSEU_PRODUCTION_DEPLOY_HOLD }}
           A6_REFRESH: live
           A6_WINDOW_ID: ${{ needs.gates.outputs.window }}

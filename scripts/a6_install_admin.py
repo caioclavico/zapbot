@@ -121,6 +121,10 @@ def install(stage, bundle_sha, root=Path("/"), checkpoint=lambda _: None):
             private(path)
             if stat.S_IMODE(path.stat().st_mode) != 0o700:
                 raise InstallationError("admin_private_directory_invalid")
+        baselines_dir = root / "etc/odisseu-a6/operational-baselines"
+        baselines_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
+        private(baselines_dir)
+        os.chmod(baselines_dir, 0o755)
         profile = root / "etc/odisseu-a6/chromium-seccomp.json"
         if profile.exists() or profile.is_symlink():
             private(profile)
@@ -135,13 +139,25 @@ def install(stage, bundle_sha, root=Path("/"), checkpoint=lambda _: None):
         rules = root / "etc/sudoers.d"
         rules.mkdir(parents=True, exist_ok=True, mode=0o750)
         private(rules)
-        verbs = ("preflight", "status", "ensure", "backup", "post-v3-preflight",
+        verbs = ("preflight", "status", "ensure", "backup", "snapshot-status", "post-v3-preflight",
                  "post-v3-backup", "post-v3-audit", "post-v3-status", "post-v3-live-gate",
                  "post-v3-gate-status", "post-v3-provision-plan",
                  "post-v3-auto-plan", "post-v3-auto-plan-check")
-        data = ("Cmnd_Alias ODISSEU_A6_BACKUP = " +
-                ", ".join("/usr/local/libexec/odisseu-a6/a6-root-backup --" + v + " *" for v in verbs) +
-                "\ncaioclavico ALL=(root) NOPASSWD: ODISSEU_A6_BACKUP\n").encode()
+        sudoers_lines = [
+            "Cmnd_Alias ODISSEU_A6_BACKUP = "
+            + ", ".join("/usr/local/libexec/odisseu-a6/a6-root-backup --" + v + " *" for v in verbs)
+        ]
+        aliases = ["ODISSEU_A6_BACKUP"]
+        if (root / "usr/local/libexec/odisseu-a6/a6-guarded-execute").is_file():
+            sudoers_lines.append(
+                "Cmnd_Alias ODISSEU_A6_GUARDED_EXECUTE = /usr/local/libexec/odisseu-a6/a6-guarded-execute --execute"
+            )
+            sudoers_lines.append(
+                "Cmnd_Alias ODISSEU_A6_GUARDED_RECONCILE = /usr/local/libexec/odisseu-a6/a6-guarded-execute --reconcile"
+            )
+            aliases.extend(["ODISSEU_A6_GUARDED_EXECUTE", "ODISSEU_A6_GUARDED_RECONCILE"])
+        sudoers_lines.append("caioclavico ALL=(root) NOPASSWD: " + ", ".join(aliases))
+        data = ("\n".join(sudoers_lines) + "\n").encode()
         candidate = rules / ".odisseu-a6-backup.pending"
         atomic(candidate, data, 0o440)
         checked = subprocess.run(["visudo", "-cf", str(candidate)], capture_output=True)

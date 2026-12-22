@@ -700,40 +700,78 @@ def prepare_official_images(spec, runner):
     return True
 
 
+def _candidate_and_head_sha(env):
+    """Retorna (candidate_sha, workflow_head_sha) validando linhagem administrativa quando distintos."""
+    workflow_sha = str(env.get("GITHUB_SHA") or "")
+    approved_sha = str(env.get("APPROVED_SHA") or "")
+    if not approved_sha or approved_sha == workflow_sha:
+        return workflow_sha, workflow_sha
+    if not (SHA.fullmatch(approved_sha) and SHA.fullmatch(workflow_sha)):
+        raise DeployError("candidate_invalid")
+    from a6_admin_lineage import AdminLineageError, verify_runtime_preserved
+    repo_root = Path(__file__).resolve().parent.parent
+    try:
+        verify_runtime_preserved(repo_root, approved_sha, workflow_sha)
+    except AdminLineageError as exc:
+        raise DeployError("candidate_lineage_invalid") from exc
+    return approved_sha, workflow_sha
+
+
 def _wait_checks():
     import time
     import subprocess
 
-    sha = os.environ.get("GITHUB_SHA", "")
+    try:
+        sha, workflow_sha = _candidate_and_head_sha(os.environ)
+    except DeployError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     if not SHA.fullmatch(sha):
         print("candidate_invalid", file=sys.stderr)
         return 2
     destination = Path(os.environ.get("A6_CHECKS_PATH") or "checks.json")
     deadline = time.time() + int(os.environ.get("A6_CHECKS_TIMEOUT_SECONDS") or "5400")
-    chosen = None
-    while time.time() <= deadline:
-        listed = subprocess.run(
-            ["gh", "run", "list", "--repo", REPO, "--commit", sha, "--workflow", "deploy.yml",
-             "--json", "databaseId,headSha,event,status,conclusion,workflowName"],
-            check=False, capture_output=True, text=True, timeout=60)
-        if listed.returncode == 0:
-            try:
-                chosen = choose_run(json.loads(listed.stdout or "[]"), sha)
-            except json.JSONDecodeError:
-                chosen = None
-            if chosen and chosen.get("status") == "completed":
-                break
-        time.sleep(20)
-    jobs = []
-    if chosen and chosen.get("status") == "completed":
-        viewed = subprocess.run(
-            ["gh", "run", "view", str(chosen.get("databaseId")), "--repo", REPO, "--json", "jobs"],
-            check=False, capture_output=True, text=True, timeout=60)
-        if viewed.returncode == 0:
-            try:
-                jobs = json.loads(viewed.stdout or "{}").get("jobs") or []
-            except json.JSONDecodeError:
-                jobs = []
+
+    def _poll_one(commit_sha):
+        picked = None
+        while time.time() <= deadline:
+            listed = subprocess.run(
+                ["gh", "run", "list", "--repo", REPO, "--commit", commit_sha, "--workflow", "deploy.yml",
+                 "--json", "databaseId,headSha,event,status,conclusion,workflowName"],
+                check=False, capture_output=True, text=True, timeout=60)
+            if listed.returncode == 0:
+                try:
+                    picked = choose_run(json.loads(listed.stdout or "[]"), commit_sha)
+                except json.JSONDecodeError:
+                    picked = None
+                if picked and picked.get("status") == "completed":
+                    break
+            time.sleep(20)
+        picked_jobs = []
+        if picked and picked.get("status") == "completed":
+            viewed = subprocess.run(
+                ["gh", "run", "view", str(picked.get("databaseId")), "--repo", REPO, "--json", "jobs"],
+                check=False, capture_output=True, text=True, timeout=60)
+            if viewed.returncode == 0:
+                try:
+                    picked_jobs = json.loads(viewed.stdout or "{}").get("jobs") or []
+                except json.JSONDecodeError:
+                    picked_jobs = []
+        return picked, picked_jobs
+
+    chosen, jobs = _poll_one(sha)
+    if workflow_sha != sha and chosen and chosen.get("conclusion") == "success":
+        head_run, head_jobs = _poll_one(workflow_sha)
+        head_ok = assess_checks(workflow_sha, {
+            "repository": REPO,
+            "headSha": workflow_sha,
+            "path": WORKFLOW,
+            "status": None if head_run is None else head_run.get("status"),
+            "conclusion": None if head_run is None else head_run.get("conclusion"),
+        }, head_jobs)["ok"]
+        if not head_ok:
+            chosen = {"status": "completed", "conclusion": "failure"}
+            jobs = []
     payload = {
         "run": {
             "repository": REPO,
@@ -934,8 +972,16 @@ def _runner_check_plan(env, execute=None):
                 or env.get("GITHUB_RUN_ATTEMPT") != "1" or env.get("A6_PLAN_VALIDATION_ENABLED") != "true"
                 or env.get(HOLD) != "true"):
             raise DeployError("post_v3_auto_check_not_authorized")
-        sha, jvm, node = (env[k] for k in ("GITHUB_SHA", "A6_JVM_DIGEST", "A6_NODE_DIGEST"))
-        if env.get("APPROVED_SHA") != sha or master_head() != sha or not assess_provisioning(env)["ok"]:
+        workflow_sha, jvm, node = (env[k] for k in ("GITHUB_SHA", "A6_JVM_DIGEST", "A6_NODE_DIGEST"))
+        approved_sha = env.get("APPROVED_SHA", "")
+        if approved_sha != workflow_sha:
+            try:
+                sha, _ = _candidate_and_head_sha(env)
+            except DeployError as exc:
+                raise DeployError("post_v3_auto_check_target_changed") from exc
+        else:
+            sha = workflow_sha
+        if master_head() != workflow_sha or not assess_provisioning(env)["ok"]:
             raise DeployError("post_v3_auto_check_target_changed")
         checked = json.loads(Path(env["A6_CHECKS_PATH"]).read_text(encoding="utf-8"))
         if not assess_checks(sha, checked.get("run"), checked.get("jobs"))["ok"]:
@@ -1210,13 +1256,18 @@ def cli(argv):
     if argv == ["--check-plan"]:
         return _runner_check_plan(os.environ)
     if argv == ["--read-hold"]:
+        try:
+            candidate_sha, _ = _candidate_and_head_sha(os.environ)
+        except DeployError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         decision = admission_hold(os.environ.get(HOLD, ""))
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
                 handle.write("continue=" + ("true" if decision["action"] == "continue" else "false") + "\n")
                 handle.write("reason=" + str(decision.get("reason") or "") + "\n")
                 handle.write("proceed=false\n")
-                handle.write("sha=" + str(os.environ.get("GITHUB_SHA") or "") + "\n")
+                handle.write("sha=" + str(candidate_sha or "") + "\n")
                 handle.write("window=gha-" + str(os.environ.get("GITHUB_RUN_ID") or "") + "\n")
         _emit(decision)
         if decision["action"] == "continue":
@@ -1225,7 +1276,13 @@ def cli(argv):
     if argv == ["--wait-checks"]:
         return _wait_checks()
     if argv == ["--gate"]:
-        sha = os.environ.get("GITHUB_SHA", "")
+        try:
+            sha, workflow_sha = _candidate_and_head_sha(os.environ)
+        except DeployError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        master_ref = os.environ.get("A6_MASTER_HEAD", "")
+        effective_head = sha if (workflow_sha != sha and master_ref == workflow_sha) else master_ref
         checks_raw = os.environ.get("A6_CHECKS_JSON")
         if not checks_raw and os.environ.get("A6_CHECKS_PATH"):
             checks_raw = Path(os.environ["A6_CHECKS_PATH"]).read_text(encoding="utf-8")
@@ -1235,7 +1292,7 @@ def cli(argv):
             checks = assess_checks(sha, parsed.get("run"), parsed.get("jobs"))
         decision = gate_decision(
             sha,
-            os.environ.get("A6_MASTER_HEAD", ""),
+            effective_head,
             os.environ.get(HOLD, ""),
             checks,
             "gha-" + str(os.environ.get("GITHUB_RUN_ID") or ""),
@@ -1244,6 +1301,11 @@ def cli(argv):
         _emit(decision)
         return _exit(decision)
     if argv == ["--cutover"]:
+        try:
+            candidate_sha, workflow_sha = _candidate_and_head_sha(os.environ)
+        except DeployError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         images = {
             "node": os.environ.get("A6_NODE_DIGEST", ""),
             "jvm": os.environ.get("A6_JVM_DIGEST", ""),
@@ -1257,9 +1319,10 @@ def cli(argv):
             hold_known = refreshed["known"] or hold_known
             if not refreshed["known"] and hold_value != "false":
                 hold_known = False
+        effective_head = candidate_sha if (workflow_sha != candidate_sha and head == workflow_sha) else head
         decision = prepare_cutover(
-            os.environ.get("GITHUB_SHA", ""),
-            head,
+            candidate_sha,
+            effective_head,
             hold_value,
             hold_known,
             {key: os.environ.get(key, "") for key in (
@@ -1331,7 +1394,8 @@ def cli(argv):
 
                 # Check again after transfer, immediately before minting the short-lived proof.
                 protection, live_head = _refresh_live()
-                if protection.get("value") == "true" or live_head != decision["sha"]:
+                expected_live_head = workflow_sha if workflow_sha != decision["sha"] else decision["sha"]
+                if protection.get("value") == "true" or live_head != expected_live_head:
                     _emit(dict(decision, action="block", reason="post_v3_auto_ref_or_hold_changed",
                                productionChanged=False))
                     return 2

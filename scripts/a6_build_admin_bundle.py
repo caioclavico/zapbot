@@ -23,10 +23,32 @@ def build(directory, revision):
                   root / "modules/pokemon/infrastructure/pokemon/infrastructure/datomic" / name
                   if name == "xp_reconciliation.clj" else root / "scripts" / name)
         payload[name] = source.read_bytes()
-    payload["bundle-manifest.json"] = json.dumps({
-        "schema": 1, "revision": revision,
-        "files": {n: hashlib.sha256(v).hexdigest() for n, v in sorted(payload.items())}
-    }, sort_keys=True, separators=(",", ":")).encode()
+    manifest_doc = {
+        "schema": 1,
+        "revision": revision,
+        "files": {n: hashlib.sha256(v).hexdigest() for n, v in sorted(payload.items())},
+    }
+    git_check = (
+        subprocess.run(
+            ["git", "cat-file", "-t", revision],
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if shutil.which("git") is not None
+        else None
+    )
+    if git_check is not None and git_check.returncode == 0 and git_check.stdout.strip() == "commit":
+        from a6_admin_lineage import compatible_runtime_releases
+        tree_sha, compat = compatible_runtime_releases(root, revision)
+        manifest_doc["runtimeTreeSha256"] = tree_sha
+        manifest_doc["compatibleRuntimeReleases"] = compat
+    else:
+        manifest_doc["compatibleRuntimeReleases"] = [revision]
+    payload["bundle-manifest.json"] = json.dumps(
+        manifest_doc, sort_keys=True, separators=(",", ":")
+    ).encode()
     archive = directory / "admin.tar"
     with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as out:
         for name, data in sorted(payload.items()):

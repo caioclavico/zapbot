@@ -22,6 +22,12 @@ EXPECTED = (
     "a6_post_v3_upgrade.py", "a6_window_journal.py", "a6_v3_release_gate.py",
     "a6_admin_backup_client.py", "a6_auto_deploy.py", "a6_container_residues.py", "a6_runtime_materialize.py", "a6_release_announcement.py",
     "a6_oauth_scope_transition.py", "a6_post_v3_plan.py", "a6_plan_oidc.py",
+    "a6_recovery_admission.py", "a6_admin_lineage.py", "a6_operational_baseline.py",
+    "a6_retained_rollback.py", "a6_node_topology_normalize.py", "a6_web_release_package.py",
+    "a6_snapshot_backup.py", "a6_rollback_replacement.py", "a6_snapshot_archive_link.py",
+    "a6_fresh_snapshot_emission.py", "a6_restore_disk_observation.py",
+    "a6_snapshot_audit_coordinator.py", "a6_snapshot_operation_poll.py",
+    "a6_snapshot_window_producer.py", "a6_snapshot_window_host.py",
     "a6-operational-window.sh", "a6-hold-recovery.sh", "bundle-manifest.json",
 )
 
@@ -167,6 +173,21 @@ class AdministrativeBundleValidationTest(unittest.TestCase):
         archive = self.root / "large.tar"
         make_archive(archive, overrides={EXPECTED[0]: (tarfile.REGTYPE, 16 * 1024 * 1024 + 1, "")})
         self.assert_rejected_without_staging(archive)
+
+    def test_build_without_git_binary_falls_back_to_synthetic_revision_list(self):
+        from unittest.mock import patch
+        import a6_build_admin_bundle
+        out_dir = self.root / "built-no-git"
+        out_dir.mkdir()
+        with patch.object(a6_build_admin_bundle.shutil, "which", return_value=None):
+            kit = a6_build_admin_bundle.build(out_dir, "a" * 40)
+        self.assertEqual(kit["revision"], "a" * 40)
+        result = self.validate(out_dir / "admin.tar", kit["bundleSha256"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stage = pathlib.Path(json.loads(result.stdout)["stage"])
+        manifest = json.loads((stage / "bundle-manifest.json").read_text())
+        self.assertEqual(manifest["compatibleRuntimeReleases"], ["a" * 40])
+        shutil.rmtree(stage)
 
 
 if __name__ == "__main__":

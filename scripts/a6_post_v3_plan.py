@@ -19,6 +19,7 @@ from a6_production_deploy import DeployError
 
 INPUT_ROOT = Path("/root/odisseu-a6-plans")
 PLAN_ROOT = post.PLAN_ROOT
+ROOT_UID = 0
 PLAN_KEYS = {
     "protocol", "windowId", "imageSha", "jvmDigest", "nodeDigest",
     "rollbackSha", "rollbackJvmDigest", "rollbackNodeDigest",
@@ -121,7 +122,7 @@ def _capacity():
 
 
 def _validate(window, source_root, plan_root, runner):
-    if os.geteuid() != 0:
+    if os.geteuid() != ROOT_UID:
         raise DeployError("backup_root_required")
     value = _read_source(window, source_root)
     _verify_audit_code(value)
@@ -256,6 +257,23 @@ def _rollback_from_registry(bootstrap, runner):
             revisions.add(entry["imageSha"])
     if (anchor["rollbackJvmDigest"], anchor["rollbackNodeDigest"]) == (jvm, node):
         revisions.add(anchor["rollbackSha"])
+    if not revisions:
+        baseline_file = PLAN_ROOT.parent / "official-operational-baseline.json"
+        if baseline_file.is_file():
+            try:
+                from a6_operational_baseline import verify_active_baseline
+                verified_base = verify_active_baseline(active_path=baseline_file, runner=runner)
+                base_doc = json.loads(baseline_file.read_text(encoding="utf-8"))
+                base_state = base_doc.get("state") or {}
+                c_jvm = base_state.get("jvm") or {}
+                c_node = base_state.get("node") or {}
+                if (verified_base.get("verified") is True
+                        and c_jvm.get("imageDigest") == jvm
+                        and c_node.get("imageDigest") == node
+                        and re.fullmatch(r"[0-9a-f]{40}", str(c_jvm.get("revision") or ""))):
+                    revisions.add(c_jvm["revision"])
+            except Exception:
+                pass
     if len(revisions) != 1:
         raise DeployError("post_v3_auto_baseline_unknown")
     return revisions.pop(), jvm, node, anchor
@@ -263,10 +281,11 @@ def _rollback_from_registry(bootstrap, runner):
 
 def automatic(window, payload, *, check=False, runner=subprocess.run):
     """Restricted helper; check-only performs the same validations without writing."""
+    from a6_admin_lineage import installed_bundle_allows_candidate
     from a6_operational_window import github_hold
     from a6_plan_oidc import LIMIT, master_head, verify
 
-    if os.geteuid() != 0:
+    if os.geteuid() != ROOT_UID:
         raise DeployError("backup_root_required")
     if len(payload) > LIMIT + 512:
         raise DeployError("post_v3_auto_request_invalid")
@@ -277,12 +296,20 @@ def automatic(window, payload, *, check=False, runner=subprocess.run):
             or ("announcementPreview" in value and not re.fullmatch(r"[a-f0-9]{64}", value["announcementPreview"]))):
         raise DeployError("post_v3_auto_request_invalid")
     policy = _auto_policy()
+    live_master = master_head()
+    lineage_verified = False
+    if live_master != value["sha"]:
+        if not installed_bundle_allows_candidate(value["sha"], live_master):
+            raise DeployError("post_v3_auto_master_changed")
+        lineage_verified = True
     options = {"announcement_preview": value["announcementPreview"]} if "announcementPreview" in value else {}
     if check:
         options["check_only"] = True
+    if lineage_verified:
+        options["workflow_head"] = live_master
     expires = verify(value["proof"], window, value["sha"], value["jvmDigest"], value["nodeDigest"], policy, **options)
     hold = github_hold()
-    if master_head() != value["sha"]:
+    if master_head() != live_master:
         raise DeployError("post_v3_auto_master_changed")
     if hold.read() != "true":
         raise DeployError("hold_not_protected")
@@ -306,7 +333,7 @@ def automatic(window, payload, *, check=False, runner=subprocess.run):
     post.verify_images(candidate)
     sources, capacity = _source_containers(candidate, runner), _capacity()
     validated = _validate_target(window, candidate, PLAN_ROOT, sources, capacity)
-    if master_head() != value["sha"]:
+    if master_head() != live_master:
         raise DeployError("post_v3_auto_master_changed")
     if hold.read() != "true":
         raise DeployError("hold_not_protected")
