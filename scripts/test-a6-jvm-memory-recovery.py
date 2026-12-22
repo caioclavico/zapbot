@@ -606,6 +606,10 @@ class FakeWorld:
 
 class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
     def setUp(self):
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("GITHUB_EVENT_NAME", None)
         self.tmp = tempfile.TemporaryDirectory(
             dir="/private/tmp" if Path("/private/tmp").is_dir() else None
         )
@@ -675,6 +679,26 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
     def test_preconditions_fail_closed(self):
         world = FakeWorld(self.root)
         with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            for ci_event in ("push", "pull_request"):
+                with patch.dict(os.environ, {"GITHUB_EVENT_NAME": ci_event}):
+                    with self.assertRaisesRegex(DeployError, "push_not_authorized"):
+                        rec.plan_jvm_memory_recovery(
+                            WINDOW_ID,
+                            state=world.state_dir,
+                            runner=world.runner,
+                            hold=world.hold,
+                            helper_fn=world.helper_fn,
+                        )
+                    with self.assertRaisesRegex(DeployError, "push_not_authorized"):
+                        rec.execute_jvm_memory_recovery(
+                            WINDOW_ID,
+                            authorization=rec.RECOVERY_AUTHORIZATION,
+                            state=world.state_dir,
+                            runner=world.runner,
+                            hold=world.hold,
+                            helper_fn=world.helper_fn,
+                        )
+
             with self.assertRaisesRegex(DeployError, "jvm_recovery_authorization_required"):
                 rec.execute_jvm_memory_recovery(
                     WINDOW_ID,
