@@ -155,6 +155,7 @@ jobs:
           python3 scripts/test-a6-root-backup.py
           python3 scripts/test-a6-admin-backup-client.py
           python3 scripts/test-a6-runtime-materialize.py
+          python3 scripts/test-a6-jvm-memory-recovery.py
           python3 scripts/test-a6-image-reference.py
           python3 scripts/test-resolve-gce-instance.py
           python3 scripts/test-deploy.py

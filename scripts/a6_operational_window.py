@@ -1233,6 +1233,31 @@ def cli(argv=None):
             )
             print(json.dumps(result, ensure_ascii=False))
             return 0
+        if len(argv) == 2 and argv[0] == "--plan-jvm-memory-recovery":
+            from a6_jvm_memory_recovery import plan_jvm_memory_recovery
+            result = plan_jvm_memory_recovery(
+                argv[1],
+                state=_state_from_env(),
+                runner=_subprocess_runner,
+                hold=github_hold(),
+            )
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if (
+            len(argv) == 4
+            and argv[0] == "--recover-jvm-memory-and-audit"
+            and argv[2] == "--authorization"
+        ):
+            from a6_jvm_memory_recovery import execute_jvm_memory_recovery
+            result = execute_jvm_memory_recovery(
+                argv[1],
+                authorization=argv[3],
+                state=_state_from_env(),
+                runner=_subprocess_runner,
+                hold=github_hold(),
+            )
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         if argv[:1] == ["--snapshot-proof-finish"] and len(argv) == 2:
             from a6_snapshot_window_producer import finish_snapshot_proof
             result = finish_snapshot_proof(

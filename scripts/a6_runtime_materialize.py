@@ -12,12 +12,53 @@ import signal
 import subprocess
 import tempfile
 
-from a6_production_contract import JVM_ENV_KEYS, NODE_ENV_KEYS
+from a6_production_contract import (
+    JVM_DEFAULT_HEAP_FLAG,
+    JVM_ENV_KEYS,
+    JVM_MIN_HEAP_MB,
+    NODE_ENV_KEYS,
+)
 from a6_production_deploy import DeployError
 from a6_v3_release_gate import POKEMON_ID, RELEASE_MODE
 
 ENV_PLACEHOLDER = '<inspect-ao-vivo-sem-log>'
 SECCOMP_PLACEHOLDER = '<seccomp-copiado-do-inspect-sem-log>'
+_XMX_RE = re.compile(r'^-Xmx([1-9][0-9]*)([kKmMgG]?)$')
+
+
+def _xmx_bytes(amount: int, unit: str) -> int:
+    scale = {
+        '': 1,
+        'k': 1024,
+        'm': 1024 * 1024,
+        'g': 1024 * 1024 * 1024,
+    }[unit.lower()]
+    return amount * scale
+
+
+def ensure_jvm_heap_options(raw_value: str) -> str:
+    """Garante pelo menos -Xmx2g (JVM_MIN_HEAP_MB) em JAVA_TOOL_OPTIONS sem descartar demais flags."""
+    if not isinstance(raw_value, str) or any(c in raw_value for c in '\r\n\0'):
+        raise DeployError('environment_unrepresentable')
+    min_bytes = JVM_MIN_HEAP_MB * 1024 * 1024
+    tokens = raw_value.split()
+    out = []
+    seen_xmx = False
+    for token in tokens:
+        if token.startswith('-Xmx'):
+            match = _XMX_RE.fullmatch(token)
+            if match is None:
+                raise DeployError('jvm_heap_option_invalid')
+            seen_xmx = True
+            if _xmx_bytes(int(match.group(1)), match.group(2)) < min_bytes:
+                out.append(JVM_DEFAULT_HEAP_FLAG)
+            else:
+                out.append(token)
+        else:
+            out.append(token)
+    if not seen_xmx:
+        out.append(JVM_DEFAULT_HEAP_FLAG)
+    return ' '.join(out)
 
 
 def _private(path, mode):
@@ -231,6 +272,12 @@ class Materializer:
             raise DeployError('runtime_not_prepared')
         doc = self._inspect(service)
         env = self._environment(service, doc)
+        if service == 'jvm':
+            env = [
+                'JAVA_TOOL_OPTIONS=' + ensure_jvm_heap_options(item.split('=', 1)[1])
+                if item.startswith('JAVA_TOOL_OPTIONS=') else item
+                for item in env
+            ]
         if service == 'jvm' and self.v3_release:
             # Only the JVM is allowed to receive release flags. All other
             # existing tokens and variables remain untouched, never logged.
