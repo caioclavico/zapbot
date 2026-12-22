@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -609,6 +610,7 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
         env_patch = patch.dict(os.environ, {}, clear=False)
         env_patch.start()
         self.addCleanup(env_patch.stop)
+        os.environ.pop("GITHUB_ACTIONS", None)
         os.environ.pop("GITHUB_EVENT_NAME", None)
         self.tmp = tempfile.TemporaryDirectory(
             dir="/private/tmp" if Path("/private/tmp").is_dir() else None
@@ -679,8 +681,12 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
     def test_preconditions_fail_closed(self):
         world = FakeWorld(self.root)
         with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
-            for ci_event in ("push", "pull_request"):
-                with patch.dict(os.environ, {"GITHUB_EVENT_NAME": ci_event}):
+            for env_case in (
+                {"GITHUB_ACTIONS": "true"},
+                {"GITHUB_EVENT_NAME": "push"},
+                {"GITHUB_EVENT_NAME": "pull_request"},
+            ):
+                with patch.dict(os.environ, env_case):
                     with self.assertRaisesRegex(DeployError, "push_not_authorized"):
                         rec.plan_jvm_memory_recovery(
                             WINDOW_ID,

@@ -134,7 +134,10 @@ def _verify_common_preconditions(
     hold_reader,
     helper_fn,
 ):
-    if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("GITHUB_EVENT_NAME") == "push":
+    if (
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        or os.environ.get("GITHUB_EVENT_NAME") in {"push", "pull_request"}
+    ):
         raise DeployError("push_not_authorized")
     if not WINDOW_ID_RE.fullmatch(str(window_id or "")):
         raise DeployError("window_id_required")
