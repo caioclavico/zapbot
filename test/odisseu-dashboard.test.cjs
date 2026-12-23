@@ -240,3 +240,23 @@ test('admin shares the Odisseu mark without changing CSP or exposing metrics', a
     assert.equal((await fetch(url + '/pokemometro')).status, 404);
   });
 });
+
+test('private metrics API returns rolling lower-bound labels without raw identities', async t => {
+  const {createTelemetry}=require('../scripts/lib/odisseu-telemetry.cjs');
+  const telemetry=createTelemetry({secret:'synthetic telemetry test-only secret key',now:()=>NOW});
+  await telemetry.ready;
+  t.after(()=>telemetry.stop());
+  telemetry.recordValid('88000000001@lid','99800000001@g.us','utility');
+  telemetry.recordValid('88000000002@c.us','99800000001@g.us','utility');
+  telemetry.refresh();
+  const dashboard=createDashboard({adminToken:token, now:()=>NOW, readPokemon:async()=>game,
+    readTelemetry:()=>telemetry.snapshot()});
+  await withHttp(dashboard,async root=>{
+    const response=await fetch(root+'/api/admin/metrics?period=7d',{headers:{Authorization:'Bearer '+token}});
+    assert.equal(response.status,200);
+    const payload=await response.json();
+    assert.equal(payload.usage.users.active7d,1);
+    assert.deepEqual(payload.coverage.activeUserWindows.active7d,{complete:false,lowerBound:1,label:'lower_bound'});
+    assert.doesNotMatch(JSON.stringify(payload.coverage),/88000000001|88000000002/);
+  });
+});
