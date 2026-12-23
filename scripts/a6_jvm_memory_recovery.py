@@ -25,6 +25,7 @@ Java para exatamente 2 GiB (`-Xmx2g`), preservando:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ from a6_production_contract import (
     JVM_MIN_HEAP_MB,
     JVM_MIN_MEMORY_BYTES,
     JVM_MOUNTS,
+    NETWORK,
     NODE_MOUNTS,
     mounts_match,
     preserved_legacy_container_name,
@@ -64,13 +66,16 @@ from a6_production_deploy import (
     recreate_argv,
     refuse_forced_docker,
     shutdown_state,
+    shutdown_witness,
     voluntary_shutdown,
 )
 from a6_recovery_admission import RecoveryBlocked, require_host_recovery_clear
 from a6_runtime_materialize import (
     Materializer,
+    _validate_batch_scope_format,
     ensure_jvm_heap_options,
     summarize_jvm_heap_options,
+    validate_jvm_heap_overrides,
 )
 from a6_window_journal import WindowJournal, WindowLock, load, state_dir, write_audit
 
@@ -177,8 +182,147 @@ def _require_no_external_processes(wrapped, *, observation_processes=None, prefi
             raise DeployError("external_datomic_client")
 
 
+def _safe_read_hold(hold_reader) -> str:
+    from a6_operational_window import _read
+
+    try:
+        value = _read(hold_reader)
+    except (DeployError, OSError, ValueError, RuntimeError):
+        return "indeterminate"
+    if not isinstance(value, str):
+        return "indeterminate"
+    cleaned = value.strip()
+    return cleaned if cleaned else "indeterminate"
+
+
+def _require_hold_true(hold_reader) -> None:
+    observed = _safe_read_hold(hold_reader)
+    if observed != "true":
+        raise DeployError("hold_not_protected" if observed == "false" else "hold_indeterminate")
+
+
+def _batch_scope_sha256(batch_scope) -> str | None:
+    if batch_scope is None:
+        return None
+    if not isinstance(batch_scope, str):
+        raise DeployError("announcement_batch_scope_invalid")
+    _validate_batch_scope_format(batch_scope)
+    return hashlib.sha256(batch_scope.encode("utf-8")).hexdigest()
+
+
+def _require_no_live_gate_file(helper_fn, destination: str) -> None:
+    try:
+        helper_fn(destination, "gate-status")
+    except ProductionBackupError as exc:
+        reason = str(exc)
+        if reason == "post_v3_record_invalid":
+            return
+        if reason in ("post_v3_live_gate_mismatch", "post_v3_live_gate_invalid_file"):
+            raise DeployError("jvm_recovery_live_gate_file_exists") from exc
+        raise DeployError("jvm_recovery_gate_status_indeterminate:" + reason) from exc
+    raise DeployError("jvm_recovery_live_gate_file_exists")
+
+
+_SENSITIVE_LABEL_RE = re.compile(r"TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL", re.I)
+
+
+def _append_container_labels(raw_argv: list[str], jvm_doc: dict, image_sha: str) -> list[str]:
+    labels = (jvm_doc.get("Config") or {}).get("Labels") or {}
+    if not isinstance(labels, dict):
+        raise DeployError("jvm_recovery_labels_invalid")
+    extra_flags: list[str] = []
+    for key in sorted(labels):
+        val = labels[key]
+        if (
+            not isinstance(key, str)
+            or not isinstance(val, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", key)
+            or any(c in val for c in "\r\n\0")
+            or _SENSITIVE_LABEL_RE.search(key)
+        ):
+            raise DeployError("jvm_recovery_labels_invalid")
+        if key == "org.opencontainers.image.revision" and val == image_sha:
+            continue
+        extra_flags.extend(["--label", f"{key}={val}"])
+    if not extra_flags:
+        return list(raw_argv)
+    out = list(raw_argv)
+    out[-1:-1] = extra_flags
+    return out
+
+
+def _verify_recreated_jvm_contract(
+    new_doc: dict,
+    source_doc: dict,
+    plan: dict,
+    *,
+    check_runtime_fields: bool = True,
+) -> dict:
+    new_host = new_doc.get("HostConfig") or {}
+    src_host = source_doc.get("HostConfig") or {}
+    new_cfg = new_doc.get("Config") or {}
+    src_cfg = source_doc.get("Config") or {}
+
+    new_cap_drop = {c.removeprefix("CAP_") for c in (new_host.get("CapDrop") or [])}
+    src_cap_drop = {c.removeprefix("CAP_") for c in (src_host.get("CapDrop") or [])}
+    new_sec = list(new_host.get("SecurityOpt") or [])
+    src_sec = list(src_host.get("SecurityOpt") or [])
+
+    if (
+        new_doc.get("Image") != plan["jvmDigest"]
+        or source_doc.get("Image") != plan["jvmDigest"]
+        or int(new_host.get("Memory") or 0) != JVM_TARGET_MEMORY_BYTES
+        or not mounts_match(_mounts(new_doc), JVM_MOUNTS)
+        or not mounts_match(_mounts(new_doc), _mounts(source_doc))
+        or (new_cfg.get("User") or "root") != (src_cfg.get("User") or "root")
+        or (new_host.get("PortBindings") or {}) != (src_host.get("PortBindings") or {})
+    ):
+        raise DeployError("jvm_recovery_new_container_contract_mismatch")
+    if new_host.get("NetworkMode") != src_host.get("NetworkMode") or new_host.get("NetworkMode") != NETWORK:
+        raise DeployError("jvm_recovery_network_drift")
+    if (new_cfg.get("Labels") or {}) != (src_cfg.get("Labels") or {}):
+        raise DeployError("jvm_recovery_labels_drift")
+    if (
+        (new_host.get("CapAdd") or []) != []
+        or (src_host.get("CapAdd") or []) != []
+        or "SYS_ADMIN" not in new_cap_drop
+        or new_cap_drop != src_cap_drop
+        or "no-new-privileges:true" not in new_sec
+        or new_sec != src_sec
+    ):
+        raise DeployError("jvm_recovery_security_drift")
+    if check_runtime_fields and (
+        (new_cfg.get("Cmd") or []) != (src_cfg.get("Cmd") or [])
+        or (new_cfg.get("Entrypoint") or []) != (src_cfg.get("Entrypoint") or [])
+        or bool(new_host.get("Privileged")) is not False
+        or bool(src_host.get("Privileged")) is not False
+    ):
+        raise DeployError("jvm_recovery_new_container_contract_mismatch")
+
+    source_env = _env_dict(source_doc)
+    new_env = _env_dict(new_doc)
+    validate_jvm_heap_overrides(source_env)
+    validate_jvm_heap_overrides(new_env)
+    if "JAVA_TOOL_OPTIONS" not in source_env or "JAVA_TOOL_OPTIONS" not in new_env:
+        raise DeployError("jvm_heap_option_missing")
+    expected_jto = ensure_jvm_heap_options(source_env["JAVA_TOOL_OPTIONS"], exact=True)
+    expected_env = dict(source_env, JAVA_TOOL_OPTIONS=expected_jto)
+    new_jto_summary = summarize_jvm_heap_options(new_env["JAVA_TOOL_OPTIONS"])
+    if (
+        new_jto_summary["heapFlag"] != JVM_DEFAULT_HEAP_FLAG
+        or new_jto_summary["heapBytes"] != JVM_TARGET_HEAP_BYTES
+        or new_env != expected_env
+    ):
+        raise DeployError("jvm_recovery_env_drift")
+    return new_jto_summary
+
+
 def _exact_recovery_shutdown_witness(journal, observed_exit: dict) -> bool:
-    if observed_exit.get("running") is not False:
+    if (
+        observed_exit.get("running") is not False
+        or observed_exit.get("exitCode") not in (0, 143)
+        or not shutdown_witness(journal, observed_exit, "jvm")
+    ):
         return False
     return any(
         e.get("kind") == "done"
@@ -241,10 +385,21 @@ def _verified_prior_recovery_receipt(
     new_jvm_id: str,
     node_id: str,
     jto_summary: dict,
+    batch_scope_sha256: str | None,
 ) -> bool:
     if not isinstance(receipt, dict):
         return False
-    if any(k in receipt for k in ("javaToolOptions", "currentJavaToolOptions", "targetJavaToolOptions")):
+    if any(
+        k in receipt
+        for k in (
+            "javaToolOptions",
+            "currentJavaToolOptions",
+            "targetJavaToolOptions",
+            "batchScope",
+            "approvedGroupIds",
+            "groups",
+        )
+    ):
         return False
     expected = {
         "previousCandidateId": preserved_id,
@@ -257,6 +412,7 @@ def _verified_prior_recovery_receipt(
         "targetHeapFlag": JVM_DEFAULT_HEAP_FLAG,
         "targetHeapBytes": JVM_TARGET_HEAP_BYTES,
         "targetJavaToolOptionsSha256": jto_summary["sha256"],
+        "batchScopeSha256": batch_scope_sha256,
         "liveAuditFullSha256": validated_t0_audit["fullSha256"],
         "t0ProofSha256": proof["proofSha256"],
         "t0AuditMatched": True,
@@ -287,9 +443,7 @@ def _verify_common_preconditions(
     except RecoveryBlocked as exc:
         raise DeployError(str(exc)) from exc
 
-    observed_hold = str(hold_reader.read() or "").strip()
-    if observed_hold != "true":
-        raise DeployError("hold_not_protected" if observed_hold == "false" else "hold_indeterminate")
+    _require_hold_true(hold_reader)
 
     record = load(directory)
     if not isinstance(record, dict) or record.get("windowId") != window_id:
@@ -463,16 +617,21 @@ def _verify_common_preconditions(
     if ops._battle(wrapped, prefix) is not False:
         raise DeployError("rollback_incompatible_battle_edn")
     ops._single_writer(ops._volume_holders(wrapped, prefix), ["odisseu-a6-jvm"])
+    _require_no_live_gate_file(helper_fn, destination)
 
     img_obs = observe_image(wrapped, image_ref("jvm", plan["imageSha"], plan["jvmDigest"]), direct)
     if not str(img_obs.get("revision") or "").startswith(plan["imageSha"]):
         raise DeployError("image_revision_mismatch")
 
     jvm_env = _env_dict(jvm_doc)
-    current_jto = jvm_env.get("JAVA_TOOL_OPTIONS", "")
+    validate_jvm_heap_overrides(jvm_env)
+    if "JAVA_TOOL_OPTIONS" not in jvm_env:
+        raise DeployError("jvm_heap_option_missing")
+    current_jto = jvm_env["JAVA_TOOL_OPTIONS"]
     current_jto_summary = summarize_jvm_heap_options(current_jto)
     target_jto = ensure_jvm_heap_options(current_jto, exact=True)
     target_jto_summary = summarize_jvm_heap_options(target_jto)
+    batch_scope_sha256 = _batch_scope_sha256(jvm_env.get("RELEASE_ANNOUNCEMENT_BATCH_SCOPE"))
 
     current_mem = int((jvm_doc.get("HostConfig") or {}).get("Memory") or 0)
     if current_mem > JVM_TARGET_MEMORY_BYTES:
@@ -510,6 +669,7 @@ def _verify_common_preconditions(
         )
         if not (exact_current_budget and preserved_valid):
             raise DeployError("jvm_recovery_preserved_slot_occupied")
+        _verify_recreated_jvm_contract(jvm_doc, preserved_doc, plan)
         already_resized = True
 
     if blocked == []:
@@ -524,6 +684,7 @@ def _verify_common_preconditions(
             new_jvm_id=jvm_doc["Id"],
             node_id=node_doc["Id"],
             jto_summary=current_jto_summary,
+            batch_scope_sha256=batch_scope_sha256,
         ):
             raise DeployError("jvm_recovery_unverified_clear_blocked")
 
@@ -544,9 +705,11 @@ def _verify_common_preconditions(
         "direct": direct,
         "prefix": prefix,
         "jvmDoc": jvm_doc,
+        "preservedDoc": preserved_doc,
         "prevDoc": prev_doc,
         "nodeDoc": node_doc,
         "jvmEnv": jvm_env,
+        "batchScopeSha256": batch_scope_sha256,
         "currentMemoryBytes": current_mem,
         "targetMemoryBytes": target_mem,
         "currentHeapSummary": current_jto_summary,
@@ -612,6 +775,7 @@ def plan_jvm_memory_recovery(
             "admittedWrites": 0,
             "envKeyCount": len(ctx["jvmEnv"]),
             "batchScopePresent": "RELEASE_ANNOUNCEMENT_BATCH_SCOPE" in ctx["jvmEnv"],
+            "batchScopeSha256": ctx["batchScopeSha256"],
             "t0ProofSha256": ctx["proof"]["proofSha256"],
             "t0AuditFullSha256": ctx["validatedT0Audit"]["fullSha256"],
         }
@@ -670,7 +834,11 @@ def execute_jvm_memory_recovery(
                 live_jvm = copy.deepcopy(ctx["observation"]["jvm"])
                 live_jvm["memory"] = JVM_TARGET_MEMORY_BYTES
                 run_ref = image_ref("jvm", plan["imageSha"], plan["jvmDigest"])
-                raw_argv = recreate_argv("jvm", run_ref, live_jvm, direct)
+                raw_argv = _append_container_labels(
+                    recreate_argv("jvm", run_ref, live_jvm, direct),
+                    ctx["jvmDoc"],
+                    plan["imageSha"],
+                )
                 if raw_argv[raw_argv.index("--memory") + 1] != str(JVM_TARGET_MEMORY_BYTES):
                     raise DeployError("jvm_recovery_memory_budget_mismatch")
 
@@ -685,13 +853,15 @@ def execute_jvm_memory_recovery(
                         announcement_batch_scope=batch_scope,
                         exact_jvm_heap=True,
                     )
-                mat.preflight("jvm")
                 try:
+                    mat.preflight("jvm")
                     resolved_argv, cleanup = mat(raw_argv, "jvm")
                     try:
                         _require_mem_available(wrapped, JVM_MIN_MEM_AVAILABLE_BEFORE_RUN_BYTES)
+                        _require_hold_true(hold_reader)
 
                         def _drain_and_verify_before_stop():
+                            _require_hold_true(hold_reader)
                             _require_no_external_processes(wrapped, prefix=prefix)
                             return ops._drain_for_shutdown(wrapped, prefix, "jvm")
 
@@ -709,6 +879,7 @@ def execute_jvm_memory_recovery(
                             raise DeployError("shutdown_exit_state_drift")
                         ops._single_writer(ops._volume_holders(wrapped, prefix), [])
 
+                        _require_hold_true(hold_reader)
                         journal.intent(
                             "jvm_memory_recovery",
                             verb="preserve_candidate",
@@ -746,6 +917,7 @@ def execute_jvm_memory_recovery(
                             )
                             raise DeployError("jvm_recovery_restart_policy_not_verified")
 
+                        _require_hold_true(hold_reader)
                         ren = wrapped(prefix + ["rename", stopped["containerId"], preserved_name])
                         if not ops._ok(ren):
                             journal.note(
@@ -791,6 +963,7 @@ def execute_jvm_memory_recovery(
                         ops._single_writer(ops._volume_holders(wrapped, prefix), [])
                         _require_no_external_processes(wrapped)
                         _require_mem_available(wrapped, JVM_MIN_MEM_AVAILABLE_BEFORE_RUN_BYTES)
+                        _require_hold_true(hold_reader)
 
                         journal.intent(
                             "jvm_memory_recovery",
@@ -853,18 +1026,11 @@ def execute_jvm_memory_recovery(
             ):
                 raise DeployError("jvm_recovery_identity_invariant_failed")
 
+            new_jto_summary = _verify_recreated_jvm_contract(
+                new_doc, preserved_doc, plan, check_runtime_fields=False
+            )
             new_env = _env_dict(new_doc)
-            expected_env = dict(old_env, JAVA_TOOL_OPTIONS=ctx["targetJavaToolOptions"])
-            new_jto_summary = summarize_jvm_heap_options(new_env.get("JAVA_TOOL_OPTIONS", ""))
-            if (
-                new_doc.get("Image") != plan["jvmDigest"]
-                or int((new_doc.get("HostConfig") or {}).get("Memory") or 0) != JVM_TARGET_MEMORY_BYTES
-                or new_jto_summary["heapFlag"] != JVM_DEFAULT_HEAP_FLAG
-                or new_jto_summary["heapBytes"] != JVM_TARGET_HEAP_BYTES
-                or new_env != expected_env
-                or not mounts_match(_mounts(new_doc), JVM_MOUNTS)
-            ):
-                raise DeployError("jvm_recovery_new_container_contract_mismatch")
+            batch_scope_sha256 = _batch_scope_sha256(new_env.get("RELEASE_ANNOUNCEMENT_BATCH_SCOPE"))
 
             if (
                 prev_after.get("Id") != ctx["prevDoc"]["Id"]
@@ -920,6 +1086,7 @@ def execute_jvm_memory_recovery(
                     reason=val_err,
                 )
                 raise DeployError("jvm_recovery_validate_jvm_failed:" + val_err)
+            _verify_recreated_jvm_contract(new_doc, preserved_doc, plan, check_runtime_fields=True)
 
             _flags(wrapped, prefix)
 
@@ -949,7 +1116,7 @@ def execute_jvm_memory_recovery(
             node_final_doc = _inspect_one(wrapped, prefix, "odisseu-a6-node")
             jvm_final = mops.jvm_status(wrapped, prefix)
             node_final = mops.node_status(wrapped, prefix)
-            final_hold = str(hold_reader.read() or "").strip()
+            final_hold = _safe_read_hold(hold_reader)
             if (
                 node_final_doc is None
                 or node_final_doc.get("Id") != node_id_before
@@ -986,6 +1153,7 @@ def execute_jvm_memory_recovery(
                 "targetHeapFlag": new_jto_summary["heapFlag"],
                 "targetHeapBytes": new_jto_summary["heapBytes"],
                 "targetJavaToolOptionsSha256": new_jto_summary["sha256"],
+                "batchScopeSha256": batch_scope_sha256,
                 "liveAuditFullSha256": validated_live["fullSha256"],
                 "t0ProofSha256": proof["proofSha256"],
                 "t0AuditMatched": True,
@@ -1040,15 +1208,31 @@ def execute_jvm_memory_recovery(
             ops._JOURNAL.reset(j_token)
 
 
-def _restore_hold_if_needed(hold_reader) -> None:
-    if str(hold_reader.read() or "").strip() == "true":
-        return
-    restore = getattr(hold_reader, "restore", None)
-    if not callable(restore):
+def _restore_hold_if_needed(hold_reader, *, directory: Path | None = None, window_id: str | None = None) -> list[str]:
+    from a6_operational_window import _protect
+
+    decisions: list[str] = []
+    fresh_journal = None
+    if directory is not None:
+        try:
+            fresh_record = load(directory)
+            if isinstance(fresh_record, dict):
+                fresh_journal = WindowJournal(
+                    directory,
+                    window_id or fresh_record.get("windowId"),
+                    fresh_record.get("binding") or {},
+                    data=fresh_record,
+                )
+        except DeployError:
+            decisions.append("checkpoint_read_failed")
+    if not callable(getattr(hold_reader, "restore", None)):
+        if _safe_read_hold(hold_reader) == "true":
+            return decisions
         raise DeployError("hold_restore_unavailable")
-    restore()
-    if str(hold_reader.read() or "").strip() != "true":
+    _protect(hold_reader, fresh_journal, decisions)
+    if _safe_read_hold(hold_reader) != "true":
         raise DeployError("hold_restore_unconfirmed")
+    return decisions
 
 
 def _require_candidate_lineage(image_sha: str, head_fn, lineage_fn) -> str:
@@ -1081,9 +1265,10 @@ def resume_window_after_jvm_recovery(
 
     Só começa com HOLD=true, recibo de recuperação verificado (`blocked=[]`, JVM 3 GiB/-Xmx2g
     frozen, Node quiescent com o mesmo ID, auditoria viva igual à prova T0) e o anúncio
-    aprovado no painel para esta janela/SHA. O runner oficial atualiza o Node, valida o
-    WhatsApp, verifica o gate vivo, restaura o HOLD e só então retoma JVM/Node. O rollback
-    automático do runner continua sendo a contingência de integridade.
+    aprovado no painel para esta janela/SHA com o mesmo `batchScope` selado na JVM candidata.
+    O runner oficial atualiza o Node, valida o WhatsApp, verifica o gate vivo, restaura o HOLD
+    e só então retoma JVM/Node. O rollback automático do runner continua sendo a contingência
+    de integridade.
     """
     if authorization != RESUME_AUTHORIZATION:
         raise DeployError("jvm_resume_authorization_required")
@@ -1126,6 +1311,23 @@ def resume_window_after_jvm_recovery(
         plan = ctx["plan"]
         image_sha = plan["imageSha"]
         _require_candidate_lineage(image_sha, head_fn, lineage_fn)
+
+        preserved_doc = ctx["preservedDoc"]
+        if preserved_doc is None:
+            raise DeployError("jvm_resume_recovery_receipt_required")
+        preserved_env = _env_dict(preserved_doc)
+        original_scope = preserved_env.get("RELEASE_ANNOUNCEMENT_BATCH_SCOPE")
+        recovered_scope = ctx["jvmEnv"].get("RELEASE_ANNOUNCEMENT_BATCH_SCOPE")
+        receipt = ((ctx["record"].get("postV3") or {}).get("jvmMemoryRecovery")) or {}
+        if (
+            not isinstance(original_scope, str)
+            or not original_scope
+            or recovered_scope != original_scope
+            or not isinstance(receipt.get("batchScopeSha256"), str)
+            or _batch_scope_sha256(original_scope) != receipt.get("batchScopeSha256")
+        ):
+            raise DeployError("jvm_resume_batch_scope_missing")
+
         try:
             panel = panel_loader(window_id, image_sha, announcement_preview)
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -1137,8 +1339,18 @@ def resume_window_after_jvm_recovery(
             or panel.get("expectedPreview") != announcement_preview
         ):
             raise DeployError("announcement_approval_unavailable")
-        if str(hold_reader.read() or "").strip() != "true":
-            raise DeployError("hold_not_protected")
+
+        panel_scope = panel.get("batchScope")
+        if not isinstance(panel_scope, str) or not panel_scope:
+            raise DeployError("announcement_batch_scope_invalid")
+        panel_scope_sha = _batch_scope_sha256(panel_scope)
+        if (
+            panel_scope != original_scope
+            or panel_scope_sha != receipt["batchScopeSha256"]
+        ):
+            raise DeployError("announcement_batch_scope_mismatch")
+
+        _require_hold_true(hold_reader)
 
         spec = {
             "sha": image_sha,
@@ -1164,16 +1376,17 @@ def resume_window_after_jvm_recovery(
             nodeId=ctx["nodeDoc"]["Id"],
             t0ProofSha256=ctx["proof"]["proofSha256"],
             announcementPreview=announcement_preview,
+            batchScopeSha256=receipt["batchScopeSha256"],
         )
         started = True
         report = starter(spec, hold_reader, env, str(directory)) or {}
         if classify(report) == "resume":
-            _restore_hold_if_needed(hold_reader)
+            _restore_hold_if_needed(hold_reader, directory=directory, window_id=window_id)
             report = starter(spec, hold_reader, env, str(directory)) or {}
     finally:
         try:
             if started:
-                _restore_hold_if_needed(hold_reader)
+                _restore_hold_if_needed(hold_reader, directory=directory, window_id=window_id)
         finally:
             lock.release()
 
@@ -1189,6 +1402,6 @@ def resume_window_after_jvm_recovery(
         "windowId": window_id,
         **{key: report.get(key) for key in RESUME_REPORT_KEYS},
         "recovery": None if complete else classify(report),
-        "hold": str(hold_reader.read() or "").strip(),
+        "hold": _safe_read_hold(hold_reader),
         "announcement": announcement,
     }

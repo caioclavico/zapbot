@@ -24,6 +24,21 @@ from a6_v3_release_gate import POKEMON_ID, RELEASE_MODE
 ENV_PLACEHOLDER = '<inspect-ao-vivo-sem-log>'
 SECCOMP_PLACEHOLDER = '<seccomp-copiado-do-inspect-sem-log>'
 _XMX_RE = re.compile(r'^-Xmx([1-9][0-9]*)([kKmMgG]?)$')
+_XMS_RE = re.compile(r'^-Xms([1-9][0-9]*)([kKmMgG]?)$')
+_HEAP_OVERRIDE_KEYS = ('_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')
+_HEAP_OVERRIDE_FLAG_PREFIXES = (
+    '-Xmx',
+    '-Xms',
+    '-Xmn',
+    '-XX:MaxHeapSize',
+    '-XX:InitialHeapSize',
+    '-XX:MinHeapSize',
+    '-XX:MaxRAM',
+    '-XX:InitialRAM',
+    '-XX:MinRAM',
+    '-XX:+UseContainerSupport',
+    '-XX:-UseContainerSupport',
+)
 
 
 def _xmx_bytes(amount: int, unit: str) -> int:
@@ -34,6 +49,46 @@ def _xmx_bytes(amount: int, unit: str) -> int:
         'g': 1024 * 1024 * 1024,
     }[unit.lower()]
     return amount * scale
+
+
+def validate_jvm_heap_overrides(env_entries) -> None:
+    """Recusa overrides de heap em _JAVA_OPTIONS / JDK_JAVA_OPTIONS."""
+    if isinstance(env_entries, dict):
+        items = list(env_entries.items())
+    elif isinstance(env_entries, (list, tuple)):
+        items = []
+        for entry in env_entries:
+            if not isinstance(entry, str) or '=' not in entry:
+                raise DeployError('environment_unrepresentable')
+            items.append(entry.split('=', 1))
+    else:
+        raise DeployError('environment_unrepresentable')
+    for key, raw_value in items:
+        if key not in _HEAP_OVERRIDE_KEYS:
+            continue
+        if not isinstance(raw_value, str) or any(c in raw_value for c in '\r\n\0'):
+            raise DeployError('environment_unrepresentable')
+        for token in raw_value.split():
+            if key == 'JDK_JAVA_OPTIONS' and token.startswith('@'):
+                raise DeployError('jvm_heap_override_conflict')
+            if any(token.startswith(prefix) for prefix in _HEAP_OVERRIDE_FLAG_PREFIXES):
+                raise DeployError('jvm_heap_override_conflict')
+
+
+def _validate_batch_scope_format(batch_scope: str) -> None:
+    fields = batch_scope.split('|') if isinstance(batch_scope, str) else []
+    if len(fields) != 3 or len(batch_scope) > 20000 or any(c in batch_scope for c in '\r\n\0'):
+        raise DeployError('announcement_batch_scope_invalid')
+    version, content, target_list = fields
+    ids = target_list.split(',')
+    if not (
+        re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', version)
+        and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', content)
+        and 1 <= len(ids) <= 300
+        and len(set(ids)) == len(ids)
+        and all(re.fullmatch(r'[0-9]{5,24}(?:-[0-9]{5,24})?@g\.us', item) for item in ids)
+    ):
+        raise DeployError('announcement_batch_scope_invalid')
 
 
 def summarize_jvm_heap_options(raw_value: str) -> dict:
@@ -60,7 +115,7 @@ def summarize_jvm_heap_options(raw_value: str) -> dict:
 
 
 def ensure_jvm_heap_options(raw_value: str, *, exact: bool = False) -> str:
-    """Garante -Xmx2g (mínimo em deploy geral; exato quando exact=True) e rejeita -Xmx duplicados."""
+    """Garante -Xmx2g (mínimo em deploy geral; exato com 1 token -Xmx quando exact=True)."""
     if not isinstance(raw_value, str) or any(c in raw_value for c in '\r\n\0'):
         raise DeployError('environment_unrepresentable')
     min_bytes = JVM_MIN_HEAP_MB * 1024 * 1024
@@ -84,9 +139,20 @@ def ensure_jvm_heap_options(raw_value: str, *, exact: bool = False) -> str:
                 out.append(JVM_DEFAULT_HEAP_FLAG)
             else:
                 out.append(token)
+        elif exact and token.startswith('-Xms'):
+            match = _XMS_RE.fullmatch(token)
+            if match is None:
+                raise DeployError('jvm_heap_option_invalid')
+            if _xmx_bytes(int(match.group(1)), match.group(2)) > min_bytes:
+                raise DeployError('jvm_heap_option_exceeds_exact_budget')
+            out.append(token)
+        elif exact and any(token.startswith(p) for p in _HEAP_OVERRIDE_FLAG_PREFIXES if p not in ('-Xmx', '-Xms')):
+            raise DeployError('jvm_heap_override_conflict')
         else:
             out.append(token)
     if not seen_xmx:
+        if exact:
+            raise DeployError('jvm_heap_option_missing')
         out.append(JVM_DEFAULT_HEAP_FLAG)
     return ' '.join(out)
 
@@ -126,16 +192,9 @@ class Materializer:
                     and re.fullmatch(r'[a-f0-9]{40}', announcement_sha)):
                 raise DeployError('announcement_release_binding_invalid')
         if announcement_batch_scope is not None:
-            fields = announcement_batch_scope.split('|') if isinstance(announcement_batch_scope, str) else []
-            if len(fields) != 3 or announcement_window is None or len(announcement_batch_scope) > 20000:
+            if announcement_window is None:
                 raise DeployError('announcement_batch_scope_invalid')
-            version, content, target_list = fields
-            ids = target_list.split(',')
-            if not (re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', version)
-                    and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', content)
-                    and 1 <= len(ids) <= 300 and len(set(ids)) == len(ids)
-                    and all(re.fullmatch(r'[0-9]{5,24}(?:-[0-9]{5,24})?@g\.us', item) for item in ids)):
-                raise DeployError('announcement_batch_scope_invalid')
+            _validate_batch_scope_format(announcement_batch_scope)
         self.announcement_batch_scope = announcement_batch_scope
         self.announcement_window = announcement_window
         self.announcement_sha = announcement_sha
@@ -296,9 +355,19 @@ class Materializer:
         doc = self._inspect(service)
         env = self._environment(service, doc)
         if service == 'jvm':
+            validate_jvm_heap_overrides(env)
+            has_jto = False
             for item in env:
                 if item.startswith('JAVA_TOOL_OPTIONS='):
+                    has_jto = True
                     ensure_jvm_heap_options(item.split('=', 1)[1], exact=self.exact_jvm_heap)
+                elif self.exact_jvm_heap and item.startswith('RELEASE_ANNOUNCEMENT_BATCH_SCOPE='):
+                    scope_val = item.split('=', 1)[1]
+                    _validate_batch_scope_format(scope_val)
+                    if self.announcement_batch_scope is not None and scope_val != self.announcement_batch_scope:
+                        raise DeployError('announcement_batch_scope_mismatch')
+            if self.exact_jvm_heap and not has_jto:
+                raise DeployError('jvm_heap_option_missing')
         self._private_dashboard(service)
         self._seccomp(service, doc)
 
@@ -308,55 +377,74 @@ class Materializer:
         doc = self._inspect(service)
         env = self._environment(service, doc)
         if service == 'jvm':
+            validate_jvm_heap_overrides(env)
             has_jto = any(item.startswith('JAVA_TOOL_OPTIONS=') for item in env)
-            env = [
-                'JAVA_TOOL_OPTIONS=' + ensure_jvm_heap_options(item.split('=', 1)[1], exact=self.exact_jvm_heap)
-                if item.startswith('JAVA_TOOL_OPTIONS=') else item
-                for item in env
-            ]
-            if not has_jto:
-                env.append('JAVA_TOOL_OPTIONS=' + JVM_DEFAULT_HEAP_FLAG)
-        if service == 'jvm' and self.v3_release:
-            # Only the JVM is allowed to receive release flags. All other
-            # existing tokens and variables remain untouched, never logged.
-            overrides = {
-                'POKEMON_PROGRESSIVE_XP_V3': 'true',
-                'A6_V3_RECONCILIATION_ENABLED': 'true',
-                'A6_V3_RECONCILIATION_ALLOWED_ID': POKEMON_ID,
-            }
-            env = [item for item in env if item.split('=', 1)[0] not in overrides]
-            env += [key + '=' + val for key, val in overrides.items()]
-        overrides = self._private_dashboard(service)
-        batch_key = 'RELEASE_ANNOUNCEMENT_BATCH_SCOPE'
-        # Batch authorization is never inherited from an older window.
-        env = [item for item in env if item.split('=', 1)[0] != batch_key]
-        if service == 'jvm' and self.announcement_batch_scope is not None:
-            overrides[batch_key] = self.announcement_batch_scope
-        if service == 'node' and self.announcement_window is not None:
-            overrides.update(RELEASE_ANNOUNCER_ENABLED='true',
-                             RELEASE_ANNOUNCEMENT_GROUP_BATCH='true',
-                             RELEASE_ANNOUNCEMENT_WINDOW_ID=self.announcement_window,
-                             RELEASE_ANNOUNCEMENT_IMAGE_SHA=self.announcement_sha,
-                             RELEASE_ANNOUNCEMENT_INTENT_PATH='/app/data/validated-release/' +
-                                 self.announcement_window + '.intent.json',
-                             RELEASE_ANNOUNCEMENT_CONTROL_PATH='/app/data/validated-release/control.json')
-        pilot_key = 'POKEMON_RAID_TEXT_EXPERIMENT_GROUPS'
-        if service == 'node' and (self.raid_text_pilot_group or
-                                  any(item.startswith(pilot_key + '=') for item in env)):
-            # Each supervised window opts in explicitly; never inherit a previous pilot.
-            overrides[pilot_key] = self.raid_text_pilot_group or ''
-        if service == 'node' and self.retrospective_group is not None:
-            # A primeira ativação é explícita; janelas posteriores preservam
-            # o grupo já aprovado. "off" desativa sem apagar o volume.
-            overrides['RETROSPECTIVA_LIVE_GROUP'] = (
-                '' if self.retrospective_group == 'off' else self.retrospective_group)
-        if service == 'node' and self.retrospective_all is not None:
-            overrides['RETROSPECTIVA_LIVE_ALL_GROUPS'] = self.retrospective_all
-        if service == 'node' and self.retrospective_require_history is not None:
-            overrides['RETROSPECTIVA_REQUIRE_HISTORY_GROUPS'] = self.retrospective_require_history
-        if overrides:
-            env = [item for item in env if item.split('=', 1)[0] not in overrides]
-            env += [key + '=' + value for key, value in overrides.items()]
+            if self.exact_jvm_heap and not has_jto:
+                raise DeployError('jvm_heap_option_missing')
+            if self.exact_jvm_heap:
+                for item in env:
+                    if item.startswith('RELEASE_ANNOUNCEMENT_BATCH_SCOPE='):
+                        scope_val = item.split('=', 1)[1]
+                        _validate_batch_scope_format(scope_val)
+                        if self.announcement_batch_scope is not None and scope_val != self.announcement_batch_scope:
+                            raise DeployError('announcement_batch_scope_mismatch')
+                # Recuperação cirúrgica: preserva 100% do env em posição original,
+                # alterando somente o único token -Xmx em JAVA_TOOL_OPTIONS.
+                env = [
+                    'JAVA_TOOL_OPTIONS=' + ensure_jvm_heap_options(item.split('=', 1)[1], exact=True)
+                    if item.startswith('JAVA_TOOL_OPTIONS=') else item
+                    for item in env
+                ]
+            else:
+                env = [
+                    'JAVA_TOOL_OPTIONS=' + ensure_jvm_heap_options(item.split('=', 1)[1], exact=False)
+                    if item.startswith('JAVA_TOOL_OPTIONS=') else item
+                    for item in env
+                ]
+                if not has_jto:
+                    env.append('JAVA_TOOL_OPTIONS=' + JVM_DEFAULT_HEAP_FLAG)
+        if not (service == 'jvm' and self.exact_jvm_heap):
+            if service == 'jvm' and self.v3_release:
+                # Only the JVM is allowed to receive release flags. All other
+                # existing tokens and variables remain untouched, never logged.
+                overrides = {
+                    'POKEMON_PROGRESSIVE_XP_V3': 'true',
+                    'A6_V3_RECONCILIATION_ENABLED': 'true',
+                    'A6_V3_RECONCILIATION_ALLOWED_ID': POKEMON_ID,
+                }
+                env = [item for item in env if item.split('=', 1)[0] not in overrides]
+                env += [key + '=' + val for key, val in overrides.items()]
+            overrides = self._private_dashboard(service)
+            batch_key = 'RELEASE_ANNOUNCEMENT_BATCH_SCOPE'
+            # Batch authorization is never inherited from an older window.
+            env = [item for item in env if item.split('=', 1)[0] != batch_key]
+            if service == 'jvm' and self.announcement_batch_scope is not None:
+                overrides[batch_key] = self.announcement_batch_scope
+            if service == 'node' and self.announcement_window is not None:
+                overrides.update(RELEASE_ANNOUNCER_ENABLED='true',
+                                 RELEASE_ANNOUNCEMENT_GROUP_BATCH='true',
+                                 RELEASE_ANNOUNCEMENT_WINDOW_ID=self.announcement_window,
+                                 RELEASE_ANNOUNCEMENT_IMAGE_SHA=self.announcement_sha,
+                                 RELEASE_ANNOUNCEMENT_INTENT_PATH='/app/data/validated-release/' +
+                                     self.announcement_window + '.intent.json',
+                                 RELEASE_ANNOUNCEMENT_CONTROL_PATH='/app/data/validated-release/control.json')
+            pilot_key = 'POKEMON_RAID_TEXT_EXPERIMENT_GROUPS'
+            if service == 'node' and (self.raid_text_pilot_group or
+                                      any(item.startswith(pilot_key + '=') for item in env)):
+                # Each supervised window opts in explicitly; never inherit a previous pilot.
+                overrides[pilot_key] = self.raid_text_pilot_group or ''
+            if service == 'node' and self.retrospective_group is not None:
+                # A primeira ativação é explícita; janelas posteriores preservam
+                # o grupo já aprovado. "off" desativa sem apagar o volume.
+                overrides['RETROSPECTIVA_LIVE_GROUP'] = (
+                    '' if self.retrospective_group == 'off' else self.retrospective_group)
+            if service == 'node' and self.retrospective_all is not None:
+                overrides['RETROSPECTIVA_LIVE_ALL_GROUPS'] = self.retrospective_all
+            if service == 'node' and self.retrospective_require_history is not None:
+                overrides['RETROSPECTIVA_REQUIRE_HISTORY_GROUPS'] = self.retrospective_require_history
+            if overrides:
+                env = [item for item in env if item.split('=', 1)[0] not in overrides]
+                env += [key + '=' + value for key, value in overrides.items()]
         seccomp = self._seccomp(service, doc)
         if argv.count(ENV_PLACEHOLDER) != 1:
             raise DeployError('environment_placeholder_invalid')

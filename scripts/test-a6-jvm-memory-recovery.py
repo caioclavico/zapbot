@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import a6_container_residues as residues
 import a6_jvm_memory_recovery as rec
 from a6_post_v3_backup import digest
+from a6_production_backup import ProductionBackupError
 from a6_production_contract import (
     CURRENT,
     JVM_DEFAULT_HEAP_FLAG,
@@ -35,6 +36,7 @@ from a6_runtime_materialize import (
     Materializer,
     ensure_jvm_heap_options,
     summarize_jvm_heap_options,
+    validate_jvm_heap_overrides,
 )
 from a6_v3_release_gate import POKEMON_ID, POST_V3_UPGRADE
 from a6_window_journal import WindowJournal, load
@@ -51,6 +53,7 @@ OLD_ROLLBACK_JVM_ID = "b6ed0ed799432aecb56b9e215455238fbf731e085e1a0c8e4867a4599
 OLD_CANDIDATE_JVM_ID = "12079d3f8634698db43f9121c28fae82bf959f4ab3a35bf703e276c90d678c7d"
 NEW_CANDIDATE_JVM_ID = "999999998634698db43f9121c28fae82bf959f4ab3a35bf703e276c90d678c7d"
 NODE_ID = "a75c632d0b86f47d04c0ad99140d0f54ec8f94b0ed81c3d01004ded6f999c79f"
+NEW_CANDIDATE_NODE_ID = "888888880b86f47d04c0ad99140d0f54ec8f94b0ed81c3d01004ded6f999c79f"
 BATCH_SCOPE = "0.23.1|7384cb660227bae9ea6e1b11fb2bc9969588c6380ef18b7a33fee254b44e6867|120363231939572938@g.us"
 EXTERNAL_TRANSACT_CMD = "clojure " + next(row["path"] for row in INVENTORY if row["transact"])
 
@@ -99,11 +102,30 @@ def _docker_mounts(spec_list):
 class FakeHold:
     def __init__(self, value="true"):
         self.value = value
+        self.restore_calls = 0
+        self.release_calls = 0
+        self.read_side_effects = []
+        self.restore_side_effect = None
 
     def read(self):
+        if self.read_side_effects:
+            effect = self.read_side_effects.pop(0)
+            if isinstance(effect, Exception):
+                raise effect
+            return effect
+        if isinstance(self.value, Exception):
+            raise self.value
         return self.value
 
+    def release(self):
+        self.release_calls += 1
+        self.value = "false"
+
     def restore(self):
+        self.restore_calls += 1
+        if callable(self.restore_side_effect):
+            self.restore_side_effect(self)
+            return
         self.value = "true"
 
 
@@ -133,8 +155,14 @@ class FakeWorld:
         self.skip_docker_update_mutation = False
         self.fail_docker_rename = False
         self.next_created_jvm_id = NEW_CANDIDATE_JVM_ID
+        self.next_created_node_id = NEW_CANDIDATE_NODE_ID
         self.mutate_node_id_on_run = None
         self.new_jvm_override = None
+        self.live_gate_file = None
+        self.node_whatsapp = "READY"
+        self.ingress_payloads = []
+        self.after_docker_sub = {}
+        self.after_drain_status = None
 
         jvm_env = (
             [f"{k}=secret-{k.lower()}" for k in JVM_ENV_KEYS if k != "JAVA_TOOL_OPTIONS"]
@@ -162,7 +190,10 @@ class FakeWorld:
                     "Env": list(jvm_env),
                     "Cmd": ["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-M:bridge-http"],
                     "Entrypoint": ["/__cacert_entrypoint.sh"],
-                    "Labels": {"org.opencontainers.image.revision": CANDIDATE_SHA},
+                    "Labels": {
+                        "org.opencontainers.image.revision": CANDIDATE_SHA,
+                        "io.odisseu.a6.window-id": WINDOW_ID,
+                    },
                 },
                 "HostConfig": {
                     "NetworkMode": NETWORK,
@@ -330,7 +361,6 @@ class FakeWorld:
                 "authorization",
                 "preflight",
                 "images",
-                "hold_release",
                 "node_maintenance",
                 "jvm_drain",
                 "quiescence",
@@ -382,6 +412,36 @@ class FakeWorld:
             return {"plan": copy.deepcopy(self.plan), "planSha256": self.plan_sha}
         if action in ("status", "audit"):
             return copy.deepcopy(self.proof)
+        if action == "gate-status":
+            if self.live_gate_file is None:
+                raise ProductionBackupError("post_v3_record_invalid")
+            if isinstance(self.live_gate_file, str):
+                raise ProductionBackupError(self.live_gate_file)
+            return copy.deepcopy(self.live_gate_file)
+        if action == "live-gate":
+            jvm_doc = self.containers["odisseu-a6-jvm"]
+            node_doc = self.containers["odisseu-a6-node"]
+            assert jvm_doc["Image"] == CANDIDATE_JVM_DIGEST
+            assert node_doc["Image"] == CANDIDATE_NODE_DIGEST
+            assert self.jvm_phase in ("frozen", "quiescent")
+            assert self.node_phase == "quiescent"
+            body = {
+                "schemaVersion": 1,
+                "protocol": "POST_V3_UPGRADE",
+                "verified": True,
+                "windowId": WINDOW_ID,
+                "destination": destination,
+                "planSha256": self.plan_sha,
+                "proofSha256": self.proof["proofSha256"],
+                "candidateSha": CANDIDATE_SHA,
+                "jvmImageDigest": CANDIDATE_JVM_DIGEST,
+                "nodeImageDigest": CANDIDATE_NODE_DIGEST,
+                "jvmPhase": self.jvm_phase,
+                "nodePhase": self.node_phase,
+            }
+            record = {**body, "gateSha256": digest(body)}
+            self.live_gate_file = record
+            return copy.deepcopy(record)
         raise AssertionError("unexpected helper action: " + action)
 
     def _find(self, ref):
@@ -414,7 +474,7 @@ class FakeWorld:
         mat._seccomp = lambda service, doc: None
         return mat
 
-    def runner(self, args):
+    def runner(self, args, **kwargs):
         self.commands.append(list(args))
         if args == ["hostname"]:
             return SimpleNamespace(returncode=0, stdout="odisseu-core\n", stderr="")
@@ -446,9 +506,24 @@ class FakeWorld:
             return SimpleNamespace(returncode=0, stdout='["name=seccomp,profile=builtin"]\n', stderr="")
         if sub == "image" and args[2] == "inspect":
             ref = args[-1]
-            rev = CANDIDATE_SHA if CANDIDATE_JVM_DIGEST.split(":")[1] in ref or CANDIDATE_SHA[:12] in ref else ROLLBACK_SHA
-            img_id = CANDIDATE_JVM_DIGEST if rev == CANDIDATE_SHA else ROLLBACK_JVM_DIGEST
-            if "Architecture" in args[-2]:
+            fmt = args[args.index("--format") + 1] if "--format" in args else ""
+            is_node = (
+                "node" in ref
+                or ref in (CANDIDATE_NODE_DIGEST, ROLLBACK_NODE_DIGEST)
+            )
+            is_candidate = (
+                CANDIDATE_JVM_DIGEST.split(":")[1] in ref
+                or CANDIDATE_NODE_DIGEST.split(":")[1] in ref
+                or CANDIDATE_SHA[:12] in ref
+            )
+            rev = CANDIDATE_SHA if is_candidate else ROLLBACK_SHA
+            if is_node:
+                img_id = CANDIDATE_NODE_DIGEST if rev == CANDIDATE_SHA else ROLLBACK_NODE_DIGEST
+            else:
+                img_id = CANDIDATE_JVM_DIGEST if rev == CANDIDATE_SHA else ROLLBACK_JVM_DIGEST
+            if fmt == "{{.Id}}":
+                return SimpleNamespace(returncode=0, stdout=img_id + "\n", stderr="")
+            if "Architecture" in fmt:
                 return SimpleNamespace(returncode=0, stdout=f"amd64\t{rev}\n", stderr="")
             return SimpleNamespace(
                 returncode=0,
@@ -488,6 +563,8 @@ class FakeWorld:
             doc = found[0]
             if fmt == "{{.Image}}":
                 return SimpleNamespace(returncode=0, stdout=doc["Image"] + "\n", stderr="")
+            if fmt == "{{.State.Running}}":
+                return SimpleNamespace(returncode=0, stdout=str(bool(doc["State"]["Running"])).lower() + "\n", stderr="")
             if fmt == "{{.State.Health.Status}}":
                 return SimpleNamespace(returncode=0, stdout=doc["State"]["Health"]["Status"] + "\n", stderr="")
             if fmt == "{{json .Config.Cmd}}{{json .Config.Entrypoint}}":
@@ -523,10 +600,15 @@ class FakeWorld:
                 )
             raise AssertionError("unhandled inspect format: " + fmt)
         if sub == "exec":
-            target = args[2]
-            cmd = args[3:]
+            idx = 2
+            while idx < len(args) and args[idx].startswith("-"):
+                idx += 1
+            target = args[idx]
+            cmd = args[idx + 1:]
+            target_doc = self._find(target)
+            target_name = target_doc["Name"].lstrip("/") if target_doc is not None else target
             joined = " ".join(cmd)
-            if target == "odisseu-a6-jvm":
+            if target_name == "odisseu-a6-jvm":
                 if cmd == ["cat", "/proc/self/status"]:
                     return SimpleNamespace(returncode=0, stdout=f"Name:\tjava\nCapEff:\t{self.jvm_cap_eff}\n", stderr="")
                 if cmd == ["ps", "-eo", "args"]:
@@ -543,7 +625,13 @@ class FakeWorld:
                     return SimpleNamespace(returncode=1, stdout="", stderr="No such file")
                 if "post_v3_flags_ok" in joined:
                     return SimpleNamespace(returncode=0, stdout="post_v3_flags_ok", stderr="")
-                if "/ops/maintenance/status" in joined:
+                if "/ops/maintenance/freeze" in joined:
+                    self.jvm_phase = "frozen"
+                if "/ops/maintenance/thaw" in joined:
+                    self.jvm_phase = "quiescent"
+                if "/ops/maintenance/resume" in joined:
+                    self.jvm_phase = "open"
+                if any(p in joined for p in ("/ops/maintenance/status", "/ops/maintenance/freeze", "/ops/maintenance/thaw", "/ops/maintenance/resume")):
                     body = {
                         "ok": True,
                         "data": {
@@ -571,13 +659,63 @@ class FakeWorld:
                         stdout=json.dumps({"ok": True, "data": self.live_audit}) + "\n200",
                         stderr="",
                     )
-            if target == "odisseu-a6-node":
+                if "/health" in joined:
+                    body = {
+                        "ok": True,
+                        "data": {
+                            "status": "up",
+                            "maintenance": {
+                                "phase": self.jvm_phase,
+                                "activeWrites": self.jvm_active_writes,
+                            },
+                        },
+                    }
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(body) + "\n200", stderr="")
+            if target_name == "odisseu-a6-node":
+                if cmd == ["node", "/app/scripts/healthcheck.js"]:
+                    ok = self.node_whatsapp == "READY"
+                    return SimpleNamespace(
+                        returncode=0 if ok else 1,
+                        stdout=json.dumps({"status": "ok" if ok else "degraded", "whatsapp": self.node_whatsapp, "chromium": True}) + "\n",
+                        stderr="",
+                    )
+                if "package.json" in joined:
+                    rev = (target_doc["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")
+                    version = "0.23.1" if rev == CANDIDATE_SHA else "0.23.0"
+                    return SimpleNamespace(returncode=0, stdout=version + "\n", stderr="")
+                if "release-intent-ingress.cjs" in joined:
+                    payload = json.loads(kwargs.get("input") or "{}")
+                    self.ingress_payloads.append(payload)
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=json.dumps({"status": "announcement-queued"}) + "\n",
+                        stderr="",
+                    )
                 if "a6-maintenance.json" in joined:
                     return SimpleNamespace(
                         returncode=0,
                         stdout=json.dumps({"phase": self.node_phase, "activeOps": self.node_active_ops}),
                         stderr="",
                     )
+                if "/ops/maintenance/enter" in joined:
+                    self.node_phase = "quiescent"
+                    body = {
+                        "ok": True,
+                        "quiescent": True,
+                        "phase": self.node_phase,
+                        "activeOperations": self.node_active_ops,
+                        "durable": True,
+                    }
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(body) + "\n200", stderr="")
+                if "/ops/maintenance/resume" in joined:
+                    self.node_phase = "open"
+                    body = {
+                        "ok": True,
+                        "phase": self.node_phase,
+                        "activeOperations": self.node_active_ops,
+                        "durable": True,
+                    }
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(body) + "\n200", stderr="")
                 if "/ops/maintenance/status" in joined:
                     body = {
                         "ok": True,
@@ -585,6 +723,8 @@ class FakeWorld:
                         "activeOperations": self.node_active_ops,
                         "durable": True,
                     }
+                    if callable(self.after_drain_status):
+                        self.after_drain_status(self)
                     return SimpleNamespace(returncode=0, stdout=json.dumps(body) + "\n200", stderr="")
                 if "/health" in joined or "up" in joined:
                     return SimpleNamespace(returncode=0, stdout=self.node_contract_stdout, stderr="")
@@ -593,22 +733,27 @@ class FakeWorld:
             assert args[2] == "--signal=SIGTERM"
             doc = self._find(args[3])
             assert doc is not None
+            is_node = "node" in doc["Name"]
             doc["State"].update({
                 "Status": "exited",
                 "Running": False,
                 "Pid": 0,
-                "ExitCode": 143,
-                "FinishedAt": "2026-12-22T23:12:00.000000000Z",
+                "ExitCode": 0 if is_node else 143,
+                "FinishedAt": "2026-12-22T23:20:00.000000000Z",
             })
+            if "kill" in self.after_docker_sub:
+                self.after_docker_sub["kill"](self)
             return SimpleNamespace(returncode=0, stdout=args[3] + "\n", stderr="")
         if sub == "update":
-            assert args[2] == "--restart=no"
+            assert args[2].startswith("--restart="), args
             if self.fail_docker_update:
                 return SimpleNamespace(returncode=1, stdout="", stderr="update error")
             doc = self._find(args[3])
             assert doc is not None
             if not self.skip_docker_update_mutation:
-                doc["HostConfig"]["RestartPolicy"]["Name"] = "no"
+                doc["HostConfig"]["RestartPolicy"]["Name"] = args[2].split("=", 1)[1]
+            if "update" in self.after_docker_sub:
+                self.after_docker_sub["update"](self)
             return SimpleNamespace(returncode=0, stdout=args[3] + "\n", stderr="")
         if sub == "rename":
             if self.fail_docker_rename:
@@ -624,32 +769,91 @@ class FakeWorld:
                 self.mem_available_kb = self.mem_available_kb_after_rename
             if self.host_processes_after_rename is not None:
                 self.host_processes = self.host_processes_after_rename
+            if "rename" in self.after_docker_sub:
+                self.after_docker_sub["rename"](self)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if sub == "run":
-            mem = int(args[args.index("--memory") + 1])
-            env_file = Path(args[args.index("--env-file") + 1])
-            env_lines = env_file.read_text(encoding="utf-8").splitlines()
-            new_doc = copy.deepcopy(self._find(OLD_CANDIDATE_JVM_ID))
-            new_doc["Id"] = self.next_created_jvm_id
-            new_doc["Name"] = "/odisseu-a6-jvm"
-            new_doc["HostConfig"]["Memory"] = mem
-            new_doc["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
-            new_doc["Config"]["Env"] = env_lines
-            new_doc["State"].update({
+        if sub == "start":
+            doc = self._find(args[2])
+            assert doc is not None
+            doc["State"].update({
                 "Status": "running",
                 "Running": True,
-                "Pid": 6161,
+                "Pid": 7171,
                 "ExitCode": 0,
-                "StartedAt": "2026-12-22T23:12:05.000000000Z",
                 "FinishedAt": "0001-01-01T00:00:00Z",
                 "Health": {"Status": "healthy"},
             })
-            if callable(self.new_jvm_override):
-                self.new_jvm_override(new_doc)
-            self.containers["odisseu-a6-jvm"] = new_doc
-            if self.mutate_node_id_on_run is not None:
-                self.containers["odisseu-a6-node"]["Id"] = self.mutate_node_id_on_run
-            return SimpleNamespace(returncode=0, stdout=new_doc["Id"] + "\n", stderr="")
+            doc["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
+            return SimpleNamespace(returncode=0, stdout=args[2] + "\n", stderr="")
+        if sub == "run":
+            cname = args[args.index("--name") + 1]
+            env_file = Path(args[args.index("--env-file") + 1])
+            env_lines = env_file.read_text(encoding="utf-8").splitlines()
+            labels = {}
+            sec_opts = []
+            cap_drops = []
+            for idx, token in enumerate(args):
+                if token == "--label" and idx + 1 < len(args) and "=" in args[idx + 1]:
+                    lk, lv = args[idx + 1].split("=", 1)
+                    labels[lk] = lv
+                if token == "--security-opt" and idx + 1 < len(args):
+                    sec_opts.append(args[idx + 1])
+                if token == "--cap-drop" and idx + 1 < len(args):
+                    cap_drops.append("CAP_" + args[idx + 1] if not args[idx + 1].startswith("CAP_") else args[idx + 1])
+            if cname == "odisseu-a6-jvm":
+                mem = int(args[args.index("--memory") + 1])
+                new_doc = copy.deepcopy(self._find(OLD_CANDIDATE_JVM_ID))
+                new_doc["Id"] = self.next_created_jvm_id
+                new_doc["Name"] = "/odisseu-a6-jvm"
+                new_doc["HostConfig"]["Memory"] = mem
+                new_doc["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
+                if sec_opts:
+                    new_doc["HostConfig"]["SecurityOpt"] = sec_opts
+                if cap_drops:
+                    new_doc["HostConfig"]["CapDrop"] = cap_drops
+                merged_labels = dict(new_doc["Config"].get("Labels") or {})
+                merged_labels.update(labels)
+                new_doc["Config"]["Labels"] = merged_labels
+                new_doc["Config"]["Env"] = env_lines
+                new_doc["State"].update({
+                    "Status": "running",
+                    "Running": True,
+                    "Pid": 6161,
+                    "ExitCode": 0,
+                    "StartedAt": "2026-12-22T23:12:05.000000000Z",
+                    "FinishedAt": "0001-01-01T00:00:00Z",
+                    "Health": {"Status": "healthy"},
+                })
+                if callable(self.new_jvm_override):
+                    self.new_jvm_override(new_doc)
+                self.containers["odisseu-a6-jvm"] = new_doc
+                if self.mutate_node_id_on_run is not None:
+                    self.containers["odisseu-a6-node"]["Id"] = self.mutate_node_id_on_run
+                return SimpleNamespace(returncode=0, stdout=new_doc["Id"] + "\n", stderr="")
+            if cname == "odisseu-a6-node":
+                base_node = self._find(NODE_ID)
+                new_node = copy.deepcopy(base_node)
+                new_node["Id"] = self.next_created_node_id
+                new_node["Name"] = "/odisseu-a6-node"
+                new_node["Image"] = CANDIDATE_NODE_DIGEST
+                new_node["Config"]["Image"] = f"odisseu-node:a6-{CANDIDATE_SHA[:12]}-amd64@{CANDIDATE_NODE_DIGEST}"
+                new_node["Config"]["Labels"] = {"org.opencontainers.image.revision": CANDIDATE_SHA, **labels}
+                new_node["Config"]["Env"] = env_lines
+                new_node["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
+                if sec_opts:
+                    new_node["HostConfig"]["SecurityOpt"] = sec_opts
+                new_node["State"].update({
+                    "Status": "running",
+                    "Running": True,
+                    "Pid": 8181,
+                    "ExitCode": 0,
+                    "StartedAt": "2026-12-22T23:15:00.000000000Z",
+                    "FinishedAt": "0001-01-01T00:00:00Z",
+                    "Health": {"Status": "healthy"},
+                })
+                self.containers["odisseu-a6-node"] = new_node
+                return SimpleNamespace(returncode=0, stdout=new_node["Id"] + "\n", stderr="")
+            raise AssertionError("unexpected docker run name: " + cname)
         raise AssertionError("unhandled docker command: " + repr(args))
 
 
@@ -1225,6 +1429,312 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
         self.assertIs(cp["deployComplete"], False)
         self.assertEqual(world.hold.read(), "true")
 
+    def test_heap_override_env_vars_and_missing_heap_token_are_refused(self):
+        for bad_entry, expected in (
+            ("_JAVA_OPTIONS=-Xmx384m", "jvm_heap_override_conflict"),
+            ("_JAVA_OPTIONS=-Xmx4g", "jvm_heap_override_conflict"),
+            ("_JAVA_OPTIONS=-XX:MaxRAMPercentage=50", "jvm_heap_override_conflict"),
+            ("_JAVA_OPTIONS=-XX:MaxHeapSize=536870912", "jvm_heap_override_conflict"),
+            ("_JAVA_OPTIONS=-XX:+UseContainerSupport", "jvm_heap_override_conflict"),
+            ("JDK_JAVA_OPTIONS=-Xmx384m", "jvm_heap_override_conflict"),
+            ("JDK_JAVA_OPTIONS=@/tmp/jvm.args", "jvm_heap_override_conflict"),
+        ):
+            with self.assertRaisesRegex(DeployError, expected):
+                validate_jvm_heap_overrides([bad_entry])
+
+            sub_dir = self.root / ("override-" + str(abs(hash(bad_entry))))
+            world = FakeWorld(sub_dir)
+            world.containers["odisseu-a6-jvm"]["Config"]["Env"].append(bad_entry)
+            with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+                with self.assertRaisesRegex(DeployError, expected):
+                    rec.plan_jvm_memory_recovery(
+                        WINDOW_ID,
+                        state=world.state_dir,
+                        runner=world.runner,
+                        hold=world.hold,
+                        helper_fn=world.helper_fn,
+                    )
+                with self.assertRaisesRegex(DeployError, expected):
+                    rec.execute_jvm_memory_recovery(
+                        WINDOW_ID,
+                        authorization=rec.RECOVERY_AUTHORIZATION,
+                        state=world.state_dir,
+                        runner=world.runner,
+                        hold=world.hold,
+                        helper_fn=world.helper_fn,
+                        materializer_factory=world.materializer_factory,
+                    )
+            self.assertFalse(any(c[0] == "docker" and c[1] in ("kill", "update", "rename", "run") for c in world.commands))
+
+        with self.assertRaisesRegex(DeployError, "jvm_heap_option_missing"):
+            ensure_jvm_heap_options("-Xms64m -XX:+UseG1GC", exact=True)
+        with self.assertRaisesRegex(DeployError, "jvm_heap_option_exceeds_exact_budget"):
+            ensure_jvm_heap_options("-Xms3g -Xmx384m -XX:+UseG1GC", exact=True)
+
+        world_ok = FakeWorld(self.root / "benign-override")
+        world_ok.containers["odisseu-a6-jvm"]["Config"]["Env"].insert(2, "_JAVA_OPTIONS=-Dfile.encoding=UTF-8")
+        before_env = list(world_ok.containers["odisseu-a6-jvm"]["Config"]["Env"])
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            rec.execute_jvm_memory_recovery(
+                WINDOW_ID,
+                authorization=rec.RECOVERY_AUTHORIZATION,
+                state=world_ok.state_dir,
+                runner=world_ok.runner,
+                hold=world_ok.hold,
+                helper_fn=world_ok.helper_fn,
+                materializer_factory=world_ok.materializer_factory,
+            )
+        after_env = world_ok.containers["odisseu-a6-jvm"]["Config"]["Env"]
+        self.assertEqual(len(after_env), len(before_env))
+        diffs = [(i, a, b) for i, (a, b) in enumerate(zip(before_env, after_env)) if a != b]
+        self.assertEqual(len(diffs), 1)
+        self.assertTrue(diffs[0][1].startswith("JAVA_TOOL_OPTIONS="))
+        self.assertEqual(diffs[0][2], "JAVA_TOOL_OPTIONS=-Xms64m -Xmx2g -XX:+UseG1GC")
+
+    def test_execute_materializes_env_before_rename_and_verifies_labels_security_and_env(self):
+        world = FakeWorld(self.root / "order-and-contract")
+        order_log = []
+        orig_factory = world.materializer_factory
+
+        def tracking_factory(prefix, window_id, image_sha, batch_scope):
+            mat = orig_factory(prefix, window_id, image_sha, batch_scope)
+            orig_call = mat.__call__
+
+            def wrapped_call(service):
+                path = orig_call(service)
+                order_log.append(("materialized", Path(path).exists()))
+                return path
+
+            mat._wrapped = wrapped_call
+            orig_prepare = mat.prepare
+
+            def prepare_tracking():
+                orig_prepare()
+                order_log.append(("prepare", True))
+                return mat
+
+            mat.prepare = prepare_tracking
+            return mat
+
+        orig_runner = world.runner
+
+        def runner_tracking(args, **kwargs):
+            if args[:2] in (["docker", "kill"], ["docker", "update"], ["docker", "rename"], ["docker", "run"]):
+                order_log.append(("docker", args[1]))
+            return orig_runner(args, **kwargs)
+
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            rec.execute_jvm_memory_recovery(
+                WINDOW_ID,
+                authorization=rec.RECOVERY_AUTHORIZATION,
+                state=world.state_dir,
+                runner=runner_tracking,
+                hold=world.hold,
+                helper_fn=world.helper_fn,
+                materializer_factory=tracking_factory,
+            )
+        self.assertLess(order_log.index(("prepare", True)), order_log.index(("docker", "rename")))
+        new_doc = world.containers["odisseu-a6-jvm"]
+        self.assertEqual(
+            new_doc["Config"]["Labels"],
+            {
+                "org.opencontainers.image.revision": CANDIDATE_SHA,
+                "io.odisseu.a6.window-id": WINDOW_ID,
+            },
+        )
+        self.assertEqual(new_doc["HostConfig"]["SecurityOpt"], ["no-new-privileges:true"])
+        self.assertEqual(new_doc["HostConfig"]["CapDrop"], ["CAP_SYS_ADMIN"])
+
+        for label, mutator, expected in (
+            ("labels", lambda d: d["Config"]["Labels"].pop("io.odisseu.a6.window-id"), "jvm_recovery_labels_drift"),
+            ("security", lambda d: d["HostConfig"].update({"SecurityOpt": []}), "jvm_recovery_security_drift"),
+            ("capdrop", lambda d: d["HostConfig"].update({"CapDrop": []}), "jvm_recovery_security_drift"),
+            ("network", lambda d: d["HostConfig"].update({"NetworkMode": "bridge"}), "jvm_recovery_network_drift"),
+            ("env-drift", lambda d: d["Config"]["Env"].append("EXTRA_KEY=1"), "jvm_recovery_env_drift"),
+        ):
+            with self.subTest(drift=label):
+                w = FakeWorld(self.root / ("drift-" + label))
+                w.new_jvm_override = mutator
+                with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+                    with self.assertRaisesRegex(DeployError, expected):
+                        rec.execute_jvm_memory_recovery(
+                            WINDOW_ID,
+                            authorization=rec.RECOVERY_AUTHORIZATION,
+                            state=w.state_dir,
+                            runner=w.runner,
+                            hold=w.hold,
+                            helper_fn=w.helper_fn,
+                            materializer_factory=w.materializer_factory,
+                        )
+
+    def test_rereads_hold_before_sigterm_update_rename_and_run_blocking_on_false_or_indeterminate(self):
+        transitions = (
+            ("before-sigterm", "drain", "kill"),
+            ("before-update", "kill", "update"),
+            ("before-rename", "update", "rename"),
+            ("before-run", "rename", "run"),
+        )
+        modes = (
+            ("false", "false", "hold_not_protected"),
+            ("error", DeployError("gh_unreachable"), "hold_indeterminate"),
+        )
+        for step_name, trigger, blocked_verb in transitions:
+            for mode_name, bad_hold, expected in modes:
+                with self.subTest(step=step_name, mode=mode_name):
+                    world = FakeWorld(self.root / f"hold-{step_name}-{mode_name}")
+                    if trigger == "drain":
+                        def flip_after_drain(w, bh=bad_hold):
+                            # Drain is the 2nd node /ops/maintenance/status call (1st is _verify_common_preconditions)
+                            node_status_calls = [
+                                c for c in w.commands
+                                if c[:3] == ["docker", "exec", "odisseu-a6-node"] and "/ops/maintenance/status" in " ".join(c)
+                            ]
+                            if len(node_status_calls) >= 2:
+                                w.hold.value = bh
+                        world.after_drain_status = flip_after_drain
+                    else:
+                        world.after_docker_sub[trigger] = lambda w, bh=bad_hold: setattr(w.hold, "value", bh)
+
+                    with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+                        with self.assertRaisesRegex(DeployError, expected):
+                            rec.execute_jvm_memory_recovery(
+                                WINDOW_ID,
+                                authorization=rec.RECOVERY_AUTHORIZATION,
+                                state=world.state_dir,
+                                runner=world.runner,
+                                hold=world.hold,
+                                helper_fn=world.helper_fn,
+                                materializer_factory=world.materializer_factory,
+                            )
+                    docker_verbs = [c[1] for c in world.commands if c[0] == "docker"]
+                    self.assertNotIn(blocked_verb, docker_verbs)
+
+    def test_refuses_live_gate_file_pending_journal_colliding_container_and_checkpoint_divergences(self):
+        for gate_case in (
+            {"schemaVersion": 1, "windowId": WINDOW_ID},
+            "post_v3_live_gate_mismatch",
+            "post_v3_live_gate_invalid_file",
+        ):
+            w = FakeWorld(self.root / f"gate-{abs(hash(str(gate_case)))}")
+            w.live_gate_file = gate_case
+            with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+                with self.assertRaisesRegex(DeployError, "jvm_recovery_live_gate_file_exists"):
+                    rec.execute_jvm_memory_recovery(
+                        WINDOW_ID,
+                        authorization=rec.RECOVERY_AUTHORIZATION,
+                        state=w.state_dir,
+                        runner=w.runner,
+                        hold=w.hold,
+                        helper_fn=w.helper_fn,
+                        materializer_factory=w.materializer_factory,
+                    )
+            self.assertFalse(any(c[0] == "docker" and c[1] in ("kill", "update", "rename", "run") for c in w.commands))
+
+        def set_pending(w):
+            cp = load(w.state_dir)
+            cp["pending"] = {"op": "update_service", "service": "jvm"}
+            (w.state_dir / "a6-window-checkpoint.json").write_text(json.dumps(cp), encoding="utf-8")
+
+        def collide_preserved(w):
+            preserved_name = rec._preserved_candidate_name(CANDIDATE_SHA)
+            dup = copy.deepcopy(w.containers["odisseu-a6-jvm-previous"])
+            dup["Id"] = "7" * 64
+            dup["Name"] = "/" + preserved_name
+            w.containers[preserved_name] = dup
+
+        def diverge_t0(w):
+            cp = load(w.state_dir)
+            cp["postV3"]["proof"]["audit"]["fullSha256"] = "e" * 64
+            (w.state_dir / "a6-window-checkpoint.json").write_text(json.dumps(cp), encoding="utf-8")
+
+        def diverge_digest(w):
+            cp = load(w.state_dir)
+            cp["binding"]["nodeDigest"] = "sha256:" + "d" * 64
+            (w.state_dir / "a6-window-checkpoint.json").write_text(json.dumps(cp), encoding="utf-8")
+
+        for label, mutator, expected in (
+            ("pending", set_pending, "jvm_recovery_checkpoint_state_invalid"),
+            ("collision", collide_preserved, "jvm_recovery_preserved_slot_occupied"),
+            ("t0", diverge_t0, "post_v3_checkpoint_proof_mismatch"),
+            ("node-digest", diverge_digest, "post_v3_plan_binding_mismatch"),
+        ):
+            with self.subTest(case=label):
+                w = FakeWorld(self.root / f"div-{label}")
+                mutator(w)
+                with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+                    with self.assertRaisesRegex(DeployError, expected):
+                        rec.execute_jvm_memory_recovery(
+                            WINDOW_ID,
+                            authorization=rec.RECOVERY_AUTHORIZATION,
+                            state=w.state_dir,
+                            runner=w.runner,
+                            hold=w.hold,
+                            helper_fn=w.helper_fn,
+                            materializer_factory=w.materializer_factory,
+                        )
+                self.assertFalse(any(c[0] == "docker" and c[1] in ("kill", "update", "rename", "run") for c in w.commands))
+
+    def test_crash_between_intents_blocks_pending_and_completes_clean_post_run_gap(self):
+        for pending_op in (
+            "jvm_memory_recovery_shutdown",
+            "jvm_memory_recovery_preserve",
+            "jvm_memory_recovery_run",
+        ):
+            w = FakeWorld(self.root / f"crash-pending-{pending_op}")
+            cp = load(w.state_dir)
+            cp["pending"] = {"op": pending_op, "service": "jvm"}
+            (w.state_dir / "a6-window-checkpoint.json").write_text(json.dumps(cp), encoding="utf-8")
+            with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+                with self.assertRaisesRegex(DeployError, "jvm_recovery_checkpoint_state_invalid"):
+                    rec.execute_jvm_memory_recovery(
+                        WINDOW_ID,
+                        authorization=rec.RECOVERY_AUTHORIZATION,
+                        state=w.state_dir,
+                        runner=w.runner,
+                        hold=w.hold,
+                        helper_fn=w.helper_fn,
+                        materializer_factory=w.materializer_factory,
+                    )
+
+        # Clean crash right after jvm_memory_recovery_run done (before live_audit / receipt):
+        w_gap = FakeWorld(self.root / "crash-after-run-done")
+        w_gap.live_audit = copy.deepcopy(SAMPLE_AUDIT)
+        w_gap.live_audit["fullSha256"] = "c" * 64
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "post_v3_live_fingerprint_mismatch"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=w_gap.state_dir,
+                    runner=w_gap.runner,
+                    hold=w_gap.hold,
+                    helper_fn=w_gap.helper_fn,
+                    materializer_factory=w_gap.materializer_factory,
+                )
+        # Simulate crash before live_audit recorded receipt (blocked remains ["post_v3_live_audit_failed"], pending is None)
+        cp_gap = load(w_gap.state_dir)
+        self.assertIsNone(cp_gap["pending"])
+        self.assertEqual(cp_gap["blocked"], ["post_v3_live_audit_failed"])
+        w_gap.live_audit = copy.deepcopy(SAMPLE_AUDIT)
+        before_cmds = len(w_gap.commands)
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            result = rec.execute_jvm_memory_recovery(
+                WINDOW_ID,
+                authorization=rec.RECOVERY_AUTHORIZATION,
+                state=w_gap.state_dir,
+                runner=w_gap.runner,
+                hold=w_gap.hold,
+                helper_fn=w_gap.helper_fn,
+                materializer_factory=w_gap.materializer_factory,
+            )
+        self.assertIs(result["ok"], True)
+        self.assertIs(result["t0AuditMatched"], True)
+        self.assertEqual(load(w_gap.state_dir)["blocked"], [])
+        self.assertFalse(
+            any(c[0] == "docker" and c[1] in ("kill", "update", "rename", "run") for c in w_gap.commands[before_cmds:])
+        )
+        self.assertIn("batchScopeSha256", load(w_gap.state_dir)["postV3"]["jvmMemoryRecovery"])
+
 
 PREVIEW = "9b5dce2f39d36f95b76b0a076919f03a94644318c59301c56dc6c93f7cc157aa"
 COMPLETE_REPORT = {
@@ -1503,6 +2013,253 @@ class ResumeSameWindowAfterJvmRecoveryTests(unittest.TestCase):
         from a6_window_journal import WindowLock
         with WindowLock(world.state_dir):
             pass
+
+    def test_restore_hold_attempts_restore_when_read_raises_or_is_indeterminate_and_confirms_true(self):
+        # 1) read() raises DeployError after starter -> official _protect still calls restore() and confirms HOLD=true
+        world_err = self._world("hold-read-raises-after-starter")
+
+        def starter_with_broken_read(spec, hold, env, directory):
+            cp = load(directory)
+            cp["lastCompleted"] = "validate_game"
+            (Path(directory) / "a6-window-checkpoint.json").write_text(json.dumps(cp), encoding="utf-8")
+            hold.read_side_effects = [DeployError("github_api_timeout")]
+            hold.value = "false"
+            return copy.deepcopy(COMPLETE_REPORT)
+
+        result_err = self._resume(world_err, starter=starter_with_broken_read)
+        self.assertEqual(world_err.hold.restore_calls, 1)
+        self.assertEqual(result_err["hold"], "true")
+        cp_err = load(world_err.state_dir)
+        self.assertEqual(cp_err["lastCompleted"], "validate_game")
+        self.assertIs(cp_err["holdRestored"], True)
+        self.assertTrue(
+            any(
+                e.get("kind") == "reconciled"
+                and e.get("op") == "hold_restore"
+                and e.get("resolution") == "hold_restored"
+                for e in cp_err["events"]
+            )
+        )
+
+        # 2) read() returns indeterminate after starter -> official _protect calls restore() and confirms HOLD=true
+        world_ind = self._world("hold-indeterminate-after-starter")
+
+        def starter_with_indeterminate(spec, hold, env, directory):
+            hold.read_side_effects = ["indeterminate"]
+            hold.value = "false"
+            return copy.deepcopy(COMPLETE_REPORT)
+
+        result_ind = self._resume(world_ind, starter=starter_with_indeterminate)
+        self.assertEqual(world_ind.hold.restore_calls, 1)
+        self.assertEqual(result_ind["hold"], "true")
+
+        # 3) starter raises AND read() raises DeployError -> restore() is still attempted, HOLD=true confirmed, original error raised
+        world_both = self._world("starter-and-read-raise")
+
+        def starter_explodes_with_broken_read(spec, hold, env, directory):
+            hold.read_side_effects = [DeployError("github_api_timeout")]
+            hold.value = "false"
+            raise DeployError("node_update_failed")
+
+        with self.assertRaisesRegex(DeployError, "node_update_failed"):
+            self._resume(world_both, starter=starter_explodes_with_broken_read)
+        self.assertEqual(world_both.hold.restore_calls, 1)
+        self.assertEqual(world_both.hold.read(), "true")
+
+        # 4) restore() runs, but post-restore confirmation still reads non-true / raises -> hold_restore_unconfirmed
+        for sub_name, post_effect in (
+            ("still-false", lambda h: setattr(h, "value", "false")),
+            ("still-raising", lambda h: setattr(h, "read_side_effects", [DeployError("gh_still_down")])),
+        ):
+            with self.subTest(unconfirmed=sub_name):
+                world_unc = self._world("hold-unconfirmed-" + sub_name)
+                world_unc.hold.restore_side_effect = post_effect
+
+                def starter_sets_false(spec, hold, env, directory):
+                    hold.read_side_effects = [DeployError("gh_down_before_restore")]
+                    hold.value = "false"
+                    return copy.deepcopy(COMPLETE_REPORT)
+
+                with self.assertRaisesRegex(DeployError, "hold_restore_unconfirmed"):
+                    self._resume(world_unc, starter=starter_sets_false)
+                self.assertGreaterEqual(world_unc.hold.restore_calls, 1)
+                self.assertEqual(world_unc.announcements, [])
+
+    def test_resume_binds_panel_batch_scope_to_recovered_jvm_without_leaking_group_ids(self):
+        secret_orig_group = "120363231939572938@g.us"
+        secret_rogue_group = "120363999999999999@g.us"
+        rogue_scope = f"0.23.1|7384cb660227bae9ea6e1b11fb2bc9969588c6380ef18b7a33fee254b44e6867|{secret_rogue_group}"
+
+        world = self._world("batch-scope-changed")
+
+        def mutated_panel(window, sha, preview):
+            panel = self._panel(window, sha, preview)
+            panel["batchScope"] = rogue_scope
+            panel["groups"] = [secret_rogue_group]
+            return panel
+
+        before = len(world.commands)
+        with self.assertRaises(DeployError) as ctx:
+            self._resume(world, panel_loader=mutated_panel)
+        err_text = str(ctx.exception)
+        self.assertIn("announcement_batch_scope_mismatch", err_text)
+        self.assertNotIn(secret_orig_group, err_text)
+        self.assertNotIn(secret_rogue_group, err_text)
+        self.assertNotIn("@g.us", err_text)
+        self.assertNotIn("@g.us", json.dumps(load(world.state_dir)))
+        self.assertEqual(world.starts, [])
+        self.assertEqual(world.announcements, [])
+        self.assertEqual(self._mutating_docker_verbs(world.commands[before:]), [])
+
+        # Also refuse if panel omits batchScope or has malformed batchScope
+        for sub_label, bad_scope, expected in (
+            ("missing", "", "announcement_batch_scope_invalid"),
+            ("bad-format", "0.23.1|not-a-sha|x", "announcement_batch_scope_invalid"),
+        ):
+            with self.subTest(panel_scope=sub_label):
+                w2 = self._world("panel-scope-" + sub_label)
+                with self.assertRaises(DeployError) as ctx2:
+                    self._resume(
+                        w2,
+                        panel_loader=lambda win, s, p, bs=bad_scope: dict(self._panel(win, s, p), batchScope=bs),
+                    )
+                self.assertIn(expected, str(ctx2.exception))
+                self.assertNotIn("@g.us", str(ctx2.exception))
+
+        # Also refuse if _JAVA_OPTIONS / JDK_JAVA_OPTIONS heap override was injected into recovered JVM
+        w_heap = self._world("resume-heap-override")
+        w_heap.containers["odisseu-a6-jvm"]["Config"]["Env"].append("JDK_JAVA_OPTIONS=-Xmx512m")
+        with self.assertRaisesRegex(DeployError, "jvm_heap_override_conflict"):
+            self._resume(w_heap)
+        self.assertEqual(w_heap.starts, [])
+
+    def _run_with_real_runner(self, world):
+        from a6_release_announcement import post_confirmed as real_post_confirmed
+
+        def real_materializer_ctor(prefix, *args, **kwargs):
+            mat_root = world.tmp_dir / "shm-runner"
+            mat_root.mkdir(exist_ok=True, mode=0o700)
+            kwargs["root"] = str(mat_root)
+            mat = Materializer(prefix, **kwargs)
+            orig_prepare = mat.prepare
+
+            def prepare_no_tmpfs():
+                with patch("a6_runtime_materialize._tmpfs"):
+                    return orig_prepare()
+
+            mat.prepare = prepare_no_tmpfs
+            mat._inspect = lambda service: copy.deepcopy(world.containers["odisseu-a6-" + service])
+            mat._seccomp = lambda service, doc: None
+            self.addCleanup(lambda m=mat: m.lock.close() if getattr(m, "lock", None) is not None else None)
+            return mat
+
+        def fake_post_confirmed_process(args, **kwargs):
+            docker_args = ["docker"] + list(args) if args and args[0] != "docker" else list(args)
+            res = world.runner(docker_args, input=kwargs.get("input"))
+            return SimpleNamespace(returncode=res.returncode, stdout=res.stdout, stderr=res.stderr)
+
+        def real_announcer(*args, **kwargs):
+            return real_post_confirmed(*args, process=fake_post_confirmed_process, **kwargs)
+
+        with patch("a6_operational_window.github_hold", lambda: world.hold), \
+                patch("a6_recovery_admission.require_host_recovery_clear"), \
+                patch("a6_runtime_materialize.Materializer", real_materializer_ctor), \
+                patch("a6_post_v3_upgrade.post_v3", world.helper_fn), \
+                patch("a6_release_announcement.post_v3", world.helper_fn), \
+                patch("a6_release_announcement.approved_panel", self._panel):
+            return rec.resume_window_after_jvm_recovery(
+                WINDOW_ID,
+                authorization=rec.RESUME_AUTHORIZATION,
+                announcement_preview=PREVIEW,
+                state=world.state_dir,
+                runner=world.runner,
+                hold=world.hold,
+                helper_fn=world.helper_fn,
+                announcer=real_announcer,
+                panel_loader=self._panel,
+                head_fn=lambda: CANDIDATE_SHA,
+                lineage_fn=lambda _sha, _head: False,
+            )
+
+    def test_real_runner_completes_recovered_window_end_to_end_without_recreating_jvm(self):
+        from a6_supervised_deploy import SUPERVISED_STEPS
+
+        world = self._world("real-runner-e2e")
+        cmds_before_resume = len(world.commands)
+
+        result = self._run_with_real_runner(world)
+
+        self.assertIs(result["deployComplete"], True)
+        self.assertEqual(result["blocked"], [])
+        self.assertIsNone(result["next"])
+        self.assertIsNone(result["recovery"])
+        self.assertEqual(result["hold"], "true")
+        self.assertEqual(result["announcement"], "announcement-queued")
+        self.assertNotIn("@g.us", json.dumps(result))
+
+        # Verify HOLD was released during the official window and restored to true afterwards
+        self.assertEqual(world.hold.release_calls, 1)
+        self.assertGreaterEqual(world.hold.restore_calls, 1)
+        self.assertEqual(world.hold.read(), "true")
+
+        # Verify recovered JVM (3 GiB / -Xmx2g) was NEVER killed, renamed, or recreated by the runner
+        resume_cmds = world.commands[cmds_before_resume:]
+        jvm_runs = [c for c in resume_cmds if c[:2] == ["docker", "run"] and "odisseu-a6-jvm" in c]
+        jvm_renames = [c for c in resume_cmds if c[:2] == ["docker", "rename"] and any("jvm" in a for a in c)]
+        jvm_kills = [c for c in resume_cmds if c[:2] == ["docker", "kill"] and NEW_CANDIDATE_JVM_ID in c]
+        self.assertEqual(jvm_runs, [])
+        self.assertEqual(jvm_renames, [])
+        self.assertEqual(jvm_kills, [])
+
+        # Both JVM historical containers stay preserved and exited
+        preserved_name = rec._preserved_candidate_name(CANDIDATE_SHA)
+        self.assertEqual(world.containers["odisseu-a6-jvm"]["Id"], NEW_CANDIDATE_JVM_ID)
+        self.assertEqual(world.containers["odisseu-a6-jvm"]["HostConfig"]["Memory"], JVM_MIN_MEMORY_BYTES)
+        self.assertEqual(world.containers["odisseu-a6-jvm-previous"]["Id"], OLD_ROLLBACK_JVM_ID)
+        self.assertFalse(world.containers["odisseu-a6-jvm-previous"]["State"]["Running"])
+        self.assertEqual(world.containers[preserved_name]["Id"], OLD_CANDIDATE_JVM_ID)
+        self.assertFalse(world.containers[preserved_name]["State"]["Running"])
+
+        # Node was upgraded to 0.23.1 and 0.23.0 Node preserved as odisseu-a6-node-previous
+        self.assertEqual(world.containers["odisseu-a6-node"]["Id"], NEW_CANDIDATE_NODE_ID)
+        self.assertEqual(world.containers["odisseu-a6-node"]["Image"], CANDIDATE_NODE_DIGEST)
+        self.assertEqual(world.containers["odisseu-a6-node-previous"]["Id"], NODE_ID)
+        self.assertFalse(world.containers["odisseu-a6-node-previous"]["State"]["Running"])
+
+        # Both services ended in open phase, live-gate written, all 19 STEPS completed, 1 announcement queued
+        self.assertEqual(world.jvm_phase, "open")
+        self.assertEqual(world.node_phase, "open")
+        self.assertIsInstance(world.live_gate_file, dict)
+        cp = load(world.state_dir)
+        self.assertIs(cp["deployComplete"], True)
+        self.assertEqual(cp["steps"], list(SUPERVISED_STEPS))
+        self.assertIs(cp["postV3"]["gateVerified"], True)
+        self.assertEqual(len(world.ingress_payloads), 1)
+
+    def test_real_runner_rolls_back_node_and_skips_announcement_when_whatsapp_degraded(self):
+        world = self._world("real-runner-rollback")
+        orig_runner = world.runner
+
+        def runner_degraded_on_candidate_node(args, **kwargs):
+            if args[:2] == ["docker", "exec"] and "healthcheck.js" in " ".join(args):
+                live_node = world.containers["odisseu-a6-node"]
+                world.node_whatsapp = "DISCONNECTED" if live_node["Id"] == NEW_CANDIDATE_NODE_ID else "READY"
+            return orig_runner(args, **kwargs)
+
+        world.runner = runner_degraded_on_candidate_node
+        result = self._run_with_real_runner(world)
+
+        self.assertIs(result["deployComplete"], False)
+        self.assertEqual(result["blocked"], ["whatsapp_not_ready"])
+        self.assertEqual(result["recovery"], "blocked")
+        self.assertEqual(result["hold"], "true")
+        self.assertIsNone(result["announcement"])
+        self.assertEqual(world.ingress_payloads, [])
+        self.assertEqual(world.containers["odisseu-a6-node"]["Id"], NODE_ID)
+        self.assertTrue(world.containers["odisseu-a6-node"]["State"]["Running"])
+        self.assertEqual(world.containers["odisseu-a6-node-failed"]["Id"], NEW_CANDIDATE_NODE_ID)
+        self.assertFalse(world.containers["odisseu-a6-node-failed"]["State"]["Running"])
+        self.assertEqual(world.containers["odisseu-a6-jvm"]["Id"], NEW_CANDIDATE_JVM_ID)
 
 
 if __name__ == "__main__":
