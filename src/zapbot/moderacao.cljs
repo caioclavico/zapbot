@@ -8,12 +8,18 @@
 
 (defn- alvo-mencionado [message]
   (p/let [mencionados (.getMentions message)]
-    (when (seq mencionados) (.. (first mencionados) -id -_serialized))))
+    (cond
+      (> (count mencionados) 1) :ambiguous
+      (= (count mencionados) 1) (or (.serial grupo-admin (.-id (first mencionados))) :ambiguous)
+      :else nil)))
 
 (defn- alvo-citado [message]
   (if (.-hasQuotedMsg message)
     (p/let [quoted (.getQuotedMessage message)]
-      (or (.-author quoted) (.-from quoted)))
+      (let [gid (.serial grupo-admin (if (.-fromMe message) (.-to message) (.-from message)))
+            quoted-gid (.serial grupo-admin (if (.-fromMe quoted) (.-to quoted) (.-from quoted)))]
+        (when (= gid quoted-gid)
+          (.serial grupo-admin (or (.-author quoted) (.-from quoted))))))
     (p/resolved nil)))
 
 (defn- resolver-alvo [message]
@@ -21,7 +27,7 @@
     (if alvo alvo (alvo-citado message))))
 
 (defn banir [message]
-  (if-not (.groupId grupo-admin (if (.-fromMe message) (.-to message) (.-from message)))
+  (if-not (.groupId grupo-admin (.serial grupo-admin (if (.-fromMe message) (.-to message) (.-from message))))
     (p/resolved "⚠️ Esse comando só funciona em grupos.")
     (-> (p/let [verificacao (.inspectGroupAdmin grupo-admin message
                                #js {:configured (into-array config/admin-numbers)
@@ -43,10 +49,24 @@
 
             :else
             (p/let [alvo (resolver-alvo message)]
-              (if-not alvo
+              (cond
+                (= :ambiguous alvo)
+                "❓ Marque apenas uma pessoa. Ninguém foi removido."
+
+                (nil? alvo)
                 "❓ Marque a pessoa (@numero) ou responda a mensagem dela junto com !ban."
-                (p/let [_ (.removeParticipants (.-chat verificacao) #js [alvo])]
-                  "✅ Pessoa removida do grupo.")))))
+
+                :else
+                (p/let [membro (.resolveGroupMember grupo-admin message verificacao alvo)]
+                  (if-not membro
+                    "⚠️ Não consegui confirmar o participante neste grupo. Ninguém foi removido."
+                    (p/let [resultado (.removeParticipants (.-chat verificacao) #js [membro])]
+                      (if (= 200 (.-status resultado))
+                        (p/let [confirmado (.confirmGroupRemoval grupo-admin message verificacao alvo membro)]
+                          (if confirmado
+                            "⚓ *FIM DA JORNADA*\n\nO integrante foi removido do grupo por decisão da administração.\n\nOdisseu segue viagem. As regras valem para todos. 🌊"
+                            "⚠️ Solicitação aceita pelo WhatsApp, mas não consegui confirmar a remoção. Confira os participantes antes de repetir."))
+                        "❌ O WhatsApp não confirmou a remoção."))))))))
         (p/catch (fn [err]
                    (js/console.error "Erro ao banir:" err)
                    "❌ Não consegui remover a pessoa. Verifique se sou administrador do grupo.")))))
