@@ -75,6 +75,10 @@ from a6_runtime_materialize import (
 from a6_window_journal import WindowJournal, WindowLock, load, state_dir, write_audit
 
 RECOVERY_AUTHORIZATION = "autorizar-recriar-jvm-memoria-a6"
+RESUME_AUTHORIZATION = "autorizar-concluir-janela-a6-apos-jvm"
+HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+RESUME_REPORT_KEYS = ("deployComplete", "blocked", "next", "steps", "datomicRestored", "lastCompleted")
 WINDOW_ID_RE = re.compile(r"^(?:gha-[1-9][0-9]{0,19}|odisseu-[a-z0-9-]{3,55})$")
 CONTAINER_ID_RE = re.compile(r"^[a-f0-9]{64}$")
 MEM_AVAILABLE_RE = re.compile(r"^MemAvailable:\s+([0-9]+)\s+kB$", re.MULTILINE)
@@ -1034,3 +1038,157 @@ def execute_jvm_memory_recovery(
         finally:
             ops._META.reset(m_token)
             ops._JOURNAL.reset(j_token)
+
+
+def _restore_hold_if_needed(hold_reader) -> None:
+    if str(hold_reader.read() or "").strip() == "true":
+        return
+    restore = getattr(hold_reader, "restore", None)
+    if not callable(restore):
+        raise DeployError("hold_restore_unavailable")
+    restore()
+    if str(hold_reader.read() or "").strip() != "true":
+        raise DeployError("hold_restore_unconfirmed")
+
+
+def _require_candidate_lineage(image_sha: str, head_fn, lineage_fn) -> str:
+    head = head_fn()
+    if not isinstance(head, str) or not SHA40_RE.fullmatch(head):
+        raise DeployError("master_unknown")
+    if head != image_sha and lineage_fn(image_sha, head) is not True:
+        raise DeployError("stale_candidate")
+    return head
+
+
+def resume_window_after_jvm_recovery(
+    window_id: str,
+    *,
+    authorization: str,
+    announcement_preview: str,
+    state=None,
+    runner=None,
+    hold=None,
+    helper_fn=post_v3,
+    starter=None,
+    window_env=None,
+    classify=None,
+    announcer=None,
+    panel_loader=None,
+    head_fn=None,
+    lineage_fn=None,
+) -> dict:
+    """Conclui a MESMA janela pelo runner oficial depois da recuperação de memória da JVM.
+
+    Só começa com HOLD=true, recibo de recuperação verificado (`blocked=[]`, JVM 3 GiB/-Xmx2g
+    frozen, Node quiescent com o mesmo ID, auditoria viva igual à prova T0) e o anúncio
+    aprovado no painel para esta janela/SHA. O runner oficial atualiza o Node, valida o
+    WhatsApp, verifica o gate vivo, restaura o HOLD e só então retoma JVM/Node. O rollback
+    automático do runner continua sendo a contingência de integridade.
+    """
+    if authorization != RESUME_AUTHORIZATION:
+        raise DeployError("jvm_resume_authorization_required")
+    if not isinstance(announcement_preview, str) or not HEX64_RE.fullmatch(announcement_preview):
+        raise DeployError("announcement_preview_invalid")
+
+    from a6_operational_window import _state_from_env, github_hold
+
+    if starter is None or window_env is None or classify is None:
+        from a6_auto_deploy import _window_env, classify_recovery, official_starter
+        starter = starter or official_starter
+        window_env = window_env or _window_env
+        classify = classify or classify_recovery
+    if announcer is None:
+        from a6_release_announcement import post_confirmed as announcer
+    if panel_loader is None:
+        from a6_release_announcement import approved_panel as panel_loader
+    if head_fn is None:
+        from a6_plan_oidc import master_head as head_fn
+    if lineage_fn is None:
+        from a6_admin_lineage import installed_bundle_allows_candidate as lineage_fn
+
+    directory = state_dir(state or _state_from_env())
+    raw_runner = runner or _default_runner
+    wrapped = _wrap_runner(raw_runner)
+    hold_reader = hold or github_hold()
+
+    lock = WindowLock(directory).acquire()
+    started = False
+    try:
+        ctx = _verify_common_preconditions(
+            directory=directory,
+            window_id=window_id,
+            wrapped=wrapped,
+            hold_reader=hold_reader,
+            helper_fn=helper_fn,
+        )
+        if ctx["alreadyResized"] is not True or ctx["record"].get("blocked") != []:
+            raise DeployError("jvm_resume_recovery_receipt_required")
+        plan = ctx["plan"]
+        image_sha = plan["imageSha"]
+        _require_candidate_lineage(image_sha, head_fn, lineage_fn)
+        try:
+            panel = panel_loader(window_id, image_sha, announcement_preview)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise DeployError("announcement_approval_unavailable") from exc
+        if (
+            not isinstance(panel, dict)
+            or panel.get("windowId") != window_id
+            or panel.get("imageSha") != image_sha
+            or panel.get("expectedPreview") != announcement_preview
+        ):
+            raise DeployError("announcement_approval_unavailable")
+        if str(hold_reader.read() or "").strip() != "true":
+            raise DeployError("hold_not_protected")
+
+        spec = {
+            "sha": image_sha,
+            "jvmDigest": plan["jvmDigest"],
+            "nodeDigest": plan["nodeDigest"],
+            "windowId": window_id,
+            "runner": raw_runner,
+            "state": str(directory),
+            "panelAnnouncement": panel,
+            "announcementPreview": announcement_preview,
+            "heldLock": lock,
+        }
+        env = window_env(spec)
+        if (
+            env.get("A6_WINDOW_ID") != window_id
+            or env.get("A6_IMAGE_SHA") != image_sha
+            or env.get("A6_BACKUP_DESTINATION") != f"/var/backups/odisseu-a6/{window_id}/data"
+        ):
+            raise DeployError("jvm_resume_window_env_mismatch")
+        ctx["journal"].note(
+            "jvm_recovery_resume_requested",
+            newJvmId=ctx["jvmDoc"]["Id"],
+            nodeId=ctx["nodeDoc"]["Id"],
+            t0ProofSha256=ctx["proof"]["proofSha256"],
+            announcementPreview=announcement_preview,
+        )
+        started = True
+        report = starter(spec, hold_reader, env, str(directory)) or {}
+        if classify(report) == "resume":
+            _restore_hold_if_needed(hold_reader)
+            report = starter(spec, hold_reader, env, str(directory)) or {}
+    finally:
+        try:
+            if started:
+                _restore_hold_if_needed(hold_reader)
+        finally:
+            lock.release()
+
+    complete = report.get("deployComplete") is True
+    announcement = None
+    if complete:
+        try:
+            prefix = _prefix(raw_runner(["docker", "info"]).returncode == 0)
+            announcement = announcer(report, env, str(directory), prefix, hold_reader, panel_approval=panel)
+        except (DeployError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            announcement = "announcement-verification-pending"
+    return {
+        "windowId": window_id,
+        **{key: report.get(key) for key in RESUME_REPORT_KEYS},
+        "recovery": None if complete else classify(report),
+        "hold": str(hold_reader.read() or "").strip(),
+        "announcement": announcement,
+    }

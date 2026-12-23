@@ -103,6 +103,9 @@ class FakeHold:
     def read(self):
         return self.value
 
+    def restore(self):
+        self.value = "true"
+
 
 class FakeWorld:
     def __init__(self, tmp_dir: Path):
@@ -1221,6 +1224,285 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
         self.assertEqual(cp["blocked"], ["post_v3_live_audit_failed"])
         self.assertIs(cp["deployComplete"], False)
         self.assertEqual(world.hold.read(), "true")
+
+
+PREVIEW = "9b5dce2f39d36f95b76b0a076919f03a94644318c59301c56dc6c93f7cc157aa"
+COMPLETE_REPORT = {
+    "deployComplete": True,
+    "blocked": [],
+    "next": None,
+    "steps": ["update_node", "validate_whatsapp", "v3_release_gate", "resume", "confirm_open", "validate_game"],
+    "datomicRestored": False,
+    "lastCompleted": "validate_game",
+    "commands": [["docker", "run", "--env-file", "/dev/shm/segredo"]],
+}
+
+
+class ResumeSameWindowAfterJvmRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("GITHUB_ACTIONS", None)
+        os.environ.pop("GITHUB_EVENT_NAME", None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        clear = patch("a6_jvm_memory_recovery.require_host_recovery_clear")
+        clear.start()
+        self.addCleanup(clear.stop)
+
+    def _world(self, name, recovered=True):
+        world = FakeWorld(self.root / name)
+        if recovered:
+            rec.execute_jvm_memory_recovery(
+                WINDOW_ID,
+                authorization=rec.RECOVERY_AUTHORIZATION,
+                state=world.state_dir,
+                runner=world.runner,
+                hold=world.hold,
+                helper_fn=world.helper_fn,
+                materializer_factory=world.materializer_factory,
+            )
+        world.starts = []
+        world.announcements = []
+        world.reports = [copy.deepcopy(COMPLETE_REPORT)]
+        world.release_hold_in_starter = True
+        return world
+
+    def _starter(self, world):
+        def start(spec, hold, env, directory):
+            lock = spec["heldLock"]
+            world.starts.append({
+                "spec": {k: v for k, v in spec.items() if k not in ("runner", "heldLock")},
+                "lockHeld": lock.fd is not None,
+                "holdAtStart": hold.read(),
+                "env": dict(env),
+                "directory": directory,
+            })
+            if world.release_hold_in_starter:
+                hold.value = "false"
+            return copy.deepcopy(world.reports.pop(0))
+        return start
+
+    def _panel(self, window, sha, preview):
+        if preview != PREVIEW:
+            raise ValueError("announcement_approval_mismatch")
+        return {
+            "windowId": window,
+            "imageSha": sha,
+            "expectedPreview": preview,
+            "approvalMessageId": "fixture",
+            "announcement": {"chatId": "all-active-groups"},
+            "batchScope": BATCH_SCOPE,
+            "groups": ["120363231939572938@g.us"],
+        }
+
+    def _resume(self, world, **overrides):
+        def announcer(report, env, state, prefix, hold, *, panel_approval=None):
+            world.announcements.append({"report": report, "env": env, "panel": panel_approval, "hold": hold.read()})
+            return "announcement-queued"
+
+        options = {
+            "authorization": rec.RESUME_AUTHORIZATION,
+            "announcement_preview": PREVIEW,
+            "state": world.state_dir,
+            "runner": world.runner,
+            "hold": world.hold,
+            "helper_fn": world.helper_fn,
+            "starter": self._starter(world),
+            "announcer": announcer,
+            "panel_loader": self._panel,
+            "head_fn": lambda: CANDIDATE_SHA,
+            "lineage_fn": lambda _sha, _head: False,
+        }
+        options.update(overrides)
+        return rec.resume_window_after_jvm_recovery(WINDOW_ID, **options)
+
+    def _mutating_docker_verbs(self, commands):
+        return [c[1] for c in commands if c[0] == "docker" and c[1] in {"kill", "run", "rename", "update", "start", "stop", "rm"}]
+
+    def test_resume_runs_official_starter_on_same_window_and_announces_after_completion(self):
+        world = self._world("ok")
+        before = len(world.commands)
+        result = self._resume(world)
+
+        self.assertEqual(len(world.starts), 1)
+        start = world.starts[0]
+        self.assertTrue(start["lockHeld"])
+        self.assertEqual(start["holdAtStart"], "true")
+        self.assertEqual(start["spec"]["windowId"], WINDOW_ID)
+        self.assertEqual(start["spec"]["sha"], CANDIDATE_SHA)
+        self.assertEqual(start["spec"]["jvmDigest"], CANDIDATE_JVM_DIGEST)
+        self.assertEqual(start["spec"]["nodeDigest"], CANDIDATE_NODE_DIGEST)
+        self.assertEqual(start["spec"]["panelAnnouncement"]["batchScope"], BATCH_SCOPE)
+        self.assertEqual(start["env"]["A6_WINDOW_ID"], WINDOW_ID)
+        self.assertEqual(start["env"]["A6_V3_PROTOCOL"], "POST_V3_UPGRADE")
+        self.assertEqual(start["env"]["A6_BACKUP_DESTINATION"], f"/var/backups/odisseu-a6/{WINDOW_ID}/data")
+        self.assertEqual(start["directory"], str(world.state_dir))
+        self.assertEqual(self._mutating_docker_verbs(world.commands[before:]), [])
+
+        self.assertIs(result["deployComplete"], True)
+        self.assertEqual(result["hold"], "true")
+        self.assertEqual(result["announcement"], "announcement-queued")
+        self.assertIsNone(result["recovery"])
+        self.assertNotIn("commands", result)
+        self.assertNotIn("/dev/shm", json.dumps(result))
+        self.assertEqual(len(world.announcements), 1)
+        self.assertEqual(world.announcements[0]["panel"]["expectedPreview"], PREVIEW)
+        self.assertEqual(world.announcements[0]["hold"], "true")
+
+        events = load(world.state_dir)["events"]
+        requested = [e for e in events if e.get("kind") == "jvm_recovery_resume_requested"]
+        self.assertEqual(len(requested), 1)
+        self.assertEqual(requested[0]["newJvmId"], NEW_CANDIDATE_JVM_ID)
+        self.assertEqual(requested[0]["nodeId"], NODE_ID)
+
+    def test_resume_refuses_before_starting_when_any_precondition_diverges(self):
+        cases = []
+
+        cases.append(("authorization", {"authorization": "errada"}, "jvm_resume_authorization_required", None))
+        for bad in ("abc", PREVIEW.upper(), "", None):
+            cases.append(("preview-" + str(bad)[:6], {"announcement_preview": bad}, "announcement_preview_invalid", None))
+        cases.append(("panel-raises", {"announcement_preview": "f" * 64}, "announcement_approval_unavailable", None))
+        cases.append((
+            "panel-other-window",
+            {"panel_loader": lambda w, s, p: dict(self._panel(w, s, p), windowId="gha-1")},
+            "announcement_approval_unavailable",
+            None,
+        ))
+        cases.append(("master-unknown", {"head_fn": lambda: ""}, "master_unknown", None))
+        cases.append(("stale-candidate", {"head_fn": lambda: "a" * 40}, "stale_candidate", None))
+
+        def hold_false(world):
+            world.hold.value = "false"
+        cases.append(("hold-false", {}, "hold_not_protected", hold_false))
+
+        def ci(_world):
+            os.environ["GITHUB_ACTIONS"] = "true"
+        cases.append(("ci", {}, "push_not_authorized", ci))
+
+        def tamper_receipt(world):
+            cp = load(world.state_dir)
+            cp["postV3"]["jvmMemoryRecovery"]["liveAuditFullSha256"] = "0" * 64
+            (world.state_dir / "a6-window-checkpoint.json").write_text(json.dumps(cp), encoding="utf-8")
+        cases.append(("receipt-tampered", {}, "jvm_recovery_unverified_clear_blocked", tamper_receipt))
+
+        def gate_recorded(world):
+            cp = load(world.state_dir)
+            cp["postV3"]["gateVerified"] = True
+            (world.state_dir / "a6-window-checkpoint.json").write_text(json.dumps(cp), encoding="utf-8")
+        cases.append(("gate-recorded", {}, "jvm_recovery_gate_already_recorded", gate_recorded))
+
+        def resume_attempted(world):
+            cp = load(world.state_dir)
+            cp["postV3"]["resumeAttempted"] = True
+            (world.state_dir / "a6-window-checkpoint.json").write_text(json.dumps(cp), encoding="utf-8")
+        cases.append(("resume-attempted", {}, "jvm_recovery_resume_already_attempted", resume_attempted))
+
+        def node_open(world):
+            world.node_phase = "open"
+        cases.append(("node-open", {}, "post_v3_node_not_quiescent", node_open))
+
+        for label, overrides, expected, mutate in cases:
+            with self.subTest(case=label):
+                world = self._world("neg-" + label)
+                if mutate is not None:
+                    mutate(world)
+                before = len(world.commands)
+                try:
+                    with self.assertRaisesRegex(DeployError, expected):
+                        self._resume(world, **overrides)
+                finally:
+                    os.environ.pop("GITHUB_ACTIONS", None)
+                self.assertEqual(world.starts, [])
+                self.assertEqual(world.announcements, [])
+                self.assertEqual(self._mutating_docker_verbs(world.commands[before:]), [])
+                self.assertEqual(world.hold.read(), "false" if label == "hold-false" else "true")
+
+    def test_resume_requires_completed_memory_recovery(self):
+        world = self._world("not-recovered", recovered=False)
+        with self.assertRaisesRegex(DeployError, "jvm_resume_recovery_receipt_required"):
+            self._resume(world)
+        self.assertEqual(world.starts, [])
+        self.assertEqual(self._mutating_docker_verbs(world.commands), [])
+
+    def test_resume_accepts_installed_bundle_lineage_for_newer_master(self):
+        world = self._world("lineage")
+        seen = []
+
+        def lineage(sha, head):
+            seen.append((sha, head))
+            return True
+
+        result = self._resume(world, head_fn=lambda: "b" * 40, lineage_fn=lineage)
+        self.assertEqual(seen, [(CANDIDATE_SHA, "b" * 40)])
+        self.assertIs(result["deployComplete"], True)
+
+    def test_blocked_report_restores_hold_releases_lock_and_never_announces(self):
+        world = self._world("blocked")
+        world.reports = [{
+            "deployComplete": False,
+            "blocked": ["whatsapp_not_ready"],
+            "next": "validate_whatsapp",
+            "steps": ["update_node", "rollback_node"],
+            "datomicRestored": False,
+        }]
+        result = self._resume(world)
+        self.assertIs(result["deployComplete"], False)
+        self.assertEqual(result["recovery"], "rollback")
+        self.assertEqual(result["blocked"], ["whatsapp_not_ready"])
+        self.assertEqual(result["hold"], "true")
+        self.assertIsNone(result["announcement"])
+        self.assertEqual(world.announcements, [])
+        from a6_window_journal import WindowLock
+        with WindowLock(world.state_dir):
+            pass
+
+    def test_resumable_report_is_retried_once_with_hold_true(self):
+        world = self._world("resumable")
+        world.reports = [
+            {"deployComplete": False, "resumable": True, "next": "resume", "blocked": ["hold_not_restored"], "steps": []},
+            copy.deepcopy(COMPLETE_REPORT),
+        ]
+        result = self._resume(world)
+        self.assertEqual(len(world.starts), 2)
+        self.assertEqual([s["holdAtStart"] for s in world.starts], ["true", "true"])
+        self.assertIs(result["deployComplete"], True)
+        self.assertEqual(len(world.announcements), 1)
+
+    def test_cli_requires_exact_argument_shape_and_exits_nonzero_unless_complete(self):
+        import a6_operational_window as window
+        calls = []
+
+        def fake(window_id, **kwargs):
+            calls.append((window_id, kwargs["authorization"], kwargs["announcement_preview"]))
+            return {"windowId": window_id, "deployComplete": calls[-1][1] == "ok"}
+
+        argv = ["--resume-window-after-jvm-recovery", WINDOW_ID, "--announcement-preview", PREVIEW, "--authorization"]
+        with patch("a6_jvm_memory_recovery.resume_window_after_jvm_recovery", fake), \
+                patch("a6_operational_window.github_hold", lambda: FakeHold()), \
+                patch.dict(os.environ, {"A6_STATE_DIR": str(self.root)}), \
+                patch("sys.stdout"):
+            self.assertEqual(window.cli(argv + ["ok"]), 0)
+            self.assertEqual(window.cli(argv + ["blocked"]), 2)
+            self.assertEqual(window.cli(argv[:2] + ["--authorization", "ok"]), 2)
+            self.assertEqual(window.cli(argv[:2] + ["--authorization", "ok", "--announcement-preview", PREVIEW]), 2)
+        self.assertEqual(calls, [(WINDOW_ID, "ok", PREVIEW), (WINDOW_ID, "blocked", PREVIEW)])
+
+    def test_starter_exception_still_restores_hold_and_releases_lock(self):
+        world = self._world("raises")
+
+        def exploding(spec, hold, env, directory):
+            hold.value = "false"
+            raise DeployError("post_v3_explicit_recovery_required")
+
+        with self.assertRaisesRegex(DeployError, "post_v3_explicit_recovery_required"):
+            self._resume(world, starter=exploding)
+        self.assertEqual(world.hold.read(), "true")
+        from a6_window_journal import WindowLock
+        with WindowLock(world.state_dir):
+            pass
 
 
 if __name__ == "__main__":
