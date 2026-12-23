@@ -281,9 +281,16 @@ class World:
             return Result("invalid argument", 125)
         if "--env-file" in rest and not Path(rest[rest.index("--env-file") + 1]).is_file():
             return Result("open env file: no such file or directory", 125)
-        image = self._resolve(rest[-1])
+        if "--env-file" in rest:
+            cursor = rest.index("--env-file") + 2
+            while cursor < len(rest) and rest[cursor] in ("--security-opt", "--label"):
+                cursor += 2
+            img_arg = rest[cursor]
+        else:
+            img_arg = rest[-1]
+        image = self._resolve(img_arg)
         if image is None:
-            return Result("Error response from daemon: No such image: " + rest[-1], 125)
+            return Result("Error response from daemon: No such image: " + img_arg, 125)
         self.containers[name] = {"image": image, "running": True}
         if name == "odisseu-a6-jvm":
             self.ran_jvm = True
@@ -928,7 +935,17 @@ class SupervisedWindowTests(unittest.TestCase):
             self.assertEqual(len(runs), 2)
             for command in runs:
                 self.assertEqual(command[command.index("--pull") + 1], "never")
-                self.assertIn("@sha256:", command[-1])
+                cursor = command.index("--env-file") + 2
+                while cursor < len(command) and command[cursor] in ("--security-opt", "--label"):
+                    cursor += 2
+                self.assertIn("@sha256:", command[cursor])
+                if "odisseu-a6-jvm" in command:
+                    self.assertEqual(
+                        command[cursor + 1:],
+                        ["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-J-Xmx2g", "-M:bridge-http"],
+                    )
+                else:
+                    self.assertEqual(cursor, len(command) - 1)
                 self.assertNotIn("<", " ".join(command))
             self.assertTrue(any(command[-3:-1] == ["--format", "{{.Image}}"] for command in report["commands"]))
             unresolved = run_supervised(

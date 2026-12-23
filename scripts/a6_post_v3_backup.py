@@ -277,6 +277,7 @@ def _audit_image(value, image, restored, work_parent):
                    "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                    "--workdir=/tmp",
                    "--env=POKEMON_PROGRESSIVE_XP_V3=true",
+                   "--env=CLJ_JVM_OPTS=-Daether.syncContext.named.factory=rwlock-local",
                    "--mount=type=bind,src=" + str(work) + ",dst=/audit-storage",
                    "--mount=type=bind,src=" + str(CODE_ROOT) + ",dst=/audit-code,readonly",
                    "--entrypoint=sh", image, "-c",
@@ -442,7 +443,17 @@ def gate_status(admin, window):
     value = plan(window)
     proof = status(admin, window)
     _exclusive_writer(admin)
-    gate = _read(admin._destination(window) / "post-v3-live-gate.json")
+    gate_path = admin._destination(window) / "post-v3-live-gate.json"
+    try:
+        gate_path.lstat()
+    except FileNotFoundError as exc:
+        raise ProductionBackupError("post_v3_record_invalid") from exc
+    except OSError as exc:
+        raise ProductionBackupError("post_v3_live_gate_invalid_file") from exc
+    try:
+        gate = _read(gate_path)
+    except ProductionBackupError as exc:
+        raise ProductionBackupError("post_v3_live_gate_invalid_file") from exc
     body = {"windowId": window, "proofSha256": proof["proofSha256"],
             "planSha256": digest(value), "containers": _containers(admin, value), "verified": True}
     if gate != {**body, "gateSha256": digest(body)}:

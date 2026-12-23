@@ -319,7 +319,12 @@ class ProductionDeployTests(unittest.TestCase):
         self.assertNotIn("super-secret", json.dumps(observed))
         observed_plan = plan(observed, SHA, "jvm", env, digest=DIGEST, backup=BACKUP, image=IMAGE)
         self.assertTrue(observed_plan["executeAllowed"], observed_plan["blocked"])
-        self.assertIn(f"@sha256:{DIGEST.split(':', 1)[1]}", observed_plan["argv"][-1])
+        env_idx = observed_plan["argv"].index("--env-file")
+        self.assertIn(f"@sha256:{DIGEST.split(':', 1)[1]}", observed_plan["argv"][env_idx + 2])
+        self.assertEqual(
+            observed_plan["argv"][env_idx + 3:],
+            ["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-J-Xmx2g", "-M:bridge-http"],
+        )
         self.assertTrue(observed_plan["jvmBeforeNode"])
         from a6_production_deploy import apply_commands
         commands = apply_commands(observed_plan)

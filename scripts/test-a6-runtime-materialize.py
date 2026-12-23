@@ -221,6 +221,32 @@ class RuntimeTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertFalse(path.exists())
 
+    def test_jvm_seccomp_inserted_before_image_and_container_cmd(self):
+        from a6_production_contract import JVM_CONTAINER_CMD, JVM_MOUNTS
+        from a6_production_deploy import recreate_argv
+        self.prepare()
+        jvm_doc = {
+            'Name': '/odisseu-a6-jvm',
+            'Config': {'Env': [key + '=dummy' for key in JVM_ENV_KEYS]},
+            'HostConfig': {'SecurityOpt': []},
+        }
+        live_jvm = {
+            'mounts': [dict(m) for m in JVM_MOUNTS],
+            'memory': 3221225472,
+            'network': 'odisseu-a6-cutover-net',
+            'restart': 'unless-stopped',
+            'publish': '127.0.0.1:18090:8090',
+            'user': 'root',
+        }
+        raw = recreate_argv('jvm', 'odisseu-jvm@sha256:' + 'a' * 64, live_jvm, True)
+        with patch.object(self.m, '_inspect', return_value=jvm_doc), \
+             patch.object(self.m, '_seccomp', return_value='seccomp=/etc/odisseu/jvm-seccomp.json'):
+            resolved, cleanup = self.m(raw, 'jvm')
+        cleanup()
+        img_idx = resolved.index('odisseu-jvm@sha256:' + 'a' * 64)
+        self.assertEqual(resolved[img_idx - 2 : img_idx], ['--security-opt', 'seccomp=/etc/odisseu/jvm-seccomp.json'])
+        self.assertEqual(resolved[img_idx + 1 :], list(JVM_CONTAINER_CMD))
+
     def test_metadata_official_and_closed(self):
         values = {'instance/name': VM['instance'], 'instance/zone': 'projects/123/zones/' + VM['zone'],
                   'project/project-id': VM['project'], 'instance/id': '123'}

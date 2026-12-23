@@ -19,6 +19,16 @@ VM = {
 DATOMIC_VOLUME = "odisseu-a6-cutover-datomic"
 DATOMIC_SOURCE = "/var/lib/docker/volumes/odisseu-a6-cutover-datomic/_data"
 NETWORK = "odisseu-a6-cutover_default"
+JVM_MIN_MEMORY_BYTES = 3 * 1024 * 1024 * 1024
+JVM_MIN_HEAP_MB = 2048
+JVM_DEFAULT_HEAP_FLAG = "-Xmx2g"
+JVM_CLOJURE_HEAP_OVERRIDE_FLAG = f"-J{JVM_DEFAULT_HEAP_FLAG}"
+JVM_CONTAINER_CMD = (
+    "/usr/local/bin/jvm-storage-entrypoint.sh",
+    "clojure",
+    JVM_CLOJURE_HEAP_OVERRIDE_FLAG,
+    "-M:bridge-http",
+)
 
 JVM_MOUNTS = (
     {"type": "volume", "name": DATOMIC_VOLUME, "destination": "/data/datomic-local", "rw": True},
@@ -86,7 +96,7 @@ CURRENT = {
         "capEff": "00000000a80425fb",
         "security": [],
         "publish": "127.0.0.1:18092:18090",
-        "memory": 805306368,
+        "memory": JVM_MIN_MEMORY_BYTES,
         "health": "healthy",
         "phase": "open",
         "mounts": [dict(item) for item in JVM_MOUNTS],

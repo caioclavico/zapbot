@@ -59,6 +59,7 @@ jobs:
               --entrypoint node a6-ci-image /tmp/test-chromium-sandbox.cjs
           else
             docker run --rm --network none --entrypoint clojure a6-ci-image -Sdescribe
+            A6_CANDIDATE_JVM_TEST_IMAGE=a6-ci-image python3 scripts/test-a6-jvm-memory-recovery.py IsolatedCandidateContainerHeapTests
           fi
           {
             echo "## Imagem local $SERVICE de homologação (não publicada)"
