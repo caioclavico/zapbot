@@ -1120,7 +1120,8 @@
                                              (swap! estado conj :wild)
                                              (p/resolved #js {:framboItem "fruta-dourada"}))
                    :getActiveRaid (fn [_]
-                                    (p/resolved #js {:raid #js {:raidId "r1" :capturaPendente true
+                                    (p/resolved #js {:activeSaveId "a" :fenceGeneration 3
+                                                     :raid #js {:raidId "r1" :fase "vitoria" :capturaPendente true
                                                                :chefe #js {:nome "Mew"}}
                                                      :capturaUi #js {:framboItem (when (@estado :raid) "fruta-dourada")
                                                                      :framboPreparada (boolean (@estado :raid))

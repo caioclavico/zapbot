@@ -54,7 +54,7 @@
                                   (swap! calls conj [:cap (.-raidId req) (.-bola req) (.-operationId req)])
                                   (p/resolved #js {:capturou false :tentativas 1 :bola "ultra-bola"
                                                    :chefe #js {:nome "Onix"}}))
-                   :raidFrambo (fn [req] (swap! calls conj [:frambo (.-raidId req)]) (p/resolved #js {}))
+                   :raidFrambo (fn [req] (swap! calls conj [:frambo (.-raidId req) (.-framboItem req)]) (p/resolved #js {}))
                    :raidRelease (fn [req] (swap! calls conj [:release (.-raidId req)])
                                   (p/resolved #js {:chefe #js {:nome "Onix"}}))})
       (-> (p/let [_ (do-cmd "status" "raid")
@@ -69,8 +69,10 @@
                   _ (is (= [:cap "id-antiga" "3" "cap:raid-cap:selected:3"] (last @calls)))
                   _ (is (.includes (last @replies) (str "raid capturar 1|2|3 " code)))
                   _ (do-cmd "prepare" (str "raid fruta " code))
-                  _ (is (= [:frambo "id-antiga"] (last @calls)))
+                  _ (is (= [:frambo "id-antiga" "fruta"] (last @calls)))
                   _ (is (.includes (last @replies) (str "raid capturar 3 " code)))
+                  _ (do-cmd "prepare-gold" (str "raid fruta-dourada " code))
+                  _ (is (= [:frambo "id-antiga" "fruta-dourada"] (last @calls)))
                   _ (do-cmd "release" (str "raid liberar " code))
                   _ (is (= [:release "id-antiga"] (last @calls)))
                   _ (reset! list* [old2])
@@ -78,7 +80,7 @@
                   _ (is (= [:cap "id-segunda" "1" "default:raid-cap:selected:1"] (last @calls)))
                   _ (reset! rev 5)
                   _ (do-cmd "stale" "raid capturar 1")]
-            (is (= 4 (count @calls)))
+            (is (= 5 (count @calls)))
             (is (re-find #"save ativo mudou" (last @replies))))
           (p/catch (fn [e] (is false (str e))))
           (p/finally (fn []
