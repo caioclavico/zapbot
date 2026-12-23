@@ -9,10 +9,16 @@
             [pokemon.application.collection :as collection]
             [pokemon.application.gym :as gym-app]
             [pokemon.application.ports :as ports]
+            [pokemon.application.reward :as reward]
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.battle :as battle]
             [pokemon.domain.errors :as err]
-            [pokemon.infrastructure.datomic.store :as store]))
+            [pokemon.infrastructure.datomic.store :as store]
+            [pokemon.infrastructure.http.bridge :as bridge]
+            [pokemon.infrastructure.http.json :as json])
+  (:import [java.net URI]
+           [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers
+            HttpResponse$BodyHandlers]))
 
 (def ^:private system "odisseu-m48-tests")
 (def ^:private storage-rel ".datomic-local/m48-tests")
@@ -504,3 +510,123 @@
           (is (nil? (ports/active-battle s chat player)) "sem batalha parcial")
           (is (nil? (get (:ginasios (ports/get-save s chat player "a")) "pedra")))
           (is (= 3 (count (ports/list-collection s chat player "a")))))))))
+
+(deftest ginasio-npc-pocoes-e-cura-http-atomicos
+  (let [s (fresh-store! "gym-261-itens")
+        chat "grupo-261" player "ash" outro "misty"
+        _ (trainer/create-trainer! s {:chat-id chat :player-id player})
+        _ (doseq [[i n] (map-indexed vector ["A" "B" "C"])]
+            (collection/adicionar-pokemon! s chat player (mon n 300 100)
+                                         (if (zero? i) 150 300)
+                                         (when (zero? i) "adormecido")))
+        _ (boot! s chat outro)
+        _ (doseq [[pid items] [[player ["despertar" "paralisia" "pocao" "pocao-maxima"]]
+                               [outro ["pocao"]]]
+                  item items]
+            (reward/admin-seed-reward! s {:operation-id (str "261-seed-" pid "-" item)
+                                         :chat-id chat :player-id pid :save-id "a"
+                                         :item {:item-id item :qty 1}}))
+        _ (set-team! s chat player)
+        ctx {:chat-id chat :player-id player :save-id "a"
+             :fence-generation (fence s chat player)}
+        server (bridge/start! {:store s :port 0 :token "test" :allow-test-rng true})
+        client (HttpClient/newHttpClient)
+        post! (fn [path body]
+                (let [req (-> (HttpRequest/newBuilder (URI/create (str (:base-url server) path)))
+                              (.header "Authorization" "Bearer test")
+                              (.header "X-Actor-Player-Id" (:player-id body))
+                              (.POST (HttpRequest$BodyPublishers/ofString (json/write-str body)))
+                              .build)
+                      res (.send client req (HttpResponse$BodyHandlers/ofString))]
+                  [(.statusCode res) (json/read-str (.body res))]))
+        qty (fn [pid item]
+              (or (some #(when (= item (:item-id %)) (:qty %))
+                        (ports/list-inventory s chat pid "a")) 0))
+        rng (assoc hit-rng :cura-sono 99 :impede-para 0
+                           :cura-confusao 99 :auto-confusao 0 :accuracy 99)
+        turn! (fn [req] (post! "/v1/battles/turn" req))]
+    (try
+      (let [[code start] (post! "/v1/gyms/challenge"
+                                (merge ctx {:operation-id "npc-261" :gym-id "pedra" :modo "insignia"
+                                            :candidates [(npc "N1" 300) (npc "N2" 300) (npc "N3" 300)]}))
+            _ (is (= 200 code) (pr-str start))
+            bid (get-in start ["data" "battleId"])
+            base (merge ctx {:battle-id bid :action "item" :rng rng})
+            wrong (merge base {:operation-id "261-wrong" :expected-turn-index 0 :item-id "paralisia"})
+            cure (merge base {:operation-id "261-cura" :expected-turn-index 0 :item-id "despertar"})
+            foreign (merge base {:player-id outro :fence-generation (fence s chat outro)
+                                 :operation-id "261-other" :expected-turn-index 0 :item-id "pocao"})]
+        (is (= "adormecido" (get-in start ["data" "battle" "status" "x"])))
+        (is (not= 200 (first (turn! foreign))))
+        (is (= 1 (qty outro "pocao")))
+        (is (= 0 (:turn-index (ports/active-battle s chat player))))
+        (let [[code body] (turn! wrong)]
+          (is (not= 200 code) (pr-str body))
+          (is (= "wrong_status_item" (get-in body ["error" "code"])))
+          (is (= 1 (qty player "paralisia"))))
+        (let [[code body] (turn! cure)]
+          (is (= 200 code) (pr-str body))
+          (is (= "adormecido" (get-in body ["data" "battle" "lastAction" "statusCleared"])))
+          (is (nil? (get-in body ["data" "battle" "status" "x"])))
+          (is (= 1 (get-in body ["data" "battle" "turnIndex"])))
+          (is (= 0 (qty player "despertar")))
+          (is (true? (get-in (second (turn! cure)) ["data" "duplicate"])))
+          (is (not= 200 (first (turn! (assoc cure :player-id outro
+                                            :fence-generation (fence s chat outro))))))
+          (is (= 1 (:turn-index (ports/active-battle s chat player)))))
+        (let [req (merge base {:operation-id "261-pocao" :expected-turn-index 1 :item-id "pocao"})
+              [code body] (turn! req)
+              last-action (get-in body ["data" "battle" "lastAction"])]
+          (is (= 200 code) (pr-str body))
+          (is (= (min (get last-action "hpMax")
+                      (+ (get last-action "hpAntes")
+                         (long (Math/floor (* 0.4 (get last-action "hpMax"))))))
+                 (get last-action "hpDepois")))
+          (is (= "pocao" (get last-action "itemId")))
+          (is (= 0 (qty player "pocao")))
+          (is (= 2 (:turn-index (ports/active-battle s chat player))))
+          (is (true? (get-in (second (turn! req)) ["data" "duplicate"])))
+          (is (not= 200 (first (turn! (assoc req :operation-id "261-stale"))))))
+        (let [req (merge base {:operation-id "261-maxima" :expected-turn-index 2 :item-id "pocao-maxima"})
+              [code body] (turn! req)
+              la (get-in body ["data" "battle" "lastAction"])]
+          (is (= 200 code) (pr-str body))
+          (is (= (get la "hpMax") (get la "hpDepois")))
+          (is (= "pocao-maxima" (get la "itemId")))
+          (is (= 0 (qty player "pocao-maxima")))
+          (is (= 3 (:turn-index (ports/active-battle s chat player))))
+          (is (true? (get-in (second (turn! req)) ["data" "duplicate"])))))
+      (finally (bridge/stop! server)))))
+
+(deftest cura-de-status-nao-e-impedida-pelo-proprio-status
+  (let [p (assoc (mon "A" 300 50) :hp-atual 300 :collection-index 0)
+        q (assoc (mon "B" 300 50) :hp-atual 300)
+        pvp (-> (battle/create-pvp-challenge
+                 {:battle-id "pvp-261" :chat-id "c" :player-id "p"
+                  :save-id "a" :fence-generation 0 :pokemon-x p :hp-x 300})
+                (battle/accept-pvp-challenge
+                 {:player-id "o" :save-id "a" :fence-generation 0 :pokemon-o q :hp-o 300})
+                (assoc :vez :x))
+        gym (battle/create-gym-battle
+             {:battle-id "gym-261" :chat-id "c" :player-id "p" :save-id "a"
+              :fence-generation 0 :gym-id "pedra" :team-x
+              [p (assoc p :collection-index 1) (assoc p :collection-index 2)]
+              :team-o [q q q]})
+        rng {:accuracy 99 :cura-sono 99 :impede-para 0 :cura-confusao 99
+             :auto-confusao 0 :cura-gelo 99}]
+    (doseq [[status item] [[:adormecido "despertar"] [:paralisado "paralisia"]
+                           [:confuso "persim"] [:congelado "degelo"]]]
+      (let [req {:action :item :item-id item}
+            b (battle/apply-player-turn (assoc-in gym [:status :x] status) req rng)
+            x (battle/apply-pvp-turn (assoc-in pvp [:status :x] status) :x req rng)]
+        (is (nil? (get-in b [:status :x])))
+        (is (= (name status) (get-in b [:last-action :status-cleared])))
+        (is (= 1 (:turn-index b)))
+        (is (nil? (get-in x [:status :x])))
+        (is (= (name status) (get-in x [:last-action :status-cleared])))
+        (is (= 1 (:turn-index x)))
+        (is (= :o (:vez x)))))
+    ;; O gate continua aplicável a ataque/poção — sem alteração de balanceamento.
+    (let [b (battle/apply-player-turn (assoc-in gym [:status :x] :adormecido)
+                                     {:action :item :item-id "pocao"} rng)]
+      (is (true? (get-in b [:last-action :impedido?]))))))

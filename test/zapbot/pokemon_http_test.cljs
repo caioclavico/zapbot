@@ -907,3 +907,83 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest ginasio-npc-pocoes-e-cura-na-batalha-nao-na-motivacao
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          encontro (atom #js {:kind "gym" :gymId "pedra" :modo "insignia"
+                              :active true :battleId "npc-261" :turnIndex 3
+                              :status #js {:x "envenenado"}
+                              :pokemonX #js {:nome "A" :hp 100 :status nil}
+                              :pokemonO #js {:nome "B" :hp 100}
+                              :hp #js {:x 20 :o 50}})
+          pvp (atom nil)
+          raid (atom nil)
+          calls (atom [])
+          respostas (atom [])
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [payload _ opts]
+                                    (swap! respostas conj (if (string? payload) payload (.-caption opts)))
+                                    (p/resolved nil))}
+                      "pk" comando))
+          record-turn (fn [tag req battle]
+                        (swap! calls conj [tag (select-keys (js->clj req :keywordize-keys true)
+                                                           [:battleId :expectedTurnIndex :action :itemId
+                                                            :playerId :saveId :fenceGeneration])])
+                        (p/resolved #js {:battle battle}))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getEncounter (fn [_] (p/resolved #js {:encounter @encontro}))
+                   :getActivePvp (fn [_] (p/resolved #js {:battle @pvp}))
+                   :getActiveRaid (fn [_] (p/resolved #js {:raid @raid}))
+                   :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
+                   :confirmBattleTurn (fn [req] (record-turn :npc req @encontro))
+                   :confirmPvpTurn (fn [req] (record-turn :pvp req @pvp))
+                   :healGym (fn [req]
+                              (swap! calls conj [:motivacao (select-keys (js->clj req :keywordize-keys true)
+                                                                       [:gymId :indice :item])])
+                              (p/resolved #js {:gymId "pedra" :antes 20 :depois 60}))
+                   :useItem (fn [_] (swap! calls conj [:fora]) (p/resolved #js {}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "pocao-sem-contexto" "pocao")
+                     _ (is (empty? @calls))
+                     _ (is (re-find #"gym pocao" (last @respostas)))
+                     _ (executar "pocao-gym" "gym pocao")
+                     _ (executar "maxima-gym" "gin poção máxima")
+                     _ (executar "maxima-gym-hifen" "ginasio pocao-maxima")
+                     _ (executar "cura-gym" "gym cura")
+                     _ (executar "cura-top" "cura")
+                     _ (executar "cura-outro-alvo" "gym curar 2")
+                     _ (executar "cura-alvo-incorreto" "gym pocao 2")
+                     _ (executar "cura-contexto-incorreto" "cacar pocao")
+                     _ (executar "motivacao" "gym pocao pedra 1")
+                     _ (reset! encontro nil)
+                     _ (executar "sem-gym" "gym pocao-maxima")
+                     _ (reset! pvp #js {:phase "active" :active true :battleId "pvp-261" :turnIndex 2
+                                        :vez "o" :jogadores #js {:x "outro@lid" :o "ash@lid"}
+                                        :status #js {:o "queimado"}})
+                     _ (executar "cura-pvp" "pvp cura")
+                     _ (reset! raid #js {:fase "combate" :inscrito true :suaVez true})
+                     _ (reset! pvp nil)
+                     _ (executar "cura-raid" "cura")]
+               (is (= (mapv (fn [i] [:npc {:battleId "npc-261" :expectedTurnIndex 3
+                                            :action "item" :itemId i :playerId "ash@lid"
+                                            :saveId "a" :fenceGeneration 1}])
+                            ["pocao" "pocao-maxima" "pocao-maxima" "antidoto" "antidoto"])
+                      (subvec @calls 0 5)))
+               (is (= [:motivacao {:gymId "pedra" :indice 0 :item "pocao"}] (nth @calls 5)))
+               (is (= [:pvp {:battleId "pvp-261" :expectedTurnIndex 2 :action "item"
+                             :itemId "atadura" :playerId "ash@lid" :saveId "a" :fenceGeneration 1}]
+                      (nth @calls 6)))
+               (is (= 7 (count @calls)))
+               (is (re-find #"não permite cura de status" (last @respostas))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))

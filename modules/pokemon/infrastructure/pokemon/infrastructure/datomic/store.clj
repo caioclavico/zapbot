@@ -3368,11 +3368,22 @@
           phash (ops/payload-hash payload)
           operation-id (:operation-id request)
           existing (receipt-entity (d/db conn) operation-id)
+          player-key (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx))
+          assert-owner! (fn [be]
+                          (when (present? be)
+                            (when-not (= player-key (:battle/player-key be))
+                              (throw (err/error :encounter_owner_mismatch {})))
+                            (when (= "pvp" (:battle/kind be))
+                              (throw (err/error :battle_not_active {:kind :pvp})))))
+          _ (when (and (present? existing)
+                       (not= player-key (:operation-receipt/player-key existing)))
+              (throw (err/error :encounter_owner_mismatch {})))
           agora-pre (long (or (:agora request) (System/currentTimeMillis)))
           battle-id (:battle-id request)
           ;; Eager expire se prazo já passou — impede ação e limpa ponteiros.
           _ (when battle-id
               (let [be0 (battle-entity (d/db conn) battle-id)]
+                (assert-owner! be0)
                 (when (and (present? be0)
                            (not (true? (:battle/idle-expired? be0)))
                            (battle-idle/expired? (:battle/idle-expires-at be0) agora-pre))
@@ -3390,6 +3401,7 @@
                      be (battle-entity db battle-id)
                      _ (when-not (present? be)
                          (throw (err/error :battle_not_found {:battle-id battle-id})))
+                     _ (assert-owner! be)
                      _ (when-not (= (:battle/save-id be) (:save-id writer-ctx))
                          (throw (err/error :battle_save_mismatch
                                            {:battle (:battle/save-id be)
@@ -3681,7 +3693,10 @@
             (catch Exception ex
               (let [dup (receipt-entity (d/db conn) operation-id)]
                 (if (present? dup)
-                  (resolve-receipt dup phash operation-id)
+                  (do
+                    (when-not (= player-key (:operation-receipt/player-key dup))
+                      (throw (err/error :encounter_owner_mismatch {})))
+                    (resolve-receipt dup phash operation-id))
                   (throw ex))))))))
 
   (get-battle [_ battle-id]
