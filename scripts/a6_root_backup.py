@@ -356,6 +356,7 @@ def cli(argv=None):
         '--snapshot-proof-begin-completed': 'begin-completed',
         '--snapshot-proof-begin-completed-both': 'begin-completed-both',
         '--snapshot-proof-begin-completed-diagnostic': 'begin-completed-diagnostic',
+        '--snapshot-proof-begin-completed-diagnostic-v2': 'begin-completed-diagnostic-v2',
         '--snapshot-proof-park-completed': 'park-completed',
         '--snapshot-proof-return-completed-names': 'return-completed-names',
     }

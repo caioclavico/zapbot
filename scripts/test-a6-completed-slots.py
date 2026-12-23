@@ -286,6 +286,52 @@ class CompletedSlotsTests(unittest.TestCase):
                 self.assertEqual(claim["priorBaselineSha256"],verified["baselineSha256"])
                 self.assertEqual(claim["attemptSha256"],digest(attempt))
 
+    def test_diagnostic_v2_reservation_requires_bound_authorization_and_never_reuses_v1(self):
+        import tempfile
+        import a6_operational_baseline as baseline
+        from a6_snapshot_archive_link import read_origin
+        from a6_snapshot_backup import GCE
+        verified={"verified":True,"sequence":5,"baselineSha256":"1"*64,
+                  "state":{"provenance":{"kind":"canonical-completed-recovery-v1","windowId":"gha-123"}},
+                  "completedSnapshotAbortedReopen":{"snapshotWindow":"cold-first-diagnostic","evidence":
+                     {"completedWindow":"gha-123","snapshotAuthority":False,"diagnosticReceiptSha256":"2"*64}}}
+        first={"kind":host.DIAGNOSTIC_KIND,"completedWindow":"gha-123","diagnosticWindow":"cold-first-diagnostic"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);books={}
+            def book(path):return books.setdefault(Path(path),FakeBook())
+            book(root).seal(host._diagnostic_claim_name("gha-123"),first)
+            project,zone=host.VM["project"],host.VM["zone"]
+            source={"id":"123","name":"fixture","selfLink":GCE+f"projects/{project}/zones/{zone}/disks/fixture","status":"READY"}
+            provider=SimpleNamespace(project=project,zone=zone,disk=lambda name:source)
+            auth=host.DIAGNOSTIC_V2_AUTH+":5:"+"1"*64+":"+"2"*64
+            with patch.object(host,"Book",side_effect=book),patch.object(host.os,"geteuid",return_value=0), \
+                 patch.object(baseline,"_private_root_file",return_value=b"fixture"), \
+                 patch.object(baseline,"_checked_seal",return_value=verified), \
+                 patch.object(host,"_verify_prior_aborted_evidence") as proof:
+                def open_v2(name,authorization):
+                    return host._open_diagnostic_attempt(root/name,verified=verified,provider=provider,source_disk="fixture",
+                        original=doc(),stable=lambda:True,v2=True,authorization=authorization)
+                with self.assertRaisesRegex(ProductionBackupError,"authorization_invalid"):
+                    open_v2("cold-v2-bad",host.DIAGNOSTIC_AUTH)
+                self.assertIsNone(book(root).read(host._diagnostic_claim_name("gha-123",v2=True)))
+                proof.side_effect=ProductionBackupError("prior receipt changed")
+                with self.assertRaisesRegex(ProductionBackupError,"prior receipt changed"):
+                    open_v2("cold-v2-bad",auth)
+                self.assertIsNone(book(root).read(host._diagnostic_claim_name("gha-123",v2=True)))
+                proof.side_effect=None
+                self.assertFalse(open_v2("cold-v2",auth)["snapshotAuthority"])
+                attempt=book(root/"cold-v2").read(host.ATTEMPT)
+                claim=book(root).read(host._diagnostic_claim_name("gha-123",v2=True))
+                self.assertEqual(claim["priorDiagnosticClaimSha256"],digest(first))
+                self.assertEqual(claim["priorDiagnosticReceiptSha256"],"2"*64)
+                self.assertEqual(claim["priorSequence"],5)
+                self.assertEqual(book(root).read(host._diagnostic_claim_name("gha-123")),first)
+                self.assertNotIn("snapshot",attempt);self.assertNotIn("nonce",attempt)
+                with self.assertRaises(ProductionBackupError):read_origin(attempt)
+                with self.assertRaisesRegex(ProductionBackupError,"already_authorized_once"):
+                    open_v2("cold-v2-new-name",auth)
+                self.assertFalse((root/"cold-v2-new-name").exists())
+
     def test_diagnostic_precheck_failure_still_attempts_official_reopen(self):
         w=object.__new__(host.HostWindow)
         w.book=FakeBook()
