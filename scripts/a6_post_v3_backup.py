@@ -148,8 +148,21 @@ def diagnostic_audit_summary(audit):
         validate_audit(audit)
     elif (audit["blocked"] == 0 and audit["pokemonCount"] > 0 and all(audit[k] for k in CHECKS)):
         raise ProductionBackupError("snapshot_diagnostic_audit_output_invalid")
-    counts = {k: reasons[k] for k in sorted(DIAGNOSTIC_REASONS & reasons.keys())}
-    unknown = sum(v for k,v in reasons.items() if k not in DIAGNOSTIC_REASONS)
+    # The Clojure JSON encoder camelizes keyword/string keys, including
+    # nested reason map keys. Recognize only the precise finite aliases.
+    aliases = {key:key for key in DIAGNOSTIC_REASONS}
+    aliases.update({key.split("-")[0] + "".join(part.capitalize() for part in key.split("-")[1:]):key
+                    for key in DIAGNOSTIC_REASONS})
+    counts, unknown = {}, 0
+    for key,value in reasons.items():
+        canonical_key = aliases.get(key)
+        if canonical_key is None:
+            unknown += value
+        else:
+            if canonical_key in counts:
+                raise ProductionBackupError("snapshot_diagnostic_audit_output_invalid")
+            counts[canonical_key] = value
+    counts = dict(sorted(counts.items()))
     return {"status": audit["status"], "blocked": audit["blocked"], "blockedReasons": counts,
             "unclassifiedBlocked": unknown, "checks": {k:audit[k] for k in CHECKS},
             "counts": {k:audit[k] for k in COUNTS}}
