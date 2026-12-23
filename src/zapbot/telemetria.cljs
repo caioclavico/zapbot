@@ -5,6 +5,7 @@
 
 (def ^:private ^js collector (js/require "../scripts/lib/odisseu-telemetry.cjs"))
 (def ^:private ^js groups (js/require "../scripts/lib/odisseu-telemetry-groups.cjs"))
+(def ^:private ^js identities (js/require "../scripts/lib/odisseu-telemetry-identities.cjs"))
 (defonce ^:private group-sampling (atom nil))
 (def ^:private enabled?
   (contains? #{"1" "true" "yes"}
@@ -14,13 +15,15 @@
 (defn iniciar! [^js client]
   (when enabled?
     (try
-      (when-let [^js telemetry
+      (let [resolver (when client (.createIdentityResolver identities client))]
+       (when-let [^js telemetry
                  (.startTelemetry collector (.-env js/process)
-                   #js {:whatsappRunning false :detailed config/performance-metrics-enabled})]
+                   #js {:whatsappRunning false :detailed config/performance-metrics-enabled :identityResolver resolver})]
         (when (and client (nil? @group-sampling))
+          (.setIdentityResolver telemetry resolver)
           (reset! group-sampling
             (.startGroupSampling groups client telemetry
-              #js {:intervalMs (aget (.-env js/process) "ODISSEU_TELEMETRY_GROUP_INTERVAL_MS")}))))
+              #js {:intervalMs (aget (.-env js/process) "ODISSEU_TELEMETRY_GROUP_INTERVAL_MS") :identityResolver resolver})))))
       (catch :default _
         (js/console.warn "[Telemetria] Coletor indisponível; execução do bot preservada.")))))
 

@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { performance } = require('node:perf_hooks');
+const {lidAddress} = require('./odisseu-telemetry-identities.cjs');
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -157,6 +158,8 @@ function createTelemetry(options = {}) {
   const persistMs = bounded(options.persistMs, 60_000, 15_000, 900_000);
   const reachStaleMs = bounded(options.reachStaleMs, 45 * MINUTE, 5 * MINUTE, 180 * MINUTE);
   const users = new Map(), groups = new Map(), groupTransitions = new Map();
+  const pendingUsers = new Map();
+  let resolver = options.identityResolver;
   let confirmedGroups = null, membershipCheckedAt = null;
   const seconds = new Map(), minutes = new Map(), hours = new Map();
   const registers = new Uint8Array(HLL_SIZE);
@@ -187,7 +190,7 @@ function createTelemetry(options = {}) {
     dirty = true;
   }
   function addIdentity(target, hash, at, kind) {
-    if (target.has(hash) || target.size < identityLimit) target.set(hash, at);
+    if (target.has(hash) || target.size < identityLimit) target.set(hash, Math.max(target.get(hash) || 0,at));
     else if (kind === 'user') { activeUsersPartial = true; lastUserOmission = at; }
     else { activeGroupsPartial = true; lastGroupOmission = at; }
   }
@@ -202,15 +205,28 @@ function createTelemetry(options = {}) {
     increment('commandsValid');
     if (!secret) return;
     const t = now(), u = phoneAddress(user), g = groupAddress(group);
-    if (u) {
-      const hash = digest('user', u);
+    const remember = (phone, at) => {
+      const hash = digest('user', phone);
       observeHll(registers, hash);
-      addIdentity(users, hash.toString('hex', 0, 12), t, 'user');
-    } else {
+      addIdentity(users, hash.toString('hex', 0, 12), at, 'user');
+      dirty = true;
+    };
+    const omit = at => {
       unresolvedCommands++;
       activeUsersPartial = true;
-      lastUserOmission = t;
-    }
+      lastUserOmission = Math.max(lastUserOmission || 0,at);
+      dirty = true;
+    };
+    if (u) remember(u,t);
+    else if (resolver && lidAddress(user) && pendingUsers.size < 512) {
+      const token = Symbol();
+      pendingUsers.set(token,t); dirty = true;
+      Promise.resolve().then(() => resolver.resolve(user)).then(phoneAddress, () => null).then(phone => {
+        if (!pendingUsers.delete(token)) return;
+        if (stopped || !phone) omit(t);
+        else remember(phone,t);
+      });
+    } else omit(t);
     if (g) {
       const key = digest('group', g).toString('hex', 0, 12);
       if (groupTransitions.get(key)?.present !== false) addIdentity(groups, key, t, 'group');
@@ -463,14 +479,22 @@ function createTelemetry(options = {}) {
       mergeHistogramMap(byType, m.byType);
     }
     const freshReach = reach.collectedAt && t - Date.parse(reach.collectedAt) <= reachStaleMs;
-    const visibleReach = {...reach, stale:!freshReach || whatsappRunning === false};
+    const visibleReach = {...reach, uniqueConfirmedLowerBound:reach.uniqueEstimated, stale:!freshReach || whatsappRunning === false};
+    const latestPending = Math.max(0,...pendingUsers.values());
+    const lastGap = Math.max(lastUserOmission || 0, latestPending);
+    const userCounts = active(users,t);
+    const windows = Object.fromEntries([['active24h',DAY],['active7d',7*DAY],['active30d',30*DAY]].map(([key,width]) => {
+      const complete = !!secret && startedAt <= t-width && lastGap < t-width && durable !== false;
+      return [key,{complete,lowerBound:userCounts[key],label:complete?'exact':'lower_bound'}];
+    }));
     cache = {lastUpdated:asIso(t), stale:false,
-      coverage:{startedAt:asIso(startedAt), durable, activeUsersPartial, activeGroupsPartial,
+      coverage:{startedAt:asIso(startedAt), durable, activeUsersPartial:activeUsersPartial || pendingUsers.size > 0 || Object.values(windows).some(w => !w.complete), activeGroupsPartial,
+        activeUserWindows:windows,pendingIdentityResolutions:pendingUsers.size,
         validCommandDefinition:"allowed_recognized_top_level_route",
         unresolvedCommands, retentionDays, whatsappRunning, identifiersAvailable:!!secret,
         historicalUsersEstimated:true, detailedStageSamplePercent:detailed ? detailSample : 0,
         latencyQuantiles:'fixed_bucket_upper_bound', minuteWindows:'UTC bucketed'},
-      usage:{users:{...active(users,t),totalObserved:secret ? estimateHll(registers) : null},
+      usage:{users:{...userCounts,totalObserved:secret ? estimateHll(registers) : null},
         groups:{...active(groups,t,(key,seenAt)=>groupTransitions.get(key)?.present !== false &&
           (visibleReach.stale || !confirmedGroups || confirmedGroups.has(key) || seenAt > membershipCheckedAt)),connected:visibleReach.stale || !visibleReach.groupCoverageComplete ? null : visibleReach.groupsObserved}},
       reach:visibleReach,
@@ -574,7 +598,7 @@ function createTelemetry(options = {}) {
     prune(now());
     dirty = false;
     const payload = JSON.stringify({version:1,secretTag,startedAt,users:[...users],groups:[...groups],
-      registers:Buffer.from(registers).toString('base64'),unresolvedCommands,lastUserOmission,lastGroupOmission,
+      registers:Buffer.from(registers).toString('base64'),unresolvedCommands:unresolvedCommands+pendingUsers.size,lastUserOmission:Math.max(lastUserOmission || 0,...pendingUsers.values()) || null,lastGroupOmission,
       hours:[...hours],seconds:[...seconds],minutes:[...minutes],reach,groupTransitions:[...groupTransitions]});
     const pendingPath = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     saving = (async () => {
@@ -611,11 +635,14 @@ function createTelemetry(options = {}) {
   async function stop() {
     if (stopped) return;
     stopped = true;
+    for (const at of pendingUsers.values()) { unresolvedCommands++; lastUserOmission=Math.max(lastUserOmission || 0,at); activeUsersPartial=true; dirty=true; }
+    pendingUsers.clear(); resolver?.stop();
     clearInterval(refreshTimer); clearInterval(persistTimer);
     if (saving) await saving;
     await flush();
   }
   return {ready:readyPromise, snapshot, refresh, flush, stop, recordValid,
+    setIdentityResolver(value) { if (!stopped && value && !resolver) resolver=value; },
     observeIncoming:() => increment('messagesReceived'), observeHttp:() => increment('internalHttp'),
     trackCommand, acceptCommand, recordCommandError, trackReply, beginBridge, latencyStage, measureStage, setReach, setReachAsync, noteGroupMembership, setWhatsAppRunning, identifiersAvailable:!!secret};
 }

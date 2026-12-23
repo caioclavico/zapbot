@@ -303,3 +303,118 @@ test('offline departure in two complete snapshots is reconciled; partial cache i
   assert.equal(x.refresh().usage.groups.active30d,1);
   assert.equal(x.snapshot().traffic.commandsValid,2);
 });
+
+test('confirmed asynchronous LID mappings deduplicate PN and preserve per-window lower bounds', async t => {
+  const {createIdentityResolver} = require('../scripts/lib/odisseu-telemetry-identities.cjs');
+  let now = 1_800_000_000_000;
+  const observed = [];
+  const lid = '88000000001@lid';
+  const resolver = createIdentityResolver({async getContactLidAndPhone(ids) {
+    observed.push(...ids);
+    return [{lid,pn:uid(1)}];
+  }},{now:()=>now});
+  const x = await using(t,{now:()=>now});
+  x.setIdentityResolver(resolver); // collector starts before WhatsApp client exists
+  command(x,uid(1),gid(1));
+  command(x,lid,gid(1));
+  command(x,lid,gid(1));
+  assert.equal(x.refresh().coverage.pendingIdentityResolutions,2);
+  assert.equal(x.refresh().usage.users.active24h,1);
+  await resolver.resolve(lid);
+  await new Promise(resolve=>setImmediate(resolve));
+  const result = x.refresh();
+  assert.deepEqual(observed,[lid]);
+  assert.equal(result.usage.users.active24h,1);
+  assert.equal(result.usage.users.totalObserved,1);
+  assert.equal(result.coverage.pendingIdentityResolutions,0);
+  assert.equal(result.coverage.unresolvedCommands,0);
+  assert.equal(result.coverage.activeUserWindows.active24h.label,'lower_bound');
+  assert.ok(!JSON.stringify(result).includes(lid));
+  now += DAY+1;
+  assert.equal(x.refresh().coverage.activeUserWindows.active24h.complete,true);
+});
+
+test('invalid LID mapping cannot guess phone, and timeout prevents further browser operations', async t => {
+  const {createIdentityResolver} = require('../scripts/lib/odisseu-telemetry-identities.cjs');
+  const lid='88000000001@lid';
+  let calls=0, finish;
+  const resolver=createIdentityResolver({getContactLidAndPhone(ids) {
+    calls++;
+    if(calls===1) return [{lid:'88000000002@lid',pn:uid(1)}];
+    return new Promise(resolve=>{finish=resolve;});
+  }});
+  t.after(()=>resolver.stop());
+  assert.equal(await resolver.resolve(lid),null);
+  assert.equal(await resolver.resolve(lid),null);
+  assert.equal(calls,1);
+  const other = '88000000003@lid';
+  assert.equal(await resolver.resolve(other),null);
+  assert.equal(await resolver.resolve('88000000004@lid'),null);
+  assert.equal(calls,2);
+  finish([]);
+});
+
+test('pending LID resolution persists only conservative aggregate omission and no raw identifiers', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'telemetry-lid-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'stats.json');
+  const lid='88000000001@lid';
+  const resolver={resolve:()=>new Promise(()=>{}),stop(){}};
+  const x=await using(t,{file,identityResolver:resolver});
+  command(x,lid,gid(1));
+  await x.flush();
+  const raw=await fs.readFile(file,'utf8');
+  assert.ok(!raw.includes(lid));
+  const stored=JSON.parse(raw);
+  assert.equal(stored.unresolvedCommands,1);
+  assert.ok(stored.lastUserOmission>0);
+  await x.stop();
+  const recovered=await using(t,{file});
+  assert.equal(recovered.refresh().coverage.activeUsersPartial,true);
+  assert.equal(recovered.snapshot().coverage.activeUserWindows.active24h.complete,false);
+});
+
+test('reach resolves only observed group participants, excludes own alias, and unions confirmed identities', async t => {
+  const {createIdentityResolver}=require('../scripts/lib/odisseu-telemetry-identities.cjs');
+  const {resolveObservedMemberships}=require('../scripts/lib/odisseu-telemetry-groups.cjs');
+  const own='88000000000@lid', member='88000000001@lid', invalid='88000000002@lid';
+  const observed=[];
+  const resolver=createIdentityResolver({async getContactLidAndPhone(ids) {
+    observed.push(...ids);
+    return ids.filter(id=>id!==invalid).map(lid=>({lid,pn:lid===own?uid(0):uid(1)}));
+  }});
+  t.after(()=>resolver.stop());
+  const x=await using(t);
+  const projection={available:true,complete:true,groupCoverageComplete:true,self:{id:own},groups:[
+    {id:gid(1),member:true,participants:[{id:own},{id:uid(1)},{id:member}]},
+    {id:gid(2),member:true,participants:[{id:member},{id:uid(2)},{id:invalid}]}
+  ]};
+  assert.equal(await resolveObservedMemberships(projection,resolver),true);
+  x.setReach(projection);
+  const result=x.refresh().reach;
+  assert.deepEqual(new Set(observed),new Set([own,member,invalid]));
+  assert.equal(result.uniqueEstimated,2);
+  assert.equal(result.uniqueConfirmedLowerBound,2);
+  assert.equal(result.rawMemberships,5);
+  assert.equal(result.unresolvedMemberships,1);
+  assert.equal(result.complete,false);
+  assert.ok(!JSON.stringify(x.snapshot()).includes(member));
+});
+
+test('confirmed mapping cache expires and raw identity is not retained indefinitely', async t => {
+  const {createIdentityResolver}=require('../scripts/lib/odisseu-telemetry-identities.cjs');
+  let now=1000, calls=0;
+  const lid='88000000001@lid';
+  const resolver=createIdentityResolver({async getContactLidAndPhone() {
+    calls++;
+    return [{lid,pn:uid(calls)}];
+  }},{now:()=>now});
+  t.after(()=>resolver.stop());
+  assert.equal(await resolver.resolve(lid),uid(1));
+  assert.equal(await resolver.resolve(lid),uid(1));
+  assert.equal(calls,1);
+  now+=60*60_000+1;
+  assert.equal(resolver.peek(lid),undefined);
+  assert.equal(await resolver.resolve(lid),uid(2));
+  assert.equal(calls,2);
+});
