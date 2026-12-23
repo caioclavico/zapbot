@@ -54,8 +54,10 @@ class RuntimeTests(unittest.TestCase):
         self.m.v3_release = True
         jvm_doc = {
             "Name": "/odisseu-a6-jvm",
-            "Config": {"Env": [key + "=dummy" for key in JVM_ENV_KEYS] +
-                      ["POKEMON_PROGRESSIVE_XP_V3=false", "EXTRA_JVM=value"]},
+            "Config": {"Env": [
+                (key + "=-Xms64m -Xmx384m -XX:+UseG1GC") if key == "JAVA_TOOL_OPTIONS" else (key + "=dummy")
+                for key in JVM_ENV_KEYS
+            ] + ["POKEMON_PROGRESSIVE_XP_V3=false", "EXTRA_JVM=value"]},
             "HostConfig": {"SecurityOpt": []},
         }
         with patch.object(self.m, "_inspect", return_value=jvm_doc), \
@@ -67,13 +69,28 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("POKEMON_PROGRESSIVE_XP_V3=true", text)
         self.assertIn("A6_V3_RECONCILIATION_ENABLED=true", text)
         self.assertIn("A6_V3_RECONCILIATION_ALLOWED_ID=abb8955f-7ebe-4084-a634-fd74cfa9bf62", text)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xms64m -Xmx1280m -XX:+UseG1GC", text)
         self.assertIn("EXTRA_JVM=value", text)
+        cleanup()
+        larger_jvm = copy.deepcopy(jvm_doc)
+        larger_jvm["Config"]["Env"] = [
+            "JAVA_TOOL_OPTIONS=-Xms128m -Xmx2048m -XX:+UseG1GC" if item.startswith("JAVA_TOOL_OPTIONS=") else item
+            for item in larger_jvm["Config"]["Env"]
+        ]
+        with patch.object(self.m, "_inspect", return_value=larger_jvm), \
+             patch.object(self.m, "_seccomp", return_value=None):
+            argv, cleanup = self.m(self.argv, "jvm")
+        self.assertIn(
+            "JAVA_TOOL_OPTIONS=-Xms128m -Xmx2048m -XX:+UseG1GC",
+            Path(argv[argv.index("--env-file") + 1]).read_text(),
+        )
         cleanup()
         with patch.object(self.m, "_inspect", return_value=self.doc), \
              patch.object(self.m, "_seccomp", return_value=None):
             argv, cleanup = self.m(self.argv, "node")
         path = Path(argv[argv.index("--env-file") + 1])
         self.assertNotIn("A6_V3_RECONCILIATION_ENABLED", path.read_text())
+        self.assertNotIn("-Xmx1280m", path.read_text())
         cleanup()
 
     def test_release_batch_scope_is_jvm_only_and_not_inherited(self):

@@ -11,7 +11,8 @@ from a6_admin_backup_client import post_v3
 from a6_post_v3_backup import digest, validate_audit
 from a6_container_residues import inventory, collisions, observed_retained_archive, require_exclusive_holders
 from a6_production_backup import BACKUP_AUTHORIZATION, ProductionBackupError
-from a6_production_deploy import DeployError, FORBIDDEN, _prefix, observe_vm, preflight, refuse_forced_docker
+from a6_production_contract import JVM_MIN_MEMORY
+from a6_production_deploy import DeployError, FORBIDDEN, _prefix, observe_vm, plan, preflight, refuse_forced_docker, shutdown_state
 
 
 def _reopen_stopped_origin(wrapped, direct, checkpoints, plan):
@@ -162,9 +163,17 @@ def _pending(state, prior, observation, wrapped, prefix, value):
         return
     if op in ops.REPEATABLE or op in (
         "post_v3_stop", "post_v3_backup",
-        "post_v3_audit", "jvm_thaw",
+        "post_v3_audit", "jvm_thaw", "post_v3_retire_superseded",
     ):
         ops._j().resolve("post_v3_reobserve")
+        return
+    if op == "resize_jvm" and pending.get("verb") in ("run", "inspect"):
+        if (observation["jvm"]["imageId"] != value["jvmDigest"]
+                or int(observation["jvm"].get("memory") or 0) < JVM_MIN_MEMORY):
+            raise DeployError("post_v3_cutover_indeterminate")
+        if not ops._previous_stopped(wrapped, prefix, "jvm"):
+            raise DeployError("post_v3_previous_not_stopped")
+        ops._j().resolve("post_v3_resize_observed")
         return
     if op in ("update_jvm", "update_node") and pending.get("verb") in ("run", "inspect"):
         service = op.removeprefix("update_")
@@ -195,6 +204,68 @@ def verify_rollback_target(wrapped, operation, meta):
     if (not ops._ok(raw) or ops._out(raw).strip()
             != value["rollback" + service.capitalize() + "Digest"]):
         raise DeployError("post_v3_rollback_image_mismatch")
+
+
+def _upgrade_candidate_jvm_memory(wrapped, prefix, observation, sha, value, image, env, backup, materialize):
+    """Substitui em manutenção um container JVM candidato subdimensionado preservando -previous."""
+    window = value["windowId"]
+    digest_id = value["jvmDigest"]
+    superseded = "odisseu-a6-jvm-superseded-" + window
+    names = {line.strip().lstrip("/") for line in ops._out(
+        wrapped(prefix + ["ps", "-a", "--filter", "name=odisseu-a6-jvm", "--format", "{{.Names}}"])
+    ).splitlines() if line.strip()}
+    if superseded in names:
+        raise DeployError("post_v3_superseded_jvm_exists")
+    planned = plan(observation, sha, "jvm", env, digest=digest_id, backup=backup, jvm_updated=False, image=image)
+    if not planned["executeAllowed"]:
+        raise DeployError((planned.get("blocked") or ["jvm_resize_plan_refused"])[0])
+    run_cmd = list(planned["argv"])
+    cleanup = None
+    if ops.PLACEHOLDER.search(" ".join(run_cmd)):
+        resolved = materialize(run_cmd, "jvm") if materialize is not None else None
+        if not resolved or ops.PLACEHOLDER.search(" ".join(resolved[0])):
+            raise DeployError("run_argv_unresolved")
+        run_cmd, cleanup = resolved
+    first_health = ""
+    journal = ops._j()
+    try:
+        stopped = ops._shutdown(wrapped, prefix, "jvm", "resize_jvm_shutdown")
+        if shutdown_state(wrapped, prefix, "odisseu-a6-jvm") != stopped:
+            journal.intent("resize_jvm_shutdown", shutdown=True, service="jvm")
+            raise DeployError("shutdown_exit_state_drift")
+        for command, verb in (
+            (prefix + ["rename", stopped["containerId"], superseded], "rename"),
+            (prefix + ["update", "--restart=no", superseded], "update"),
+            (run_cmd, "run"),
+            (prefix + ["inspect", "--format", "{{.State.Health.Status}}", "odisseu-a6-jvm"], "inspect"),
+        ):
+            if verb == "run":
+                ops._single_writer(ops._volume_holders(wrapped, prefix), [])
+            journal.intent("resize_jvm", verb=verb)
+            result = wrapped(command)
+            if verb == "run" and cleanup is not None:
+                cleanup()
+                cleanup = None
+            if not ops._ok(result):
+                journal.note("recovery_blocked", service="jvm", verb=verb, reason="docker_failed")
+                raise DeployError("docker_failed")
+            journal.done("resize_jvm", verb=verb, ok=True)
+            if verb == "inspect":
+                first_health = ops._out(result).strip()
+    finally:
+        if cleanup is not None:
+            cleanup()
+    running = wrapped(prefix + ["inspect", "--format", "{{.Image}}", "odisseu-a6-jvm"])
+    if not ops._ok(running) or ops._digest_hex(ops._out(running)) != str(digest_id).split(":", 1)[-1]:
+        raise DeployError("image_digest_mismatch_after_run")
+    ops._single_writer(ops._volume_holders(wrapped, prefix), ["odisseu-a6-jvm"])
+    health = ops._await_healthy(wrapped, prefix, "odisseu-a6-jvm", first_health)
+    if health != "healthy":
+        raise DeployError("health_unhealthy")
+    refreshed = observe_vm(wrapped)
+    if int(refreshed["jvm"].get("memory") or 0) < JVM_MIN_MEMORY:
+        raise DeployError("post_v3_jvm_memory_not_upgraded")
+    return refreshed
 
 
 def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
@@ -267,10 +338,10 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
             raise DeployError("shutdown_recovery_pending")
         allowed = ops.REPEATABLE | {
             "post_v3_stop", "post_v3_backup", "post_v3_audit", "oauth_pause_node",
-            "jvm_thaw",
+            "jvm_thaw", "post_v3_retire_superseded",
         }
         if pending and pending.get("op") not in allowed and not (
-                pending.get("op") in ("update_jvm", "update_node")
+                pending.get("op") in ("update_jvm", "update_node", "resize_jvm")
                 and pending.get("verb") in ("run", "inspect")):
             raise DeployError("post_v3_explicit_recovery_required")
         try:
@@ -434,6 +505,19 @@ def run(runner, sha, jvm_digest, node_digest, env, destination, isolated_root,
                 if health != "healthy":
                     ops._rollback(wrapped, service, False, direct)
                     raise DeployError("health_unhealthy")
+                if service == "jvm":
+                    if int(observation["jvm"].get("memory") or 0) < JVM_MIN_MEMORY:
+                        observation = _upgrade_candidate_jvm_memory(
+                            wrapped, prefix, observation, sha, value, images["jvm"],
+                            env, backup, materialize,
+                        )
+                    superseded = "odisseu-a6-jvm-superseded-" + value["windowId"]
+                    present = {line.strip().lstrip("/") for line in ops._out(
+                        wrapped(prefix + ["ps", "-a", "--filter", "name=odisseu-a6-jvm", "--format", "{{.Names}}"])
+                    ).splitlines() if line.strip()}
+                    if superseded in present:
+                        ops._op("post_v3_retire_superseded",
+                                lambda: _helper(destination, "retire-superseded"))
                 ops._mark(checkpoints, {"step": "update_" + service, "observed": True})
             else:
                 if observation[service]["imageId"] != value["rollback" + service.capitalize() + "Digest"]:

@@ -12,12 +12,35 @@ import signal
 import subprocess
 import tempfile
 
-from a6_production_contract import JVM_ENV_KEYS, NODE_ENV_KEYS
+from a6_production_contract import JVM_ENV_KEYS, JVM_MIN_HEAP_MB, NODE_ENV_KEYS
 from a6_production_deploy import DeployError
 from a6_v3_release_gate import POKEMON_ID, RELEASE_MODE
 
 ENV_PLACEHOLDER = '<inspect-ao-vivo-sem-log>'
 SECCOMP_PLACEHOLDER = '<seccomp-copiado-do-inspect-sem-log>'
+_XMX_TOKEN = re.compile(r'^-Xmx([0-9]+)([kKmMgG]?)$')
+
+
+def upgrade_jvm_tool_options(raw_value, min_heap_mb=JVM_MIN_HEAP_MB):
+    tokens = str(raw_value or '').split()
+    updated = []
+    seen_xmx = False
+    for token in tokens:
+        match = _XMX_TOKEN.fullmatch(token)
+        if not match:
+            updated.append(token)
+            continue
+        seen_xmx = True
+        amount = int(match.group(1))
+        unit = match.group(2).lower()
+        size_mb = (amount * 1024 if unit == 'g' else
+                   amount if unit == 'm' else
+                   amount // 1024 if unit == 'k' else
+                   amount // (1024 * 1024))
+        updated.append(f'-Xmx{min_heap_mb}m' if size_mb < min_heap_mb else token)
+    if not seen_xmx:
+        updated.append(f'-Xmx{min_heap_mb}m')
+    return ' '.join(updated)
 
 
 def _private(path, mode):
@@ -231,6 +254,12 @@ class Materializer:
             raise DeployError('runtime_not_prepared')
         doc = self._inspect(service)
         env = self._environment(service, doc)
+        if service == 'jvm':
+            env = [
+                'JAVA_TOOL_OPTIONS=' + upgrade_jvm_tool_options(item.split('=', 1)[1])
+                if item.startswith('JAVA_TOOL_OPTIONS=') else item
+                for item in env
+            ]
         if service == 'jvm' and self.v3_release:
             # Only the JVM is allowed to receive release flags. All other
             # existing tokens and variables remain untouched, never logged.

@@ -15,6 +15,7 @@ import time
 from a6_mount_policy import LIVE_VOLUME, assess, assess_observed
 from a6_production_contract import (
     CURRENT,
+    JVM_MIN_MEMORY,
     JVM_MOUNTS,
     NODE_MOUNTS,
     mounts_match,
@@ -102,7 +103,7 @@ def recreate_argv(service, image, live, docker_direct=False):
             "--pull", "never",
             "--network", live["network"],
             "--restart", live["restart"],
-            "--memory", str(live["memory"]),
+            "--memory", str(max(int(live.get("memory") or 0), JVM_MIN_MEMORY)),
             "--publish", live["publish"],
             "--user", live["user"] or "root",
             "--cap-drop", "SYS_ADMIN",

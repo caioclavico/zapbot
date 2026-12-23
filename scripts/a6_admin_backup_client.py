@@ -77,7 +77,7 @@ def status(destination):
 
 
 def post_v3(destination, operation):
-    if operation not in ("preflight", "backup", "audit", "status", "live-gate", "gate-status"):
+    if operation not in ("preflight", "backup", "audit", "status", "live-gate", "gate-status", "retire-superseded"):
         raise ProductionBackupError("post_v3_operation_invalid")
     return _call(["--post-v3-" + operation, _window(destination)])
 

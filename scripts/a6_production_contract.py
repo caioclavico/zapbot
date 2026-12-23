@@ -19,6 +19,8 @@ VM = {
 DATOMIC_VOLUME = "odisseu-a6-cutover-datomic"
 DATOMIC_SOURCE = "/var/lib/docker/volumes/odisseu-a6-cutover-datomic/_data"
 NETWORK = "odisseu-a6-cutover_default"
+JVM_MIN_MEMORY = 2 * 1024 * 1024 * 1024
+JVM_MIN_HEAP_MB = 1280
 
 JVM_MOUNTS = (
     {"type": "volume", "name": DATOMIC_VOLUME, "destination": "/data/datomic-local", "rw": True},

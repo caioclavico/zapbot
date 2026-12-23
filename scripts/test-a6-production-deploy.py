@@ -164,6 +164,7 @@ class ProductionDeployTests(unittest.TestCase):
         self.assertIn("--cap-drop", report["argv"])
         self.assertIn("SYS_ADMIN", report["argv"])
         self.assertIn("no-new-privileges:true", report["argv"])
+        self.assertEqual(report["argv"][report["argv"].index("--memory") + 1], "2147483648")
         self.assertNotIn("volume rm", text)
         self.assertNotIn("compose down", text)
         self.assertNotIn("--remove-orphans", text)
