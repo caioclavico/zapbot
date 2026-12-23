@@ -1985,6 +1985,75 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         self.assertEqual(self.host.mutating_commands, [])
 
 
+    def test_completed_snapshot_reseal_real_coordinator_and_cold_guard(self):
+        import a6_snapshot_window_host as snapshot
+        import a6_snapshot_archive_link as link
+        from a6_fresh_snapshot_emission import FreshArchiveBinding
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        baseline.reseal_baseline(authorization=baseline.COMPLETED_AUTHORIZATION,completed_window=window,**common)
+        prior_raw = self.host.active_baseline.read_bytes()
+        recovered = json.loads(prior_raw)
+        args = {k:v for k,v in common.items() if k != "expected_topology"}
+        verify_args = {k:v for k,v in args.items() if k != "window_state"}
+        verified = baseline.verify_active_baseline(**verify_args)
+        inspect = self.host._find_container
+        sha = recovered["state"]["provenance"]["checkpointSha256"]
+        intent = snapshot._completed_fields(verified, inspect(snapshot.ORIGINAL),
+                                            inspect=inspect, checkpoint_sha=lambda _:sha)
+        cold="cold-20261223"
+        attempt={"completedRecoveryWindow":window,"window":cold,"original":intent["original"]}
+        intent["attemptSha256"]=snapshot.digest(attempt)
+        class FakeBook:
+            def read(self,key):
+                return {snapshot.ATTEMPT:attempt,snapshot.COMPLETED_INTENT:intent}.get(key)
+        jvm=inspect(snapshot.ACTIVE)
+        start=jvm["State"]["StartedAt"]
+        jvm["State"]["StartedAt"]="2026-12-23T08:00:00Z"
+        events=[{"kind":"snapshot_attempt_opened","attemptSha256":snapshot.digest(attempt)},
+                {"kind":"done","voluntaryExit":True,"service":"jvm","exit":{"containerId":jvm["Id"],
+                 "running":False,"startedAt":start,"finishedAt":"2026-12-23T07:59:00Z"}},
+                {"kind":"snapshot_jvm_reopen_requested"},
+                {"kind":"snapshot_runtime_reopened","whatsappReady":True}]
+        raw=json.dumps({"windowId":cold,"pending":None,"deployComplete":False,"holdReleased":False,"events":events}).encode()
+        real_identity=snapshot._completed_live_identity
+        def identity(row):
+            return real_identity(row,inspect=inspect,checkpoint_sha=lambda _:sha)
+        def reseal():
+            return baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_SNAPSHOT_AUTHORIZATION,
+                                                            snapshot_window=cold,**args)
+        with patch.object(snapshot,"Book",return_value=FakeBook()), \
+             patch.object(snapshot,"_private_read",return_value=raw), \
+             patch.object(snapshot,"_completed_live_identity",side_effect=identity), \
+             patch.object(snapshot,"_inspect",side_effect=inspect), \
+             patch.object(snapshot,"_completed_holders_preflight",return_value=True), \
+             patch.object(baseline,"_private_root_file",return_value=prior_raw), \
+             patch.object(link,"ComputeRead"), \
+             patch.object(FreshArchiveBinding,"proof",side_effect=ValueError("missing selected cold proof")) as proof:
+            self.assertTrue(snapshot._completed_cold_stable(intent,lambda:True))
+            self.assertFalse(snapshot._completed_cold_stable(intent,lambda:False))
+            bad=copy.deepcopy(intent);bad["baselineSha256"]="a"*64
+            self.assertFalse(snapshot._completed_cold_stable(bad,lambda:True))
+        # Only mock the root audit provider and fixture host reads, not the actual
+        # coordinator or baseline verifier. Missing snapshot proof cannot reseal.
+        with patch.object(snapshot,"Book",return_value=FakeBook()), \
+             patch.object(snapshot,"_private_read",return_value=raw), \
+             patch.object(snapshot,"_completed_live_identity",side_effect=identity), \
+             patch.object(snapshot,"_inspect",side_effect=inspect),patch.object(link,"ComputeRead"), \
+             patch.object(FreshArchiveBinding,"proof",side_effect=ValueError("missing selected cold proof")) as proof:
+            with self.assertRaisesRegex(baseline.BaselineError,"snapshot_proof_unverified"):
+                reseal()
+            self.assertEqual(self.host.active_baseline.read_bytes(),prior_raw)
+            proof.side_effect=None
+            proof.return_value="b"*64
+            self.assertTrue(reseal()["sealed"])
+        final=baseline.verify_active_baseline(**verify_args)
+        evidence=final["completedSnapshotReopen"]["evidence"]
+        self.assertEqual(evidence["snapshotProofSha256"],"b"*64)
+        self.assertEqual(evidence["reopenJournalSha256"],baseline.sha256_bytes(raw))
+        self.assertEqual(evidence["liveContainers"],recovered["state"]["provenance"]["liveContainers"])
+        self.assertEqual(self.host.mutating_commands,[])
+
+
     def test_completed_reconciliation_previous_identity_heap_origin_and_temporal_adversaries(self):
         from a6_production_deploy import shutdown_state
         common, window, journal, write_journal, prior, receipt = self._completed_fixture()

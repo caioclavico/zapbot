@@ -898,6 +898,17 @@ def _completed_park_archive(destination, *, stable, authorization, return_names=
             "runtimeUnchanged": True, "rollbackPreserved": True}
 
 
+def _completed_cold_stable(intent, parent_stable):
+    from a6_operational_baseline import ACTIVE_BASELINE, _private_root_file, sha256_json
+    if not parent_stable():
+        return False
+    active = json.loads(_private_root_file(ACTIVE_BASELINE))
+    body = {k: v for k, v in active.items() if k != "baselineSha256"}
+    return (active.get("baselineSha256") == intent["baselineSha256"]
+            and sha256_json(body) == intent["baselineSha256"] and _completed_live_identity(intent)
+            and _completed_holders_preflight(additional_name=(intent.get("additional") or {}).get("name"), allow_cold=True))
+
+
 def main(window_id, *, action="finish", authorization=""):
     need(os.geteuid() == 0 and os.uname().nodename.split(".")[0] == VM["hostname"],
          "snapshot_window_host_not_authorized")
@@ -910,9 +921,25 @@ def main(window_id, *, action="finish", authorization=""):
          and HASH.fullmatch(str(policy["verifierPublicSha256"])), "snapshot_window_policy_unbound")
     provider = SnapshotOperationWrite(VM["project"], VM["zone"])
     hold = github_hold()
-    with WindowLock(FAILED_WINDOW.parent) as win_lock, _exclusive_existing_lock(GUARD / "announcer-resume.lock", owner=0) as held:
+    # Existing legacy attempts retain their old lock path. A completed-origin
+    # attempt never uses the generic WindowLock which can create a new inode.
+    completed_actions = ("begin-completed", "begin-completed-both", "park-completed", "return-completed-names")
+    completed_lock = action in completed_actions
+    if action not in ("begin", *completed_actions):
+        completed_lock = _completed_intent(backup_window(BACKUP_ROOT, window_id)) is not None
+    if completed_lock:
+        from a6_operational_baseline import _completed_existing_lock
+        operator = pwd.getpwnam("caioclavico")
+        window_guard = _completed_existing_lock(FAILED_WINDOW.parent / "a6-window.lock",
+                                                operator.pw_uid, window_operator=operator)
+        announcer_guard = _completed_existing_lock(GUARD / "announcer-resume.lock", 0)
+    else:
+        window_guard = WindowLock(FAILED_WINDOW.parent)
+        announcer_guard = _exclusive_existing_lock(GUARD / "announcer-resume.lock", owner=0)
+    with window_guard as win_lock, announcer_guard as held:
         def stable():
-            return (win_lock.fd is not None and held() and hold.read() == "true"
+            locked = win_lock() if completed_lock else win_lock.fd is not None
+            return (locked and held() and hold.read() == "true"
                     and not os.path.lexists(GUARD / "recovery-pending")
                     and Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True) == release_path
                     and Book(POLICY_DIR).read("policy.json") == policy)
@@ -957,16 +984,35 @@ def main(window_id, *, action="finish", authorization=""):
         host = HostWindow(destination)
         completed = _completed_intent(destination)
         if completed is not None:
+            need(completed_lock, "snapshot_completed_lock_required")
             old_stable = stable
             def stable():
-                from a6_operational_baseline import ACTIVE_BASELINE, _private_root_file
-                active = json.loads(_private_root_file(ACTIVE_BASELINE))
-                body = {k: v for k, v in active.items() if k != "baselineSha256"}
-                return (old_stable() and active.get("baselineSha256") == completed["baselineSha256"]
-                        and sha256_json(body) == completed["baselineSha256"] and _completed_live_identity(completed)
-                        and _completed_holders_preflight(additional_name=(completed.get("additional") or {}).get("name"), allow_cold=True))
+                return _completed_cold_stable(completed, old_stable)
             need(stable() is True, "snapshot_completed_guard_changed")
-        with WindowLock(host.journal_dir):
+        if completed is not None:
+            from a6_operational_baseline import _completed_existing_lock
+            lock_path = host.journal_dir / "a6-window.lock"
+            parent = host.journal_dir.lstat()
+            need(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0
+                 and stat.S_IMODE(parent.st_mode) == 0o700, "snapshot_completed_cold_lock_parent_untrusted")
+            try:
+                fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                os.close(fd)
+            except FileExistsError:
+                pass
+            cold_guard = _completed_existing_lock(lock_path, 0)
+        else:
+            cold_guard = WindowLock(host.journal_dir)
+        with cold_guard as cold_lock:
+            if completed is not None:
+                prior_stable = stable
+                def stable():
+                    parent_now = host.journal_dir.lstat()
+                    return (parent_now.st_dev == parent.st_dev and parent_now.st_ino == parent.st_ino
+                            and stat.S_ISDIR(parent_now.st_mode) and parent_now.st_uid == 0
+                            and stat.S_IMODE(parent_now.st_mode) == 0o700 and cold_lock()
+                            and prior_stable())
+                need(stable() is True, "snapshot_completed_cold_lock_changed")
             if action == "drain":
                 if completed is not None:
                     _completed_holders_preflight(additional_name=(completed.get("additional") or {}).get("name"))

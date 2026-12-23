@@ -316,9 +316,10 @@ def reenroll_snapshot_policy(*, authorization):
     _trusted_parent(POLICY_DIR, private=True)
     _trusted_parent(GUARD)
     hold = github_hold()
-    with _existing_lock(WINDOW_STATE / "a6-window.lock", operator.pw_uid, {0o600, 0o660},
-                        operator.pw_uid, parent_private=True, gid=operator.pw_gid) as window, \
-         _existing_lock(GUARD / "announcer-resume.lock", 0, {0o600, 0o644}, 0) as announcer:
+    from a6_operational_baseline import _completed_existing_lock
+    with _completed_existing_lock(WINDOW_STATE / "a6-window.lock", operator.pw_uid,
+                                  window_operator=operator) as window, \
+         _completed_existing_lock(GUARD / "announcer-resume.lock", 0) as announcer:
         def stable():
             require_recovery_clear()
             return window() and announcer() and hold.read() == "true"
