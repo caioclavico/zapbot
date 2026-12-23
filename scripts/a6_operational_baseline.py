@@ -59,6 +59,7 @@ KIND = "odisseu-a6-operational-baseline-v2"
 AUTHORIZATION = "autorizar-resselar-baseline-a6"
 COMPLETED_AUTHORIZATION = "autorizar-reconciliar-recuperacao-concluida-a6"
 COMPLETED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-apos-snapshot-comprovado-a6"
+COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-reabertura-snapshot-abortado-a6"
 IDLE_ATTEMPTS = 6
 IDLE_DELAY_SECONDS = 1.0
 HISTORICAL_ORIGIN = Path("/etc/odisseu-a6/official-operational-baseline-e9403a0.json")
@@ -782,19 +783,33 @@ def _existing_completed_context(active_path: Path, archive_dir: Path, origin_pat
     # Verify every allowed step in the root chain, rather than allowing any
     # earlier sequence. Initial recovery has one edge; snapshot reseal adds one.
     recovery_seal = active
-    if active.get("completedSnapshotReopen") is not None:
-        parent_sha = active.get("previousBaselineSha256")
+    for depth in range(32):
+        success = recovery_seal.get("completedSnapshotReopen")
+        aborted = recovery_seal.get("completedSnapshotAbortedReopen")
+        if success is None and aborted is None:
+            break
+        _need(not (success is not None and aborted is not None) and (success is None or depth == 0),
+              "baseline_completed_snapshot_archive_invalid")
+        record = success if success is not None else aborted
+        parent_sha = recovery_seal.get("previousBaselineSha256")
         _need(HEX64.fullmatch(str(parent_sha)) is not None, "baseline_completed_snapshot_archive_invalid")
         parent_path = Path(archive_dir) / ("snapshot-predecessor-" + parent_sha + ".json")
         parent_raw = _private_root_file(parent_path)
-        recovery_seal = _checked_seal(parent_raw)
-        _need(active.get("previousBaselinePath") == str(parent_path)
+        parent = _checked_seal(parent_raw)
+        _need(recovery_seal.get("previousBaselinePath") == str(parent_path)
               and sha256_bytes(parent_raw) == parent_sha
-              and recovery_seal["sequence"] + 1 == active["sequence"]
-              and recovery_seal.get("completedSnapshotReopen") is None
-              and recovery_seal.get("state", {}).get("provenance") == provenance,
+              and parent["sequence"] + 1 == recovery_seal["sequence"]
+              and parent.get("state", {}).get("provenance") == provenance,
               "baseline_completed_snapshot_archive_invalid")
-        _verify_completed_origin(recovery_seal, origin_path)
+        _verify_completed_origin(parent, origin_path)
+        _snapshot_reopened_state(parent, recovery_seal["state"])
+        _need(type(record) is dict and set(record) == {"snapshotWindow","evidence"}
+              and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(record["snapshotWindow"])),
+              "baseline_completed_snapshot_archive_invalid")
+        _check_snapshot_reopen_evidence(record["snapshotWindow"],parent,record["evidence"],aborted=aborted is not None)
+        recovery_seal = parent
+    else:
+        raise BaselineError("baseline_completed_snapshot_chain_too_deep")
     _need(recovery_seal.get("previousBaselinePath") == str(prev_path)
           and recovery_seal.get("previousBaselineSha256") == prior_sha
           and previous["sequence"] + 1 == recovery_seal["sequence"],
@@ -1310,41 +1325,52 @@ def _snapshot_reopened_state(prior: dict, live: dict) -> None:
                   for k in new_persistence), "baseline_completed_snapshot_persistence_drift")
 
 
-def _snapshot_reopen_evidence(snapshot_window: str, prior: dict, live: dict) -> dict:
-    # Defined by the independent snapshot coordinator; absent helper is a block.
-    # No fallback to a declared journal, provider hash or caller-supplied JSON.
-    from a6_production_backup import ProductionBackupError
-    try:
-        from a6_snapshot_window_host import completed_snapshot_reopen_check
-        evidence = completed_snapshot_reopen_check(snapshot_window, prior, live)
-    except (ImportError, ProductionBackupError, DeployError, OSError, ValueError, KeyError, TypeError) as exc:
-        raise BaselineError("baseline_completed_snapshot_proof_unverified") from exc
+def _check_snapshot_reopen_evidence(snapshot_window: str, prior: dict, evidence: dict, *, aborted=False):
     from a6_window_journal import _contains_secret_material
     provenance = prior.get("state", {}).get("provenance", {})
-    expected = {"maintenanceWindow": snapshot_window, "completedWindow": provenance.get("windowId"),
-                "priorBaselineSha256": prior.get("baselineSha256"),
-                "liveContainers": provenance.get("liveContainers")}
+    expected = {"maintenanceWindow":snapshot_window,"completedWindow":provenance.get("windowId"),
+                "priorBaselineSha256":prior.get("baselineSha256"),"liveContainers":provenance.get("liveContainers")}
+    hashes = {"attemptSha256","reopenJournalSha256"}
+    other = {"diagnosticReceiptSha256","snapshotAuthority"} if aborted else {"snapshotProofSha256"}
+    if not aborted:
+        hashes.add("snapshotProofSha256")
     _need(type(evidence) is dict and not _contains_secret_material(evidence)
-          and set(evidence) == set(expected) | {"attemptSha256", "snapshotProofSha256", "reopenJournalSha256"}
+          and set(evidence) == set(expected) | hashes | other
           and all(evidence.get(k) == v for k,v in expected.items())
-          and all(HEX64.fullmatch(str(evidence.get(k))) is not None for k in
-                  ("attemptSha256", "snapshotProofSha256", "reopenJournalSha256"))
+          and all(HEX64.fullmatch(str(evidence.get(k))) is not None for k in hashes)
+          and (not aborted or (evidence["snapshotAuthority"] is False and
+                               (evidence["diagnosticReceiptSha256"] is None or
+                                HEX64.fullmatch(str(evidence["diagnosticReceiptSha256"])) is not None)))
           and len(canonical_bytes(evidence)) <= 8192,
           "baseline_completed_snapshot_proof_unverified")
     return evidence
+
+
+def _snapshot_reopen_evidence(snapshot_window: str, prior: dict, live: dict, *, aborted=False) -> dict:
+    # Aborted attempts have no snapshot authority; no caller-provided proof.
+    from a6_production_backup import ProductionBackupError
+    try:
+        if aborted:
+            from a6_snapshot_window_host import completed_aborted_snapshot_reopen_check as check
+        else:
+            from a6_snapshot_window_host import completed_snapshot_reopen_check as check
+        evidence = check(snapshot_window, prior, live)
+    except (ImportError, ProductionBackupError, DeployError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise BaselineError("baseline_completed_snapshot_proof_unverified") from exc
+    return _check_snapshot_reopen_evidence(snapshot_window, prior, evidence, aborted=aborted)
 
 
 def reseal_completed_after_snapshot(
     *, authorization: str, snapshot_window: str, active_path: Path = ACTIVE_BASELINE,
     archive_dir: Path = ARCHIVE_DIR, origin_path: Path = HISTORICAL_ORIGIN,
     window_state: Path = WINDOW_STATE, guard_dir: Path = GUARD, clock=time.time,
-    **observe_kwargs,
+    aborted=False, **observe_kwargs,
 ) -> dict:
     """Re-seal an already recovered baseline only after a verified cold reopen.
     This operation never opens, stops, starts, renames or removes a container.
     """
     import pwd
-    _need(os.geteuid() == ROOT_UID and authorization == COMPLETED_SNAPSHOT_AUTHORIZATION,
+    _need(os.geteuid() == ROOT_UID and authorization == (COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION if aborted else COMPLETED_SNAPSHOT_AUTHORIZATION),
           "baseline_completed_snapshot_not_authorized")
     _need(re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}", snapshot_window) is not None,
           "baseline_completed_snapshot_window_invalid")
@@ -1364,7 +1390,9 @@ def reseal_completed_after_snapshot(
             return observe_validated_state(expected_topology="canonical", guard_dir=guard_dir,
                 active_path=active_path, archive_dir=archive_dir, origin_path=origin_path, **observe_kwargs)
         before = observe()
-        old_snapshot = prior.get("completedSnapshotReopen")
+        field = "completedSnapshotAbortedReopen" if aborted else "completedSnapshotReopen"
+        old_snapshot = prior.get(field)
+        _need(not aborted or prior.get("completedSnapshotReopen") is None, "baseline_completed_snapshot_already_resealed")
         if isinstance(old_snapshot, dict) and old_snapshot.get("snapshotWindow") == snapshot_window:
             previous_digest = prior.get("previousBaselineSha256")
             _need(HEX64.fullmatch(str(previous_digest)) is not None, "baseline_completed_snapshot_archive_invalid")
@@ -1375,15 +1403,15 @@ def reseal_completed_after_snapshot(
                   "baseline_completed_snapshot_archive_invalid")
             source = _checked_seal(raw)
             _snapshot_reopened_state(source, before)
-            evidence = _snapshot_reopen_evidence(snapshot_window, source, before)
+            evidence = _snapshot_reopen_evidence(snapshot_window, source, before, aborted=aborted)
             _need(old_snapshot == {"snapshotWindow": snapshot_window, "evidence": evidence}
                   and before["jvm"] == prior["state"]["jvm"] and before["node"] == prior["state"]["node"]
                   and win() and announce(), "baseline_completed_snapshot_replay_divergent")
             return {"sealed": True, "idempotent": True, "baselineSha256": prior["baselineSha256"],
                     "sequence": prior["sequence"], "topology": before["topology"], "botVersion": before["botVersion"]}
-        _need(old_snapshot is None, "baseline_completed_snapshot_already_resealed")
+        _need(old_snapshot is None or aborted, "baseline_completed_snapshot_already_resealed")
         _snapshot_reopened_state(prior, before)
-        evidence = _snapshot_reopen_evidence(snapshot_window, prior, before)
+        evidence = _snapshot_reopen_evidence(snapshot_window, prior, before, aborted=aborted)
         chain = _load_prior_chain(active_path=active_path, origin_path=origin_path)
         _verify_completed_origin(prior, origin_path)
         _need(chain.get("originBaselineSha256") == prior["originBaselineSha256"],
@@ -1392,14 +1420,14 @@ def reseal_completed_after_snapshot(
         predecessor_path = archive_dir / ("snapshot-predecessor-" + prior_sha + ".json")
         body = {"kind": KIND, **chain, "previousBaselinePath": str(predecessor_path),
                 "sealedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock())),
-                "state": before, "completedSnapshotReopen": {"snapshotWindow": snapshot_window, "evidence": evidence}}
+                "state": before, field: {"snapshotWindow": snapshot_window, "evidence": evidence}}
         record = {**body, "baselineSha256": sha256_json(body)}
         if predecessor_path.exists():
             _need(_private_root_file(predecessor_path) == prior_raw, "baseline_completed_snapshot_archive_invalid")
         else:
             _write_once_root(predecessor_path, prior_raw, mode=0o600)
         after = observe()
-        _need(after == before and _snapshot_reopen_evidence(snapshot_window, prior, after) == evidence
+        _need(after == before and _snapshot_reopen_evidence(snapshot_window, prior, after, aborted=aborted) == evidence
               and _private_root_file(active_path) == prior_raw and win() and announce(),
               "baseline_completed_snapshot_prewrite_drift")
         archive_file = archive_dir / (f"baseline-snapshot-{body['sequence']:04d}-{snapshot_window}-{prior_sha[:12]}.json")
@@ -1412,7 +1440,7 @@ def reseal_completed_after_snapshot(
         else:
             _write_once_root(archive_file, canonical_bytes(record), mode=0o644)
         final = observe()
-        _need(final == before and _snapshot_reopen_evidence(snapshot_window, prior, final) == evidence
+        _need(final == before and _snapshot_reopen_evidence(snapshot_window, prior, final, aborted=aborted) == evidence
               and win() and announce() and _private_root_file(active_path) == prior_raw
               and win() and announce() and _hold_protected_now(observe_kwargs.get("hold_reader"))
               and win() and announce(), "baseline_completed_snapshot_prewrite_drift")
@@ -1484,6 +1512,8 @@ def verify_active_baseline(
         "state": live,
         **({"completedSnapshotReopen": doc["completedSnapshotReopen"]}
            if doc.get("completedSnapshotReopen") is not None else {}),
+        **({"completedSnapshotAbortedReopen":doc["completedSnapshotAbortedReopen"]}
+           if doc.get("completedSnapshotAbortedReopen") is not None else {}),
     }
 
 
@@ -1495,6 +1525,7 @@ def main(argv=None) -> int:
     group.add_argument("--reseal", action="store_true", help="Gerar novo baseline selado encadeado")
     group.add_argument("--reconcile-completed", metavar="GHA_WINDOW", help="Ressela uma recuperação concluída e comprovada por root; não toca containers")
     group.add_argument("--reconcile-completed-after-snapshot", metavar="COLD_WINDOW", help="Ressela apenas após snapshot frio e reabertura comprovados; não toca containers")
+    group.add_argument("--reconcile-completed-after-aborted-snapshot", metavar="COLD_WINDOW", help="Ressela reabertura comprovada antes de qualquer snapshot; não autoriza park")
     parser.add_argument("--topology", choices=("scope-reader", "canonical"), default=None)
     parser.add_argument("--authorization", default="")
     args = parser.parse_args(argv)
@@ -1503,6 +1534,8 @@ def main(argv=None) -> int:
             out = observe_validated_state(expected_topology=args.topology)
         elif args.verify:
             out = verify_active_baseline(expected_topology=args.topology)
+        elif args.reconcile_completed_after_aborted_snapshot:
+            out = reseal_completed_after_snapshot(authorization=args.authorization, snapshot_window=args.reconcile_completed_after_aborted_snapshot, aborted=True)
         elif args.reconcile_completed_after_snapshot:
             out = reseal_completed_after_snapshot(authorization=args.authorization, snapshot_window=args.reconcile_completed_after_snapshot)
         else:

@@ -146,6 +146,12 @@ with patch.object(policy, "_completed_baseline", return_value=baseline), \
     from a6_validate_admin_bundle import EXPECTED
     import a6_validate_admin_bundle as validator
     assert pathlib.Path(validator.__file__).parent == generation
+    import a6_snapshot_window_host as host
+    import a6_operational_baseline as baseline
+    import a6_root_backup as root_backup
+    assert pathlib.Path(host.__file__).parent == generation
+    assert baseline.main(["--reconcile-completed-after-aborted-snapshot","cold-fixture","--authorization","bad"]) == 2
+    assert root_backup.cli(["--snapshot-proof-begin-completed-diagnostic","cold-fixture","bad"]) == 2
     assert set(manifest["files"]) == EXPECTED - {"bundle-manifest.json"}
     assert manifest["files"]["a6_validate_admin_bundle.py"] == hashlib.sha256((generation/"a6_validate_admin_bundle.py").read_bytes()).hexdigest()
     # A subset manifest still fails, even with otherwise trusted observations.

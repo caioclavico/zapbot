@@ -211,6 +211,42 @@ class CompletedSlotsTests(unittest.TestCase):
             jread.return_value=raw;proof.side_effect=ProductionBackupError("lost proof")
             with self.assertRaises(ProductionBackupError): host.completed_snapshot_reopen_check(cold,prior,observed)
 
+    def test_diagnostic_receipt_redacted_fail_closed_and_no_source_authority(self):
+        from a6_post_v3_backup import diagnostic_audit_summary, COUNTS, CHECKS
+        audit={"status":"BLOCKED","blocked":2,"blockedReasons":{"partial-v3-progress":1,"secret-player-name":1},
+               **{k:4 for k in COUNTS},**{k:True for k in CHECKS},"fullSha256":"a"*64,"raw":"secret-player-name"}
+        summary=diagnostic_audit_summary(audit)
+        self.assertEqual(summary["blockedReasons"],{"partial-v3-progress":1})
+        self.assertEqual(summary["unclassifiedBlocked"],1)
+        self.assertNotIn("secret-player-name",json.dumps(summary))
+        self.assertNotIn("fullSha256",summary)
+        check_only={**audit,"blocked":0,"blockedReasons":{},"historicalReceiptVerified":False}
+        self.assertFalse(diagnostic_audit_summary(check_only)["checks"]["historicalReceiptVerified"])
+        with self.assertRaises(ProductionBackupError):diagnostic_audit_summary({**audit,"blocked":3})
+        for blocked in (True,False):
+            b=FakeBook()
+            attempt={"original":source_fingerprint(doc()),"startedAt":"2026-12-22T00:00:00Z"}
+            b.seal(host.ATTEMPT,attempt);b.seal(host.DIAGNOSTIC_INTENT,{"attemptSha256":digest(attempt)})
+            w=object.__new__(host.HostWindow)
+            w.book=b;w.data_root=Path("/fixture")
+            j=SimpleNamespace(data={"event":"fixture"})
+            w.read_quiescence=lambda:(j,{"finishedAt":"2026-12-22T01:00:00Z"})
+            w.read_original=lambda:doc()
+            expected=summary if blocked else diagnostic_audit_summary({**audit,"status":"PASS","blocked":0,"blockedReasons":{}})
+            with patch.object(host,"_manifest",return_value={"fixture":"a"*64}), \
+                 patch.object(w,"production_source_audit",return_value=expected) as measured,patch.object(w,"reopen") as reopen:
+                if blocked:
+                    with self.assertRaisesRegex(ProductionBackupError,"snapshot_diagnostic_semantic_audit_blocked"):
+                        w.diagnose_and_reopen(stable=lambda:True)
+                else:
+                    self.assertEqual(w.diagnose_and_reopen(stable=lambda:True),expected)
+                reopen.assert_called_once()
+                measured.assert_called_once()
+                self.assertIsNone(b.read(host.COLD))
+                self.assertEqual(b.read(host.DIAGNOSTIC_RECEIPT)["summary"],expected)
+                with self.assertRaises(ProductionBackupError):
+                    w.seal_cold_source(lambda _:self.fail("replay audit"),stable=lambda:True,diagnostic_only=True)
+
     def test_no_unrestricted_operator_or_unrecognized_root_verb(self):
         import a6_root_backup
         from io import StringIO

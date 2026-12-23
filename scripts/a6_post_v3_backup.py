@@ -121,6 +121,40 @@ def semantic_audit_failure(audit):
     return "post_v3_semantic_audit_failed:" + ",".join(parts)
 
 
+# Explicit public diagnostic vocabulary from audit-post-v3 and growth.clj.
+# Unknown exception codes are counted, never exposed as strings.
+DIAGNOSTIC_REASONS = frozenset({
+    "missing-identity-or-level", "immutable-drift-or-invalid-conversion", "conversion-error",
+    "partial-v3-progress", "flat9-ambiguous-legacy-xp", "flat9-recon-nivel-mismatch",
+    "flat9-recon-residual-mismatch", "flat9-recon-bad-target", "flat9-recon-level-changed",
+    "progressive-xp-invalid", "progressive-xp-invalid-level", "progressive-xp-missing-residual",
+    "progressive-xp-unknown-version", "progressive-xp-invalid-flat9-residual", "progressive-xp-level-drift",
+})
+
+
+def diagnostic_audit_summary(audit):
+    """Only typed aggregate facts, no row, identifier, free text, or fingerprint."""
+    def count(value):
+        return type(value) is int and 0 <= value <= 10**15
+    if (type(audit) is not dict or audit.get("status") not in ("PASS", "BLOCKED")
+            or not count(audit.get("blocked")) or any(not count(audit.get(k)) for k in COUNTS)
+            or any(type(audit.get(k)) is not bool for k in CHECKS)):
+        raise ProductionBackupError("snapshot_diagnostic_audit_output_invalid")
+    reasons = audit.get("blockedReasons")
+    if (type(reasons) is not dict or any(type(k) is not str or not count(v) or not v for k,v in reasons.items())
+            or sum(reasons.values()) != audit["blocked"] or audit["blocked"] > audit["pokemonCount"]):
+        raise ProductionBackupError("snapshot_diagnostic_audit_output_invalid")
+    if audit["status"] == "PASS":
+        validate_audit(audit)
+    elif (audit["blocked"] == 0 and audit["pokemonCount"] > 0 and all(audit[k] for k in CHECKS)):
+        raise ProductionBackupError("snapshot_diagnostic_audit_output_invalid")
+    counts = {k: reasons[k] for k in sorted(DIAGNOSTIC_REASONS & reasons.keys())}
+    unknown = sum(v for k,v in reasons.items() if k not in DIAGNOSTIC_REASONS)
+    return {"status": audit["status"], "blocked": audit["blocked"], "blockedReasons": counts,
+            "unclassifiedBlocked": unknown, "checks": {k:audit[k] for k in CHECKS},
+            "counts": {k:audit[k] for k in COUNTS}}
+
+
 def validate_audit(audit):
     if (not isinstance(audit, dict) or audit.get("status") != "PASS"
             or type(audit.get("blocked")) is not int or audit["blocked"] != 0
@@ -259,7 +293,7 @@ def _physical(admin, window, value):
     return admin.status(window)
 
 
-def _audit_image(value, image, restored, work_parent):
+def _audit_image(value, image, restored, work_parent, *, diagnostic_only=False):
     with tempfile.TemporaryDirectory(prefix="post-v3-audit-", dir=work_parent) as directory:
         work = Path(directory) / "storage"
         shutil.copytree(restored, work)
@@ -292,7 +326,7 @@ def _audit_image(value, image, restored, work_parent):
             result = json.loads(raw.splitlines()[-1])
         except (ValueError, IndexError) as exc:
             raise ProductionBackupError("post_v3_audit_output_invalid") from exc
-        return validate_audit(result)
+        return diagnostic_audit_summary(result) if diagnostic_only else validate_audit(result)
 
 
 def _proof_payload(value, attestation, audit):

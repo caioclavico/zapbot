@@ -19,7 +19,7 @@ from time import monotonic, sleep
 from a6_fresh_snapshot_emission import ATTEMPT, need
 from a6_operational_window import github_hold
 from a6_snapshot_audit_coordinator import issue_and_check as finish_snapshot_proof
-from a6_production_backup import _active_writer
+from a6_production_backup import _active_writer, ProductionBackupError
 from a6_production_contract import DATOMIC_SOURCE, DATOMIC_VOLUME, VM
 from a6_production_deploy import DeployError, refuse_forced_docker, shutdown_state, shutdown_witness, voluntary_shutdown
 from a6_recovery_admission import GUARD
@@ -40,6 +40,10 @@ RUNTIME = "snapshot-window-runtime.json"
 JVM_PREFIX = ["/usr/bin/docker", "--host", "unix:///run/docker.sock"]
 PUBLIC_KEY = "restore-verifier-public.pem"
 COLD = "cold-source-observation.json"
+DIAGNOSTIC_INTENT = "completed-recovery-diagnostic-intent.json"
+DIAGNOSTIC_STARTED = "cold-source-diagnostic-started.json"
+DIAGNOSTIC_RECEIPT = "cold-source-diagnostic-receipt.json"
+DIAGNOSTIC_AUTH = "autorizar-diagnostico-frio-unico-a6"
 FAILED_WINDOW = Path("/home/caioclavico/.odisseu-a6-window/a6-window-checkpoint.json")
 COMPLETED_INTENT = "completed-recovery-maintenance-intent.json"
 COMPLETED_AUTH = "autorizar-manutenir-rollback-recuperacao-concluida-a6"
@@ -50,6 +54,27 @@ COMPLETED_PARK_AUTH = "autorizar-estacionar-predecessor-recuperacao-concluida-a6
 COMPLETED_RETURN_AUTH = "autorizar-retornar-nomes-recuperacao-concluida-a6"
 
 
+
+
+def _check_diagnostic_summary(summary):
+    from a6_post_v3_backup import COUNTS, CHECKS, DIAGNOSTIC_REASONS
+    def count(x):
+        return type(x) is int and 0 <= x <= 10**15
+    need(type(summary) is dict and set(summary) == {"status","blocked","blockedReasons","unclassifiedBlocked","checks","counts"}
+         and summary["status"] in ("PASS","BLOCKED")
+         and count(summary["blocked"]) and count(summary["unclassifiedBlocked"])
+         and type(summary["blockedReasons"]) is dict and set(summary["blockedReasons"]) <= DIAGNOSTIC_REASONS
+         and all(count(v) and v > 0 for v in summary["blockedReasons"].values())
+         and sum(summary["blockedReasons"].values()) + summary["unclassifiedBlocked"] == summary["blocked"]
+         and type(summary["checks"]) is dict and set(summary["checks"]) == set(CHECKS)
+         and all(type(v) is bool for v in summary["checks"].values())
+         and type(summary["counts"]) is dict and set(summary["counts"]) == set(COUNTS)
+         and all(count(v) for v in summary["counts"].values())
+         and summary["blocked"] <= summary["counts"]["pokemonCount"]
+         and ((summary["status"] == "PASS") ==
+              (summary["blocked"] == 0 and summary["counts"]["pokemonCount"] > 0 and all(summary["checks"].values()))),
+         "snapshot_diagnostic_audit_output_invalid")
+    return summary
 
 
 @contextlib.contextmanager
@@ -175,27 +200,55 @@ class HostWindow:
              "snapshot_window_quiescence_unverified")
         return journal, stopped
 
-    def seal_cold_source(self, measured_audit, *, stable):
+    def seal_cold_source(self, measured_audit, *, stable, diagnostic_only=False):
         before, stopped = self.read_quiescence()
         attempt = self.book.read(ATTEMPT)
         need(stable() is True and _time(stopped["finishedAt"]) >= _time(attempt["startedAt"]),
              "snapshot_window_quiescence_unverified")
         original = source_fingerprint(self.read_original())
         files = _manifest(self.data_root)
+        if diagnostic_only:
+            need(self.book.read(DIAGNOSTIC_INTENT) == {"attemptSha256":digest(attempt)}
+                 and self.book.read(DIAGNOSTIC_STARTED) is None and self.book.read(DIAGNOSTIC_RECEIPT) is None and self.book.read(COLD) is None,
+                 "snapshot_diagnostic_attempt_already_used")
+            self.book.seal(DIAGNOSTIC_STARTED, {"attemptSha256":digest(attempt), "journalSha256":digest(before.data),
+                                              "exitSha256":digest(stopped), "sourceManifestSha256":digest(files)})
+            need(stable() is True, "snapshot_diagnostic_guard_changed")
         audit = measured_audit(files)
-        need(isinstance(audit, dict) and audit.get("status") == "PASS"
-             and HASH.fullmatch(str(audit.get("logicalSha256"))),
-             "snapshot_window_source_audit_invalid")
+        if diagnostic_only:
+            _check_diagnostic_summary(audit)
+        else:
+            need(isinstance(audit, dict) and audit.get("status") == "PASS"
+                 and HASH.fullmatch(str(audit.get("logicalSha256"))),
+                 "snapshot_window_source_audit_invalid")
         after, exit_again = self.read_quiescence()
         need(after.data == before.data and stopped == exit_again and original == attempt["original"]
              and original == source_fingerprint(self.read_original())
              and files == _manifest(self.data_root) and stable() is True,
              "snapshot_window_cold_observation_changed")
+        if diagnostic_only:
+            self.book.seal(DIAGNOSTIC_RECEIPT, {"attemptSha256":digest(attempt),
+                           "journalSha256":digest(before.data), "exitSha256":digest(stopped),
+                           "sourceManifestSha256":digest(files), "summary":audit})
+            need(stable() is True, "snapshot_diagnostic_guard_changed")
+            if audit["status"] == "BLOCKED":
+                raise ProductionBackupError("snapshot_diagnostic_semantic_audit_blocked")
+            return audit
         self.book.seal(COLD, {"attempt": digest(attempt), "journal": digest(before.data),
                               "exit": digest(stopped), "sourceManifest": digest(files), "audit": audit,
                               "original": original})
 
-    def production_source_audit(self, files):
+    def diagnose_and_reopen(self, *, stable):
+        need(self.book.read(DIAGNOSTIC_STARTED) is None and self.book.read(DIAGNOSTIC_RECEIPT) is None,
+             "snapshot_diagnostic_attempt_already_used")
+        self.read_quiescence()
+        try:
+            return self.seal_cold_source(lambda files:self.production_source_audit(files, diagnostic_only=True),
+                                         stable=stable, diagnostic_only=True)
+        finally:
+            self.reopen(stable=stable)
+
+    def production_source_audit(self, files, *, diagnostic_only=False):
         from a6_post_v3_backup import _audit_image
         doc = self.inspect(ACTIVE)
         mounts = [m for m in doc["Mounts"] if m["Destination"] == "/data/datomic-local"]
@@ -224,9 +277,9 @@ class HostWindow:
             (work / "backup-manifest.txt").write_text("".join(
                 f"{sha}  {name}\n" for name, sha in sorted(files.items())), encoding="utf-8")
             result = _audit_image({"system": env["ODISSEU_BRIDGE_SYSTEM"], "database": env["ODISSEU_BRIDGE_DB"]},
-                                  doc["Image"], copy, work)
+                                  doc["Image"], copy, work, diagnostic_only=diagnostic_only)
             need(_manifest(copy) == files, "snapshot_window_source_audit_copy_divergent")
-        return {"status": "PASS", "logicalSha256": result["fullSha256"]}
+        return result if diagnostic_only else {"status": "PASS", "logicalSha256": result["fullSha256"]}
 
     def read_source_baseline(self):
         cold, a = self.book.read(COLD), self.book.read(ATTEMPT)
@@ -459,7 +512,8 @@ def _completed_intent(destination):
         need(intent is None, "snapshot_completed_origin_mismatch")
         return None
     keys = {"kind", "completedWindow", "baselineSha256", "checkpointSha256", "gateSha256", "rollbackSha", "live", "previous", "original", "attemptSha256"}
-    need(isinstance(intent, dict) and set(intent) in (keys, keys | {"additional"})
+    need(isinstance(intent, dict) and set(intent) in (keys, keys | {"additional"}, keys | {"additional", "diagnosticOnly"})
+         and ("diagnosticOnly" not in intent or intent["diagnosticOnly"] is True)
          and intent.get("kind") == COMPLETED_KIND
          and intent.get("completedWindow") == attempt["completedRecoveryWindow"]
          and "failedWindow" not in attempt and intent.get("attemptSha256") == digest(attempt)
@@ -535,7 +589,7 @@ def completed_snapshot_reopen_check(snapshot_window, prior_baseline, observed_st
     from a6_snapshot_archive_link import ComputeRead
     destination = backup_window(BACKUP_ROOT, snapshot_window)
     intent = _completed_intent(destination)
-    need(intent is not None and prior_baseline.get("baselineSha256") == intent["baselineSha256"],
+    need(intent is not None and intent.get("diagnosticOnly") is not True and prior_baseline.get("baselineSha256") == intent["baselineSha256"],
          "snapshot_completed_reopen_prior_mismatch")
     s = prior_baseline.get("state") or {}
     provenance = s.get("provenance") or {}
@@ -584,6 +638,141 @@ def completed_snapshot_reopen_check(snapshot_window, prior_baseline, observed_st
             "reopenJournalSha256": hashlib.sha256(raw).hexdigest(),
             "priorBaselineSha256": prior_baseline["baselineSha256"],
             "liveContainers": {r: intent["live"][r]["id"] for r in ("node", "jvm")}}
+
+
+def _aborted_cold_lock_identity(qdir):
+    parent = qdir.lstat()
+    lock = (qdir/"a6-window.lock").lstat()
+    need(stat.S_ISDIR(parent.st_mode) and parent.st_uid == parent.st_gid == 0
+         and stat.S_IMODE(parent.st_mode) == 0o700
+         and stat.S_ISREG(lock.st_mode) and lock.st_uid == lock.st_gid == 0 and lock.st_nlink == 1
+         and stat.S_IMODE(lock.st_mode) == 0o600,
+         "snapshot_aborted_cold_lock_untrusted")
+    return ((parent.st_dev,parent.st_ino),(lock.st_dev,lock.st_ino))
+
+
+def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, observed_state):
+    """Only a completed-origin cold attempt reopened before any source/submit authority."""
+    from a6_operational_baseline import _docker_timestamp
+    from a6_snapshot_archive_link import ComputeRead
+    from a6_snapshot_window_producer import ORIGIN, _source
+    destination = backup_window(BACKUP_ROOT, snapshot_window)
+    b = Book(destination)
+    intent = _completed_intent(destination)
+    attempt = b.read(ATTEMPT)
+    state = prior_baseline.get("state") or {}
+    provenance = state.get("provenance") or {}
+    need(intent is not None and prior_baseline.get("baselineSha256") == intent["baselineSha256"]
+         and provenance.get("kind") == "canonical-completed-recovery-v1"
+         and provenance.get("windowId") == intent["completedWindow"]
+         and provenance.get("checkpointSha256") == intent["checkpointSha256"]
+         and provenance.get("gateSha256") == intent["gateSha256"]
+         and observed_state.get("provenance") == provenance
+         and observed_state.get("hold") == "true" and observed_state["node"] == state["node"]
+         and all(observed_state[r]["containerId"] == intent["live"][r]["id"]
+                 and observed_state[r]["imageDigest"] == intent["live"][r]["image"]
+                 and observed_state[r]["phase"] == "open" for r in ("jvm","node")),
+         "snapshot_aborted_reopen_identity_mismatch")
+    _completed_live_identity(intent)
+    baseline_jvm, live_jvm = state["jvm"], observed_state["jvm"]
+    need(live_jvm["restartCount"] == baseline_jvm["restartCount"], "snapshot_aborted_restart_count_changed")
+    a_sha = digest(attempt)
+    origin = b.read(ORIGIN)
+    need(type(origin) is dict and set(origin) == {"attempt","origin","requestId"} and origin["attempt"] == a_sha
+         and b.read(RUNTIME) == {"attempt":a_sha,"jvm":intent["live"]["jvm"]["id"],"node":intent["live"]["node"]["id"]},
+         "snapshot_aborted_attempt_binding_mismatch")
+    allowed = {ATTEMPT, COMPLETED_INTENT, ORIGIN, RUNTIME, "quiescence"}
+    marker, started, receipt = (b.read(n) for n in (DIAGNOSTIC_INTENT,DIAGNOSTIC_STARTED,DIAGNOSTIC_RECEIPT))
+    if intent.get("diagnosticOnly") is True:
+        allowed |= {DIAGNOSTIC_INTENT,DIAGNOSTIC_STARTED,DIAGNOSTIC_RECEIPT}
+        need(marker == {"attemptSha256":a_sha}, "snapshot_aborted_diagnostic_intent_invalid")
+    else:
+        need(marker is None and started is None and receipt is None, "snapshot_aborted_diagnostic_intent_invalid")
+    actual_names = {p.name for p in destination.iterdir()}
+    need(actual_names <= allowed and {ATTEMPT,COMPLETED_INTENT,ORIGIN,RUNTIME,"quiescence"} <= actual_names,
+         "snapshot_aborted_source_or_submission_evidence_present")
+    qdir = destination / "quiescence"
+    Book(qdir)
+    lock_identity = _aborted_cold_lock_identity(qdir)
+    need({p.name for p in qdir.iterdir()} == {JOURNAL,"a6-window.lock"},
+         "snapshot_aborted_quiescence_files_unexpected")
+    raw = _private_read(qdir / JOURNAL, 512 * 1024)
+    j = json.loads(raw)
+    ev = j.get("events")
+    kinds = ["snapshot_attempt_opened","snapshot_node_maintenance_requested","snapshot_node_quiescent",
+             "intent","done","snapshot_jvm_reopen_requested","snapshot_runtime_reopened"]
+    need(j.get("version") == 1 and j.get("windowId") == snapshot_window
+         and j.get("pending",1) is None and j.get("blocked") == [] and j.get("steps") == []
+         and j.get("phase") == "PREPARATION" and j.get("phaseHistory") == ["PREPARATION"]
+         and j.get("next",1) is None and j.get("lastCompleted",1) is None
+         and all(j.get(k) is False for k in ("deployComplete","datomicRestored","holdReleased","holdRestored"))
+         and type(ev) is list and [e.get("kind") for e in ev] == kinds
+         and j.get("binding") == {k:None for k in ("destination","imageSha","jvmDigest","nodeDigest","v3Protocol","vmHostname")}
+         and j.get("vmHostname",1) is None
+         and ev[0].get("attemptSha256") == a_sha and ev[-1].get("whatsappReady") is True,
+         "snapshot_aborted_reopen_witness_missing")
+    # Require precise voluntary stop and reopen, not any two events with matching IDs.
+    expected_event_keys = [{"at","kind","attemptSha256"},{"at","kind"},{"at","kind"},
+                           {"at","kind","op","shutdown","service","before","phase","active","signal"},
+                           {"at","kind","op","service","voluntaryExit","exit"},{"at","kind"},{"at","kind","whatsappReady"}]
+    need(all(set(e) == keys for e,keys in zip(ev,expected_event_keys)), "snapshot_aborted_reopen_witness_invalid")
+    e3,e4 = ev[3],ev[4]
+    before, stopped = e3.get("before") or {},e4.get("exit") or {}
+    start = baseline_jvm["startedAt"]
+    ident = baseline_jvm["containerId"]
+    rc = baseline_jvm["restartCount"]
+    need(set(before) == set(stopped) == {"containerId","startedAt","finishedAt","restartCount","running","pid","exitCode"}
+         and before.get("exitCode") == 0 and before.get("finishedAt") == "0001-01-01T00:00:00Z"
+         and e3.get("op") == e4.get("op") == "snapshot-proof-jvm-exit"
+         and e3.get("shutdown") is True and e3.get("service") == e4.get("service") == "jvm"
+         and e3.get("phase") == "quiescent" and e3.get("active") == 0 and e3.get("signal") == "SIGTERM"
+         and e4.get("voluntaryExit") is True
+         and all(row.get("containerId") == ident and row.get("startedAt") == start and row.get("restartCount") == rc
+                 for row in (before,stopped))
+         and before.get("running") is True and type(before.get("pid")) is int and before["pid"] > 0
+         and stopped.get("running") is False and stopped.get("pid") == 0 and stopped.get("exitCode") in (0,143),
+         "snapshot_aborted_shutdown_witness_invalid")
+    times = [_docker_timestamp(e["at"]) for e in ev]
+    need(times == sorted(times) and j.get("updatedAt") == ev[-1]["at"]
+         and _docker_timestamp(start) < _docker_timestamp(stopped["finishedAt"]) <= times[4]
+         and times[3] <= _docker_timestamp(stopped["finishedAt"])
+         and times[5] <= _docker_timestamp(live_jvm["startedAt"]) <= times[-1]
+         and _docker_timestamp(stopped["finishedAt"]) < _docker_timestamp(live_jvm["startedAt"])
+         and _time(attempt["startedAt"]) <= _time(ev[3]["at"]),
+         "snapshot_aborted_reopen_temporal_order_invalid")
+    diagnostic_hash = None
+    if started is not None:
+        pre_reopen = {**j, "events":ev[:5], "updatedAt":ev[4]["at"]}
+        need(type(started) is dict and set(started) == {"attemptSha256","journalSha256","exitSha256","sourceManifestSha256"}
+             and started["attemptSha256"] == a_sha and started["exitSha256"] == digest(stopped)
+             and started["journalSha256"] == digest(pre_reopen)
+             and all(HASH.fullmatch(str(v)) for v in started.values()), "snapshot_aborted_diagnostic_started_invalid")
+    if receipt is not None:
+        need(started is not None and type(receipt) is dict and set(receipt) == set(started) | {"summary"}
+             and all(receipt[k] == v for k,v in started.items()), "snapshot_aborted_diagnostic_receipt_invalid")
+        _check_diagnostic_summary(receipt["summary"])
+        diagnostic_hash = digest(receipt)
+    need(attempt["project"] == VM["project"] and attempt["zone"] == VM["zone"]
+         and re.fullmatch(r"odisseu-0231-cold-[0-9a-f]{24}",attempt["snapshot"]), "snapshot_aborted_provider_binding_invalid")
+    provider = ComputeRead(VM["project"],VM["zone"])
+    source = origin["origin"]
+    need(type(source) is dict and set(source) == {"id","name","selfLink"}
+         and _source(provider,source["name"]) == source, "snapshot_aborted_provider_origin_changed")
+    try:
+        provider.snapshot(attempt["snapshot"])
+    except ProductionBackupError as exc:
+        need(str(exc) == "snapshot_provider_resource_missing", "snapshot_aborted_provider_absence_unverified")
+    else:
+        raise ProductionBackupError("snapshot_aborted_provider_snapshot_exists")
+    need(_private_read(qdir / JOURNAL,512*1024) == raw
+         and {p.name for p in destination.iterdir()} == actual_names
+         and _aborted_cold_lock_identity(qdir) == lock_identity
+         and _completed_live_identity(intent), "snapshot_aborted_reopen_evidence_changed")
+    return {"maintenanceWindow":snapshot_window,"completedWindow":intent["completedWindow"],
+            "attemptSha256":a_sha,"reopenJournalSha256":hashlib.sha256(raw).hexdigest(),
+            "priorBaselineSha256":prior_baseline["baselineSha256"],
+            "liveContainers":{r:intent["live"][r]["id"] for r in ("node","jvm")},
+            "diagnosticReceiptSha256":diagnostic_hash,"snapshotAuthority":False}
 
 
 def _inspect_optional(ref):
@@ -923,7 +1112,7 @@ def main(window_id, *, action="finish", authorization=""):
     hold = github_hold()
     # Existing legacy attempts retain their old lock path. A completed-origin
     # attempt never uses the generic WindowLock which can create a new inode.
-    completed_actions = ("begin-completed", "begin-completed-both", "park-completed", "return-completed-names")
+    completed_actions = ("begin-completed", "begin-completed-both", "begin-completed-diagnostic", "park-completed", "return-completed-names")
     completed_lock = action in completed_actions
     if action not in ("begin", *completed_actions):
         completed_lock = _completed_intent(backup_window(BACKUP_ROOT, window_id)) is not None
@@ -944,7 +1133,7 @@ def main(window_id, *, action="finish", authorization=""):
                     and Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True) == release_path
                     and Book(POLICY_DIR).read("policy.json") == policy)
         need(stable() is True, "snapshot_window_protected_state_unavailable")
-        if action in ("begin", "begin-completed", "begin-completed-both"):
+        if action in ("begin", "begin-completed", "begin-completed-both", "begin-completed-diagnostic"):
             need(isinstance(window_id, str) and NAME.fullmatch(window_id) and window_id.startswith("cold-"),
                  "snapshot_window_attempt_name_invalid")
             original = _inspect(ORIGINAL)
@@ -955,12 +1144,12 @@ def main(window_id, *, action="finish", authorization=""):
                  "snapshot_window_runtime_not_open")
             destination = BACKUP_ROOT / window_id
             completed = None
-            if action in ("begin-completed", "begin-completed-both"):
-                need(authorization == (COMPLETED_BOTH_AUTH if action == "begin-completed-both" else COMPLETED_AUTH),
+            if action in ("begin-completed", "begin-completed-both", "begin-completed-diagnostic"):
+                need(authorization == (DIAGNOSTIC_AUTH if action == "begin-completed-diagnostic" else COMPLETED_BOTH_AUTH if action == "begin-completed-both" else COMPLETED_AUTH),
                      "snapshot_completed_authorization_invalid")
                 from a6_operational_baseline import verify_active_baseline
                 completed = _completed_fields(verify_active_baseline(expected_topology="canonical", need_groups=True), original)
-                if action == "begin-completed-both":
+                if action in ("begin-completed-both", "begin-completed-diagnostic"):
                     completed["additional"] = _completed_additional(completed)
                 _completed_holders_preflight(additional_name=(completed.get("additional") or {}).get("name"))
                 _completed_capacity_preflight()
@@ -973,11 +1162,22 @@ def main(window_id, *, action="finish", authorization=""):
             b = Book(destination)
             b.seal(RUNTIME, {"attempt": digest(b.read(ATTEMPT)), "jvm": jvm["Id"], "node": node["Id"]})
             if completed is not None:
+                if action == "begin-completed-diagnostic":
+                    completed["diagnosticOnly"] = True
                 b.seal(COMPLETED_INTENT, {**completed, "attemptSha256": digest(b.read(ATTEMPT))})
                 _completed_live_identity(completed)
+                if action == "begin-completed-diagnostic":
+                    b.seal(DIAGNOSTIC_INTENT, {"attemptSha256":digest(b.read(ATTEMPT))})
             need(stable() is True, "snapshot_window_protected_state_unavailable")
             return result
         destination = backup_window(BACKUP_ROOT, window_id)
+        completed_for_action = _completed_intent(destination)
+        diagnostic = Book(destination).read(DIAGNOSTIC_INTENT)
+        if (completed_for_action or {}).get("diagnosticOnly") is True:
+            need(diagnostic == {"attemptSha256":digest(Book(destination).read(ATTEMPT))}
+                 and action in ("drain", "diagnose-source", "reopen"), "snapshot_diagnostic_action_refused")
+        else:
+            need(diagnostic is None and action != "diagnose-source", "snapshot_diagnostic_action_refused")
         if action in ("park-completed", "return-completed-names"):
             return _completed_park_archive(destination, stable=stable, authorization=authorization,
                                            return_names=action == "return-completed-names")
@@ -1020,6 +1220,9 @@ def main(window_id, *, action="finish", authorization=""):
                 return host.drain(stable=stable)
             if action == "reopen":
                 return host.reopen(stable=stable)
+            if action == "diagnose-source":
+                result = host.diagnose_and_reopen(stable=stable)
+                return {"diagnosticOnly":True, "snapshotSubmitted":False, "summary":result}
             if action == "source":
                 extra_name = (completed.get("additional") or {}).get("name") if completed else None
                 before = _inspect(extra_name) if extra_name else None
