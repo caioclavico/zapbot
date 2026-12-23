@@ -326,13 +326,16 @@ def cli(argv=None):
     post_ops = ('--post-v3-preflight', '--post-v3-backup', '--post-v3-audit', '--post-v3-status',
                 '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan',
                 '--post-v3-auto-plan', '--post-v3-auto-plan-check')
-    if len(args) != 2 or args[0] not in ('--backup', '--ensure', '--preflight', '--status', *post_ops):
+    if len(args) != 2 or args[0] not in ('--backup', '--ensure', '--preflight', '--status', '--reader-maintenance-check', *post_ops):
         print('uso: a6-root-backup --preflight|--backup|--ensure|--status WINDOW_ID', file=sys.stderr)
         return 2
     try:
         old = os.umask(0o077)
         try:
-            if args[0] in post_ops:
+            if args[0] == "--reader-maintenance-check":
+                import a6_node_reader_maintenance_official as reader
+                result = reader.check(sys.modules[__name__], args[1])
+            elif args[0] in post_ops:
                 if os.geteuid() != 0:
                     raise ProductionBackupError('backup_root_required')
                 action = args[0].removeprefix('--post-v3-').replace('-', '_')

@@ -22,6 +22,7 @@ EXPECTED = (
     "a6_post_v3_upgrade.py", "a6_window_journal.py", "a6_v3_release_gate.py",
     "a6_admin_backup_client.py", "a6_auto_deploy.py", "a6_container_residues.py", "a6_runtime_materialize.py", "a6_release_announcement.py",
     "a6_oauth_scope_transition.py", "a6_post_v3_plan.py", "a6_plan_oidc.py",
+    "a6_node_reader_maintenance_profile.py", "a6_node_reader_maintenance_official.py",
     "a6-operational-window.sh", "a6-hold-recovery.sh", "bundle-manifest.json",
 )
 
