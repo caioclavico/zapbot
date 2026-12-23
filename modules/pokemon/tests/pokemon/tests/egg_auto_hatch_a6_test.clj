@@ -17,7 +17,11 @@
             [pokemon.domain.identities :as id]
             [pokemon.infrastructure.datomic.adventure-store :as adventure-store]
             [pokemon.infrastructure.datomic.raid-store :as raid-store]
-            [pokemon.infrastructure.datomic.store :as store]))
+            [pokemon.infrastructure.datomic.store :as store]
+            [pokemon.infrastructure.http.bridge :as bridge]
+            [pokemon.infrastructure.http.json :as json])
+  (:import [java.net URI]
+           [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]))
 (def ^:private system "odisseu-egg-auto-hatch-a6")
 (def ^:private storage-rel ".datomic-local/egg-auto-hatch-a6")
 
@@ -330,3 +334,100 @@
         (raid-auto/ack-event! s eid (inc t0))
         (is (empty? (filter #(= eid (:id %))
                             (raid-auto/pending-events s {:limit 20}))))))))
+
+
+(defn- ready-fixture!
+  [s chat player egg-id]
+  (boot! s chat player)
+  (tx/grant-egg! s {:chat-id chat :player-id player :save-id "a"
+                    :fence-generation (fence s chat player)
+                    :operation-id (str "g-" egg-id) :egg-id egg-id :category :comum
+                    :species "bulbasaur" :agora-ms 7000000})
+  (tx/incubate-egg! s {:chat-id chat :player-id player :save-id "a"
+                       :fence-generation (fence s chat player)
+                       :operation-id (str "i-" egg-id) :egg-id egg-id :agora-ms 7000000})
+  (d/transact (:conn s) {:tx-data [[:db/add [:egg/id egg-id] :egg/points 100]]}))
+
+(deftest auto-hatch-reconcile-defer-and-requeue
+  (let [s (fresh-store! "ah-reconcile")
+        chat "c-reconcile"
+        player "ash"
+        opts {:limit 32 :blocks-ok? true :agora 10000}]
+    (ready-fixture! s chat player "egg-reconcile")
+    (with-redefs [egg-activity/auto-hatch-enabled? (constantly false)]
+      (is (= 0 (ports/reconcile-egg-auto-hatch! s opts))))
+    (with-redefs [egg-activity/auto-hatch-enabled? (constantly true)]
+      (is (= 0 (ports/reconcile-egg-auto-hatch! s (assoc opts :blocks-ok? false))))
+      (is (= 0 (ports/reconcile-egg-auto-hatch! s (assoc opts :blocked-chat-ids [chat]))))
+      (is (= 1 (ports/reconcile-egg-auto-hatch! s opts)))
+      (is (= 0 (ports/reconcile-egg-auto-hatch! s opts)))
+      (is (= "a" (:saveId (first (raid-auto/pending-events s {:limit 1})))))
+      (trainer/switch-save! s chat player "b")
+      ;; Um ovo de save inativo não toma uma vaga do poller.
+      (is (empty? (raid-auto/pending-events s {:limit 1})))
+      (ready-fixture! s "other-group" "misty" "egg-other")
+      (is (= 1 (ports/reconcile-egg-auto-hatch! s (assoc opts :agora 20000))))
+      (is (= "egg-other" (:eggId (first (raid-auto/pending-events s {:limit 1})))))
+      (trainer/switch-save! s chat player "a")
+      (is (= "egg-reconcile" (:eggId (first (raid-auto/pending-events s {:limit 1})))))
+      (is (= "egg-other" (:eggId (first (raid-auto/pending-events s {:limit 1
+                                                                    :blocked-chat-ids [chat]})))))
+      ;; ACK antigo feito por bloqueio não significa que o ovo nasceu.
+      (raid-auto/ack-event! s "egg-auto-hatch:egg-reconcile" 30000)
+      (is (= 1 (ports/reconcile-egg-auto-hatch! s (assoc opts :agora 40000))))
+      (is (= 0 (ports/reconcile-egg-auto-hatch! s opts)))
+      (let [hatch (tx/hatch-egg! s {:chat-id chat :player-id player :save-id "a"
+                                    :fence-generation (fence s chat player)
+                                    :operation-id "h-reconcile" :egg-id "egg-reconcile"
+                                    :hatch-id "hatch:egg-reconcile"})]
+        (is (false? (:duplicate hatch)))
+        (raid-auto/ack-event! s "egg-auto-hatch:egg-reconcile" 50000)
+        (is (= 0 (ports/reconcile-egg-auto-hatch! s opts)))
+        (is (= 1 (count (ports/list-collection s chat player "a"))))
+        (is (empty? (ports/list-collection s chat player "b")))))))
+
+(deftest auto-hatch-actual-bridge-sweeper-and-http
+  (let [s (fresh-store! "ah-http-sweep")
+        chat "fixture@g.us"
+        player "ash@lid"
+        egg-id "egg-http-sweep"
+        client (HttpClient/newHttpClient)
+        _ (ready-fixture! s chat player egg-id)]
+    (with-redefs-fn {#'bridge/idle-sweep-interval-ms 5000
+                    #'egg-activity/auto-hatch-enabled? (constantly true)}
+      (fn []
+        (let [srv (bridge/start! {:store s :port 0 :token "fixture-test-token"})
+              call (fn [path body]
+                     (let [req (-> (HttpRequest/newBuilder (URI/create (str (:base-url srv) path)))
+                                   (.header "Authorization" "Bearer fixture-test-token")
+                                   (.header "Content-Type" "application/json"))
+                           _ (when body (.POST req (HttpRequest$BodyPublishers/ofString (json/write-str body))))
+                           resp (.send client (.build req) (HttpResponse$BodyHandlers/ofString))]
+                       (is (= 200 (.statusCode resp)) (.body resp))
+                       (get (json/read-str (.body resp)) "data")))
+              pending #(get (call "/v1/events/pending?limit=50" nil) "events")]
+          (try
+            ;; The real background timer discovers the old ready egg without a command.
+            (let [evt (loop [left 24]
+                        (if-let [e (first (pending))]
+                          e
+                          (when (pos? left)
+                            (Thread/sleep 500)
+                            (recur (dec left)))))]
+              (is (= "egg-auto-hatch" (get evt "kind")))
+              (is (= "a" (get evt "saveId")))
+              (is (= egg-id (get evt "eggId")))
+              (when evt
+                (let [body {:chatId chat :playerId player :saveId (get evt "saveId")
+                            :fenceGeneration (fence s chat player)
+                            :eggId (get evt "eggId") :hatchId (get evt "hatchId")
+                            :operationId "fixture-auto-hatch-http"}
+                      h (call "/v1/adventure/eggs/hatch" body)]
+                  (is (false? (get h "duplicate")))
+                  (is (= 1 (count (ports/list-collection s chat player "a"))))
+                  (is (true? (get (call "/v1/adventure/eggs/hatch" body) "duplicate")))
+                  (is (true? (get (call (str "/v1/events/" (get evt "id") "/ack") {}) "acked")))
+                  (is (empty? (pending)))
+                  (is (= 0 (ports/reconcile-egg-auto-hatch! s {:blocks-ok? true})))
+                  (is (= 1 (count (ports/list-collection s chat player "a")))))))
+            (finally (bridge/stop! srv))))))))

@@ -1678,7 +1678,12 @@
                 (do (require-method! ex #{"GET"})
                     (let [limit (or (long-or-nil (g qs "limit")) 50)
                           half (max 1 (quot (long limit) 2))
-                          auto-events (or (raid-auto/pending-events store {:limit half}) [])
+                          ;; Não deixe ovos bloqueados ocuparem todo o lote da fila.
+                          ;; O Node ainda revalida os bloqueios antes de entregar.
+                          blocks (resolve-blocked-chat-ids platform-store [])
+                          auto-events (or (raid-auto/pending-events
+                                           store {:limit half
+                                                  :blocked-chat-ids (when (:ok blocks) (:ids blocks))}) [])
                           idle-events (or (ports/list-battle-idle-notifications
                                            store {:limit half}) [])
                           ;; Normaliza idle (:text/:texto) e auto (:texto) no mesmo shape.
@@ -1696,6 +1701,8 @@
                                     (assoc :eggId (or (:egg-id e) (:eggId e)))
                                     (or (:hatch-id e) (:hatchId e))
                                     (assoc :hatchId (or (:hatch-id e) (:hatchId e)))
+                                    (or (:save-id e) (:saveId e))
+                                    (assoc :saveId (or (:save-id e) (:saveId e)))
                                     (map? (:media e))
                                     (assoc :media
                                            (cond-> {:nome (get-in e [:media :nome])
@@ -2882,7 +2889,11 @@
                        {:limit 32
                         :blocked-chat-ids (:ids resolved)
                         :blocks-ok? (boolean (:ok resolved))}]
-                      ["joy" ports/joy-return-due! {:limit 32}]]]
+                      ["joy" ports/joy-return-due! {:limit 32}]
+                      ["egg-auto-hatch" ports/reconcile-egg-auto-hatch!
+                       {:limit 32
+                        :blocked-chat-ids (:ids resolved)
+                        :blocks-ok? (boolean (:ok resolved))}]]]
                (try
                  (sweep! store opts)
                  (catch Exception t

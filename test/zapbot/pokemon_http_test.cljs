@@ -907,3 +907,61 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest poller-auto-hatch-continua-apos-evento-adiado
+  (async done
+    (let [acks (atom [])
+          hatches (atom [])
+          sends (atom [])
+          cliente-original @http/cliente-jvm
+          whatsapp-original @http/cliente-whatsapp
+          jvm? http/jvm-configurado?
+          chat? config/chat-autorizado?
+          usuario? config/usuario-autorizado?
+          bloqueado? bloqueio/pokemon-gameplay-bloqueado?
+          render-original (.-renderHatchRevealCard http/jvm-media)
+          evento (fn [id chat save]
+                   #js {:id (str "egg-auto-hatch:" id) :kind "egg-auto-hatch"
+                        :chatId chat :playerId "ash@lid" :eggId id
+                        :saveId save :hatchId (str "hatch:" id)})
+          cliente #js {:pendingEvents (fn [_]
+                                         (p/resolved #js {:events #js [(evento "deferred" "a@g.us" "a")
+                                                                         (evento "blocked" "b@g.us" "a")
+                                                                         (evento "deliver" "c@g.us" "a")]}))
+                       :getActiveSave (fn [req]
+                                        (p/resolved #js {:activeSaveId (if (= "a@g.us" (.-chatId req)) "b" "a")
+                                                         :fenceGeneration 4}))
+                       :getAdventure (fn [req]
+                                       (p/resolved #js {:eggs #js [#js {:eggId (if (= "a@g.us" (.-chatId req)) "deferred" "deliver")
+                                                                       :saveId "a" :state "ready-to-hatch"}]}))
+                       :hatchEgg (fn [req]
+                                   (swap! hatches conj (js->clj req :keywordize-keys true))
+                                   (p/resolved #js {:registro #js {:nome "Bulbasaur" :nivel 1}}))
+                       :ackEvent (fn [id _] (swap! acks conj id) (p/resolved #js {:acked true}))}]
+      (set! http/jvm-configurado? (fn [] true))
+      (set! config/chat-autorizado? (fn ([_] true) ([_ _] true)))
+      (set! config/usuario-autorizado? (fn [& _] true))
+      (set! bloqueio/pokemon-gameplay-bloqueado? (fn [chat] (p/resolved (= chat "b@g.us"))))
+      (set! (.-renderHatchRevealCard http/jvm-media) (fn [& _] (p/resolved nil)))
+      (reset! http/cliente-jvm cliente)
+      (reset! http/cliente-whatsapp #js {:sendMessage (fn [chat text _]
+                                                        (swap! sends conj [chat text])
+                                                        (p/resolved nil))})
+      (-> (http/consultar-eventos-jvm!)
+          (p/then (fn [_]
+                    (is (= ["egg-auto-hatch:deliver"] @acks))
+                    (is (= ["deliver"] (mapv :eggId @hatches)))
+                    (is (= "a" (:saveId (first @hatches))))
+                    (is (= 4 (:fenceGeneration (first @hatches))))
+                    (is (= "c@g.us" (ffirst @sends)))
+                    (is (re-find #"SEU OVO CHOCOU" (second (first @sends))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? jvm?)
+                       (set! config/chat-autorizado? chat?)
+                       (set! config/usuario-autorizado? usuario?)
+                       (set! bloqueio/pokemon-gameplay-bloqueado? bloqueado?)
+                       (set! (.-renderHatchRevealCard http/jvm-media) render-original)
+                       (reset! http/cliente-jvm cliente-original)
+                       (reset! http/cliente-whatsapp whatsapp-original)
+                       (done)))))))

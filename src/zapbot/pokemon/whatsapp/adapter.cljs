@@ -4652,13 +4652,18 @@
              (compare-and-set! consultando-eventos? false true))
     (-> (p/let [jvm (cliente-jvm!)
                 resposta (.pendingEvents jvm #js {:limit 50})
-                eventos (js->clj (.-events resposta) :keywordize-keys true)]
+                eventos (js->clj (.-events resposta) :keywordize-keys true)
+                falhas-sistema (atom #{})]
           (when-not (vector? eventos) (throw (erro-contrato "Lista de eventos JVM inválida.")))
           (reduce
            (fn [anterior evento]
              (p/then anterior
                      (fn [_]
                        (when (and @cliente-whatsapp
+                                  ;; Ovos são independentes; os demais eventos de sistema
+                                  ;; preservam a ordem do próprio chat se um envio falhar.
+                                  (or (= "egg-auto-hatch" (:kind evento))
+                                      (not (contains? @falhas-sistema (:chatId evento))))
                                   (config/chat-autorizado? (:chatId evento))
                                   ;; Outbox de sistema (raid auto/lembrete) não tem playerId.
                                   (or (evento-sistema-outbox? evento)
@@ -4670,7 +4675,11 @@
                                                    (:chatId evento))
                                        _ (when-not (and (string? (:id evento)) (string? (:chatId evento)))
                                            (throw (erro-contrato "Identidade de evento JVM inválida.")))
-                                       ;; Bloqueio admin: ACK sem enviar (não spam; sem penalidade).
+                                       ;; Ovo é uma entrega de gameplay, não um anúncio descartável.
+                                       ;; Preserve o evento durante bloqueio para retomada segura.
+                                       _ (when (and bloqueado? (= "egg-auto-hatch" (:kind evento)))
+                                           (throw (js/Error. "egg-auto-hatch-deferred:blocked_chat")))
+                                       ;; Outros anúncios bloqueados: ACK sem enviar.
                                        _ (when-not bloqueado?
                                            (entregar-evento-jvm! evento))
                                        _ (when bloqueado?
@@ -4688,7 +4697,11 @@
                                             :eventId (:id evento)
                                             :kind (:kind evento)
                                             :result (or (.-code erro) "DELIVERY")})
-                                          (throw erro))))
+                                          ;; Sem ACK: nova tentativa no próximo ciclo. Uma falha
+                                          ;; não deve bloquear ovos ou eventos de outro chat.
+                                          (when-not (= "egg-auto-hatch" (:kind evento))
+                                            (swap! falhas-sistema conj (:chatId evento)))
+                                          nil)))
                           nil)))))
            (p/resolved nil) eventos))
         (p/catch (fn [erro]

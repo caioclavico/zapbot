@@ -13,6 +13,7 @@
             [pokemon.domain.capture :as capture]
             [pokemon.domain.collection :as coll]
             [pokemon.domain.errors :as err]
+            [pokemon.domain.egg-activity :as egg-activity]
             [pokemon.domain.evolution :as evo]
             [pokemon.domain.level-evolution :as level-evo]
             [pokemon.domain.gym :as gym]
@@ -1696,6 +1697,94 @@
                    (throw ex)))))
            returned)))
      0 (take limit (sort-by peek due)))))
+
+(defn- auto-hatch-deliverable?
+  "O evento de outro save continua pendente, mas não ocupa a janela do poller."
+  [db ev]
+  (if-not (= "egg-auto-hatch" (:kind ev))
+    true
+    (when (and (id/valid-identity-part? (:chat-id ev))
+               (id/valid-identity-part? (:player-id ev))
+               (string? (:egg-id ev)) (not (str/blank? (:egg-id ev))))
+      (let [egg (d/pull db [:egg/state :egg/save-id :egg/account-key :egg/points :egg/points-goal] [:egg/id (:egg-id ev)])
+            player (player-entity db (:chat-id ev) (:player-id ev))
+            sealed (:egg/save-id egg)]
+        (and (= (:egg/account-key egg) (id/adventure-account-key (:chat-id ev) (:player-id ev)))
+             (or (= "hatched" (:egg/state egg))
+                 (and (id/valid-slot-id? sealed)
+                      (contains? #{"incubating" "ready-to-hatch" "delivery-pending"} (:egg/state egg))
+                      (pos? (long (:egg/points-goal egg 0)))
+                      (>= (long (:egg/points egg 0)) (long (:egg/points-goal egg 0)))
+                      (= sealed (:player/active-save-id player))
+                      (or (nil? (:save-id ev)) (= sealed (:save-id ev))))))))))
+
+(defn- reconcile-egg-auto-hatch-outbox!
+  "Recupera ovos prontos sem evento (inclusive ACK antigo de chat bloqueado).
+   Não concede PI nem cria Pokémon: a entrega segue o writer/hatch canônico."
+  [conn {:keys [agora limit blocked-chat-ids blocks-ok?]
+         :or {limit 32 blocks-ok? false}}]
+  (if-not (and blocks-ok? (egg-activity/auto-hatch-enabled?))
+    0
+    (let [agora (long (or agora (System/currentTimeMillis)))
+          blocked (set blocked-chat-ids)
+          snapshot (d/db conn)
+          ;; Só ovos com a meta de PI atingida e ainda não entregues.
+          candidates (d/q '[:find ?egg-id ?chat ?player ?save
+                            :where
+                            [?e :egg/id ?egg-id]
+                            (or [?e :egg/state "incubating"]
+                                [?e :egg/state "ready-to-hatch"])
+                            [?e :egg/points ?points]
+                            [?e :egg/points-goal ?goal]
+                            [(> ?goal 0)]
+                            [(>= ?points ?goal)]
+                            [?e :egg/save-id ?save]
+                            [?e :egg/account-key ?ak]
+                            [?a :adventure-account/key ?ak]
+                            [?a :adventure-account/chat-id ?chat]
+                            [?a :adventure-account/player-id ?player]
+                            [?p :player/key ?ak]
+                            [?p :player/active-save-id ?save]]
+                          snapshot)
+          needs-event? (fn [[egg-id chat _ _]]
+                         (when-not (contains? blocked chat)
+                           (let [e (d/pull snapshot '[*]
+                                           [:pokemon-outbox/id (str "egg-auto-hatch:" egg-id)])]
+                             (or (not (present? e)) (some? (:pokemon-outbox/acked-at e))))))]
+      (reduce
+       (fn [n [egg-id chat player save]]
+         (let [db (d/db conn)
+               egg (adventure-store/egg-entity->map
+                    (d/pull db '[*] [:egg/id egg-id]) edn-read present?)
+               player-entity* (player-entity db chat player)
+               oid (str "egg-auto-hatch:" egg-id)
+               outbox (d/pull db '[*] [:pokemon-outbox/id oid])]
+           (if (and egg
+                    (contains? #{:incubating :ready-to-hatch} (:state egg))
+                    (pos? (:points-goal egg))
+                    (>= (:points egg) (:points-goal egg))
+                    (= save (:save-id egg) (:player/active-save-id player-entity*))
+                    (or (not (present? outbox)) (some? (:pokemon-outbox/acked-at outbox))))
+             (try
+               (d/transact conn
+                           {:tx-data (cond-> [[:db/cas [:egg/id egg-id] :egg/revision
+                                              (:revision egg) (:revision egg)]
+                                             [:db/cas [:player/key (id/player-key chat player)]
+                                              :player/fence-generation
+                                              (:player/fence-generation player-entity*)
+                                              (:player/fence-generation player-entity*)]
+                                             (adventure-store/auto-hatch-outbox-entity
+                                              chat player egg agora)]
+                                       (:pokemon-outbox/acked-at outbox)
+                                       (conj [:db/retract [:pokemon-outbox/id oid]
+                                              :pokemon-outbox/acked-at
+                                              (:pokemon-outbox/acked-at outbox)]))})
+               (inc n)
+               (catch Exception ex
+                 (if (anomaly-conflict? ex) n (throw ex))))
+             n)))
+       0 (take (max 0 (min 100 (long limit)))
+               (sort-by first (filter needs-event? candidates)))))))
 
 (defn- clear-chat-wild-tx
   "Remove trava de caça do chat se ainda apontar para esta batalha."
@@ -4351,8 +4440,11 @@
        :reminded reminded
        :suppressed suppressed
        :expired (filterv #(not= :noop (:acao %)) expired)}))))
-  (list-pokemon-outbox [_ limit]
-    (let [db (d/db conn)
+  (list-pokemon-outbox [_ limit-or-opts]
+    (let [{:keys [limit blocked-chat-ids]}
+          (if (map? limit-or-opts) limit-or-opts {:limit limit-or-opts})
+          blocked (set blocked-chat-ids)
+          db (d/db conn)
           rows (->> (d/q '[:find ?id ?created
                            :where
                            [?e :pokemon-outbox/id ?id]
@@ -4365,7 +4457,10 @@
                    (when-let [ev (raid-store/outbox->map
                                   (d/pull db '[*] [:pokemon-outbox/id id])
                                   present?)]
-                     (cond
+                     (when (and (auto-hatch-deliverable? db ev)
+                                (not (and (= "egg-auto-hatch" (:kind ev))
+                                          (contains? blocked (:chat-id ev)))))
+                       (cond
                        (raid-store/opened-raid-id (:id ev))
                        (let [rid (raid-store/opened-raid-id (:id ev))]
                          (if-let [media (raid-store/opened-media-from-raid
@@ -4384,7 +4479,7 @@
                            (map? combat)
                            (assoc :raid combat)))
 
-                       :else ev))))
+                       :else ev)))))
            (take (long (or limit 20)))
            vec)))
 
@@ -4870,6 +4965,9 @@
 
   (joy-return-due! [_ opts]
     (return-due-joy! conn opts))
+
+  (reconcile-egg-auto-hatch! [_ opts]
+    (reconcile-egg-auto-hatch-outbox! conn opts))
 
   (buy-item! [_ writer-ctx request]
     (let [payload (ops/shop-buy-payload request)

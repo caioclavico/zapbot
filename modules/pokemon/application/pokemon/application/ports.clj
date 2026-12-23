@@ -189,8 +189,10 @@
   (list-chats-with-starter [this]
     "Chats com ao menos um save com inicial-escolhido (reconciliação de agenda).")
 
-  (list-pokemon-outbox [this limit]
-    "Eventos pendentes (acked-at nil), ordem por created-at.")
+  (list-pokemon-outbox [this limit-or-opts]
+    "Eventos pendentes e entregáveis (acked-at nil), ordem por created-at.
+     Aceita limite numérico ou mapa {:limit n :blocked-chat-ids [...]}.
+     Ovos de chat bloqueado são adiados, sem consumir a janela de entrega.")
 
   (ack-pokemon-outbox! [this event-id agora]
     "Confirma entrega WhatsApp (idempotente).")
@@ -239,6 +241,9 @@
 
   (joy-return-due! [this opts]
     "Devolve leitos prontos ao save de origem, inclusive quando está inativo.")
+
+  (reconcile-egg-auto-hatch! [this opts]
+    "Recupera eventos de ovos prontos sem nascimento automático enfileirado.")
 
   (buy-item! [this writer-ctx request]
     "Compra 1 item do catálogo: debita moedas + credita inventário (ou expansão).")
