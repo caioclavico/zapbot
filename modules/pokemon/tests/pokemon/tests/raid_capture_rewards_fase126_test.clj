@@ -13,6 +13,7 @@
             [pokemon.domain.capture :as capture]
             [pokemon.domain.errors :as err]
             [pokemon.domain.raid :as raid]
+            [pokemon.domain.raid-counter-selection :as counter]
             [pokemon.infrastructure.datomic.store :as store]
             [pokemon.infrastructure.datomic.schema :as schema]
             [pokemon.infrastructure.http.bridge :as bridge]
@@ -440,7 +441,9 @@
     ;; Misty ativo = Onix (idx 1); Ash ativo permanece Snorlax (0).
     (active-app/set-active! s chat "misty" {:operation-id "set-m" :idx 1})
     (open! s chat rid)
-    (let [ja (tx/join-raid!
+    (let [chosen (counter/pick-best-collection-index (raid-app/get-raid s rid)
+                                                      (ports/list-collection s chat "ash" "a"))
+          ja (tx/join-raid!
               s {:chat-id chat :player-id "ash" :save-id "a"
                  :fence-generation (fence s chat "ash")
                  :operation-id "ja-auto" :auto? true :nome "Ash" :agora-ms 2})
@@ -452,19 +455,29 @@
           raid (raid-app/get-raid s rid)]
       (is (= "auto" (:mode ja)))
       (is (= "ativo" (:mode jm)))
-      ;; Auto escolhe Dragonite (melhor score) só para Ash.
-      (is (= "Dragonite" (get-in raid [:participantes "ash" :pokemon :nome])))
+      ;; A escolha depende do counter contra o chefe, não dos stats brutos.
+      ;; Esta fixture testa isolamento; o score tem suíte dedicada.
+      (is (= chosen (get-in raid [:participantes "ash" :collection-index])))
+      (is (= chosen (:collection-index ja)))
       (is (= "Onix" (get-in raid [:participantes "misty" :pokemon :nome])))
       (is (= 1 (:collection-index jm)))
-      ;; Ash reentra no lobby trocando para Snorlax — Misty intacta.
-      (let [ja2 (tx/join-raid!
+      ;; Reentrar no mesmo índice é idempotente; outro índice troca só Ash.
+      (let [same (tx/join-raid! s {:chat-id chat :player-id "ash" :save-id "a"
+                                  :fence-generation (fence s chat "ash")
+                                  :operation-id "ja-same" :collection-index chosen
+                                  :nome "Ash" :agora-ms 4})
+            idx (if (= 0 (get-in raid [:participantes "ash" :collection-index])) 2 0)
+            expected (if (= idx 0) "Snorlax" "Dragonite")
+            ja2 (tx/join-raid!
                  s {:chat-id chat :player-id "ash" :save-id "a"
                     :fence-generation (fence s chat "ash")
-                    :operation-id "ja-swap" :collection-index 0 :nome "Ash"
-                    :agora-ms 4})
+                    :operation-id "ja-swap" :collection-index idx :nome "Ash"
+                    :agora-ms 5})
             raid2 (raid-app/get-raid s rid)]
+        (is (false? (:refreshed same)))
+        (is (= chosen (get-in same [:participant :collection-index])))
         (is (true? (:refreshed ja2)))
-        (is (= "Snorlax" (get-in raid2 [:participantes "ash" :pokemon :nome])))
+        (is (= expected (get-in raid2 [:participantes "ash" :pokemon :nome])))
         (is (= "Onix" (get-in raid2 [:participantes "misty" :pokemon :nome])))))))
 
 (deftest use-active-inapto-nao-faz-fallback-silencioso
