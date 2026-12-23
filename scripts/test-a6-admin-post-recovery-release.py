@@ -2054,6 +2054,124 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         self.assertEqual(self.host.mutating_commands,[])
 
 
+    def test_aborted_reseal_exact_legacy_witness_and_successor_chain(self):
+        import a6_snapshot_window_host as snapshot
+        import a6_snapshot_archive_link as link
+        from a6_snapshot_window_producer import ORIGIN
+        from a6_production_backup import ProductionBackupError
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        baseline.reseal_baseline(authorization=baseline.COMPLETED_AUTHORIZATION,completed_window=window,**common)
+        args = {k:v for k,v in common.items() if k != "expected_topology"}
+        verify_args = {k:v for k,v in args.items() if k != "window_state"}
+        inspect = self.host._find_container
+        original_provenance = baseline.verify_active_baseline(**verify_args)["state"]["provenance"]
+        real_identity = snapshot._completed_live_identity
+        for day in (23,24):
+            cold=f"cold-fixture-{day}"
+            destination=self.host.window_state / cold
+            destination.mkdir()
+            qdir=destination/"quiescence";qdir.mkdir()
+            verified=baseline.verify_active_baseline(**verify_args)
+            before_raw=self.host.active_baseline.read_bytes()
+            sha=verified["state"]["provenance"]["checkpointSha256"]
+            intent=snapshot._completed_fields(verified,inspect(snapshot.ORIGINAL),inspect=inspect,checkpoint_sha=lambda _:sha)
+            attempt={"completedRecoveryWindow":window,"window":cold,"original":intent["original"],
+                     "project":snapshot.VM["project"],"zone":snapshot.VM["zone"],"snapshot":"odisseu-0231-cold-"+"a"*24,
+                     "startedAt":f"2026-12-{day}T07:55:00+00:00"}
+            claim=None
+            if day == 24:
+                del attempt["snapshot"]
+                attempt.update(kind=snapshot.DIAGNOSTIC_ATTEMPT_KIND,diagnosticOnly=True)
+                claim=snapshot._diagnostic_claim(verified,attempt)
+            dsha=snapshot.digest(attempt)
+            intent["attemptSha256"]=dsha
+            jvm=inspect(snapshot.ACTIVE)
+            start=jvm["State"]["StartedAt"]
+            previous={"containerId":jvm["Id"],"startedAt":start,"finishedAt":"0001-01-01T00:00:00Z",
+                      "restartCount":0,"running":True,"pid":123,"exitCode":0}
+            stopped={**previous,"finishedAt":f"2026-12-{day}T07:59:01.123456789Z","running":False,"pid":0,"exitCode":143}
+            events=[
+                {"kind":"snapshot_attempt_opened","attemptSha256":dsha},
+                {"kind":"snapshot_node_maintenance_requested"},{"kind":"snapshot_node_quiescent"},
+                {"kind":"intent","op":"snapshot-proof-jvm-exit","shutdown":True,"service":"jvm","before":previous,
+                 "phase":"quiescent","active":0,"signal":"SIGTERM"},
+                {"kind":"done","op":"snapshot-proof-jvm-exit","service":"jvm","voluntaryExit":True,"exit":stopped},
+                {"kind":"snapshot_jvm_reopen_requested"},{"kind":"snapshot_runtime_reopened","whatsappReady":True}]
+            for event, moment in zip(events,("07:55:01","07:58:15","07:58:17","07:59:01","07:59:02","08:00:00","08:00:30")):
+                event["at"]=f"2026-12-{day}T{moment}Z"
+            cold_j={"version":1,"windowId":cold,"pending":None,"deployComplete":False,"holdReleased":False,
+                    "holdRestored":False,"datomicRestored":False,"blocked":[],"steps":[],"phase":"PREPARATION",
+                    "phaseHistory":["PREPARATION"],"next":None,"lastCompleted":None,"events":events,
+                    "binding":{k:None for k in ("destination","imageSha","jvmDigest","nodeDigest","v3Protocol","vmHostname")},
+                    "vmHostname":None,"updatedAt":events[-1]["at"]}
+            jvm["State"]["StartedAt"]=f"2026-12-{day}T08:00:01.000000001Z"
+            from a6_snapshot_backup import GCE
+            source={"id":"123","name":"fixture-disk","selfLink":GCE+f"projects/{attempt['project']}/zones/{attempt['zone']}/disks/fixture-disk"}
+            rows={snapshot.ATTEMPT:attempt,snapshot.COMPLETED_INTENT:intent,ORIGIN:{"attempt":dsha,"origin":source,"requestId":"fixture"},
+                  snapshot.RUNTIME:{"attempt":dsha,"jvm":jvm["Id"],"node":intent["live"]["node"]["id"]}}
+            if day == 24:
+                intent["diagnosticOnly"]=True
+                intent["additional"]={"name":"fixture-additional"}
+                rows[ORIGIN]={"attempt":dsha,"origin":source,"diagnosticOnly":True}
+                rows[snapshot.DIAGNOSTIC_INTENT]={"attemptSha256":dsha}
+                pre={**cold_j,"events":events[:5],"updatedAt":events[4]["at"]}
+                started={"attemptSha256":dsha,"journalSha256":snapshot.digest(pre),"exitSha256":snapshot.digest(stopped),
+                         "sourceManifestSha256":"a"*64}
+                from a6_post_v3_backup import diagnostic_audit_summary,COUNTS,CHECKS
+                summary=diagnostic_audit_summary({"status":"BLOCKED","blocked":0,"blockedReasons":{},
+                     **{k:3 for k in COUNTS},**{k:True for k in CHECKS},"pokemonIdentityVerified":False})
+                rows[snapshot.DIAGNOSTIC_STARTED]=started
+                rows[snapshot.DIAGNOSTIC_RECEIPT]={**started,"summary":summary}
+            class FakeBook:
+                def read(self,key):
+                    if key == snapshot._diagnostic_claim_name(window):return claim
+                    return rows.get(key)
+            for name in rows: (destination/name).touch()
+            (qdir/snapshot.JOURNAL).touch();(qdir/"a6-window.lock").touch()
+            def seal():
+                return baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION,
+                    snapshot_window=cold,aborted=True,**args)
+            with patch.object(snapshot,"backup_window",return_value=destination),patch.object(snapshot,"Book",return_value=FakeBook()), \
+                 patch.object(snapshot,"_aborted_cold_lock_identity",return_value=((1,2),(1,3))), \
+                 patch.object(snapshot,"_private_read",side_effect=lambda *_:json.dumps(cold_j).encode()), \
+                 patch.object(snapshot,"_completed_live_identity",side_effect=lambda i:real_identity({k:v for k,v in i.items() if k != "additional"},inspect=inspect,checkpoint_sha=lambda _:sha)), \
+                 patch.object(link,"ComputeRead") as provider:
+                provider.return_value.project=attempt["project"];provider.return_value.zone=attempt["zone"]
+                provider.return_value.disk.return_value={**source,"status":"READY"}
+                provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_permission_denied")
+                if day == 23:
+                    with self.assertRaises(baseline.BaselineError): seal()
+                    self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
+                    provider.return_value.snapshot.side_effect=None
+                    provider.return_value.snapshot.return_value={"name":attempt["snapshot"]}
+                    with self.assertRaises(baseline.BaselineError): seal()
+                    provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
+                else:
+                    # New typed diagnostic has no resource name: provider GET
+                    # snapshot must never occur even under restrictive IAM.
+                    original_claim=claim
+                    claim={**claim,"priorBaselineSha256":"0"*64}
+                    with self.assertRaises(baseline.BaselineError): seal()
+                    claim=original_claim
+                # A source seal or unexpected evidence prevents even a read-only reseal.
+                source=destination/snapshot.COLD;source.touch()
+                with self.assertRaises(baseline.BaselineError): seal()
+                source.unlink()
+                stopped["exitCode"]=137
+                with self.assertRaises(baseline.BaselineError): seal()
+                stopped["exitCode"]=143
+                self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
+                self.assertTrue(seal()["sealed"])
+                self.assertTrue(seal()["idempotent"])
+                if day == 24:provider.return_value.snapshot.assert_not_called()
+            final=baseline.verify_active_baseline(**verify_args)
+            self.assertNotIn("completedSnapshotReopen",final)
+            self.assertFalse(final["completedSnapshotAbortedReopen"]["evidence"]["snapshotAuthority"])
+            self.assertEqual(final["completedSnapshotAbortedReopen"]["evidence"]["diagnosticReceiptSha256"],
+                             snapshot.digest(rows[snapshot.DIAGNOSTIC_RECEIPT]) if day == 24 else None)
+            self.assertEqual(final["state"]["provenance"],original_provenance)
+        self.assertEqual(self.host.mutating_commands,[])
+
     def test_completed_reconciliation_previous_identity_heap_origin_and_temporal_adversaries(self):
         from a6_production_deploy import shutdown_state
         common, window, journal, write_journal, prior, receipt = self._completed_fixture()

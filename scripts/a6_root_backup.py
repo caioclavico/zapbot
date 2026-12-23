@@ -336,6 +336,7 @@ def cli(argv=None):
     actions = {
         '--snapshot-proof-begin': 'begin',
         '--snapshot-proof-source': 'source',
+        '--snapshot-proof-diagnose-source': 'diagnose-source',
         '--snapshot-proof-submit': 'submit',
         '--snapshot-proof-seal': 'seal',
         '--snapshot-proof-finish': 'finish',
@@ -354,6 +355,7 @@ def cli(argv=None):
     completed_actions = {
         '--snapshot-proof-begin-completed': 'begin-completed',
         '--snapshot-proof-begin-completed-both': 'begin-completed-both',
+        '--snapshot-proof-begin-completed-diagnostic': 'begin-completed-diagnostic',
         '--snapshot-proof-park-completed': 'park-completed',
         '--snapshot-proof-return-completed-names': 'return-completed-names',
     }
