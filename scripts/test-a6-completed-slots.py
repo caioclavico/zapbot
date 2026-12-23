@@ -218,6 +218,12 @@ class CompletedSlotsTests(unittest.TestCase):
         summary=diagnostic_audit_summary(audit)
         self.assertEqual(summary["blockedReasons"],{"partial-v3-progress":1})
         self.assertEqual(summary["unclassifiedBlocked"],1)
+        camel=diagnostic_audit_summary({**audit,"blocked":4,"blockedReasons":{"progressiveXpInvalid":2,"partialV3Progress":2}})
+        self.assertEqual(camel["blockedReasons"],{"partial-v3-progress":2,"progressive-xp-invalid":2})
+        self.assertEqual(camel["unclassifiedBlocked"],0)
+        with self.assertRaises(ProductionBackupError):
+            diagnostic_audit_summary({**audit,"blockedReasons":{"partialV3Progress":1,"partial-v3-progress":1}})
+
         self.assertNotIn("secret-player-name",json.dumps(summary))
         self.assertNotIn("fullSha256",summary)
         check_only={**audit,"blocked":0,"blockedReasons":{},"historicalReceiptVerified":False}

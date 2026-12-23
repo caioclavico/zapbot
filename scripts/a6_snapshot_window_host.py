@@ -736,6 +736,52 @@ def _aborted_cold_lock_identity(qdir):
     return ((parent.st_dev,parent.st_ino),(lock.st_dev,lock.st_ino))
 
 
+def _verified_prior_aborted_exit(prior_baseline, claim, before):
+    """For a running JVM Docker may retain FinishedAt from the prior stop.
+    Accept only the exact previous root-witnessed exit, never a date alone.
+    """
+    from a6_operational_baseline import (ARCHIVE_DIR,HISTORICAL_ORIGIN,_checked_seal,
+        _private_root_file,_verify_completed_origin,_docker_timestamp,sha256_bytes)
+    previous = prior_baseline.get("completedSnapshotAbortedReopen")
+    evidence = (previous or {}).get("evidence") or {}
+    need(type(previous) is dict and set(previous) == {"snapshotWindow","evidence"}
+         and previous["snapshotWindow"] == claim["priorAbortedWindow"]
+         and digest(evidence) == claim["priorAbortedEvidenceSha256"]
+         and evidence.get("snapshotAuthority") is False
+         and evidence.get("diagnosticReceiptSha256") is None,
+         "snapshot_aborted_prior_exit_unverified")
+    parent_sha = prior_baseline.get("previousBaselineSha256")
+    need(type(parent_sha) is str and HASH.fullmatch(parent_sha), "snapshot_aborted_prior_exit_unverified")
+    parent_path = ARCHIVE_DIR / ("snapshot-predecessor-"+parent_sha+".json")
+    raw_parent = _private_root_file(parent_path)
+    parent = _checked_seal(raw_parent)
+    need(str(parent_path) == prior_baseline.get("previousBaselinePath")
+         and sha256_bytes(raw_parent) == parent_sha and parent["sequence"]+1 == prior_baseline["sequence"]
+         and parent.get("completedSnapshotAbortedReopen") is None
+         and parent.get("completedSnapshotReopen") is None,
+         "snapshot_aborted_prior_exit_unverified")
+    _verify_completed_origin(parent,HISTORICAL_ORIGIN)
+    _verify_completed_origin(prior_baseline,HISTORICAL_ORIGIN)
+    # First aborted window is a legacy snapshot-capable attempt, hence still
+    # requires authenticated 404, exact intent, root journal, origin and locks.
+    need(completed_aborted_snapshot_reopen_check(previous["snapshotWindow"],parent,prior_baseline["state"]) == evidence,
+         "snapshot_aborted_prior_exit_unverified")
+    destination=backup_window(BACKUP_ROOT,previous["snapshotWindow"])
+    raw=_private_read(destination/"quiescence"/JOURNAL,512*1024)
+    need(hashlib.sha256(raw).hexdigest() == evidence["reopenJournalSha256"],
+         "snapshot_aborted_prior_exit_unverified")
+    exit_state=json.loads(raw)["events"][4]["exit"]
+    old_jvm=parent["state"]["jvm"]
+    need(exit_state["containerId"] == before["containerId"] == old_jvm["containerId"]
+         and exit_state["startedAt"] == old_jvm["startedAt"]
+         and exit_state["restartCount"] == before["restartCount"] == old_jvm["restartCount"]
+         and exit_state["finishedAt"] == before["finishedAt"]
+         and _docker_timestamp(exit_state["startedAt"]) < _docker_timestamp(exit_state["finishedAt"])
+              < _docker_timestamp(before["startedAt"]),
+         "snapshot_aborted_prior_exit_unverified")
+    return True
+
+
 def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, observed_state):
     """Only a completed-origin cold attempt reopened before any source/submit authority."""
     from a6_operational_baseline import _docker_timestamp
@@ -813,7 +859,7 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
     ident = baseline_jvm["containerId"]
     rc = baseline_jvm["restartCount"]
     need(set(before) == set(stopped) == {"containerId","startedAt","finishedAt","restartCount","running","pid","exitCode"}
-         and before.get("exitCode") == 0 and before.get("finishedAt") == "0001-01-01T00:00:00Z"
+         and before.get("exitCode") == 0
          and e3.get("op") == e4.get("op") == "snapshot-proof-jvm-exit"
          and e3.get("shutdown") is True and e3.get("service") == e4.get("service") == "jvm"
          and e3.get("phase") == "quiescent" and e3.get("active") == 0 and e3.get("signal") == "SIGTERM"
@@ -823,6 +869,9 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
          and before.get("running") is True and type(before.get("pid")) is int and before["pid"] > 0
          and stopped.get("running") is False and stopped.get("pid") == 0 and stopped.get("exitCode") in (0,143),
          "snapshot_aborted_shutdown_witness_invalid")
+    need(before["finishedAt"] == "0001-01-01T00:00:00Z" or
+         (diagnostic_only and _verified_prior_aborted_exit(prior_baseline,claim,before)),
+         "snapshot_aborted_prior_exit_unverified")
     times = [_docker_timestamp(e["at"]) for e in ev]
     need(times == sorted(times) and j.get("updatedAt") == ev[-1]["at"]
          and _docker_timestamp(start) < _docker_timestamp(stopped["finishedAt"]) <= times[4]

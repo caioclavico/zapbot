@@ -2066,6 +2066,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         inspect = self.host._find_container
         original_provenance = baseline.verify_active_baseline(**verify_args)["state"]["provenance"]
         real_identity = snapshot._completed_live_identity
+        fixtures={}
         for day in (23,24):
             cold=f"cold-fixture-{day}"
             destination=self.host.window_state / cold
@@ -2089,6 +2090,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             start=jvm["State"]["StartedAt"]
             previous={"containerId":jvm["Id"],"startedAt":start,"finishedAt":"0001-01-01T00:00:00Z",
                       "restartCount":0,"running":True,"pid":123,"exitCode":0}
+            if day == 24:previous["finishedAt"]=fixtures["cold-fixture-23"][1]["events"][4]["exit"]["finishedAt"]
             stopped={**previous,"finishedAt":f"2026-12-{day}T07:59:01.123456789Z","running":False,"pid":0,"exitCode":143}
             events=[
                 {"kind":"snapshot_attempt_opened","attemptSha256":dsha},
@@ -2122,18 +2124,21 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                      **{k:3 for k in COUNTS},**{k:True for k in CHECKS},"pokemonIdentityVerified":False})
                 rows[snapshot.DIAGNOSTIC_STARTED]=started
                 rows[snapshot.DIAGNOSTIC_RECEIPT]={**started,"summary":summary}
+            fixtures[cold]=(rows,cold_j)
             class FakeBook:
+                def __init__(self,path):self.path=Path(path)
                 def read(self,key):
                     if key == snapshot._diagnostic_claim_name(window):return claim
-                    return rows.get(key)
+                    return fixtures.get(self.path.name,({},{}))[0].get(key)
             for name in rows: (destination/name).touch()
             (qdir/snapshot.JOURNAL).touch();(qdir/"a6-window.lock").touch()
             def seal():
                 return baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION,
                     snapshot_window=cold,aborted=True,**args)
-            with patch.object(snapshot,"backup_window",return_value=destination),patch.object(snapshot,"Book",return_value=FakeBook()), \
+            with patch.object(snapshot,"backup_window",side_effect=lambda _,w:self.host.window_state/w),patch.object(snapshot,"Book",side_effect=FakeBook), \
                  patch.object(snapshot,"_aborted_cold_lock_identity",return_value=((1,2),(1,3))), \
-                 patch.object(snapshot,"_private_read",side_effect=lambda *_:json.dumps(cold_j).encode()), \
+                 patch.object(snapshot,"_private_read",side_effect=lambda path,_:json.dumps(fixtures[Path(path).parent.parent.name][1]).encode()), \
+                 patch.object(baseline,"ARCHIVE_DIR",common["archive_dir"]),patch.object(baseline,"HISTORICAL_ORIGIN",common["origin_path"]), \
                  patch.object(snapshot,"_completed_live_identity",side_effect=lambda i:real_identity({k:v for k,v in i.items() if k != "additional"},inspect=inspect,checkpoint_sha=lambda _:sha)), \
                  patch.object(link,"ComputeRead") as provider:
                 provider.return_value.project=attempt["project"];provider.return_value.zone=attempt["zone"]
@@ -2153,6 +2158,16 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                     claim={**claim,"priorBaselineSha256":"0"*64}
                     with self.assertRaises(baseline.BaselineError): seal()
                     claim=original_claim
+                    stale=previous["finishedAt"]
+                    previous["finishedAt"]="2026-12-23T07:59:01.123456788Z"
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    previous["finishedAt"]=stale
+                    old_event=fixtures["cold-fixture-23"][1]["events"][4]["exit"]
+                    old_exit=old_event["finishedAt"]
+                    old_event["finishedAt"]="2026-12-23T07:59:01.123456788Z"
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    old_event["finishedAt"]=old_exit
+                    provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
                 # A source seal or unexpected evidence prevents even a read-only reseal.
                 source=destination/snapshot.COLD;source.touch()
                 with self.assertRaises(baseline.BaselineError): seal()
@@ -2163,7 +2178,9 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
                 self.assertTrue(seal()["sealed"])
                 self.assertTrue(seal()["idempotent"])
-                if day == 24:provider.return_value.snapshot.assert_not_called()
+                if day == 24:
+                    self.assertTrue(provider.return_value.snapshot.call_count > 0)
+                    self.assertTrue(all(call.args == ("odisseu-0231-cold-"+"a"*24,) for call in provider.return_value.snapshot.call_args_list))
             final=baseline.verify_active_baseline(**verify_args)
             self.assertNotIn("completedSnapshotReopen",final)
             self.assertFalse(final["completedSnapshotAbortedReopen"]["evidence"]["snapshotAuthority"])
