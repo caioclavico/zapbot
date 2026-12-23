@@ -1309,7 +1309,11 @@
                                {:tentativas (inc tentativas)
                                 :capturou capturou?
                                 :frambo-preparada false}))
-        liberar? (raid/deve-liberar-ponteiro? raid-pos agora)
+        liberar? (and (raid/deve-liberar-ponteiro? raid-pos agora)
+                      (= (:raid-id raid)
+                         (:chat-active-raid/raid-id
+                          (d/pull db [:chat-active-raid/raid-id]
+                                  [:chat-active-raid/chat-id chat-id]))))
         clear-ptr (when liberar?
                     [[:db/retract [:chat-active-raid/chat-id chat-id]
                       :chat-active-raid/raid-id (:raid-id raid)]])]
@@ -1363,7 +1367,11 @@
         rev (long (:save/revision save 0))
         operation-id (:operation-id request)
         phash (:payload-hash request)
-        liberar? (boolean (:pointer-cleared? outcome))
+        liberar? (and (:pointer-cleared? outcome)
+                      (= (:raid-id raid)
+                         (:chat-active-raid/raid-id
+                          (d/pull db [:chat-active-raid/raid-id]
+                                  [:chat-active-raid/chat-id chat-id]))))
         clear-ptr (when liberar?
                     [[:db/retract [:chat-active-raid/chat-id chat-id]
                       :chat-active-raid/raid-id (:raid-id raid)]])

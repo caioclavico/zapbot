@@ -1,0 +1,169 @@
+(ns pokemon.tests.raid-pending-capture-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [datomic.client.api :as d]
+            [odisseu.persistence.datomic :as persistence]
+            [pokemon.application.bridge-reads :as reads]
+            [pokemon.application.bridge-tx :as tx]
+            [pokemon.application.collection :as collection]
+            [pokemon.application.ports :as ports]
+            [pokemon.application.raid :as raid-app]
+            [pokemon.application.raid-auto :as raid-auto]
+            [pokemon.application.reward :as reward]
+            [pokemon.application.trainer :as trainer]
+            [pokemon.domain.errors :as err]
+            [pokemon.domain.raid :as raid]
+            [pokemon.infrastructure.datomic.store :as store]))
+
+(defn- fresh!
+  []
+  (let [client (persistence/client {:system "raid-pending-capture-test"
+                                    :storage-dir ".datomic-local/raid-pending-capture-test"})
+        name (str (java.util.UUID/randomUUID))
+        conn (persistence/ensure-db! client name)
+        s (store/make-store conn)]
+    (trainer/bootstrap! s)
+    [s conn]))
+
+(defn- boot! [s chat player]
+  (trainer/create-trainer! s {:chat-id chat :player-id player})
+  (collection/adicionar-pokemon!
+   s chat player {:nome "Machamp" :species "machamp" :hp 220 :ataque 150
+                   :defesa 80 :atq-esp 80 :def-esp 80 :veloc 50
+                   :tipos ["fighting"] :nivel 20 :raridade "raro"
+                   :golpes [{:nome-exibicao "Brick Break" :tipo "fighting"
+                             :poder 80 :classe :fisico}]} 220 nil)
+  (doseq [[item qty] [["ultra-bola" 8] ["fruta" 3]]]
+    (reward/admin-seed-reward! s {:operation-id (str "seed-" chat "-" player "-" item)
+                                 :chat-id chat :player-id player :save-id "a"
+                                 :item {:item-id item :qty qty}})))
+
+(defn- writer [s chat player op agora]
+  {:chat-id chat :player-id player :save-id (ports/active-save-id s chat player)
+   :fence-generation (:fence-generation (ports/get-player s chat player) 0)
+   :operation-id op :agora-ms agora})
+
+(defn- open! [s chat rid now]
+  (tx/open-raid! s (merge (writer s chat "ash" rid now)
+                        {:raid-id rid :ginasio "pedra" :liga "iniciante"})))
+
+(defn- win! [s conn chat rid now]
+  (tx/join-raid! s (merge (writer s chat "ash" (str rid "-join") (+ now 1))
+                         {:raid-id rid :collection-index 0}))
+  (tx/start-raid! s (merge (writer s chat "ash" (str rid "-start") (+ now 2)) {:raid-id rid}))
+  ;; Fixture sintética: simular último HP do chefe, mantendo o turno real
+  ;; de vitória, recompensas/outbox, captura e prazo sem flutuação aleatória.
+  (d/transact conn {:tx-data [[:db/add [:raid/id rid] :raid/hp-chefe 1]]})
+  (let [res (tx/raid-attack! s (merge (writer s chat "ash" (str rid "-win") (+ now 3))
+                                     {:raid-id rid :expected-turn-index 0 :move-index 0
+                                      :rng {:accuracy 0 :raid-damage-var 15}}))]
+    (is (:venceu res))
+    (raid-app/get-raid s rid)))
+
+(defn- ids [data]
+  (mapv #(get-in % [:raid :raid-id]) (:capturas-pendentes data)))
+
+(defn- qty [s chat player item]
+  (->> (ports/list-inventory s chat player "a")
+       (filter #(= item (:item-id %))) (map :qty) (reduce + 0)))
+
+(defn- error-code [f]
+  (try (f) nil (catch Exception e (err/error-code e))))
+
+(deftest novas-raids-nao-roubam-capturas-nem-ponteiro
+  (let [[s conn] (fresh!)
+        chat "grupo-a" another "grupo-b"
+        t0 1000]
+    (boot! s chat "ash")
+    (boot! s chat "misty")
+    (boot! s another "ash")
+    (open! s chat "manual-1" t0)
+    (let [old (win! s conn chat "manual-1" t0)
+          first-exp (:captura-expira old)
+          t1 (+ t0 10)]
+      (is (= ["manual-1"] (ids (reads/active-raid s chat "ash" {:agora-ms t1}))))
+      (is (empty? (ids (reads/active-raid s chat "misty" {:agora-ms t1}))))
+      (is (empty? (ids (reads/active-raid s another "ash" {:agora-ms t1}))))
+      (raid-auto/upsert-schedule! s {:chat-id chat :enabled true
+                                    :distribution "interval" :interval-ms (* 60 60 1000)
+                                    :next-at t1 :ginasio-index 0 :agora-ms t1})
+      (let [spawn (raid-auto/tick! s {:chat-id chat :global-enabled? true :agora-ms t1})
+            auto-id (:raid-id (raid-app/active-raid s chat))
+            data (reads/active-raid s chat "ash" {:agora-ms (+ t1 1)})]
+        (is (= :spawn (:acao (first (:spawned spawn)))))
+        (is (not= "manual-1" auto-id))
+        (is (= auto-id (get-in data [:raid :raid-id])))
+        (is (= ["manual-1"] (ids data)))
+        (is (= :raid_chat_busy (error-code #(open! s chat "deve-falhar" (+ t1 1)))))
+        ;; Ganhar também a auto e abrir outra manual no mesmo período.
+        (win! s conn chat auto-id (+ t1 2))
+        (open! s chat "manual-2" (+ t1 12))
+        (let [agora (+ t1 13)
+              data2 (reads/active-raid s chat "ash" {:agora-ms agora})
+              balls (qty s chat "ash" "ultra-bola")
+              before-save (ports/get-save s chat "ash" "a")
+              before-count (count (ports/list-collection s chat "ash" "a"))
+              cap (merge (writer s chat "ash" "cap-antiga" agora)
+                         {:raid-id "manual-1" :bola "ultra-bola" :roll 0})]
+          (is (= "manual-2" (get-in data2 [:raid :raid-id])))
+          (is (= ["manual-1" auto-id] (ids data2)))
+          (is (= first-exp (:captura-expira (raid-app/get-raid s "manual-1"))))
+          (is (= :raid_capture_unavailable
+                 (error-code #(tx/raid-capture! s (merge (writer s another "ash" "foreign" agora)
+                                                         {:raid-id "manual-1" :bola "ultra-bola" :roll 0})))))
+          (is (= :not_in_raid
+                 (error-code #(tx/raid-capture! s (merge (writer s chat "misty" "other-player" agora)
+                                                         {:raid-id "manual-1" :bola "ultra-bola" :roll 0})))))
+          (is (:capturou (tx/raid-capture! s cap)))
+          (is (:duplicate (tx/raid-capture! s cap)))
+          (is (some? (error-code #(tx/raid-capture! s (assoc cap :raid-id auto-id)))))
+          (is (= (dec balls) (qty s chat "ash" "ultra-bola")))
+          (is (= (inc before-count) (count (ports/list-collection s chat "ash" "a"))))
+          (is (= (select-keys before-save [:coins :pe-raids])
+                 (select-keys (ports/get-save s chat "ash" "a") [:coins :pe-raids])))
+          (is (= "manual-2" (:raid-id (raid-app/active-raid s chat))))
+          (is (= [auto-id] (ids (reads/active-raid s chat "ash" {:agora-ms agora}))))
+          (is (empty? (ids (reads/active-raid s chat "ash"
+                                             {:agora-ms (:captura-expira (raid-app/get-raid s auto-id))}))))
+          (is (= :raid_capture_unavailable
+                 (error-code #(tx/raid-capture! s (merge (writer s chat "ash" "expired"
+                                                   (:captura-expira (raid-app/get-raid s auto-id)))
+                                                     {:raid-id auto-id :bola "ultra-bola" :roll 0})))))
+          (is (= (dec balls) (qty s chat "ash" "ultra-bola")))
+          (trainer/switch-save! s chat "ash" "b")
+          (is (empty? (ids (reads/active-raid s chat "ash" {:agora-ms agora}))))
+          (is (= :raid_save_mismatch
+                 (error-code #(tx/raid-capture! s (merge (writer s chat "ash" "save-errado" agora)
+                                                         {:raid-id auto-id :bola "ultra-bola" :roll 0}))))))))))
+
+
+(deftest frambo-e-liberacao-na-captura-anterior
+  (let [[s conn] (fresh!)
+        chat "grupo-fruta"
+        _ (boot! s chat "ash")
+        _ (open! s chat "antiga" 1000)
+        _ (win! s conn chat "antiga" 1000)
+        _ (open! s chat "nova" 1020)
+        now 1021
+        fruta (qty s chat "ash" "fruta")
+        bola (qty s chat "ash" "ultra-bola")
+        prep (merge (writer s chat "ash" "prep-antiga" now) {:raid-id "antiga"})
+        cap (merge (writer s chat "ash" "falha-antiga" now)
+                   {:raid-id "antiga" :bola "ultra-bola" :roll 99})
+        release (merge (writer s chat "ash" "release-antiga" now) {:raid-id "antiga"})
+        events-before (raid-auto/pending-events s {:limit 100})]
+    (tx/raid-frambo-prepare! s prep)
+    (is (:duplicate (tx/raid-frambo-prepare! s prep)))
+    (is (= fruta (qty s chat "ash" "fruta")))
+    (is (get-in (first (:capturas-pendentes
+                        (reads/active-raid s chat "ash" {:agora-ms now})))
+                [:captura-ui :frambo-preparada]))
+    (is (false? (:capturou (tx/raid-capture! s cap))))
+    (is (:duplicate (tx/raid-capture! s cap)))
+    (is (= (dec fruta) (qty s chat "ash" "fruta")))
+    (is (= (dec bola) (qty s chat "ash" "ultra-bola")))
+    (is (:liberou (tx/raid-release! s release)))
+    (is (:duplicate (tx/raid-release! s release)))
+    (is (empty? (ids (reads/active-raid s chat "ash" {:agora-ms now}))))
+    (is (= "nova" (:raid-id (raid-app/active-raid s chat))))
+    (is (= events-before (raid-auto/pending-events s {:limit 100})))
+    (is (= (dec bola) (qty s chat "ash" "ultra-bola")))))
