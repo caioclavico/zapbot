@@ -2078,6 +2078,11 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             attempt={"completedRecoveryWindow":window,"window":cold,"original":intent["original"],
                      "project":snapshot.VM["project"],"zone":snapshot.VM["zone"],"snapshot":"odisseu-0231-cold-"+"a"*24,
                      "startedAt":f"2026-12-{day}T07:55:00+00:00"}
+            claim=None
+            if day == 24:
+                del attempt["snapshot"]
+                attempt.update(kind=snapshot.DIAGNOSTIC_ATTEMPT_KIND,diagnosticOnly=True)
+                claim=snapshot._diagnostic_claim(verified,attempt)
             dsha=snapshot.digest(attempt)
             intent["attemptSha256"]=dsha
             jvm=inspect(snapshot.ACTIVE)
@@ -2107,6 +2112,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             if day == 24:
                 intent["diagnosticOnly"]=True
                 intent["additional"]={"name":"fixture-additional"}
+                rows[ORIGIN]={"attempt":dsha,"origin":source,"diagnosticOnly":True}
                 rows[snapshot.DIAGNOSTIC_INTENT]={"attemptSha256":dsha}
                 pre={**cold_j,"events":events[:5],"updatedAt":events[4]["at"]}
                 started={"attemptSha256":dsha,"journalSha256":snapshot.digest(pre),"exitSha256":snapshot.digest(stopped),
@@ -2117,7 +2123,9 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 rows[snapshot.DIAGNOSTIC_STARTED]=started
                 rows[snapshot.DIAGNOSTIC_RECEIPT]={**started,"summary":summary}
             class FakeBook:
-                def read(self,key): return rows.get(key)
+                def read(self,key):
+                    if key == snapshot._diagnostic_claim_name(window):return claim
+                    return rows.get(key)
             for name in rows: (destination/name).touch()
             (qdir/snapshot.JOURNAL).touch();(qdir/"a6-window.lock").touch()
             def seal():
@@ -2131,12 +2139,20 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 provider.return_value.project=attempt["project"];provider.return_value.zone=attempt["zone"]
                 provider.return_value.disk.return_value={**source,"status":"READY"}
                 provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_permission_denied")
-                with self.assertRaises(baseline.BaselineError): seal()
-                self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
-                provider.return_value.snapshot.side_effect=None
-                provider.return_value.snapshot.return_value={"name":attempt["snapshot"]}
-                with self.assertRaises(baseline.BaselineError): seal()
-                provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
+                if day == 23:
+                    with self.assertRaises(baseline.BaselineError): seal()
+                    self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
+                    provider.return_value.snapshot.side_effect=None
+                    provider.return_value.snapshot.return_value={"name":attempt["snapshot"]}
+                    with self.assertRaises(baseline.BaselineError): seal()
+                    provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
+                else:
+                    # New typed diagnostic has no resource name: provider GET
+                    # snapshot must never occur even under restrictive IAM.
+                    original_claim=claim
+                    claim={**claim,"priorBaselineSha256":"0"*64}
+                    with self.assertRaises(baseline.BaselineError): seal()
+                    claim=original_claim
                 # A source seal or unexpected evidence prevents even a read-only reseal.
                 source=destination/snapshot.COLD;source.touch()
                 with self.assertRaises(baseline.BaselineError): seal()
@@ -2147,6 +2163,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
                 self.assertTrue(seal()["sealed"])
                 self.assertTrue(seal()["idempotent"])
+                if day == 24:provider.return_value.snapshot.assert_not_called()
             final=baseline.verify_active_baseline(**verify_args)
             self.assertNotIn("completedSnapshotReopen",final)
             self.assertFalse(final["completedSnapshotAbortedReopen"]["evidence"]["snapshotAuthority"])

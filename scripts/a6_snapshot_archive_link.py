@@ -88,6 +88,7 @@ def origin_fields(*, failed_window=None, completed_window=None):
 
 
 def read_origin(document):
+    _need(not isinstance(document, dict) or "diagnosticOnly" not in document, "snapshot_diagnostic_no_snapshot_authority")
     _need(isinstance(document, dict) and
           len({"failedWindow", "completedRecoveryWindow"} & document.keys()) == 1,
           "snapshot_archive_origin_required")

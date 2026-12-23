@@ -247,6 +247,49 @@ class CompletedSlotsTests(unittest.TestCase):
                 with self.assertRaises(ProductionBackupError):
                     w.seal_cold_source(lambda _:self.fail("replay audit"),stable=lambda:True,diagnostic_only=True)
 
+    def test_diagnostic_global_claim_blocks_second_name_and_generic_snapshot_origin(self):
+        import tempfile
+        from a6_snapshot_archive_link import read_origin
+        from a6_snapshot_backup import GCE
+        verified={"verified":True,"baselineSha256":"1"*64,
+                  "state":{"provenance":{"kind":"canonical-completed-recovery-v1","windowId":"gha-123"}},
+                  "completedSnapshotAbortedReopen":{"snapshotWindow":"cold-original","evidence":
+                     {"completedWindow":"gha-123","snapshotAuthority":False,"diagnosticReceiptSha256":None}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            books={}
+            def book(path):return books.setdefault(Path(path),FakeBook())
+            project,zone=host.VM["project"],host.VM["zone"]
+            source={"id":"123","name":"fixture","selfLink":GCE+f"projects/{project}/zones/{zone}/disks/fixture","status":"READY"}
+            provider=SimpleNamespace(project=project,zone=zone,disk=lambda name:source)
+            with patch.object(host,"Book",side_effect=book),patch.object(host.os,"geteuid",return_value=0):
+                first=root/"cold-diagnostic-one"
+                result=host._open_diagnostic_attempt(first,verified=verified,provider=provider,source_disk="fixture",
+                                                    original=doc(),stable=lambda:True)
+                self.assertFalse(result["snapshotAuthority"])
+                attempt=book(first).read(host.ATTEMPT)
+                self.assertNotIn("snapshot",attempt);self.assertNotIn("nonce",attempt)
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_diagnostic_no_snapshot_authority"):
+                    read_origin(attempt)
+                self.assertNotIn("requestId",book(first).read("snapshot-attempt-origin.json"))
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_diagnostic_already_authorized_once"):
+                    host._open_diagnostic_attempt(root/"cold-diagnostic-two",verified=verified,provider=provider,
+                        source_disk="fixture",original=doc(),stable=lambda:True)
+                self.assertFalse((root/"cold-diagnostic-two").exists())
+                claim=book(root).read(host._diagnostic_claim_name("gha-123"))
+                self.assertEqual(claim["priorBaselineSha256"],verified["baselineSha256"])
+                self.assertEqual(claim["attemptSha256"],digest(attempt))
+
+    def test_diagnostic_precheck_failure_still_attempts_official_reopen(self):
+        w=object.__new__(host.HostWindow)
+        w.book=FakeBook()
+        with patch.object(w,"read_quiescence",side_effect=ProductionBackupError("cold_precheck_failed")), \
+             patch.object(w,"reopen") as reopen,patch.object(w,"seal_cold_source") as audit:
+            with self.assertRaisesRegex(ProductionBackupError,"cold_precheck_failed"):
+                w.diagnose_and_reopen(stable=lambda:True)
+            reopen.assert_called_once()
+            audit.assert_not_called()
+
     def test_no_unrestricted_operator_or_unrecognized_root_verb(self):
         import a6_root_backup
         from io import StringIO
