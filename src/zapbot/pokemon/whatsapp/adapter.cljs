@@ -4359,17 +4359,20 @@
                           :modo modo
                           :nome player-name})
               texto (.formatGymChallengeStart jvm-present data prefix)
-              battle (.-battle data)]
+              battle (.-battle data)
+              ;; Render pós-TX: aguardar a imagem (ou nil no fallback) antes
+              ;; de montar o envelope; uma Promise não contém base64.
+              img (render-seguro! ctx "pokemon_jvm_media_liga"
+                    #(.renderHuntArena jvm-media
+                        #js {:gymId (or alvo "campeao")
+                             :pokemonX (some-> battle .-pokemonX)
+                             :pokemonO (some-> battle .-pokemonO)
+                             :caption texto}))]
         (envelope-turno pedido
-                        (turno-apresentado
-                         (str texto "\n\n📌 `" prefix " " modo " atk 1`")
-                         battle player-id)
-                        (render-seguro! ctx "pokemon_jvm_media_liga"
-                          #(.renderHuntArena jvm-media
-                              #js {:gymId (or alvo "campeao")
-                                   :pokemonX (some-> battle .-pokemonX)
-                                   :pokemonO (some-> battle .-pokemonO)
-                                   :caption texto}))))
+                       (turno-apresentado
+                        (str texto "\n\n📌 `" prefix " " modo " atk 1`")
+                        battle player-id)
+                       img))
 
       :else
       (envelope-jvm pedido
