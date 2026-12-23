@@ -17,6 +17,7 @@
             [pokemon.domain.capacity :as capacity]
             [pokemon.domain.errors :as err]
             [pokemon.domain.gym :as gym]
+            [pokemon.domain.identities :as ids]
             [pokemon.domain.hunt :as hunt]
             [pokemon.domain.joy :as joy]
             [pokemon.domain.mundo :as mundo]
@@ -687,10 +688,10 @@
         save (when slot (ports/get-save store chat-id player-id slot))
         insignias (or (:ginasios save) {})
         agora (long (or agora-ms (System/currentTimeMillis)))
-        rows (mapv (fn [g]
-                     (let [ocup (gym-app/get-occupation store chat-id (:id g))]
-                       (gym-catalog-row g insignias ocup agora)))
-                   gym/ginasios)
+        occupations (mapv (fn [g] [g (gym-app/get-occupation store chat-id (:id g))])
+                          gym/ginasios)
+        rows (mapv (fn [[g ocup]] (gym-catalog-row g insignias ocup agora)) occupations)
+        player-key (ids/player-key chat-id player-id)
         progress (vec (or (:elite-progress save) []))
         champion (league/champion store chat-id)]
     {:chat-id chat-id
@@ -700,7 +701,10 @@
      :liga {:elite-completa? (gym/elite-completa? progress)
             :proximo-elite (select-keys (gym/proximo-elite progress) [:nome])
             :campeao (when champion (select-keys champion [:nome]))}
-     :gym-defense-count (:gym-defense-count player 0)
+     ;; Derivar do próprio catálogo renderizado: distingue posse atual de
+     ;; histórico/insígnia e não propaga o contador cacheado após temporada.
+     ;; Limite é por treinador/grupo, incluindo o caso legado de outro save.
+     :gym-defense-count (count (filter #(= player-key (:player-key (second %))) occupations))
      :insignias insignias
      :desafio-habilitado (gym/challenges-enabled?)
      :desafio-bloqueio (when-not (gym/challenges-enabled?)
