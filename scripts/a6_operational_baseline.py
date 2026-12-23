@@ -193,19 +193,65 @@ def _announcer_lock(lock_path: Path):
         os.close(fd)
 
 
+def _window_lock_identity(path: Path, operator) -> bool:
+    """Accept the owner's private window lock, including the audited 0660
+    form only when its group is demonstrably dedicated to this operator.
+    Never change host permissions, owners, group membership or lock inode.
+    """
+    import pwd
+    import grp
+    try:
+        current = pwd.getpwnam("caioclavico")
+        parent = path.parent.lstat()
+        gid = operator.pw_gid
+        uid = operator.pw_uid
+        if ((current.pw_name, current.pw_uid, current.pw_gid) != ("caioclavico", uid, gid)
+                or not path.parent.is_absolute() or path.parent.resolve(strict=True) != path.parent
+                or not stat.S_ISDIR(parent.st_mode) or stat.S_IMODE(parent.st_mode) != 0o700
+                or (parent.st_uid, parent.st_gid) != (uid, gid)):
+            return False
+        groups = [g for g in grp.getgrall() if g.gr_gid == gid]
+        group = grp.getgrgid(gid)
+        if (len(groups) != 1 or groups[0] != group or group.gr_name != current.pw_name
+                or any(name != current.pw_name for name in group.gr_mem)):
+            return False
+        accounts = pwd.getpwall()
+        if not accounts or len({a.pw_name for a in accounts}) != len(accounts) or sum(
+                a.pw_name == current.pw_name and a.pw_uid == uid and a.pw_gid == gid for a in accounts) != 1:
+            return False
+        for a in accounts:
+            primary_or_supplemental = os.getgrouplist(a.pw_name, a.pw_gid)
+            if not isinstance(primary_or_supplemental, list) or a.pw_gid not in primary_or_supplemental:
+                return False
+            if a.pw_gid == gid or gid in primary_or_supplemental:
+                if (a.pw_name, a.pw_uid, a.pw_gid) != (current.pw_name, uid, gid):
+                    return False
+        return True
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
 @contextlib.contextmanager
-def _completed_existing_lock(path: Path, owner: int):
+def _completed_existing_lock(path: Path, owner: int, *, window_operator=None):
     """Lock the existing inode and keep checking the name still denotes it."""
+    path = Path(path)
+    if window_operator is not None:
+        _need(path.name == "a6-window.lock" and owner == window_operator.pw_uid
+              and _window_lock_identity(path, window_operator), "baseline_completed_window_lock_identity_untrusted")
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
     held = False
     def valid(st):
-        return (stat.S_ISREG(st.st_mode) and st.st_uid == owner and st.st_nlink == 1
-                and not st.st_mode & 0o022)
+        common = stat.S_ISREG(st.st_mode) and st.st_uid == owner and st.st_nlink == 1
+        if window_operator is not None:
+            return (common and st.st_gid == window_operator.pw_gid
+                    and stat.S_IMODE(st.st_mode) in (0o600, 0o660))
+        return common and not st.st_mode & 0o022
     def stable():
         try:
             fd_info, named = os.fstat(fd), path.lstat()
-            return held and valid(fd_info) and valid(named) and (
-                fd_info.st_dev, fd_info.st_ino) == (named.st_dev, named.st_ino)
+            return (held and valid(fd_info) and valid(named)
+                    and (fd_info.st_dev, fd_info.st_ino) == (named.st_dev, named.st_ino)
+                    and (window_operator is None or _window_lock_identity(path, window_operator)))
         except OSError:
             return False
     try:
@@ -222,6 +268,13 @@ def _completed_existing_lock(path: Path, owner: int):
             with contextlib.suppress(OSError):
                 fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+
+def _hold_protected_now(hold_reader=None):
+    if hold_reader is None:
+        from a6_operational_window import github_hold
+        hold_reader = github_hold().read
+    return hold_reader() == "true"
 
 
 def _default_runner(args, timeout: int = 30):
@@ -493,6 +546,60 @@ def _root_completed_gate(window: str) -> tuple[dict, dict, dict]:
         raise BaselineError("baseline_completed_root_gate_unverified") from exc
 
 
+def _docker_timestamp(value: str) -> tuple[int, int]:
+    """Docker RFC3339Nano UTC only; keep all nanoseconds for ordering."""
+    from datetime import datetime, timezone
+    _need(type(value) is str, "baseline_completed_timestamp_invalid")
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z", value)
+    _need(match is not None, "baseline_completed_timestamp_invalid")
+    try:
+        instant = datetime.strptime(match[1], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise BaselineError("baseline_completed_timestamp_invalid") from exc
+    return int(instant.timestamp()), int((match[2] or "").ljust(9, "0"))
+
+
+def _completed_heap_probe(runner, jvm_doc: dict) -> int:
+    """Re-observe effective heap, pinned to the root gate's container ID."""
+    from a6_jvm_memory_recovery import (probe_live_jvm_effective_heap,
+        JVM_TARGET_HEAP_BYTES, JVM_TARGET_MEMORY_BYTES)
+    ident = jvm_doc.get("Id")
+    _need(runner is not None and HEX64.fullmatch(str(ident)) is not None,
+          "baseline_completed_heap_identity_unverified")
+    def identity(doc):
+        st = doc.get("State") or {}
+        _need(doc.get("Name") == "/odisseu-a6-jvm"
+              and doc.get("Id") == ident and doc.get("Image") == jvm_doc.get("Image")
+              and st.get("Running") is True and st.get("Status") == "running"
+              and type(st.get("Pid")) is int and st["Pid"] > 0
+              and (st.get("Health") or {}).get("Status") == "healthy"
+              and type(doc.get("RestartCount")) is int
+              and (doc.get("HostConfig") or {}).get("Memory") == JVM_TARGET_MEMORY_BYTES,
+              "baseline_completed_heap_identity_unverified")
+        return (doc["Id"], doc["Image"], st.get("StartedAt"), st["Pid"], doc["RestartCount"])
+    def inspect():
+        result = runner(["docker", "inspect", "--type=container", ident])
+        rows = json.loads(result.stdout) if result.returncode == 0 else []
+        _need(type(rows) is list and len(rows) == 1,
+              "baseline_completed_heap_identity_unverified")
+        return identity(rows[0])
+    expected = identity(jvm_doc)
+    _need(inspect() == expected, "baseline_completed_heap_identity_drift")
+    def pinned(argv):
+        # Existing official probe emits only two exact read operations. Never
+        # run by mutable name; nothing else goes through this adapter.
+        _need(argv[:3] == ["docker", "exec", "odisseu-a6-jvm"],
+              "baseline_completed_heap_probe_scope_refused")
+        return runner([*argv[:2], ident, *argv[3:]])
+    try:
+        heap = probe_live_jvm_effective_heap(pinned, ["docker"])
+    except DeployError as exc:
+        raise BaselineError("baseline_completed_effective_heap_unverified") from exc
+    _need(heap == JVM_TARGET_HEAP_BYTES and inspect() == expected,
+          "baseline_completed_effective_heap_unverified")
+    return heap
+
+
 def _completed_binding(window: str, journal: dict, predecessor: dict,
                        normalization: dict, plan: dict, proof: dict, gate: dict,
                        node_doc: dict, jvm_doc: dict, node_rev: str, jvm_rev: str,
@@ -582,6 +689,7 @@ def _completed_binding(window: str, journal: dict, predecessor: dict,
         d = by_name["/odisseu-a6-" + role]
         _need(d.get("Id") == row["containerId"] and d.get("Image") == row["imageDigest"],
               "baseline_completed_origin_documents_mismatch")
+    heap_bytes = _completed_heap_probe(runner, jvm_doc)
     if previous_docs is not None:
         from a6_retained_rollback import ArchiveError, fingerprint
         from a6_production_deploy import shutdown_state, shutdown_witness
@@ -593,9 +701,25 @@ def _completed_binding(window: str, journal: dict, predecessor: dict,
                   "baseline_completed_rollback_pair_mismatch")
             try:
                 fingerprint(doc, role)
-                _need(runner is not None and shutdown_witness(SimpleNamespace(data=journal),
-                    shutdown_state(runner, ["docker"], doc["Id"]), role),
-                    "baseline_completed_previous_shutdown_unwitnessed")
+                exit_state = shutdown_state(runner, ["docker"], doc["Id"])
+                _need(exit_state.get("containerId") == row["containerId"]
+                      and exit_state.get("startedAt") == row.get("startedAt")
+                      and type(row.get("restartCount")) is int
+                      and exit_state.get("restartCount") == row["restartCount"]
+                      and exit_state.get("exitCode") in ((0,) if role == "node" else (0, 143))
+                      and exit_state.get("running") is False and exit_state.get("pid") == 0
+                      and exit_state.get("startedAt") == doc["State"].get("StartedAt")
+                      and exit_state.get("finishedAt") == doc["State"].get("FinishedAt")
+                      and exit_state.get("exitCode") == doc["State"].get("ExitCode")
+                      and exit_state.get("restartCount") == doc.get("RestartCount"),
+                      "baseline_completed_previous_generation_mismatch")
+                successor = node_doc if role == "node" else jvm_doc
+                _need(_docker_timestamp(exit_state["startedAt"])
+                      < _docker_timestamp(exit_state["finishedAt"])
+                      <= _docker_timestamp(successor["State"]["StartedAt"]),
+                      "baseline_completed_previous_exit_order_invalid")
+                _need(shutdown_witness(SimpleNamespace(data=journal), exit_state, role),
+                      "baseline_completed_previous_shutdown_unwitnessed")
                 image = runner(["docker", "image", "inspect", doc["Image"]])
                 images = json.loads(image.stdout) if image.returncode == 0 else []
                 _need(type(images) is list and len(images) == 1 and images[0].get("Id") == doc["Image"]
@@ -605,7 +729,12 @@ def _completed_binding(window: str, journal: dict, predecessor: dict,
                     "baseline_completed_previous_image_unverified")
             except (ArchiveError, DeployError) as exc:
                 raise BaselineError("baseline_completed_rollback_pair_untrusted") from exc
+        _need(_docker_timestamp(jvm_doc["State"]["StartedAt"])
+                  <= _docker_timestamp(previous_docs["node"]["State"]["FinishedAt"])
+                  <= _docker_timestamp(node_doc["State"]["StartedAt"]),
+                  "baseline_completed_pair_cutover_order_invalid")
     return {"windowId": window, "imageSha": node_rev, "rollbackSha": plan["rollbackSha"],
+            "effectiveJvmMaxHeapBytes": heap_bytes,
             "planSha256": digest(plan), "proofSha256": proof["proofSha256"],
             "gateSha256": gate["gateSha256"], "manifestSha256": proof["manifestSha256"],
             "liveContainers": gate["containers"],
@@ -619,7 +748,16 @@ def _completed_archive_paths(archive_dir: Path, previous_sha: str, journal_sha: 
             Path(archive_dir) / ("completed-checkpoint-" + journal_sha + ".json"))
 
 
-def _existing_completed_context(active_path: Path, archive_dir: Path):
+def _verify_completed_origin(doc: dict, origin_path: Path):
+    _need(doc.get("originBaselinePath") == str(origin_path)
+          and HEX64.fullmatch(str(doc.get("originBaselineSha256"))) is not None
+          and Path(origin_path).exists(), "baseline_completed_origin_chain_unverified")
+    origin = _private_root_file(Path(origin_path))
+    _need(sha256_bytes(origin) == doc["originBaselineSha256"],
+          "baseline_completed_origin_chain_unverified")
+
+
+def _existing_completed_context(active_path: Path, archive_dir: Path, origin_path: Path):
     # The only implicit recovery path is a previously sealed root-owned
     # reconciliation; never take an arbitrary window from the current journal.
     if not Path(active_path).exists():
@@ -631,14 +769,35 @@ def _existing_completed_context(active_path: Path, archive_dir: Path):
     if provenance.get("kind") != "canonical-completed-recovery-v1":
         return None
     _checked_seal(raw_active)
+    _verify_completed_origin(active, origin_path)
     prior_sha, journal_sha = provenance.get("predecessorSha256"), provenance.get("checkpointSha256")
     prev_path, journal_path = _completed_archive_paths(archive_dir, str(prior_sha), str(journal_sha))
     prev_raw = _private_root_file(prev_path)
     journal_raw = _private_root_file(journal_path, 524_288)
     previous = _checked_seal(prev_raw)
     _need(sha256_bytes(prev_raw) == prior_sha and sha256_bytes(journal_raw) == journal_sha
-          and previous["sequence"] < active["sequence"]
           and previous.get("originBaselineSha256") == active.get("originBaselineSha256"),
+          "baseline_completed_archive_integrity_mismatch")
+    _verify_completed_origin(previous, origin_path)
+    # Verify every allowed step in the root chain, rather than allowing any
+    # earlier sequence. Initial recovery has one edge; snapshot reseal adds one.
+    recovery_seal = active
+    if active.get("completedSnapshotReopen") is not None:
+        parent_sha = active.get("previousBaselineSha256")
+        _need(HEX64.fullmatch(str(parent_sha)) is not None, "baseline_completed_snapshot_archive_invalid")
+        parent_path = Path(archive_dir) / ("snapshot-predecessor-" + parent_sha + ".json")
+        parent_raw = _private_root_file(parent_path)
+        recovery_seal = _checked_seal(parent_raw)
+        _need(active.get("previousBaselinePath") == str(parent_path)
+              and sha256_bytes(parent_raw) == parent_sha
+              and recovery_seal["sequence"] + 1 == active["sequence"]
+              and recovery_seal.get("completedSnapshotReopen") is None
+              and recovery_seal.get("state", {}).get("provenance") == provenance,
+              "baseline_completed_snapshot_archive_invalid")
+        _verify_completed_origin(recovery_seal, origin_path)
+    _need(recovery_seal.get("previousBaselinePath") == str(prev_path)
+          and recovery_seal.get("previousBaselineSha256") == prior_sha
+          and previous["sequence"] + 1 == recovery_seal["sequence"],
           "baseline_completed_archive_integrity_mismatch")
     return {"predecessor": prev_raw, "journal": journal_raw,
             "window": provenance.get("windowId"), "committed": provenance}
@@ -651,6 +810,7 @@ def _verify_canonical_transition_evidence(
     recovery_root: Path = RECOVERY_ROOT,
     active_path: Path = ACTIVE_BASELINE,
     archive_dir: Path = ARCHIVE_DIR,
+    origin_path: Path = HISTORICAL_ORIGIN,
     completed_context=None,
     node_rev=None,
     jvm_rev=None,
@@ -669,7 +829,7 @@ def _verify_canonical_transition_evidence(
     if matches:
         _need(completed_context is None, "baseline_completed_transition_not_required")
         return {"kind": "canonical-production-pair", "normalizationReceipt": receipt}
-    context = completed_context or _existing_completed_context(active_path, archive_dir)
+    context = completed_context or _existing_completed_context(active_path, archive_dir, origin_path)
     _need(context is not None and rec is not None, "baseline_normalization_receipt_mismatch")
     prior_raw, journal_raw = context["predecessor"], context["journal"]
     predecessor = _checked_seal(prior_raw)
@@ -754,6 +914,7 @@ def observe_validated_state(
     panel_config: Path = PANEL_CONFIG,
     active_path: Path = ACTIVE_BASELINE,
     archive_dir: Path = ARCHIVE_DIR,
+    origin_path: Path = HISTORICAL_ORIGIN,
     completed_context=None,
 ) -> dict:
     try:
@@ -917,7 +1078,7 @@ def observe_validated_state(
     else:
         provenance = _verify_canonical_transition_evidence(
             node_doc, jvm_doc, recovery_root=recovery_root,
-            active_path=active_path, archive_dir=archive_dir, completed_context=completed_context,
+            active_path=active_path, archive_dir=archive_dir, origin_path=origin_path, completed_context=completed_context,
             node_rev=node_rev, jvm_rev=jvm_rev, live_vm=vm, runner=runner,
             previous_docs={role: by_name.get("odisseu-a6-" + role + "-previous") for role in ("node", "jvm")},
         )
@@ -997,12 +1158,14 @@ def reseal_baseline(
         announcer_lock = _announcer_lock(lock_path)
     else:
         import pwd
-        operator_uid = pwd.getpwnam("caioclavico").pw_uid
+        operator = pwd.getpwnam("caioclavico")
+        operator_uid = operator.pw_uid
         st = window_state.lstat()
         _need(window_state.is_absolute() and window_state.resolve(strict=True) == window_state
               and stat.S_ISDIR(st.st_mode) and st.st_uid == operator_uid
               and stat.S_IMODE(st.st_mode) == 0o700, "baseline_completed_window_directory_untrusted")
-        window_lock = _completed_existing_lock(window_state / "a6-window.lock", owner=operator_uid)
+        window_lock = _completed_existing_lock(window_state / "a6-window.lock", owner=operator_uid,
+                                                window_operator=operator)
         announcer_lock = _completed_existing_lock(lock_path, owner=ROOT_UID)
     if completed_window is not None:
         _need(lock_path.is_file() and not lock_path.is_symlink()
@@ -1017,8 +1180,8 @@ def reseal_baseline(
         if completed_window is not None:
             prior_raw = _private_root_file(Path(active_path), 262_144)
             prior = _checked_seal(prior_raw)
-            _need(prior.get("originBaselineSha256") is not None
-                  and chain.get("originBaselineSha256") == prior["originBaselineSha256"],
+            _verify_completed_origin(prior, origin_path)
+            _need(chain.get("originBaselineSha256") == prior["originBaselineSha256"],
                   "baseline_completed_origin_chain_unverified")
             previous = (prior.get("state") or {}).get("provenance") or {}
             if previous.get("kind") == "canonical-completed-recovery-v1":
@@ -1034,7 +1197,7 @@ def reseal_baseline(
             completed_context = {"predecessor": prior_raw, "journal": raw_journal, "window": completed_window}
         def observe():
             return observe_validated_state(expected_topology=expected_topology, guard_dir=guard_dir,
-                active_path=active_path, archive_dir=archive_dir, completed_context=completed_context,
+                active_path=active_path, archive_dir=archive_dir, origin_path=origin_path, completed_context=completed_context,
                 **observe_kwargs)
         before = observe()
         if completed_context is None and (before.get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1":
@@ -1103,9 +1266,13 @@ def reseal_baseline(
         else:
             _write_once_root(archive_file, encoded, mode=0o644)
         if completed_context is not None:
-            _need(locks_held() and _private_root_file(Path(active_path)) == prior_raw
-                  and _read_completed_journal(journal_path, operator_uid) == raw_journal,
-                  "baseline_completed_prewrite_evidence_drift")
+            # The durable archive write may take time; a previously sampled
+            # HOLD/identity isn't permission to swap the active pointer.
+            _need(observe() == before and locks_held()
+                  and _private_root_file(Path(active_path)) == prior_raw
+                  and _read_completed_journal(journal_path, operator_uid) == raw_journal
+                  and locks_held() and _hold_protected_now(observe_kwargs.get("hold_reader"))
+                  and locks_held(), "baseline_completed_prewrite_evidence_drift")
         _atomic_replace_root(Path(active_path), encoded, mode=0o644)
         return {
             "sealed": True,
@@ -1132,7 +1299,7 @@ def _snapshot_reopened_state(prior: dict, live: dict) -> None:
     comparable = lambda row: {k: v for k, v in row.items() if k not in ("startedAt", "restartCount")}
     _need(comparable(old_jvm) == comparable(new_jvm)
           and isinstance(old_jvm.get("startedAt"), str) and isinstance(new_jvm.get("startedAt"), str)
-          and new_jvm["startedAt"] > old_jvm["startedAt"]
+          and _docker_timestamp(new_jvm["startedAt"]) > _docker_timestamp(old_jvm["startedAt"])
           and type(old_jvm.get("restartCount")) is int and type(new_jvm.get("restartCount")) is int
           and new_jvm["restartCount"] >= old_jvm["restartCount"],
           "baseline_completed_snapshot_jvm_drift")
@@ -1181,20 +1348,21 @@ def reseal_completed_after_snapshot(
           "baseline_completed_snapshot_not_authorized")
     _need(re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}", snapshot_window) is not None,
           "baseline_completed_snapshot_window_invalid")
-    operator_uid = pwd.getpwnam("caioclavico").pw_uid
+    operator = pwd.getpwnam("caioclavico")
+    operator_uid = operator.pw_uid
     window_state = Path(window_state)
     info = window_state.lstat()
     _need(window_state.is_absolute() and window_state.resolve(strict=True) == window_state
           and stat.S_ISDIR(info.st_mode) and info.st_uid == operator_uid
           and stat.S_IMODE(info.st_mode) == 0o700, "baseline_completed_window_directory_untrusted")
-    with _completed_existing_lock(window_state / "a6-window.lock", operator_uid) as win, \
+    with _completed_existing_lock(window_state / "a6-window.lock", operator_uid, window_operator=operator) as win, \
             _completed_existing_lock(Path(guard_dir) / "announcer-resume.lock", ROOT_UID) as announce:
         active_path, archive_dir = Path(active_path), Path(archive_dir)
         prior_raw = _private_root_file(active_path)
         prior = _checked_seal(prior_raw)
         def observe():
             return observe_validated_state(expected_topology="canonical", guard_dir=guard_dir,
-                active_path=active_path, archive_dir=archive_dir, **observe_kwargs)
+                active_path=active_path, archive_dir=archive_dir, origin_path=origin_path, **observe_kwargs)
         before = observe()
         old_snapshot = prior.get("completedSnapshotReopen")
         if isinstance(old_snapshot, dict) and old_snapshot.get("snapshotWindow") == snapshot_window:
@@ -1217,8 +1385,8 @@ def reseal_completed_after_snapshot(
         _snapshot_reopened_state(prior, before)
         evidence = _snapshot_reopen_evidence(snapshot_window, prior, before)
         chain = _load_prior_chain(active_path=active_path, origin_path=origin_path)
-        _need(prior.get("originBaselineSha256") is not None
-              and chain.get("originBaselineSha256") == prior["originBaselineSha256"],
+        _verify_completed_origin(prior, origin_path)
+        _need(chain.get("originBaselineSha256") == prior["originBaselineSha256"],
               "baseline_completed_origin_chain_unverified")
         prior_sha = sha256_bytes(prior_raw)
         predecessor_path = archive_dir / ("snapshot-predecessor-" + prior_sha + ".json")
@@ -1243,8 +1411,11 @@ def reseal_completed_after_snapshot(
             record = existing
         else:
             _write_once_root(archive_file, canonical_bytes(record), mode=0o644)
-        _need(win() and announce() and _private_root_file(active_path) == prior_raw,
-              "baseline_completed_snapshot_prewrite_drift")
+        final = observe()
+        _need(final == before and _snapshot_reopen_evidence(snapshot_window, prior, final) == evidence
+              and win() and announce() and _private_root_file(active_path) == prior_raw
+              and win() and announce() and _hold_protected_now(observe_kwargs.get("hold_reader"))
+              and win() and announce(), "baseline_completed_snapshot_prewrite_drift")
         _atomic_replace_root(active_path, canonical_bytes(record))
         return {"sealed": True, "sequence": record["sequence"], "topology": before["topology"],
                 "botVersion": before["botVersion"], "baselineSha256": record["baselineSha256"],
@@ -1268,7 +1439,9 @@ def verify_active_baseline(
     body = {k: v for k, v in doc.items() if k != "baselineSha256"}
     _need(isinstance(claimed_sha, str) and HEX64.fullmatch(claimed_sha) is not None
           and sha256_json(body) == claimed_sha, "baseline_active_integrity_mismatch")
-    if Path(origin_path).exists() and doc.get("originBaselineSha256") is not None:
+    if (doc.get("state", {}).get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1":
+        _verify_completed_origin(doc, origin_path)
+    elif Path(origin_path).exists() and doc.get("originBaselineSha256") is not None:
         origin_raw = _private_root_file(Path(origin_path), 262_144)
         _need(sha256_bytes(origin_raw) == doc["originBaselineSha256"], "baseline_origin_integrity_mismatch")
 
@@ -1283,7 +1456,7 @@ def verify_active_baseline(
               and parent.get("originBaselineSha256") == doc.get("originBaselineSha256"),
               "baseline_completed_snapshot_archive_invalid")
     live = observe_validated_state(expected_topology=expected_topology, guard_dir=guard_dir,
-                                  active_path=active_path, archive_dir=archive_dir, **observe_kwargs)
+                                  active_path=active_path, archive_dir=archive_dir, origin_path=origin_path, **observe_kwargs)
     sealed_state = doc.get("state") or {}
     _need(live["topology"] == sealed_state.get("topology")
           and live["botVersion"] == sealed_state.get("botVersion")

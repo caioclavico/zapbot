@@ -110,6 +110,8 @@ class SimulatedHost:
         self.hold = "true"
         self.whatsapp_state = "READY"
         self.bot_version = "0.23.0"
+        self.jvm_effective_heap = 2 * 1024 ** 3
+        self.heap_probe_targets = []
         self.jvm_phase = "open"
         self.node_phase = "open"
         self.scope_opener_active = True
@@ -680,6 +682,13 @@ class SimulatedHost:
                 return subprocess.CompletedProcess(args, 0, json.dumps(found), "")
 
             if sub == "exec":
+                if cmd[3:] == ["cat", "/proc/1/cmdline"] or ("jinfo" in cmd[3:] and "MaxHeapSize" in cmd[3:]):
+                    self.heap_probe_targets.append(cmd[2])
+                    if cmd[2] != self._find_container("odisseu-a6-jvm")["Id"]:
+                        return subprocess.CompletedProcess(args, 1, "", "mutable name refused")
+                    if "jinfo" in cmd[3:]:
+                        return subprocess.CompletedProcess(args, 0, f"-XX:MaxHeapSize={self.jvm_effective_heap}\n", "")
+                    return subprocess.CompletedProcess(args, 0, "java\x00-Xmx256m\x00-Xmx2g\x00clojure.main\x00", "")
                 cname = cmd[2]
                 doc = self._find_container(cname)
                 if doc is None or not doc["State"]["Running"]:
@@ -1731,14 +1740,17 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             new = copy.deepcopy(d)
             new["Id"], new["Image"] = newid, digest_
             new["Config"]["Labels"]["org.opencontainers.image.revision"] = REV_0231
-            new["State"].update(StartedAt="2026-12-22T08:00:00Z")
+            new["State"].update(StartedAt="2026-12-22T08:00:00Z" if role=="jvm" else "2026-12-22T09:00:00Z")
+            if role == "jvm":
+                new["HostConfig"]["Memory"] = 3 * 1024 ** 3
             host.containers[newid] = new
             containers[role] = newid
             d["Name"] += "-previous"
             d["Created"] = "2026-12-20T00:00:00Z"
             d["HostConfig"]["RestartPolicy"]["Name"] = "no"
             d["State"].update(Running=False, Status="exited", Pid=0, ExitCode=exit_,
-                              FinishedAt="2026-12-22T07:00:00Z", Health={"Status":"unhealthy"})
+                              FinishedAt="2026-12-22T07:00:00Z" if role=="jvm" else "2026-12-22T08:30:00Z",
+                              Health={"Status":"unhealthy"})
             events.append({"kind":"done","voluntaryExit":True,"service":role,
                            "exit":shutdown_state(host.runner,["docker"],original)})
         host.bot_version = "0.23.1"
@@ -1774,7 +1786,13 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         write_journal(journal)
         (host.guard_dir / "announcer-resume.lock").touch(mode=0o600)
         import types
-        for context_patch in (patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=os.geteuid())),
+        operator = types.SimpleNamespace(pw_name="caioclavico", pw_uid=os.geteuid(), pw_gid=host.window_state.stat().st_gid)
+        group = types.SimpleNamespace(gr_name="caioclavico",gr_gid=operator.pw_gid,gr_mem=[])
+        for context_patch in (patch("pwd.getpwnam", return_value=operator),
+                              patch("pwd.getpwall", return_value=[operator]),
+                              patch("grp.getgrgid", return_value=group),
+                              patch("grp.getgrall", return_value=[group]),
+                              patch("os.getgrouplist", return_value=[operator.pw_gid]),
                               patch.object(baseline, "_root_completed_gate", return_value=(plan,proof,gate))):
             context_patch.start()
             self.addCleanup(context_patch.stop)
@@ -1941,6 +1959,17 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         with patch.object(snapshot,"completed_snapshot_reopen_check", create=True, return_value=evidence) as check:
             with self.assertRaisesRegex(baseline.BaselineError,"not_authorized"):
                 baseline.reseal_completed_after_snapshot(authorization=baseline.AUTHORIZATION,snapshot_window=cold,**args)
+            archive_write = baseline._write_once_root
+            def flip_snapshot(path, data, **kwargs):
+                archive_write(path,data,**kwargs)
+                if path.name.startswith("baseline-snapshot-"):
+                    self.host.hold = "false"
+            with patch.object(baseline,"_write_once_root",side_effect=flip_snapshot), \
+                 self.assertRaisesRegex(baseline.BaselineError,"hold_not_protected"):
+                baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_SNAPSHOT_AUTHORIZATION,
+                                                         snapshot_window=cold,**args)
+            self.assertEqual(self.host.active_baseline.read_bytes(),prior_raw)
+            self.host.hold = "true"
             result = baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_SNAPSHOT_AUTHORIZATION,
                                                               snapshot_window=cold,**args)
             self.assertGreaterEqual(check.call_count,2)
@@ -1953,6 +1982,173 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         verified = baseline.verify_active_baseline(**verify_args)
         self.assertTrue(verified["verified"])
         self.assertEqual(verified["completedSnapshotReopen"]["evidence"],evidence)
+        self.assertEqual(self.host.mutating_commands, [])
+
+
+    def test_completed_reconciliation_previous_identity_heap_origin_and_temporal_adversaries(self):
+        from a6_production_deploy import shutdown_state
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        args = {"authorization":baseline.COMPLETED_AUTHORIZATION, "completed_window":window, **common}
+        original = copy.deepcopy(self.host.containers)
+        node_old = CANON_SOURCE_ID
+        def attempt(edit, reason):
+            self.host.containers = copy.deepcopy(original)
+            changed = copy.deepcopy(journal)
+            edit(self.host.containers[node_old])
+            for event in changed["events"]:
+                if event["service"] == "node":
+                    event["exit"] = shutdown_state(self.host.runner, ["docker"], node_old)
+            write_journal(changed)
+            with self.assertRaisesRegex(baseline.BaselineError,reason):
+                baseline.reseal_baseline(**args)
+            self.assertEqual(self.host.active_baseline.read_bytes(), prior)
+        attempt(lambda d:d["State"].update(ExitCode=143), "previous_generation_mismatch")
+        attempt(lambda d:d["State"].update(StartedAt="2026-12-22T09:10:00Z",FinishedAt="2026-12-22T10:00:00Z"), "previous_generation_mismatch")
+        attempt(lambda d:d.update(RestartCount=1), "previous_generation_mismatch")
+        attempt(lambda d:d["State"].update(FinishedAt="2026-12-22T09:00:00.000000001Z"), "previous_exit_order_invalid")
+        attempt(lambda d:d["State"].update(FinishedAt="2026-12-22T07:01:00Z"), "pair_cutover_order_invalid")
+        self.host.containers = copy.deepcopy(original)
+        write_journal(journal)
+        self.host.jvm_effective_heap = 256 * 1024 * 1024
+        with self.assertRaisesRegex(baseline.BaselineError,"effective_heap_unverified"):
+            baseline.reseal_baseline(**args)
+        self.host.jvm_effective_heap = 2 * 1024 ** 3
+        self.assertTrue(baseline.reseal_baseline(**args)["sealed"])
+        jvm_id = self.host._find_container("odisseu-a6-jvm")["Id"]
+        self.assertTrue(self.host.heap_probe_targets)
+        self.assertEqual(set(self.host.heap_probe_targets),{jvm_id})
+        self.host.origin_baseline.unlink()
+        verify_args = {k:v for k,v in common.items() if k!="window_state"}
+        with self.assertRaisesRegex(baseline.BaselineError,"origin_chain_unverified"):
+            baseline.verify_active_baseline(**verify_args)
+        self.assertEqual(self.host.mutating_commands, [])
+
+    def test_completed_utc_nanosecond_order_and_untrusted_timestamps(self):
+        parse = baseline._docker_timestamp
+        self.assertLess(parse("2026-12-23T01:00:00Z"),parse("2026-12-23T01:00:00.000000001Z"))
+        self.assertEqual(parse("2026-12-23T01:00:00.1Z"),parse("2026-12-23T01:00:00.100000000Z"))
+        for invalid in ("2026-02-30T01:00:00Z","2026-12-23T01:00:00+00:00",
+                        "2026-12-23T01:00:00.0000000001Z", None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(baseline.BaselineError,"timestamp_invalid"):
+                parse(invalid)
+
+    def test_completed_archive_swap_refuses_hold_drift(self):
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        args = {"authorization":baseline.COMPLETED_AUTHORIZATION,"completed_window":window,**common}
+        write_archive = baseline._write_once_root
+        def flip(path, data, **kwargs):
+            write_archive(path,data,**kwargs)
+            if path.name.startswith("baseline-completed-"):
+                self.host.hold = "false"
+        with patch.object(baseline,"_write_once_root",side_effect=flip), \
+             self.assertRaisesRegex(baseline.BaselineError,"hold_not_protected"):
+            baseline.reseal_baseline(**args)
+        self.assertEqual(self.host.active_baseline.read_bytes(),prior)
+        self.host.hold = "true"
+        self.assertTrue(baseline.reseal_baseline(**args)["sealed"])
+        self.assertEqual(self.host.mutating_commands, [])
+
+
+    def test_completed_heap_probe_detects_live_process_drift_and_archive_chain_rewrite(self):
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        args = {"authorization":baseline.COMPLETED_AUTHORIZATION,"completed_window":window,**common}
+        jvm = self.host._find_container("odisseu-a6-jvm")
+        original_pid = jvm["State"]["Pid"]
+        runner = common["runner"]
+        def replaced_after_probe(argv):
+            result = runner(argv)
+            if "jinfo" in argv:
+                jvm["State"]["Pid"] = original_pid+1
+            return result
+        with self.assertRaisesRegex(baseline.BaselineError,"effective_heap_unverified"):
+            baseline.reseal_baseline(**{**args,"runner":replaced_after_probe})
+        self.assertEqual(self.host.active_baseline.read_bytes(),prior)
+        jvm["State"]["Pid"] = original_pid
+        self.assertTrue(baseline.reseal_baseline(**args)["sealed"])
+        active = self.host.active_baseline.read_bytes()
+        doc = json.loads(active)
+        # Simulate a validly hashed, but forked root record: don't merely accept
+        # a lower sequence or any archived predecessor with the same origin.
+        forged = {**doc,"previousBaselinePath":"/not-the-root-archive"}
+        forged.pop("baselineSha256")
+        forged["baselineSha256"] = baseline.sha256_json(forged)
+        self.host.active_baseline.write_bytes(baseline.canonical_bytes(forged))
+        with self.assertRaisesRegex(baseline.BaselineError,"archive_integrity_mismatch"):
+            baseline.verify_active_baseline(**{k:v for k,v in common.items() if k!="window_state"})
+        self.assertEqual(self.host.mutating_commands, [])
+
+
+    def test_dedicated_window_lock_exact_modes_and_negative_identities(self):
+        import pwd
+        import types
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        lock = self.host.window_state / "a6-window.lock"
+        operator = pwd.getpwnam("caioclavico")
+        owner = operator.pw_uid
+        def acquire():
+            return baseline._completed_existing_lock(lock, owner, window_operator=operator)
+        for mode in (0o600,0o660):
+            os.chmod(lock,mode)
+            with acquire() as held:
+                self.assertTrue(held())
+        for mode in (0o644,0o666,0o640,0o770):
+            os.chmod(lock,mode)
+            with self.subTest(mode=oct(mode)), self.assertRaisesRegex(baseline.BaselineError,"lock_untrusted"):
+                with acquire():
+                    pass
+        os.chmod(lock,0o660)
+        # 0660 is never allowed for the announcer or an arbitrary lock.
+        with self.assertRaisesRegex(baseline.BaselineError,"lock_untrusted"):
+            with baseline._completed_existing_lock(lock,owner):
+                pass
+        self.host.window_state.chmod(0o750)
+        with self.assertRaisesRegex(baseline.BaselineError,"lock_identity_untrusted"):
+            with acquire():
+                pass
+        self.host.window_state.chmod(0o700)
+        extra = types.SimpleNamespace(pw_name="other",pw_uid=owner+1,pw_gid=operator.pw_gid)
+        with patch("pwd.getpwall",return_value=[operator,extra]), self.assertRaisesRegex(baseline.BaselineError,"lock_identity_untrusted"):
+            with acquire():
+                pass
+        extra.pw_gid = operator.pw_gid+1
+        with patch("pwd.getpwall",return_value=[operator,extra]), patch("os.getgrouplist", side_effect=lambda name,gid:[operator.pw_gid,gid]), \
+             self.assertRaisesRegex(baseline.BaselineError,"lock_identity_untrusted"):
+            with acquire():
+                pass
+        group = types.SimpleNamespace(gr_name="caioclavico",gr_gid=operator.pw_gid,gr_mem=["other"])
+        with patch("grp.getgrall",return_value=[group]), patch("grp.getgrgid",return_value=group), \
+             self.assertRaisesRegex(baseline.BaselineError,"lock_identity_untrusted"):
+            with acquire():
+                pass
+        with patch("os.getgrouplist", side_effect=OSError("identity unavailable")), self.assertRaisesRegex(baseline.BaselineError,"lock_identity_untrusted"):
+            with acquire():
+                pass
+        # No symlink, hardlink or wrong owner. No permission edits by code.
+        wrong = lock.with_suffix(".wrong")
+        os.link(lock,wrong)
+        with self.assertRaisesRegex(baseline.BaselineError,"lock_untrusted"):
+            with acquire():
+                pass
+        wrong.unlink()
+        moved = lock.with_suffix(".moved")
+        lock.rename(moved)
+        lock.symlink_to(moved)
+        with self.assertRaises(OSError):
+            with acquire():
+                pass
+        lock.unlink()
+        moved.rename(lock)
+        wrong_parent_owner = types.SimpleNamespace(pw_name=operator.pw_name,pw_gid=operator.pw_gid,pw_uid=owner+1)
+        with patch("pwd.getpwnam", return_value=wrong_parent_owner), self.assertRaisesRegex(baseline.BaselineError,"lock_identity_untrusted"):
+            with baseline._completed_existing_lock(lock,owner+1,window_operator=wrong_parent_owner):
+                pass
+        with acquire() as held:
+            self.assertTrue(held())
+            lock.rename(moved)
+            lock.touch(mode=0o660)
+            os.chmod(lock,0o660)
+            self.assertFalse(held())
+        self.assertEqual(self.host.active_baseline.read_bytes(), prior)
         self.assertEqual(self.host.mutating_commands, [])
 
 
