@@ -704,6 +704,7 @@ def completed_snapshot_reopen_check(snapshot_window, prior_baseline, observed_st
     Caller holds the existing window and announcer locks. Never starts/stops a
     service, changes HOLD, or grants parking based on an operator journal alone.
     """
+    from a6_operational_baseline import _docker_timestamp
     from a6_fresh_snapshot_emission import FreshArchiveBinding
     from a6_snapshot_archive_link import ComputeRead
     destination = backup_window(BACKUP_ROOT, snapshot_window)
@@ -722,7 +723,7 @@ def completed_snapshot_reopen_check(snapshot_window, prior_baseline, observed_st
                  and observed_state[r]["imageDigest"] == intent["live"][r]["image"]
                  and observed_state[r]["phase"] == "open" for r in ("node", "jvm"))
          and observed_state["node"] == s["node"]
-         and observed_state["jvm"]["startedAt"] > s["jvm"]["startedAt"],
+         and _docker_timestamp(observed_state["jvm"]["startedAt"]) > _docker_timestamp(s["jvm"]["startedAt"]),
          "snapshot_completed_reopen_identity_mismatch")
     _completed_live_identity(intent)
     attempt = Book(destination).read(ATTEMPT)
@@ -737,7 +738,7 @@ def completed_snapshot_reopen_check(snapshot_window, prior_baseline, observed_st
          and len(exits) == 1 and exits[0].get("exit", {}).get("containerId") == intent["live"]["jvm"]["id"]
          and exits[0]["exit"].get("running") is False
          and exits[0]["exit"].get("startedAt") == s["jvm"]["startedAt"]
-         and _time(exits[0]["exit"].get("finishedAt")) < _time(observed_state["jvm"]["startedAt"])
+         and _docker_timestamp(exits[0]["exit"].get("finishedAt")) < _docker_timestamp(observed_state["jvm"]["startedAt"])
          and any(e.get("kind") == "snapshot_jvm_reopen_requested" for e in ev)
          and ev[-1].get("kind") == "snapshot_runtime_reopened" and ev[-1].get("whatsappReady") is True,
          "snapshot_completed_reopen_witness_missing")
@@ -770,7 +771,7 @@ def _aborted_cold_lock_identity(qdir):
     return ((parent.st_dev,parent.st_ino),(lock.st_dev,lock.st_ino))
 
 
-def _verify_prior_aborted_evidence(prior_baseline, claim):
+def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=False):
     """For a running JVM Docker may retain FinishedAt from the prior stop.
     Accept only the exact previous root-witnessed exit, never a date alone.
     """
@@ -792,10 +793,13 @@ def _verify_prior_aborted_evidence(prior_baseline, claim):
     need(str(parent_path) == prior_baseline.get("previousBaselinePath")
          and sha256_bytes(raw_parent) == parent_sha and parent["sequence"]+1 == prior_baseline["sequence"]
          and parent.get("completedSnapshotReopen") is None
-         and ((claim.get("kind") == DIAGNOSTIC_V2_KIND and prior_baseline["sequence"] == claim["priorSequence"]
+         and ((normal_after_v2 and type(parent.get("completedSnapshotAbortedReopen")) is dict
+               and HASH.fullmatch(str(parent["completedSnapshotAbortedReopen"]["evidence"].get("diagnosticReceiptSha256")))
+               and prior_baseline["sequence"] == claim["priorSequence"])
+              or (not normal_after_v2 and claim.get("kind") == DIAGNOSTIC_V2_KIND and prior_baseline["sequence"] == claim["priorSequence"]
                and type(parent.get("completedSnapshotAbortedReopen")) is dict
                and parent["completedSnapshotAbortedReopen"]["evidence"].get("diagnosticReceiptSha256") is None)
-              or (claim.get("kind") == DIAGNOSTIC_KIND and parent.get("completedSnapshotAbortedReopen") is None)),
+              or (not normal_after_v2 and claim.get("kind") == DIAGNOSTIC_KIND and parent.get("completedSnapshotAbortedReopen") is None)),
          "snapshot_aborted_prior_exit_unverified")
     _verify_completed_origin(parent,HISTORICAL_ORIGIN)
     _verify_completed_origin(prior_baseline,HISTORICAL_ORIGIN)
@@ -807,7 +811,23 @@ def _verify_prior_aborted_evidence(prior_baseline, claim):
     raw=_private_read(destination/"quiescence"/JOURNAL,512*1024)
     need(hashlib.sha256(raw).hexdigest() == evidence["reopenJournalSha256"],
          "snapshot_aborted_prior_exit_unverified")
-    if claim.get("kind") == DIAGNOSTIC_V2_KIND:
+    if normal_after_v2:
+        previous_attempt=Book(destination).read(ATTEMPT)
+        previous_receipt=Book(destination).read(DIAGNOSTIC_RECEIPT)
+        previous_intent=_completed_intent(destination)
+        need(type(previous_attempt) is dict and previous_attempt.get("kind") == DIAGNOSTIC_V2_ATTEMPT_KIND
+             and type(previous_intent) is dict and previous_intent.get("diagnosticOnly") is True
+             and type(previous_receipt) is dict and digest(previous_receipt) == claim["priorDiagnosticReceiptSha256"],
+             "snapshot_normal_abort_v2_receipt_unverified")
+        v2_claim=_check_diagnostic_claim(destination,previous_attempt,previous_intent)
+        need(v2_claim["kind"] == DIAGNOSTIC_V2_KIND
+             and v2_claim["priorBaselineSha256"] == parent["baselineSha256"]
+             and v2_claim["priorSequence"] == parent["sequence"],
+             "snapshot_normal_abort_v2_claim_unverified")
+        summary=_check_diagnostic_summary(previous_receipt["summary"])
+        need(summary["status"] == "PASS" and summary["blocked"] == summary["unclassifiedBlocked"] == 0,
+             "snapshot_normal_abort_v2_receipt_not_pass")
+    elif claim.get("kind") == DIAGNOSTIC_V2_KIND:
         previous_attempt=Book(destination).read(ATTEMPT)
         previous_receipt=Book(destination).read(DIAGNOSTIC_RECEIPT)
         need(previous_attempt.get("kind") == DIAGNOSTIC_ATTEMPT_KIND
@@ -819,9 +839,9 @@ def _verify_prior_aborted_evidence(prior_baseline, claim):
     return json.loads(raw)["events"][4]["exit"],parent["state"]["jvm"]
 
 
-def _verified_prior_aborted_exit(prior_baseline,claim,before):
+def _verified_prior_aborted_exit(prior_baseline,claim,before, *, normal_after_v2=False):
     from a6_operational_baseline import _docker_timestamp
-    exit_state,old_jvm=_verify_prior_aborted_evidence(prior_baseline,claim)
+    exit_state,old_jvm=_verify_prior_aborted_evidence(prior_baseline,claim,normal_after_v2=normal_after_v2)
     need(exit_state["containerId"] == before["containerId"] == old_jvm["containerId"]
          and exit_state["startedAt"] == old_jvm["startedAt"]
          and exit_state["restartCount"] == before["restartCount"] == old_jvm["restartCount"]
@@ -830,6 +850,24 @@ def _verified_prior_aborted_exit(prior_baseline,claim,before):
               < _docker_timestamp(before["startedAt"]),
          "snapshot_aborted_prior_exit_unverified")
     return True
+
+
+def _verified_normal_abort_after_v2(prior_baseline,before):
+    """Read-only evidence binding, not a diagnostic claim or snapshot grant."""
+    previous=prior_baseline.get("completedSnapshotAbortedReopen")
+    evidence=(previous or {}).get("evidence") or {}
+    need(type(previous) is dict and set(previous) == {"snapshotWindow","evidence"}
+         and prior_baseline.get("completedSnapshotReopen") is None
+         and evidence.get("snapshotAuthority") is False
+         and HASH.fullmatch(str(evidence.get("diagnosticReceiptSha256"))),
+         "snapshot_normal_abort_v2_prior_unverified")
+    # Synthetic in-memory descriptor only passes exact roots already sealed by
+    # v2. The nested proof revalidates the actual v2 claim and receipt.
+    binding={"priorAbortedWindow":previous["snapshotWindow"],
+             "priorAbortedEvidenceSha256":digest(evidence),
+             "priorDiagnosticReceiptSha256":evidence["diagnosticReceiptSha256"],
+             "priorSequence":prior_baseline["sequence"]}
+    return _verified_prior_aborted_exit(prior_baseline,binding,before,normal_after_v2=True)
 
 
 def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, observed_state):
@@ -922,7 +960,8 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
          and stopped.get("running") is False and stopped.get("pid") == 0 and stopped.get("exitCode") in (0,143),
          "snapshot_aborted_shutdown_witness_invalid")
     need(before["finishedAt"] == "0001-01-01T00:00:00Z" or
-         (diagnostic_only and _verified_prior_aborted_exit(prior_baseline,claim,before)),
+         (diagnostic_only and _verified_prior_aborted_exit(prior_baseline,claim,before)) or
+         (not diagnostic_only and _verified_normal_abort_after_v2(prior_baseline,before)),
          "snapshot_aborted_prior_exit_unverified")
     times = [_docker_timestamp(e["at"]) for e in ev]
     need(times == sorted(times) and j.get("updatedAt") == ev[-1]["at"]

@@ -2055,6 +2055,12 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
 
 
     def test_aborted_reseal_exact_legacy_witness_and_successor_chain(self):
+        self._normal_after_v2_chain(success=False)
+
+    def test_successful_normal_reseal_after_v2_chain(self):
+        self._normal_after_v2_chain(success=True)
+
+    def _normal_after_v2_chain(self, *, success):
         import a6_snapshot_window_host as snapshot
         import a6_snapshot_archive_link as link
         from a6_snapshot_window_producer import ORIGIN
@@ -2068,7 +2074,8 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         real_identity = snapshot._completed_live_identity
         fixtures={}
         first_claim=None
-        for day in (23,24,25):
+        v2_claim=None
+        for day in (23,24,25,26):
             cold=f"cold-fixture-{day}"
             destination=self.host.window_state / cold
             destination.mkdir()
@@ -2081,11 +2088,13 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                      "project":snapshot.VM["project"],"zone":snapshot.VM["zone"],"snapshot":"odisseu-0231-cold-"+"a"*24,
                      "startedAt":f"2026-12-{day}T07:55:00+00:00"}
             claim=None
-            if day >= 24:
+            if day in (24,25):
                 del attempt["snapshot"]
                 attempt.update(kind=snapshot.DIAGNOSTIC_V2_ATTEMPT_KIND if day == 25 else snapshot.DIAGNOSTIC_ATTEMPT_KIND,diagnosticOnly=True)
                 claim=snapshot._diagnostic_claim(verified,attempt,first_claim=first_claim)
                 if day == 24:first_claim=claim
+                if day == 25:v2_claim=claim
+            elif day == 26:attempt["snapshot"]="odisseu-0231-cold-"+"b"*24
             dsha=snapshot.digest(attempt)
             intent["attemptSha256"]=dsha
             jvm=inspect(snapshot.ACTIVE)
@@ -2113,7 +2122,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             source={"id":"123","name":"fixture-disk","selfLink":GCE+f"projects/{attempt['project']}/zones/{attempt['zone']}/disks/fixture-disk"}
             rows={snapshot.ATTEMPT:attempt,snapshot.COMPLETED_INTENT:intent,ORIGIN:{"attempt":dsha,"origin":source,"requestId":"fixture"},
                   snapshot.RUNTIME:{"attempt":dsha,"jvm":jvm["Id"],"node":intent["live"]["node"]["id"]}}
-            if day >= 24:
+            if day in (24,25):
                 intent["diagnosticOnly"]=True
                 intent["additional"]={"name":"fixture-additional"}
                 rows[ORIGIN]={"attempt":dsha,"origin":source,"diagnosticOnly":True}
@@ -2122,8 +2131,9 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 started={"attemptSha256":dsha,"journalSha256":snapshot.digest(pre),"exitSha256":snapshot.digest(stopped),
                          "sourceManifestSha256":"a"*64}
                 from a6_post_v3_backup import diagnostic_audit_summary,COUNTS,CHECKS
-                summary=diagnostic_audit_summary({"status":"BLOCKED","blocked":1,"blockedReasons":{"unclassified" if day == 24 else "partialV3Progress":1},
-                     **{k:3 for k in COUNTS},**{k:True for k in CHECKS},"pokemonIdentityVerified":False})
+                summary=diagnostic_audit_summary({"status":"BLOCKED" if day == 24 else "PASS","blocked":1 if day == 24 else 0,
+                     "blockedReasons":{"unclassified":1} if day == 24 else {},
+                     **{k:3 for k in COUNTS},**{k:True for k in CHECKS},"fullSha256":"a"*64})
                 rows[snapshot.DIAGNOSTIC_STARTED]=started
                 rows[snapshot.DIAGNOSTIC_RECEIPT]={**started,"summary":summary}
             fixtures[cold]=(rows,cold_j)
@@ -2131,13 +2141,14 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 def __init__(self,path):self.path=Path(path)
                 def read(self,key):
                     if key == snapshot._diagnostic_claim_name(window):return claim if day == 24 else first_claim
-                    if key == snapshot._diagnostic_claim_name(window,v2=True):return claim if day == 25 else None
+                    if key == snapshot._diagnostic_claim_name(window,v2=True):return claim if day == 25 else v2_claim
                     return fixtures.get(self.path.name,({},{}))[0].get(key)
             for name in rows: (destination/name).touch()
             (qdir/snapshot.JOURNAL).touch();(qdir/"a6-window.lock").touch()
             def seal():
-                return baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION,
-                    snapshot_window=cold,aborted=True,**args)
+                normal_success = day == 26 and success
+                return baseline.reseal_completed_after_snapshot(authorization=(baseline.COMPLETED_SNAPSHOT_AUTHORIZATION if normal_success
+                    else baseline.COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION),snapshot_window=cold,aborted=not normal_success,**args)
             with patch.object(snapshot,"backup_window",side_effect=lambda _,w:self.host.window_state/w),patch.object(snapshot,"Book",side_effect=FakeBook), \
                  patch.object(snapshot,"_aborted_cold_lock_identity",return_value=((1,2),(1,3))), \
                  patch.object(snapshot,"_private_read",side_effect=lambda path,_:json.dumps(fixtures[Path(path).parent.parent.name][1]).encode()), \
@@ -2147,6 +2158,47 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 provider.return_value.project=attempt["project"];provider.return_value.zone=attempt["zone"]
                 provider.return_value.disk.return_value={**source,"status":"READY"}
                 provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_permission_denied")
+                if day == 26 and success:
+                    from a6_fresh_snapshot_emission import FreshArchiveBinding, CompletedAdditionalHolderBinding
+                    intent["additional"]={"name":"fixture-additional"}
+                    extra_doc=copy.deepcopy(inspect(snapshot.ORIGINAL))
+                    extra_doc["Id"]="8"*64
+                    extra_doc["Name"]="/fixture-additional"
+                    def inspect_both(name):
+                        return extra_doc if name=="fixture-additional" else inspect(name)
+                    with patch.object(snapshot,"_inspect",side_effect=inspect_both),patch.object(FreshArchiveBinding,"proof",return_value="d"*64), \
+                         patch.object(CompletedAdditionalHolderBinding,"proof",return_value=None) as second_proof:
+                        with self.assertRaises(baseline.BaselineError):seal()
+                        self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
+                        second_proof.return_value="e"*64
+                        old_finished=stopped["finishedAt"]
+                        # The observed reopen started one nanosecond earlier;
+                        # prove the helper rejects an exit after that start.
+                        stopped["finishedAt"]="2026-12-26T08:00:01.000000002Z"
+                        with self.assertRaises(baseline.BaselineError):seal()
+                        stopped["finishedAt"]=old_finished
+                        self.assertTrue(seal()["sealed"])
+                    final=baseline.verify_active_baseline(**verify_args)
+                    self.assertIn("completedSnapshotReopen",final)
+                    self.assertNotIn("completedSnapshotAbortedReopen",final)
+                    self.assertEqual(final["state"]["provenance"],original_provenance)
+                    # After the official park, active verification deliberately
+                    # uses root archived provenance, not the old stopped ID
+                    # still existing. Simulate only the old holder replacement
+                    # in fixture Docker inventory; dedicated park tests prove
+                    # the actual archival operation and retained proof.
+                    previous_doc=inspect(snapshot.ORIGINAL)
+                    old_id=previous_doc["Id"]
+                    replacement=copy.deepcopy(previous_doc)
+                    replacement["Id"]="7"*64
+                    replacement["Mounts"]=[m for m in replacement["Mounts"] if m.get("Name")!=snapshot.DATOMIC_VOLUME]
+                    self.host.containers.pop(old_id)
+                    self.host.containers[replacement["Id"]]=replacement
+                    post_park=baseline.verify_active_baseline(**verify_args)
+                    self.assertEqual(post_park["baselineSha256"],final["baselineSha256"])
+                    self.assertEqual(post_park["completedSnapshotReopen"],final["completedSnapshotReopen"])
+                    self.assertEqual(self.host.mutating_commands,[])
+                    return
                 if day == 23:
                     with self.assertRaises(baseline.BaselineError): seal()
                     self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
@@ -2154,7 +2206,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                     provider.return_value.snapshot.return_value={"name":attempt["snapshot"]}
                     with self.assertRaises(baseline.BaselineError): seal()
                     provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
-                else:
+                elif day in (24,25):
                     # New typed diagnostic has no resource name: provider GET
                     # snapshot must never occur even under restrictive IAM.
                     original_claim=claim
@@ -2180,6 +2232,20 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                         old_receipt["summary"]["unclassifiedBlocked"]=0
                         with self.assertRaises(baseline.BaselineError):seal()
                         old_receipt["summary"]["unclassifiedBlocked"]=1
+                else:
+                    provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
+                    stale=previous["finishedAt"]
+                    previous["finishedAt"]="2026-12-25T07:59:01.123456788Z"
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    previous["finishedAt"]=stale
+                    original_v2=v2_claim
+                    v2_claim={**v2_claim,"attemptSha256":"e"*64}
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    v2_claim=original_v2
+                    v2_receipt=fixtures["cold-fixture-25"][0][snapshot.DIAGNOSTIC_RECEIPT]
+                    v2_receipt["summary"]["status"]="BLOCKED"
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    v2_receipt["summary"]["status"]="PASS"
                 # A source seal or unexpected evidence prevents even a read-only reseal.
                 source=destination/snapshot.COLD;source.touch()
                 with self.assertRaises(baseline.BaselineError): seal()
@@ -2190,14 +2256,14 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
                 self.assertTrue(seal()["sealed"])
                 self.assertTrue(seal()["idempotent"])
-                if day >= 24:
+                if day in (24,25):
                     self.assertTrue(provider.return_value.snapshot.call_count > 0)
                     self.assertTrue(all(call.args == ("odisseu-0231-cold-"+"a"*24,) for call in provider.return_value.snapshot.call_args_list))
             final=baseline.verify_active_baseline(**verify_args)
             self.assertNotIn("completedSnapshotReopen",final)
             self.assertFalse(final["completedSnapshotAbortedReopen"]["evidence"]["snapshotAuthority"])
             self.assertEqual(final["completedSnapshotAbortedReopen"]["evidence"]["diagnosticReceiptSha256"],
-                             snapshot.digest(rows[snapshot.DIAGNOSTIC_RECEIPT]) if day >= 24 else None)
+                             snapshot.digest(rows[snapshot.DIAGNOSTIC_RECEIPT]) if day in (24,25) else None)
             self.assertEqual(final["state"]["provenance"],original_provenance)
         self.assertEqual(self.host.mutating_commands,[])
 
