@@ -318,7 +318,11 @@
         (is (= 200 (first (foundation/http base "/v1/encounter/capture" "POST" body "test")))))
       (let [[status body] (foundation/http base "/v1/missions?chatId=chat&playerId=ash" "GET" nil "test")]
         (is (= 200 status))
-        (is (= 1 (get-in body ["data" "daily" "missions" 1 "progresso"])))
+        (let [mission (some #(when (#{"capturas" "tipos"} (get % "id")) %)
+                            (get-in body ["data" "daily" "missions"]))]
+          ;; V2 alternates captures with distinct types; this wild is Water/Flying.
+          (is (some? mission))
+          (is (= (if (= "tipos" (get mission "id")) 2 1) (get mission "progresso"))))
         (is (true? (get-in body ["data" "progressIntegrationEnabled"])))
         (is (true? (get-in body ["data" "claimsEnabled"]))))
       (is (= 404 (first (foundation/http base "/v1/missions/events" "POST" {:type "gift-sent"} "test"))))

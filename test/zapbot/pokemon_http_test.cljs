@@ -120,6 +120,7 @@
                                      (swap! envios conj (if (string? payload) payload (.-caption opts)))
                                      (p/resolved nil))}
           missions #js {:daily #js {:period "2026-10-21" :level 1
+                                    :grace #js {:period "2026-10-20" :ready 1 :deadline "2026-10-22T03:00:00Z"}
                                     :missions #js [#js {:id "capturas" :nome "Colecionador"
                                                         :objetivo "Capturar" :progresso 2 :meta 2
                                                         :xp 3 :pokebolas 4 :estado "completed"}]}
@@ -142,10 +143,14 @@
       (-> (isolado!
            (fn []
              (p/let [_ (http/executar message "missoes" "resgatar")
+                     _ (http/executar message "missoes" "diarias resgatar anterior")
                      _ (http/executar message-gift "presente" "@ignorado")]
                (is (= [[:daily {:chatId "grupo@g.us" :playerId "ash@c.us" :saveId "a"
                                  :fenceGeneration 7 :operationId "msg-missao:mission-claim:daily:2026-10-21"
                                  :period "2026-10-21"}]
+                       [:daily {:chatId "grupo@g.us" :playerId "ash@c.us" :saveId "a"
+                                 :fenceGeneration 7 :operationId "msg-missao:mission-claim:daily:2026-10-20"
+                                 :period "2026-10-20"}]
                        [:gift {:chatId "grupo@g.us" :playerId "ash@c.us" :saveId "a"
                                :fenceGeneration 7 :operationId "msg-presente:gift-send:misty@c.us"
                                :targetPlayerId "misty@c.us"}]] @chamados))

@@ -61,7 +61,7 @@
                         [34 "grande-bola"] [35 nil] [99 nil]]]
     (let [state (assoc daily-complete "progresso" {"selvagens" 3})
           result (rewards/daily state (fn [[_ type] n] (if (= type :ball) roll (dec n))))]
-      (is (= (cond-> {"pokebola" 3} bonus (assoc bonus 1)) (:items result)))))
+      (is (= (cond-> {"pokebola" 2 "fruta" 1} bonus (assoc bonus 1)) (:items result)))))
   (doseq [index (range 11)]
     (let [draw (fn [key n] (if (or (= key :weekly-evolution-index)
                                   (= (last key) :evolution-index)) index 0))
@@ -182,8 +182,8 @@
      (let [result (claim s :daily "daily")]
        (is (= ["selvagens" "capturas" "vitorias" "presentes"] (:ids result)))
        (is (= 10 (:xp result)))
-       (is (= {"pokebola" 13 "grande-bola" 2 "ultra-bola" 1 "catalisador-evolutivo" 1} (:items result)))
-       (is (= 33 (qty s "ash" "a" "pokebola")))
+       (is (= {"pokebola" 4 "fruta" 3 "grande-bola" 2 "ultra-bola" 1 "cartao-presente" 1} (:items result)))
+       (is (= 26 (qty s "ash" "a" "pokebola")))
        (is (= 10 (:xp-missoes (ports/get-save s "chat" "ash" "a"))))
        (is (= result (assoc (claim s :daily "daily") :duplicate false)))
        (is (true? (:empty (claim s :daily "already-claimed"))))
@@ -195,8 +195,8 @@
      (foundation/seed! conn :save/missoes-semanais-edn weekly-complete)
      (let [result (claim s :weekly "weekly")]
        (is (= 220 (:coins result)))
-       (is (= {"pokebola" 28 "grande-bola" 14 "ultra-bola" 6
-               "catalisador-evolutivo" 4 "sache-perfumado" 1} (:items result)))
+       (is (= {"grande-bola" 6 "fruta" 4 "ultra-bola" 4
+               "cartao-presente" 2 "sache-perfumado" 1} (:items result)))
        (is (= 220 (:coins (ports/get-save s "chat" "ash" "a"))))
        (is (= 0 (:xp-missoes (ports/get-save s "chat" "ash" "a"))))
        (is (= result (assoc (claim s :weekly "weekly") :duplicate false)))
@@ -227,7 +227,7 @@
      (foundation/seed! conn :save/missoes-diarias-edn (assoc daily-complete "progresso" {"capturas" 2}))
      (let [result (claim s :daily "bag-full")]
        (is (empty? (:added result)))
-       (is (= {"pokebola" 4 "grande-bola" 1} (:pending result))))
+       (is (= {"grande-bola" 2 "fruta" 1} (:pending result))))
      (foundation/seed! conn :save/recompensas-pendentes-edn {"pokebola" 4 "grande-bola" 1 "future-item" 2})
      (is (true? (:empty (pending s "no-space"))))
      (d/transact conn {:tx-data [[:db/add [:save/key "chat|ash|a"] :save/expansoes-mochila-50 1]]})

@@ -60,7 +60,7 @@
             :pending-rewards (mapv (fn [[id qty]] {:item-id id :qty qty})
                                    (sort-by key (state save :save/recompensas-pendentes-edn)))
             :progress-events ["wild-defeated" "wild-captured" "pvp-won" "gym-won" "gift-sent"
-                              "evolved" "raid-joined" "raid-won"]
+                              "evolved" "raid-joined" "raid-won" "egg-hatched"]
             :unavailable-progress-events []})))
 
 (defn read-missions [conn chat player slot opts]
@@ -80,10 +80,10 @@
             tx (cond-> []
                  (not= day (get ds "dia"))
                  (conj [:db/add [:save/key key] :save/missoes-diarias-edn
-                        (pr-str (catalog/daily-state ds day (trainer-level save)))])
+                        (pr-str (catalog/daily-state ds day (trainer-level save) (:instant opts) (:timezone opts)))])
                  (not= week (get ws "semana"))
                  (conj [:db/add [:save/key key] :save/missoes-semanais-edn
-                        (pr-str (catalog/weekly-state ws week))]))]
+                        (pr-str (catalog/weekly-state ws week (:instant opts) (:timezone opts)))]))]
         (when (or (not= save-id (:player/active-save-id player))
                   (not= fence-generation (:player/fence-generation player)))
           (throw (err/error :stale_writer_fence {})))

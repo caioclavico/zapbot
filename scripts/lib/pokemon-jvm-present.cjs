@@ -4942,6 +4942,23 @@ function formatMissionReward(mission) {
   return parts.length ? parts.join(' • ') : 'recompensa histórica';
 }
 
+function missionTiming(group, command, now = Date.now()) {
+  if (!group) return [];
+  const reset = Date.parse(group.resetAt || group['reset-at']);
+  const lines = [];
+  if (Number.isFinite(reset)) {
+    const minutes = Math.max(0, Math.ceil((reset - now) / 60000));
+    lines.push('⏳ Renova em ' + Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min');
+  }
+  const ready = (group.missions || []).filter(m => m.estado === 'completed').length;
+  if (ready) lines.push('🎁 ' + ready + ' prontas: ' + command + ' resgatar');
+  if (group.grace && group.grace.ready > 0) {
+    const minutes = Math.max(0, Math.ceil((Date.parse(group.grace.deadline) - now) / 60000));
+    lines.push('🎁 ' + group.grace.ready + ' do período anterior (vence em ' + Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min): ' + command + ' resgatar anterior');
+  }
+  return lines;
+}
+
 function formatMissionList(kind, group, prefix) {
   const daily = kind === 'daily';
   const title = daily ? '📋 *Missões diárias*' : '📅 *Missões semanais*';
@@ -4954,9 +4971,11 @@ function formatMissionList(kind, group, prefix) {
   for (const mission of (group && group.missions) || []) {
     const state = mission.estado;
     const icon = state === 'rewarded' ? '🎁' : state === 'completed' ? '✅' : '⬜';
+    if (mission.optional) lines.push('   Objetivo opcional');
     lines.push(`${icon} *${mission.nome || mission.objetivo || mission.id}*: ${mission.objetivo || ''} — ${mission.progresso || 0}/${mission.meta || 0}`,
       `   ${formatMissionReward(mission)}${state === 'rewarded' ? ' (resgatada)' : ''}`);
   }
+  lines.push(...missionTiming(group && {...group, missions: []}, prefix + ' missoes ' + (daily ? 'diarias' : 'semanais')));
   const ready = ((group && group.missions) || []).some(m => m.estado === 'completed');
   lines.push('', ready
     ? `🎁 Há recompensa disponível: ${prefix} missoes ${daily ? 'diarias' : 'semanais'} resgatar.`
@@ -5035,6 +5054,7 @@ function formatMissionsSummary(data, prefix = '!pk') {
     `☀️ Diárias: ${dailyDone != null ? dailyDone : '?'}/${dailyTotal != null ? dailyTotal : '?'} concluídas`,
     `📅 Semanais: ${weeklyDone != null ? weeklyDone : '?'}/${weeklyTotal != null ? weeklyTotal : '?'} concluídas`
   ];
+  lines.push(...missionTiming(data.daily, prefix + ' missoes diarias'), ...missionTiming(data.weekly, prefix + ' missoes semanais'));
   if (activeEvents.length) {
     const labels = activeEvents.map((e) => {
       const rem = e.remainingLabel || e['remaining-label'];
