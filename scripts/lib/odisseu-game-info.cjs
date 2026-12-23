@@ -1,28 +1,9 @@
 'use strict';
 
-const {version} = require('../../package.json');
+const {readInstalledRelease} = require('./odisseu-release-info.cjs');
+const {version: installedVersion, history: versions} = readInstalledRelease();
+const version = installedVersion || 'indisponível';
 
-const {readFileSync} = require('node:fs');
-const {join} = require('node:path');
-
-function loadHistory(markdown) {
-  const versions = new Map();
-  let current;
-  for (const line of markdown.split(/\r?\n/)) {
-    const heading = /^## (\d+\.\d+\.\d+)(?: |$)/.exec(line);
-    if (line.startsWith('## ')) {
-      current = heading ? {version: heading[1], changes: []} : undefined;
-      if (current && !versions.has(current.version)) versions.set(current.version, current);
-    } else if (current && line.startsWith('- ')) {
-      current.changes.push(line.slice(2).replace(/`/g, ''));
-    }
-    const tagged = /^\| \[`v(\d+\.\d+\.\d+)`\]\(https:\/\/github\.com\/caioclavico\/zapbot\/commit\/[a-f0-9]{40}\) \| ([^|]+) \|$/.exec(line);
-    if (tagged && !versions.has(tagged[1])) versions.set(tagged[1], {version: tagged[1], changes: [tagged[2].trim()]});
-  }
-  return [...versions.values()].filter(entry => entry.changes.length > 0);
-}
-
-const versions = loadHistory(readFileSync(join(__dirname, '../../CHANGELOG.md'), 'utf8'));
 const recent = versions.slice(0, 3);
 
 const command = (prefix, name) => '\x60' + prefix + 'pk ' + name + '\x60';
@@ -31,7 +12,7 @@ function message(prefix = '!') {
   const cmd = (name) => command(prefix, name);
   return [
     '🎮 *Pokémon Odisseu*',
-    '🏷️ Versão do jogo: *v' + version + '*',
+    '🏷️ Versão do jogo: *' + (installedVersion ? 'v' + installedVersion : 'indisponível') + '*',
     '',
     'Capture Pokémon, monte seu time, dispute raids com o grupo e conquiste insígnias em Kanto.',
     '',
