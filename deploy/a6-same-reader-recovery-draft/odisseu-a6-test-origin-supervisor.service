@@ -1,0 +1,23 @@
+[Unit]
+Description=Protected Odisseu test-origin supervisor
+ConditionPathExists=!/usr/local/lib/odisseu-a6/current
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -E -s -B /usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_supervisor.py
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/odisseu-a6-test-origin /etc/systemd/system /usr/local/lib/odisseu-a6-test-origin/releases
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=169.254.169.254/32

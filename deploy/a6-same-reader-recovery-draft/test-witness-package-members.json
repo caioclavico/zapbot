@@ -1,0 +1,33 @@
+{
+  "schema": "TEST_WITNESS_PACKAGE_PUBLIC_MEMBERS_V1",
+  "testOnly": true,
+  "registrationAdmitted": false,
+  "productionAdmitted": false,
+  "members": {
+    "protected_test_native_witness_authority.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_native_witness_authority.py",
+      "mode": "0600",
+      "sha256": "2ce2e0e053b3af1982c6af5908dc3e04067ee7e2354b845f44d857a169123352"
+    },
+    "protected_test_local_dispatch_command.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_local_dispatch_command.py",
+      "mode": "0600",
+      "sha256": "e6be2de0c7e332b31227da6cbe4cb30dab5a4523c7c77f5181665d8168b24804"
+    },
+    "protected_test_first_open_authority.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_first_open_authority.py",
+      "mode": "0600",
+      "sha256": "dca030e1a359229f21083974c7eb2a1c974b026b8e27b2a6225604e4d7360a07"
+    },
+    "protected_test_opener_reservation.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_opener_reservation.py",
+      "mode": "0600",
+      "sha256": "37beef28573b51353796caca02b0b550908e9a21211076cbb9a3eeb6d5f03156"
+    },
+    "protected_test_post_pair_baseline.py": {
+      "destination": "/usr/local/lib/odisseu-a6-test-origin-supervisor/protected_test_post_pair_baseline.py",
+      "mode": "0600",
+      "sha256": "3b2109a89eafed24288dc04aa50a6e5d11d12ea05d8d241780cb128c210a019b"
+    }
+  }
+}

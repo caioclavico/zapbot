@@ -305,6 +305,8 @@ def automatic(window, payload, *, check=False, runner=subprocess.run):
     _verify_audit_code(candidate)
     post.verify_images(candidate)
     sources, capacity = _source_containers(candidate, runner), _capacity()
+    from a6_container_residues import require_new_window_slots
+    require_new_window_slots(lambda args: runner(args, check=False, text=True, capture_output=True, timeout=20), ["docker"])
     validated = _validate_target(window, candidate, PLAN_ROOT, sources, capacity)
     if master_head() != value["sha"]:
         raise DeployError("post_v3_auto_master_changed")

@@ -1,0 +1,27 @@
+--- a/deploy/a6-same-reader-recovery-draft/protected_test_local_dispatch_command.py
++++ b/deploy/a6-same-reader-recovery-draft/protected_test_local_dispatch_command.py
+@@ -9,6 +9,8 @@
+ import socket
+ import stat
+ import struct
++import sys
++import re
+ 
+ import environment_acceptance as a
+ import protected_test_first_open as first
+@@ -104,7 +106,14 @@
+         reply=dispatch(raw,open_first,observe_first,prepare_baseline,commit_baseline,recovery)
+     except Pending:
+         reply=a.enc({"status":"uncertain-observe-only"})
+-    except (ValueError,RuntimeError,KeyError,TypeError,OSError):
++    except (ValueError,RuntimeError,KeyError,TypeError,OSError) as exc:
++        # Log only a fixed test-guard identifier (no ticket, request, IDs,
++        # exception payload, credentials, paths, or backend response).
++        reason=str(exc)
++        if isinstance(exc,(ValueError,RuntimeError)) and re.fullmatch(r"test-[a-z0-9-]{1,96}",reason):
++            print("protected-test-control-refused:",reason,file=sys.stderr,flush=True)
++        else:
++            print("protected-test-control-refused: unclassified",file=sys.stderr,flush=True)
+         reply=a.enc({"status":"refused-or-inconclusive-observe-only"})
+     if peer.send(reply)!=len(reply):
+         raise Pending("test-control-reply-uncertain-observe-only")

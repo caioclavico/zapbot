@@ -1,0 +1,13 @@
+{
+  "files": {
+    "deploy/a6-snapshot-exact-read-order/render_launcher.py": "7d15468e696224d073435bb1ed4baaa4f022d7679eec0485d6d9c7fe5e6e9c24",
+    "scripts/a6_root_backup.py": "f52fe86aa5f9fd95cb8a03d6ebdfaf2471bd69f3fbba065ed2e2930ce7225bcc",
+    "scripts/a6_snapshot_window_host.py": "ddfb94da206e7f6eed81cee4cb08ff965778fcf805525d5c5ac6b121075a5314",
+    "scripts/a6_snapshot_window_producer.py": "dcc5319a0d4b6ae69c85ea66ae11389793f5bd6019754c1b62b272982e71074c",
+    "scripts/test-a6-snapshot-exact-read-order.py": "6be59cd84c28702cf1aaf87aab33c2b7ecf8601fbf31acb9491ec10659955593"
+  },
+  "pollIntervalSeconds": 5,
+  "pollLimitSeconds": 720,
+  "schema": "odisseu-a6-snapshot-exact-read-order-v1",
+  "sourceBase": "43f6069f293fe89b4876a7e88e3841be8f3476e8"
+}

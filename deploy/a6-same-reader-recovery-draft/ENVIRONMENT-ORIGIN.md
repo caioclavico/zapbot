@@ -1,0 +1,7 @@
+# Origem sem registros de produção (contrato candidato)
+
+O contrato separa um inventário de origem **previamente classificado e revisado** dos registros gerados em cada ambiente. A cópia de origem recusa qualquer registro reservado, falta, excesso ou divergência de bytes ou modo. O manifesto de cada geração instalada deve selar o registro local antes de sua ativação.
+
+No teste, binding e diário carregam identidade local e o binding vincula os bytes exatos do diário; o formato histórico é recusado. Em produção, a verificação histórica não muda o formato nem o conteúdo. O supervisor deve entregar os bytes previamente selados, a identidade confiável do ambiente e o diário da tentativa, nunca informações fornecidas pelo pacote candidato. O predicado rejeita um binding de teste e compara os bytes legados com os da geração anterior.
+
+Esta contribuição não instala nem ativa nenhuma geração. O caminho oficial de primeira instalação ainda não aceita esse contrato: o instalador incremental exige árvore anterior, ACL, unidade e recibo do opener, intenção reservada, documentos operacionais e os objetos históricos. Não se pode substituir esses antecedentes por cópias de produção nem por registros inventados. A classificação de outros componentes e a integração a um instalador de origem oficial são pré-condições separadas. Os testes abaixo exercitam dados descartáveis em memória; não são prova de systemd, ativação, reversão ou recuperação.

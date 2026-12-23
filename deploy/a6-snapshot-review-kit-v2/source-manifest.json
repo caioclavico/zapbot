@@ -1,0 +1,17 @@
+{
+  "base": "53dbee59c94bfdc01d56565c597f5676967707d3",
+  "files": {
+    "scripts/a6-provision-admin.sh": "f607cfd02177ac8552ef6807f1cd71293504fc9dbd770596e347ac1389ccd43d",
+    "scripts/a6_fresh_snapshot_emission.py": "5158a6089ddc8bcba8a8a2aca3a10424d29d1ac8b6f198b68ca35a62708bf9e2",
+    "scripts/a6_operational_window.py": "00b53937450345f29d289053d83e5583587e25c5381166fd6adb5cc93833cece",
+    "scripts/a6_restore_disk_observation.py": "5eb11299aad11300a67e80a8411da55a59a1719576fff97e90a526b16a82c4b3",
+    "scripts/a6_retained_rollback.py": "a399d4cc98860b70dc1cafc4dc75b5a000203352125d68b7bf5bf509b95e3238",
+    "scripts/a6_root_backup.py": "9c685c8334d6355491866e29d270021fe1d75b6ece1d047c89cf39511a657182",
+    "scripts/a6_snapshot_audit_coordinator.py": "8dc322d9ead71908bb3ebcc9f86059346513b59768618c62111d524c93cabefd",
+    "scripts/a6_validate_admin_bundle.py": "39cebf212085f3da8de6a72ef84eb6d851fa347c8b345e305ea58fafe3120535",
+    "scripts/test-a6-admin-bundle-validation.py": "7380b63ae36cca5432d79cbc6f7ffbdb100566c0021ffe783a287162038ac2f7",
+    "scripts/test-a6-signed-restore-routing.py": "e1b82e01aca1edeb15bafda9cafa9ed158061074c98a7112216d9b37da59bfd9"
+  },
+  "schema": "odisseu-a6-signed-observation-source-v1",
+  "scope": "source checkpoint only; not a registration or activation manifest"
+}

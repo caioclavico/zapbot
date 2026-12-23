@@ -13,14 +13,14 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent
 VALIDATOR = ROOT / "a6_validate_admin_bundle.py"
 EXPECTED = (
-    "a6-root-backup", "a6_root_backup.py", "a6_production_backup.py",
+    "a6-root-backup", "a6_root_backup.py", "a6_snapshot_backup.py", "a6_snapshot_archive_link.py", "a6_fresh_snapshot_emission.py", "a6_snapshot_audit_coordinator.py", "a6_restore_disk_observation.py", "a6_snapshot_window_host.py", "a6_snapshot_window_producer.py", "a6_rollback_replacement.py", "a6_snapshot_seed_audit.clj", "a6_production_backup.py",
     "a6_production_contract.py", "a6_production_deploy.py",
     "a6_mount_policy.py", "a6_writer_policy.py", "a6_post_v3_backup.py",
     "a6_post_v3_restore_audit.clj", "xp_reconciliation.clj", "chromium-seccomp.json",
     "a6_maintenance_ops.py", "a6_capacity.py", "a6_install_admin.py", "a6_image_transfer.py",
     "a6_github_app.py", "a6_operational_window.py", "a6_supervised_deploy.py",
     "a6_post_v3_upgrade.py", "a6_window_journal.py", "a6_v3_release_gate.py",
-    "a6_admin_backup_client.py", "a6_auto_deploy.py", "a6_container_residues.py", "a6_runtime_materialize.py", "a6_release_announcement.py",
+    "a6_admin_backup_client.py", "a6_auto_deploy.py", "a6_container_residues.py", "a6_retained_rollback.py", "a6_runtime_materialize.py", "a6_release_announcement.py",
     "a6_oauth_scope_transition.py", "a6_post_v3_plan.py", "a6_plan_oidc.py",
     "a6-operational-window.sh", "a6-hold-recovery.sh", "bundle-manifest.json",
 )

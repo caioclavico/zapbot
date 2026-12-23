@@ -1049,6 +1049,24 @@ def close_before_authorization(state):
             "journal": target.name, "containersTouched": False}
 
 
+def finish_snapshot_proof(destination, *, nonce, provider, operation, source_disk,
+                          restore_disk, restore_zone, report_file, signature_file,
+                          key_file, pinned_key, auditor, read_quiescence,
+                          read_source_baseline, read_original, stable):
+    """Finish the held window; only sealed host orchestration supplies observers.
+
+    This is deliberately not an argv entry for CI or the general backup sudo
+    helper. The host must already hold the protected window/announcer locks.
+    """
+    from a6_snapshot_audit_coordinator import issue_and_check
+    return issue_and_check(destination, nonce=nonce, provider=provider, operation=operation,
+                           source_disk=source_disk, restore_disk=restore_disk, restore_zone=restore_zone,
+                           report_file=report_file, signature_file=signature_file,
+                           key_file=key_file, pinned_key=pinned_key, auditor=auditor,
+                           read_quiescence=read_quiescence, read_source_baseline=read_source_baseline,
+                           read_original=read_original, stable=stable)
+
+
 def cli(argv=None):
     """Entrada do processo. CI e um terminal sem confirmação não chegam aqui pelo shell."""
     argv = list(sys.argv[1:] if argv is None else argv)
