@@ -165,3 +165,59 @@ t('consultas simultâneas podem dividir só a leitura em andamento, sem preserva
   a.equal((await inspectGroupAdmin(m)).actor,'not-admin');
   a.equal(calls,2);
 });
+
+t('ban atualiza metadados quando autor é admin mas o cargo do bot está ausente', async () => {
+  const m=mock([member(phone,true)]);
+  const original=await m.getChat();
+  original.removeParticipants=()=>a.fail('authorization must not remove anyone');
+  let reads=0;
+  m.client.pupPage={evaluate:async (_reader,group)=>{
+    reads++;
+    return {id:group,participants:[member(phone,true),member(selfLid,true)]};
+  }};
+  m.client.getContactLidAndPhone=async ids=>ids[0]===self?[{pn:self,lid:selfLid}]:[];
+  const result=await inspectGroupAdmin(m,{checkBot:true,requireGroup:true});
+  a.equal(result.actor,'admin');
+  a.equal(result.bot,'admin');
+  a.equal(result.chat,original);
+  a.equal(reads,1);
+  m.client.pupPage.evaluate=async (_reader,group)=>({id:group,participants:[member(phone,false),member(self,true)]});
+  a.equal((await inspectGroupAdmin(m,{checkBot:true})).actor,'not-admin');
+});
+
+t('ban não transforma cargo do bot negado ou contraditório em autorização por refresh', async () => {
+  for(const participants of [[member(phone,true),member(self,false)],
+    [member(phone,true),member(self,true),member(self,false)]]) {
+    const m=mock(participants);
+    m.client.pupPage={evaluate:()=>a.fail('no refresh after bot denial')};
+    const result=await inspectGroupAdmin(m,{checkBot:true});
+    a.notEqual(result.bot,'admin');
+  }
+});
+
+t('alvo do ban exige participante único e mapeamento oficial no mesmo grupo', async () => {
+  const {resolveGroupMember}=require('../scripts/lib/odisseu-group-admin.cjs');
+  const m=mock([member(phone,true),member(self,true),member(lid)]);
+  m.client.getContactLidAndPhone=async ids=>ids[0]==='51009@c.us'?[{pn:'51009@c.us',lid}]:[];
+  const verified=await inspectGroupAdmin(m,{checkBot:true});
+  a.equal(await resolveGroupMember(m,verified,'51009@c.us'),lid);
+  a.equal(await resolveGroupMember(m,verified,'9999@c.us'),null);
+  a.equal(await resolveGroupMember(m,verified,gid),null);
+  a.equal(await resolveGroupMember(m,{...verified,bot:'not-admin'},lid),null);
+  a.equal(await resolveGroupMember({...m,from:'456@g.us'},verified,lid),null);
+  a.equal(await resolveGroupMember(m,{...verified,participants:[member(lid),member(lid)]},lid),null);
+});
+
+t('status 200 precisa de confirmação posterior do grupo sem PN/LID do alvo', async () => {
+  const {confirmGroupRemoval}=require('../scripts/lib/odisseu-group-admin.cjs');
+  const m=mock([member(phone,true),member(self,true),member(lid)]);
+  m.client.getContactLidAndPhone=async()=>[{pn:'51009@c.us',lid}];
+  const verified=await inspectGroupAdmin(m,{checkBot:true});
+  let entries=[member(phone,true),member(self,true),member('51009@c.us')];
+  m.client.pupPage={evaluate:async(_fn,id)=>({id,participants:entries})};
+  a.equal(await confirmGroupRemoval(m,verified,'51009@c.us',lid),false);
+  entries=[member(phone,true),member(self,true)];
+  a.equal(await confirmGroupRemoval(m,verified,'51009@c.us',lid),true);
+  m.client.getContactLidAndPhone=async()=>[];
+  a.equal(await confirmGroupRemoval(m,verified,'51009@c.us',lid),false);
+});
