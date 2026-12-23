@@ -360,3 +360,7 @@
 
 (defprotocol TrainerCharacterStore
   (select-trainer-character! [this request] "Seleciona o retrato cosmético do treinador."))
+
+(defprotocol PendingRaidCaptureStore
+  (pending-raid-captures [this chat-id player-id save-id fence-generation agora]
+    "Vitórias ainda capturáveis no grupo/save/fence, independentes do ponteiro ativo."))

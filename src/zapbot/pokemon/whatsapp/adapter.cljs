@@ -14,6 +14,7 @@
 (def ^:private transport (js/require "../scripts/lib/pokemon-http-client.cjs"))
 (def ^:private jvm-transport (js/require "../scripts/lib/pokemon-jvm-client.cjs"))
 (def ^:private jvm-present (js/require "../scripts/lib/pokemon-jvm-present.cjs"))
+(def ^:private raid-pending (js/require "../scripts/lib/pokemon-raid-pending-capture.cjs"))
 (def ^:private jvm-event-card (js/require "../scripts/lib/pokemon-event-command.cjs"))
 (def ^:private jvm-media (js/require "../scripts/lib/pokemon-jvm-media.cjs"))
 (def ^:private gym-cards (js/require "../scripts/lib/pokemon-kanto-gym-cards.cjs"))
@@ -888,6 +889,21 @@
   (desempenho/medir! ctx "pokemon_jvm_active_writer"
     #(.getActiveSave jvm #js {:chatId chat-id :playerId player-id :view "writer"})))
 
+(defn- escolher-captura-raid!
+  [data tokens prefix]
+  (let [choice (.select raid-pending data (clj->js (vec tokens)) prefix)]
+    (when-let [erro (.-error choice)]
+      (throw (erro-contrato erro)))
+    choice))
+
+(defn- validar-captura-writer!
+  "Se o save ativo mudou entre a leitura e o writer, nunca redirecionar."
+  [raid-data ativo]
+  (when (and (some? (.-activeSaveId raid-data))
+             (or (not= (.-activeSaveId raid-data) (.-activeSaveId ativo))
+                 (not= (.-fenceGeneration raid-data) (.-fenceGeneration ativo))))
+    (throw (erro-contrato "❓ O save ativo mudou. Consulte as capturas novamente."))))
+
 (defn- executar-raid-jvm!
   "Fluxo !pk raide / gin entrar|iniciar|atacar|… — gameplay JVM antes de mídia."
   [jvm ctx pedido chat-id player-id player-name args-raid]
@@ -909,9 +925,19 @@
       (or (nil? sub) (str/blank? (str sub)) (= "status" sub))
       (p/let [data (desempenho/medir! ctx "pokemon_jvm_raid_active"
                        #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              present (.withRaidTurnMention jvm-present
-                        (.formatRaidStatus jvm-present data prefix) (.-raid data))]
+              pendings (array-seq (.entries raid-pending data))
+              matching (some #(when (= (some-> data .-raid .-raidId)
+                                         (some-> % .-raid .-raidId)) %) pendings)
+              raw (.formatRaidStatus jvm-present data prefix)
+              texto (str (if matching (.scopeCommands raid-pending raw prefix matching) raw)
+                         (when (seq pendings)
+                           (str "\n\n" (.formatList raid-pending data prefix))))
+              present (.withRaidTurnMention jvm-present texto (.-raid data))]
         (envelope-jvm pedido (.-text present) nil (js->clj (.-mentions present))))
+
+      (contains? #{"capturas" "pendentes"} sub)
+      (p/let [data (.getActiveRaid jvm #js {:chatId chat-id :playerId player-id})]
+        (envelope-jvm pedido (.formatList raid-pending data prefix)))
 
       (= "abrir" sub)
       (let [token (str/trim (str/join " " resto))]
@@ -1154,7 +1180,13 @@
                                  #js {:filename "ovo.png"
                                       :category (.eggGrantCategory jvm-present data)})))
                   present (.withRaidTurnMention jvm-present
-                            (.formatRaidAttack jvm-present data prefix) (.-raid data))]
+                            (let [formatted (.formatRaidAttack jvm-present data prefix)]
+                              (if (string? formatted)
+                                (.scopeVictory raid-pending formatted prefix (.-raid data))
+                                (js/Object.assign #js {} formatted
+                                  #js {:text (.scopeVictory raid-pending (.-text formatted)
+                                                           prefix (.-raid data))})))
+                            (.-raid data))]
             (let [midia (or egg-img img)
                   resposta #(envelope-jvm pedido (append-trainer-level-ups (.-text present) data)
                                           midia (js->clj (or (.-mentions present) #js [])))]
@@ -1170,13 +1202,16 @@
       (contains? #{"frambo" "fruta" "fruta-dourada"} sub)
       (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
                            #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              raid (.-raid raid-data)
-              _ (when-not (and raid (.-capturaPendente raid))
-                  (throw (erro-contrato "❓ Captura de raid indisponível agora.")))
+              choice (escolher-captura-raid! raid-data resto prefix)
+              entry (.-entry choice)
+              raid (.-raid entry)
+              _ (when-not (every? #{"frambo" "framb" "razz"} (array-seq (.-tokens choice)))
+                  (throw (erro-contrato "❓ Use raid fruta (Frambo) ou raid fruta-dourada seguido do código da captura.")))
               ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+              _ (validar-captura-writer! raid-data ativo)
               op-id (.stableOperationId jvm-transport
                                         (:requestId pedido)
-                                        (str "raid-frambo:" (.-raidId raid)))
+                                        "raid-frambo:selected")
               _prep (desempenho/medir! ctx "pokemon_jvm_raid_frambo"
                       #(.raidFrambo jvm
                          #js {:chatId chat-id
@@ -1186,22 +1221,33 @@
                               :operationId op-id
                               :raidId (.-raidId raid)
                               :framboItem (if (= sub "fruta-dourada") "fruta-dourada" "fruta")}))
-              ;; Re-fetch: chances reais + estoque após prepare (formatter compartilhado).
+              ;; Re-fetch e selecionar a mesma captura, nunca o ponteiro novo.
               raid-ui (desempenho/medir! ctx "pokemon_jvm_raid_active"
-                         #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))]
+                         #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
+              selected (.select raid-pending raid-ui #js [(.-code entry)] prefix)]
         (envelope-jvm pedido
-                      (.formatRaidCaptureUi jvm-present raid-ui prefix
-                                            #js {:afterFrambo true})))
+                      (if-let [next-entry (.-entry selected)]
+                        (.scopeCommands raid-pending
+                          (.formatRaidCaptureUi jvm-present
+                            (.scoped raid-pending raid-ui next-entry) prefix
+                            #js {:afterFrambo true}) prefix next-entry)
+                        (str "🍓 Frambo preparada. Consulte novamente as capturas."
+                             "\n" (.formatList raid-pending raid-ui prefix)))))
 
       (= "capturar" sub)
       (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
                            #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              raid (.-raid raid-data)
-              _ (when-not (and raid (.-capturaPendente raid))
-                  (throw (erro-contrato "❓ Captura de raid indisponível agora.")))]
-        (if (str/blank? (str/join " " resto))
-          (envelope-jvm pedido (.formatRaidCaptureUi jvm-present raid-data prefix))
-          (let [tokens (->> resto (map str) (remove str/blank?) vec)
+              choice (escolher-captura-raid! raid-data resto prefix)
+              entry (.-entry choice)
+              raid (.-raid entry)
+              tokens (vec (array-seq (.-tokens choice)))]
+        (if (empty? tokens)
+          (envelope-jvm pedido
+                        (.scopeCommands raid-pending
+                          (.formatRaidCaptureUi jvm-present
+                            (.scoped raid-pending raid-data entry) prefix)
+                          prefix entry))
+          (let [tokens (->> tokens (map str) (remove str/blank?) vec)
                 frambo? (boolean (some #(contains? #{"frambo" "framb" "razz"}
                                                    (str/lower-case %))
                                        tokens))
@@ -1215,9 +1261,12 @@
                                  " raid capturar 1|2|3"
                                  " (ou pokebola|grande-bola|ultra-bola)"))))]
             (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                    _ (validar-captura-writer! raid-data ativo)
+                    ;; Recibo independente da seleção implícita: replay não pode
+                    ;; gastar outra bola se outra captura tornou-se a única.
                     op-id (.stableOperationId jvm-transport
                                               (:requestId pedido)
-                                              (str "raid-cap:" (.-raidId raid) ":"
+                                              (str "raid-cap:selected:"
                                                    bola (when frambo? ":frambo")))
                     data (desempenho/medir! ctx "pokemon_jvm_raid_capture"
                            #(.raidCapture jvm
@@ -1236,20 +1285,25 @@
                                    :fugiu false
                                    :pokemon (.-chefe data)}))]
               (envelope-jvm pedido
-                            (append-trainer-level-ups
-                             (.formatRaidCapture jvm-present data prefix) data) img)))))
+                            (.scopeCommands raid-pending
+                              (append-trainer-level-ups
+                               (.formatRaidCapture jvm-present data prefix) data)
+                              prefix entry) img)))))
 
       
       (or (= "liberar" sub) (= "libera" sub) (= "soltar" sub))
       (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
                            #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              raid (.-raid raid-data)
-              _ (when-not (and raid (.-capturaPendente raid))
-                  (throw (erro-contrato "❓ Liberação de captura indisponível agora.")))
+              choice (escolher-captura-raid! raid-data resto prefix)
+              entry (.-entry choice)
+              raid (.-raid entry)
+              _ (when (seq (array-seq (.-tokens choice)))
+                  (throw (erro-contrato "❓ Use raid liberar seguido somente do código.")))
               ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+              _ (validar-captura-writer! raid-data ativo)
               op-id (.stableOperationId jvm-transport
                                         (:requestId pedido)
-                                        (str "raid-release:" (.-raidId raid)))
+                                        "raid-release:selected")
               data (desempenho/medir! ctx "pokemon_jvm_raid_release"
                      #(.raidRelease jvm
                         #js {:chatId chat-id

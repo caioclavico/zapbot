@@ -861,6 +861,16 @@
      (:operation-receipt/payload-hash e) expected-hash operation-id)
     (->receipt e)))
 
+(defn- resolve-raid-capture-receipt
+  "Recibos de captura de outras identidades não são consultáveis por operação."
+  [e expected-hash operation-id writer-ctx]
+  (when (present? e)
+    (when-not (and (= (:operation-receipt/player-key e)
+                      (id/player-key (:chat-id writer-ctx) (:player-id writer-ctx)))
+                   (= (:operation-receipt/save-id e) (:save-id writer-ctx)))
+      (throw (err/error :raid_capture_unavailable {})))
+    (resolve-receipt e expected-hash operation-id)))
+
 (defn- resolve-pvp-receipt
   "Recibo PvP duplicado + batalha reidratada do Datomic (para present HTTP)."
   [conn e expected-hash operation-id]
@@ -1928,6 +1938,29 @@
           (throw ex))))))
 
 (defrecord DatomicTrainerStore [conn]
+  ports/PendingRaidCaptureStore
+  (pending-raid-captures [_ chat-id player-id save-id fence-generation agora]
+    (let [db (d/db conn)]
+      (->> (d/q '[:find ?rid
+                  :in $ ?chat ?pk ?slot ?fence ?now
+                  :where
+                  [?p :raid-participant/player-key ?pk]
+                  [?p :raid-participant/save-id ?slot]
+                  [?p :raid-participant/fence-generation ?fence]
+                  [?p :raid-participant/dano ?damage]
+                  [(> ?damage 0)]
+                  [?p :raid-participant/raid-id ?rid]
+                  [?r :raid/id ?rid]
+                  [?r :raid/chat-id ?chat]
+                  [?r :raid/fase "vitoria"]
+                  [?r :raid/captura-expira ?expires]
+                  [(> ?expires ?now)]]
+                db chat-id (id/player-key chat-id player-id) save-id
+                (long fence-generation) (long agora))
+           (map (comp #(load-raid db %) first))
+           (filter #(raid-domain/captura-pendente? % player-id agora))
+           (sort-by (juxt :captura-expira :raid-id))
+           vec)))
   hunt-app/OutbreakCaptures
   (outbreak-capture-counts [_ window-start-ms]
     (outbreak-captures/counts-for-window conn window-start-ms))
@@ -4766,7 +4799,7 @@
           phash (ops/payload-hash payload)
           operation-id (:operation-id request)
           existing (receipt-entity (d/db conn) operation-id)]
-      (or (resolve-receipt existing phash operation-id)
+      (or (resolve-raid-capture-receipt existing phash operation-id writer-ctx)
           (try
             (transact-with-writer!
              conn writer-ctx
@@ -4774,6 +4807,8 @@
                (let [raid (or (load-raid db (:raid-id request))
                               (throw (err/error :raid_not_found
                                                 {:raid-id (:raid-id request)})))
+                     _ (when-not (= (:chat-id writer-ctx) (:chat-id raid))
+                         (throw (err/error :raid_capture_unavailable {})))
                      sk (id/save-key (:chat-id writer-ctx)
                                      (:player-id writer-ctx)
                                      (:save-id writer-ctx))
@@ -4788,7 +4823,7 @@
             (catch Exception ex
               (let [dup (receipt-entity (d/db conn) operation-id)]
                 (if (present? dup)
-                  (resolve-receipt dup phash operation-id)
+                  (resolve-raid-capture-receipt dup phash operation-id writer-ctx)
                   (throw ex))))))))
 
   (raid-release! [_ writer-ctx request]
@@ -4796,14 +4831,16 @@
           phash (ops/payload-hash payload)
           operation-id (:operation-id request)
           existing (receipt-entity (d/db conn) operation-id)]
-      (or (resolve-receipt existing phash operation-id)
+      (or (resolve-raid-capture-receipt existing phash operation-id writer-ctx)
           (try
             (transact-with-writer!
              conn writer-ctx
              (fn [db save]
                (let [raid (or (load-raid db (:raid-id request))
                               (throw (err/error :raid_not_found
-                                                {:raid-id (:raid-id request)})))]
+                                                {:raid-id (:raid-id request)})))
+                     _ (when-not (= (:chat-id writer-ctx) (:chat-id raid))
+                         (throw (err/error :raid_capture_unavailable {})))]
                  (raid-store/build-release-tx
                   {:db db :save save :writer-ctx writer-ctx
                    :request (assoc request :payload-hash phash)
@@ -4811,7 +4848,7 @@
             (catch Exception ex
               (let [dup (receipt-entity (d/db conn) operation-id)]
                 (if (present? dup)
-                  (resolve-receipt dup phash operation-id)
+                  (resolve-raid-capture-receipt dup phash operation-id writer-ctx)
                   (throw ex))))))))
 
 
@@ -4822,14 +4859,16 @@
           phash (ops/payload-hash payload)
           operation-id (:operation-id request)
           existing (receipt-entity (d/db conn) operation-id)]
-      (or (resolve-receipt existing phash operation-id)
+      (or (resolve-raid-capture-receipt existing phash operation-id writer-ctx)
           (try
             (transact-with-writer!
              conn writer-ctx
              (fn [db save]
                (let [raid (or (load-raid db (:raid-id request))
                               (throw (err/error :raid_not_found
-                                                {:raid-id (:raid-id request)})))]
+                                                {:raid-id (:raid-id request)})))
+                     _ (when-not (= (:chat-id writer-ctx) (:chat-id raid))
+                         (throw (err/error :raid_capture_unavailable {})))]
                  (raid-store/build-frambo-prepare-tx
                   {:db db :save save :writer-ctx writer-ctx
                    :request (assoc request :payload-hash phash)
@@ -4838,7 +4877,7 @@
             (catch Exception ex
               (let [dup (receipt-entity (d/db conn) operation-id)]
                 (if (present? dup)
-                  (resolve-receipt dup phash operation-id)
+                  (resolve-raid-capture-receipt dup phash operation-id writer-ctx)
                   (throw ex))))))))
 
   (ensure-adventure-account! [_ chat-id player-id]

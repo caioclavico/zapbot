@@ -947,41 +947,57 @@
          (map #(long (:qty % 0)))
          (reduce + 0))))
 
+(defn- raid-capture-ui
+  [dto inv]
+  (when (and dto (:captura-pendente dto))
+    {:bolas (into {}
+                  (for [b (keys capture/bolas)]
+                    [b (inv-qty inv b)]))
+     :frambo (inv-qty inv capture/frambo-item-id)
+     :frambo-dourada (inv-qty inv capture/frambo-dourada-item-id)
+     :frambo-item (get-in dto [:captura :frambo-item])
+     :frambo-preparada (boolean (get-in dto [:captura :frambo-preparada]))
+     :chances (get-in dto [:captura :chances])
+     :chance-base (or (get-in dto [:captura :chance-base])
+                      (get-in dto [:captura :chanceBase]))
+     :tentativas (get-in dto [:captura :tentativas] 0)
+     :max-tentativas raid/max-tentativas-captura
+     :chefe (get-in dto [:chefe :nome])}))
+
 (defn active-raid
-  "Raid ativa (inscrições/combate) ou captura pendente *deste* jogador.
-   Vitória já resolvida para o viewer não ocupa mais o menu `!pk raid`."
+  "Raid do ponteiro e lista independente de capturas pendentes do escritor atual."
   [store chat-id player-id {:keys [agora-ms]}]
   (let [player (require-player! store chat-id player-id)
         agora (long (or agora-ms (System/currentTimeMillis)))
-        ;; Eager expire materializa cancelada/combate sem timer em memória.
         _ (raid-app/expire-lobby! store chat-id agora)
         raid0 (raid-app/active-raid store chat-id)
-        raid (when (raid/visivel-para? raid0 agora player-id) raid0)
-        inv (when-let [slot (:active-save-id player)]
-              (ports/list-inventory store chat-id player-id slot))
+        slot (:active-save-id player)
+        fence (:fence-generation player 0)
+        eligible? (fn [r]
+                    (let [p (get-in r [:participantes player-id])]
+                      (and (= chat-id (:chat-id r))
+                           (= slot (:save-id p))
+                           (= fence (:fence-generation p))
+                           (raid/captura-pendente? r player-id agora))))
+        raid (when (or (raid/ativa? raid0 agora) (eligible? raid0)) raid0)
+        inv (when slot (ports/list-inventory store chat-id player-id slot))
         dto (raid-dto raid player-id agora)
-        captura-ui (when (and dto (:captura-pendente dto))
-                     {:bolas (into {}
-                                   (for [b (keys capture/bolas)]
-                                     [b (inv-qty inv b)]))
-                      :frambo (inv-qty inv capture/frambo-item-id)
-                      :frambo-dourada (inv-qty inv capture/frambo-dourada-item-id)
-                      :frambo-item (get-in dto [:captura :frambo-item])
-                      :frambo-preparada (boolean (get-in dto [:captura :frambo-preparada]))
-                      :chances (get-in dto [:captura :chances])
-                      ;; Base kebab-free number — Node fallback se camelCase perder chaves.
-                      :chance-base (or (get-in dto [:captura :chance-base])
-                                       (get-in dto [:captura :chanceBase]))
-                      :tentativas (get-in dto [:captura :tentativas] 0)
-                      :max-tentativas raid/max-tentativas-captura
-                      :chefe (get-in dto [:chefe :nome])})]
+        candidates (when slot
+                     (if (satisfies? ports/PendingRaidCaptureStore store)
+                       (ports/pending-raid-captures store chat-id player-id slot fence agora)
+                       (when (eligible? raid0) [raid0])))
+        pendings (mapv (fn [r]
+                         (let [r-dto (raid-dto r player-id agora)]
+                           {:raid r-dto :captura-ui (raid-capture-ui r-dto inv)}))
+                       (filter eligible? candidates))]
     {:chat-id chat-id
      :player-id player-id
-     :active-save-id (:active-save-id player)
-     :fence-generation (:fence-generation player 0)
+     :active-save-id slot
+     :fence-generation fence
      :agora agora
      :raid dto
-     :captura-ui captura-ui
+     :captura-ui (raid-capture-ui dto inv)
+     :capturas-pendentes pendings
      :inventory (or inv [])}))
 
 (defn raid-eligible-pokemon
