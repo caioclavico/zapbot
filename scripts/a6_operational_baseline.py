@@ -57,6 +57,8 @@ from a6_window_journal import WindowLock
 
 KIND = "odisseu-a6-operational-baseline-v2"
 AUTHORIZATION = "autorizar-resselar-baseline-a6"
+COMPLETED_AUTHORIZATION = "autorizar-reconciliar-recuperacao-concluida-a6"
+COMPLETED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-apos-snapshot-comprovado-a6"
 IDLE_ATTEMPTS = 6
 IDLE_DELAY_SECONDS = 1.0
 HISTORICAL_ORIGIN = Path("/etc/odisseu-a6/official-operational-baseline-e9403a0.json")
@@ -174,7 +176,7 @@ def _announcer_lock(lock_path: Path):
     held = False
     try:
         st = os.fstat(fd)
-        _need(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not (st.st_mode & 0o022),
+        _need(stat.S_ISREG(st.st_mode) and st.st_uid == ROOT_UID and not (st.st_mode & 0o022),
               "baseline_announcer_lock_untrusted")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -184,6 +186,37 @@ def _announcer_lock(lock_path: Path):
             raise BaselineError("baseline_announcer_lock_failed") from exc
         held = True
         yield lambda: held and os.fstat(fd).st_ino == st.st_ino
+    finally:
+        if held:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _completed_existing_lock(path: Path, owner: int):
+    """Lock the existing inode and keep checking the name still denotes it."""
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    held = False
+    def valid(st):
+        return (stat.S_ISREG(st.st_mode) and st.st_uid == owner and st.st_nlink == 1
+                and not st.st_mode & 0o022)
+    def stable():
+        try:
+            fd_info, named = os.fstat(fd), path.lstat()
+            return held and valid(fd_info) and valid(named) and (
+                fd_info.st_dev, fd_info.st_ino) == (named.st_dev, named.st_ino)
+        except OSError:
+            return False
+    try:
+        _need(valid(os.fstat(fd)), "baseline_completed_lock_untrusted")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise BaselineError("baseline_completed_lock_busy_or_unavailable") from exc
+        held = True
+        _need(stable(), "baseline_completed_lock_untrusted")
+        yield stable
     finally:
         if held:
             with contextlib.suppress(OSError):
@@ -402,33 +435,263 @@ def _verify_same_node_recovery_evidence(
     }
 
 
+def _normalization_receipt(recovery_root: Path) -> tuple[dict | None, dict | None]:
+    norm_root = Path(recovery_root) / "node-topology-normalization"
+    receipts = sorted(norm_root.glob("*/receipt.json")) if norm_root.is_dir() else []
+    if not receipts:
+        return None, None
+    raw = _private_root_file(receipts[-1], 131_072)
+    record = json.loads(raw.decode("utf-8"))
+    _need(isinstance(record, dict) and record.get("result") == "normalized-canonical-node",
+          "baseline_normalization_receipt_invalid")
+    return record, {"receiptPath": str(receipts[-1]), "receiptSha256": sha256_bytes(raw),
+                    "transactionId": record.get("transactionId")}
+
+
+def _checked_seal(raw: bytes) -> dict:
+    doc = json.loads(raw.decode("utf-8"))
+    _need(type(doc) is dict and doc.get("kind") == KIND
+          and type(doc.get("sequence")) is int and doc["sequence"] >= 1
+          and HEX64.fullmatch(str(doc.get("baselineSha256", ""))) is not None
+          and sha256_json({k: v for k, v in doc.items() if k != "baselineSha256"}) == doc["baselineSha256"],
+          "baseline_completed_predecessor_invalid")
+    return doc
+
+
+def _read_completed_journal(path: Path, operator_uid: int) -> bytes:
+    # This journal is a corroborating source only, not an authority. The
+    # immutable root gate binds the actual new IDs to the root T0 proof.
+    _need(path.is_absolute() and path.resolve(strict=True) == path,
+          "baseline_completed_journal_path_untrusted")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        _need(stat.S_ISREG(before.st_mode) and before.st_uid == operator_uid
+              and before.st_nlink == 1 and stat.S_IMODE(before.st_mode) == 0o600
+              and 0 < before.st_size <= 524_288, "baseline_completed_journal_untrusted")
+        raw = stream.read(524_289)
+        after = os.fstat(stream.fileno())
+        _need(len(raw) == before.st_size and before.st_ino == after.st_ino
+              and before.st_mtime_ns == after.st_mtime_ns and before.st_size == after.st_size,
+              "baseline_completed_journal_drift")
+    return raw
+
+
+def _root_completed_gate(window: str) -> tuple[dict, dict, dict]:
+    """Use the host's existing root-owned proof readers, never create a new gate.
+
+    status checks the original isolated restore, manifest and audit; gate_status
+    checks the committed live-gate against the *current* IDs and single writer.
+    Neither reader requires the current game to be frozen or runs an audit.
+    """
+    from a6_post_v3_backup import plan, status, gate_status
+    import a6_root_backup as admin
+    from a6_production_backup import ProductionBackupError
+    try:
+        return plan(window), status(admin, window), gate_status(admin, window)
+    except (ProductionBackupError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise BaselineError("baseline_completed_root_gate_unverified") from exc
+
+
+def _completed_binding(window: str, journal: dict, predecessor: dict,
+                       normalization: dict, plan: dict, proof: dict, gate: dict,
+                       node_doc: dict, jvm_doc: dict, node_rev: str, jvm_rev: str,
+                       previous_docs: dict | None = None, *, live_vm=None, runner=None) -> dict:
+    """Pure strict validator: inputs were acquired from authenticated host readers."""
+    from a6_post_v3_backup import digest, validate_audit
+    from a6_supervised_deploy import SUPERVISED_STEPS
+    from a6_window_journal import _contains_secret_material
+    from a6_production_backup import ProductionBackupError
+
+    old = predecessor.get("state") or {}
+    _need(old.get("topology") == "canonical" and old.get("hold") == "true"
+          and old.get("recoveryPending") is False and old.get("vm") == live_vm,
+          "baseline_completed_predecessor_invalid")
+    prior_node, prior_jvm = old.get("node") or {}, old.get("jvm") or {}
+    _need(normalization.get("canonicalNodeId") == prior_node.get("containerId")
+          and normalization.get("canonicalNodeImage") == prior_node.get("imageDigest")
+          and normalization.get("jvmId") == prior_jvm.get("containerId")
+          and prior_node.get("revision") == prior_jvm.get("revision"),
+          "baseline_completed_normalization_predecessor_mismatch")
+    _need(re.fullmatch(r"gha-[1-9][0-9]{0,19}", window) is not None
+          and journal.get("version") == 1 and journal.get("windowId") == window
+          and journal.get("deployComplete") is True and journal.get("holdRestored") is True
+          and journal.get("datomicRestored") is False and "pending" in journal
+          and journal["pending"] is None and journal.get("blocked") == []
+          and journal.get("next") is None and journal.get("lastCompleted") == "validate_game"
+          and journal.get("steps") == list(SUPERVISED_STEPS) and not _contains_secret_material(journal),
+          "baseline_completed_journal_not_terminal")
+    post = journal.get("postV3") or {}
+    binding = journal.get("binding") or {}
+    expected_plan = {"windowId": window, "protocol": "POST_V3_UPGRADE",
+                     "imageSha": node_rev, "nodeDigest": node_doc.get("Image"),
+                     "jvmDigest": jvm_doc.get("Image"), "rollbackSha": prior_node.get("revision"),
+                     "rollbackNodeDigest": prior_node.get("imageDigest"),
+                     "rollbackJvmDigest": prior_jvm.get("imageDigest")}
+    _need(node_rev == jvm_rev and node_rev != prior_node.get("revision")
+          and SHA40.fullmatch(node_rev) is not None
+          and SHA40.fullmatch(str(prior_node.get("revision"))) is not None
+          and all(DIGEST_RE.fullmatch(str(expected_plan[k])) for k in
+                  ("nodeDigest", "jvmDigest", "rollbackNodeDigest", "rollbackJvmDigest"))
+          and len(set(expected_plan[k] for k in
+                  ("nodeDigest", "jvmDigest", "rollbackNodeDigest", "rollbackJvmDigest"))) == 4
+          and all(HEX64.fullmatch(str(v)) for v in (node_doc.get("Id"), jvm_doc.get("Id"),
+                    prior_node.get("containerId"), prior_jvm.get("containerId")))
+          and len(set((node_doc["Id"], jvm_doc["Id"], prior_node["containerId"],
+                       prior_jvm["containerId"]))) == 4
+          and all(plan.get(k) == v for k, v in expected_plan.items())
+          and post.get("plan") == plan and post.get("proof") == proof
+          and binding.get("vmHostname") == journal.get("vmHostname") == old.get("vm", {}).get("hostname")
+          and binding.get("destination") == "/var/backups/odisseu-a6/" + window + "/data"
+          and binding.get("v3Protocol") == "POST_V3_UPGRADE"
+          and all(binding.get(k) == plan[k] for k in ("imageSha", "jvmDigest", "nodeDigest")),
+          "baseline_completed_plan_binding_mismatch")
+    try:
+        audit = validate_audit(proof.get("audit"))
+    except ProductionBackupError as exc:
+        raise BaselineError("baseline_completed_audit_unverified") from exc
+    _need(all(proof.get(k) == v for k, v in expected_plan.items())
+          and proof.get("rollbackV3Aware") is True
+          and proof.get("planSha256") == digest(plan)
+          and HEX64.fullmatch(str(proof.get("manifestSha256"))) is not None
+          and proof.get("restoreManifestSha256") == proof.get("manifestSha256")
+          and proof.get("proofSha256") == digest({k: v for k, v in proof.items() if k != "proofSha256"}),
+          "baseline_completed_backup_proof_mismatch")
+    gate_body = {"windowId": window, "proofSha256": proof["proofSha256"],
+                 "planSha256": digest(plan), "containers": {"node": node_doc["Id"], "jvm": jvm_doc["Id"]},
+                 "verified": True}
+    _need(gate == {**gate_body, "gateSha256": digest(gate_body)}
+          and post.get("gateVerified") is True and post.get("liveGate") == gate,
+          "baseline_completed_live_gate_mismatch")
+    recovery = post.get("jvmMemoryRecovery") or {}
+    _need(recovery.get("rollbackPredecessorId") == prior_jvm["containerId"]
+          and recovery.get("newJvmId") == jvm_doc["Id"]
+          and recovery.get("nodeId") == prior_node["containerId"]
+          and recovery.get("jvmDigest") == jvm_doc["Image"]
+          and recovery.get("t0ProofSha256") == proof["proofSha256"]
+          and recovery.get("liveAuditFullSha256") == audit["fullSha256"]
+          and recovery.get("t0AuditMatched") is True and recovery.get("hold") == "true"
+          and recovery.get("effectiveMaxHeapBytes") == 2 * 1024 ** 3,
+          "baseline_completed_recovery_binding_mismatch")
+    drained = (post.get("drained") or {}).get("documents")
+    _need(type(drained) is list and len(drained) == 2, "baseline_completed_origin_documents_missing")
+    by_name = {d.get("Name"): d for d in drained if type(d) is dict}
+    _need(set(by_name) == {"/odisseu-a6-node", "/odisseu-a6-jvm"},
+          "baseline_completed_origin_documents_missing")
+    for role, row in (("node", prior_node), ("jvm", prior_jvm)):
+        d = by_name["/odisseu-a6-" + role]
+        _need(d.get("Id") == row["containerId"] and d.get("Image") == row["imageDigest"],
+              "baseline_completed_origin_documents_mismatch")
+    if previous_docs is not None:
+        from a6_retained_rollback import ArchiveError, fingerprint
+        from a6_production_deploy import shutdown_state, shutdown_witness
+        from types import SimpleNamespace
+        for role, row in (("node", prior_node), ("jvm", prior_jvm)):
+            doc = previous_docs.get(role) or {}
+            _need(doc.get("Name") == "/odisseu-a6-" + role + "-previous"
+                  and doc.get("Id") == row["containerId"] and doc.get("Image") == row["imageDigest"],
+                  "baseline_completed_rollback_pair_mismatch")
+            try:
+                fingerprint(doc, role)
+                _need(runner is not None and shutdown_witness(SimpleNamespace(data=journal),
+                    shutdown_state(runner, ["docker"], doc["Id"]), role),
+                    "baseline_completed_previous_shutdown_unwitnessed")
+                image = runner(["docker", "image", "inspect", doc["Image"]])
+                images = json.loads(image.stdout) if image.returncode == 0 else []
+                _need(type(images) is list and len(images) == 1 and images[0].get("Id") == doc["Image"]
+                    and images[0].get("Architecture") == "amd64"
+                    and ((images[0].get("Config") or {}).get("Labels") or {}).get(
+                        "org.opencontainers.image.revision") == row["revision"],
+                    "baseline_completed_previous_image_unverified")
+            except (ArchiveError, DeployError) as exc:
+                raise BaselineError("baseline_completed_rollback_pair_untrusted") from exc
+    return {"windowId": window, "imageSha": node_rev, "rollbackSha": plan["rollbackSha"],
+            "planSha256": digest(plan), "proofSha256": proof["proofSha256"],
+            "gateSha256": gate["gateSha256"], "manifestSha256": proof["manifestSha256"],
+            "liveContainers": gate["containers"],
+            "rollbackContainers": {"node": prior_node["containerId"], "jvm": prior_jvm["containerId"]}}
+
+
+def _completed_archive_paths(archive_dir: Path, previous_sha: str, journal_sha: str):
+    _need(HEX64.fullmatch(previous_sha) and HEX64.fullmatch(journal_sha),
+          "baseline_completed_archive_digest_invalid")
+    return (Path(archive_dir) / ("completed-predecessor-" + previous_sha + ".json"),
+            Path(archive_dir) / ("completed-checkpoint-" + journal_sha + ".json"))
+
+
+def _existing_completed_context(active_path: Path, archive_dir: Path):
+    # The only implicit recovery path is a previously sealed root-owned
+    # reconciliation; never take an arbitrary window from the current journal.
+    if not Path(active_path).exists():
+        return None
+    raw_active = _private_root_file(Path(active_path))
+    active = json.loads(raw_active.decode("utf-8"))
+    _need(type(active) is dict, "baseline_active_invalid")
+    provenance = (active.get("state") or {}).get("provenance") or {}
+    if provenance.get("kind") != "canonical-completed-recovery-v1":
+        return None
+    _checked_seal(raw_active)
+    prior_sha, journal_sha = provenance.get("predecessorSha256"), provenance.get("checkpointSha256")
+    prev_path, journal_path = _completed_archive_paths(archive_dir, str(prior_sha), str(journal_sha))
+    prev_raw = _private_root_file(prev_path)
+    journal_raw = _private_root_file(journal_path, 524_288)
+    previous = _checked_seal(prev_raw)
+    _need(sha256_bytes(prev_raw) == prior_sha and sha256_bytes(journal_raw) == journal_sha
+          and previous["sequence"] < active["sequence"]
+          and previous.get("originBaselineSha256") == active.get("originBaselineSha256"),
+          "baseline_completed_archive_integrity_mismatch")
+    return {"predecessor": prev_raw, "journal": journal_raw,
+            "window": provenance.get("windowId"), "committed": provenance}
+
+
 def _verify_canonical_transition_evidence(
     node_doc: dict,
     jvm_doc: dict,
     *,
     recovery_root: Path = RECOVERY_ROOT,
+    active_path: Path = ACTIVE_BASELINE,
+    archive_dir: Path = ARCHIVE_DIR,
+    completed_context=None,
+    node_rev=None,
+    jvm_rev=None,
+    previous_docs=None,
+    live_vm=None,
+    runner=None,
 ) -> dict:
-    norm_root = Path(recovery_root) / "node-topology-normalization"
-    latest_receipt = None
-    if norm_root.is_dir():
-        receipts = sorted(norm_root.glob("*/receipt.json"))
-        if receipts:
-            raw = _private_root_file(receipts[-1], 131_072)
-            rec = json.loads(raw.decode("utf-8"))
-            _need(rec.get("result") == "normalized-canonical-node"
-                  and rec.get("canonicalNodeId") == node_doc["Id"]
-                  and rec.get("canonicalNodeImage") == node_doc["Image"]
-                  and rec.get("jvmId") == jvm_doc["Id"],
-                  "baseline_normalization_receipt_mismatch")
-            latest_receipt = {
-                "receiptPath": str(receipts[-1]),
-                "receiptSha256": sha256_bytes(raw),
-                "transactionId": rec.get("transactionId"),
-            }
-    return {
-        "kind": "canonical-production-pair",
-        "normalizationReceipt": latest_receipt,
-    }
+    rec, receipt = _normalization_receipt(recovery_root)
+    matches = rec is None or (rec.get("canonicalNodeId") == node_doc["Id"]
+              and rec.get("canonicalNodeImage") == node_doc["Image"]
+              and rec.get("jvmId") == jvm_doc["Id"])
+    if rec is None and completed_context is None and Path(active_path).exists():
+        active = json.loads(_private_root_file(Path(active_path)).decode("utf-8"))
+        _need(((active.get("state") or {}).get("provenance") or {}).get("kind")
+              != "canonical-completed-recovery-v1", "baseline_completed_normalization_receipt_missing")
+    if matches:
+        _need(completed_context is None, "baseline_completed_transition_not_required")
+        return {"kind": "canonical-production-pair", "normalizationReceipt": receipt}
+    context = completed_context or _existing_completed_context(active_path, archive_dir)
+    _need(context is not None and rec is not None, "baseline_normalization_receipt_mismatch")
+    prior_raw, journal_raw = context["predecessor"], context["journal"]
+    predecessor = _checked_seal(prior_raw)
+    journal = json.loads(journal_raw.decode("utf-8"))
+    _need(type(journal) is dict
+          and (predecessor.get("state") or {}).get("provenance") == {
+              "kind": "canonical-production-pair", "normalizationReceipt": receipt},
+          "baseline_completed_normalization_chain_mismatch")
+    window = context["window"]
+    _need(type(window) is str and re.fullmatch(r"gha-[1-9][0-9]{0,19}", window) is not None,
+          "baseline_completed_window_invalid")
+    plan, proof, gate = _root_completed_gate(window)
+    binding = _completed_binding(window, journal, predecessor, rec, plan, proof, gate,
+                                 node_doc, jvm_doc, node_rev, jvm_rev,
+                                 previous_docs=previous_docs if completed_context is not None else None,
+                                 live_vm=live_vm, runner=runner)
+    result = {"kind": "canonical-completed-recovery-v1", "normalizationReceipt": receipt,
+              "predecessorSha256": sha256_bytes(prior_raw), "checkpointSha256": sha256_bytes(journal_raw),
+              **binding}
+    if context.get("committed") is not None:
+        _need(result == context["committed"], "baseline_completed_sealed_provenance_divergent")
+    return result
 
 
 def _load_prior_chain(
@@ -489,6 +752,9 @@ def observe_validated_state(
     backup_root: Path = BACKUP_ROOT,
     control_json: Path = CONTROL_JSON,
     panel_config: Path = PANEL_CONFIG,
+    active_path: Path = ACTIVE_BASELINE,
+    archive_dir: Path = ARCHIVE_DIR,
+    completed_context=None,
 ) -> dict:
     try:
         require_recovery_clear(guard_dir)
@@ -651,6 +917,9 @@ def observe_validated_state(
     else:
         provenance = _verify_canonical_transition_evidence(
             node_doc, jvm_doc, recovery_root=recovery_root,
+            active_path=active_path, archive_dir=archive_dir, completed_context=completed_context,
+            node_rev=node_rev, jvm_rev=jvm_rev, live_vm=vm, runner=runner,
+            previous_docs={role: by_name.get("odisseu-a6-" + role + "-previous") for role in ("node", "jvm")},
         )
 
     return {
@@ -713,17 +982,80 @@ def reseal_baseline(
     window_state: Path = WINDOW_STATE,
     guard_dir: Path = GUARD,
     clock=time.time,
+    completed_window: str | None = None,
     **observe_kwargs,
 ) -> dict:
     _need(os.geteuid() == ROOT_UID, "baseline_root_required")
-    _need(authorization == AUTHORIZATION, "baseline_authorization_invalid")
+    _need(authorization == (COMPLETED_AUTHORIZATION if completed_window is not None else AUTHORIZATION),
+          "baseline_authorization_invalid")
 
     window_state = Path(window_state)
-    window_state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with WindowLock(window_state), _announcer_lock(Path(guard_dir) / "announcer-resume.lock") as held:
-        _need(held(), "baseline_announcer_lock_lost")
+    lock_path = Path(guard_dir) / "announcer-resume.lock"
+    if completed_window is None:
+        window_state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        window_lock = WindowLock(window_state)
+        announcer_lock = _announcer_lock(lock_path)
+    else:
+        import pwd
+        operator_uid = pwd.getpwnam("caioclavico").pw_uid
+        st = window_state.lstat()
+        _need(window_state.is_absolute() and window_state.resolve(strict=True) == window_state
+              and stat.S_ISDIR(st.st_mode) and st.st_uid == operator_uid
+              and stat.S_IMODE(st.st_mode) == 0o700, "baseline_completed_window_directory_untrusted")
+        window_lock = _completed_existing_lock(window_state / "a6-window.lock", owner=operator_uid)
+        announcer_lock = _completed_existing_lock(lock_path, owner=ROOT_UID)
+    if completed_window is not None:
+        _need(lock_path.is_file() and not lock_path.is_symlink()
+              and re.fullmatch(r"gha-[1-9][0-9]{0,19}", completed_window) is not None,
+              "baseline_completed_lock_or_window_invalid")
+    with window_lock as window_guard, announcer_lock as held:
+        def locks_held():
+            return held() and (completed_window is None or window_guard())
+        _need(locks_held(), "baseline_announcer_lock_lost")
         chain = _load_prior_chain(active_path=active_path, origin_path=origin_path)
-        before = observe_validated_state(expected_topology=expected_topology, guard_dir=guard_dir, **observe_kwargs)
+        completed_context = None
+        if completed_window is not None:
+            prior_raw = _private_root_file(Path(active_path), 262_144)
+            prior = _checked_seal(prior_raw)
+            _need(prior.get("originBaselineSha256") is not None
+                  and chain.get("originBaselineSha256") == prior["originBaselineSha256"],
+                  "baseline_completed_origin_chain_unverified")
+            previous = (prior.get("state") or {}).get("provenance") or {}
+            if previous.get("kind") == "canonical-completed-recovery-v1":
+                _need(previous.get("windowId") == completed_window,
+                      "baseline_completed_already_reconciled_other_window")
+                validated = verify_active_baseline(expected_topology="canonical", active_path=active_path,
+                    archive_dir=archive_dir, origin_path=origin_path, guard_dir=guard_dir, **observe_kwargs)
+                _need(locks_held(), "baseline_announcer_lock_lost")
+                return {"sealed": True, "idempotent": True, "baselineSha256": validated["baselineSha256"],
+                        "sequence": validated["sequence"], "topology": "canonical", "botVersion": validated["botVersion"]}
+            journal_path = window_state / "a6-window-checkpoint.json"
+            raw_journal = _read_completed_journal(journal_path, operator_uid)
+            completed_context = {"predecessor": prior_raw, "journal": raw_journal, "window": completed_window}
+        def observe():
+            return observe_validated_state(expected_topology=expected_topology, guard_dir=guard_dir,
+                active_path=active_path, archive_dir=archive_dir, completed_context=completed_context,
+                **observe_kwargs)
+        before = observe()
+        if completed_context is None and (before.get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1":
+            current_record = _checked_seal(_private_root_file(Path(active_path)))
+            sealed_before = current_record["state"]
+            _need(before["jvm"] == sealed_before.get("jvm") and before["node"] == sealed_before.get("node"),
+                  "baseline_completed_snapshot_reseal_required")
+            confirmed = verify_active_baseline(expected_topology="canonical", active_path=active_path,
+                archive_dir=archive_dir, origin_path=origin_path, guard_dir=guard_dir, **observe_kwargs)
+            _need(locks_held() and confirmed["baselineSha256"] == current_record["baselineSha256"],
+                  "baseline_completed_sealed_provenance_divergent")
+            return {"sealed": True, "idempotent": True, "baselineSha256": current_record["baselineSha256"],
+                    "sequence": current_record["sequence"], "topology": before["topology"],
+                    "botVersion": before["botVersion"]}
+        if completed_context is not None:
+            _need(before["topology"] == "canonical"
+                  and before["provenance"]["kind"] == "canonical-completed-recovery-v1",
+                  "baseline_completed_provenance_required")
+            predecessor_archive, checkpoint_archive = _completed_archive_paths(
+                archive_dir, sha256_bytes(prior_raw), sha256_bytes(raw_journal))
+            chain["previousBaselinePath"] = str(predecessor_archive)
         sealed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock()))
         body = {
             "kind": KIND,
@@ -740,12 +1072,40 @@ def reseal_baseline(
         encoded = canonical_bytes(record)
 
         # Re-observa todo o estado imediatamente antes da gravação atômica!
-        after = observe_validated_state(expected_topology=expected_topology, guard_dir=guard_dir, **observe_kwargs)
-        _need(after == before and held(), "baseline_prewrite_state_drift")
+        after = observe()
+        _need(after == before and locks_held(), "baseline_prewrite_state_drift")
+        if completed_context is not None:
+            _need(_private_root_file(Path(active_path)) == prior_raw
+                  and _read_completed_journal(journal_path, operator_uid) == raw_journal,
+                  "baseline_completed_prewrite_evidence_drift")
+            for path, raw in ((predecessor_archive, prior_raw), (checkpoint_archive, raw_journal)):
+                if path.exists():
+                    _need(_private_root_file(path, 524_288) == raw, "baseline_completed_archive_conflict")
+                else:
+                    _write_once_root(path, raw, mode=0o600)
+            _need(locks_held() and _private_root_file(Path(active_path)) == prior_raw
+                  and _read_completed_journal(journal_path, operator_uid) == raw_journal
+                  and observe() == before, "baseline_completed_prewrite_evidence_drift")
 
         archive_name = f"baseline-{chain['sequence']:04d}-{before['topology']}-{baseline_sha[:12]}.json"
+        if completed_context is not None:
+            # A crash after publishing the immutable archive but before the
+            # active pointer swap must not create a second seal or overwrite.
+            archive_name = (f"baseline-completed-{chain['sequence']:04d}-{completed_window}-"
+                            f"{sha256_bytes(raw_journal)[:12]}.json")
         archive_file = Path(archive_dir) / archive_name
-        _write_once_root(archive_file, encoded, mode=0o644)
+        if completed_context is not None and archive_file.exists():
+            replay = _private_root_file(archive_file)
+            prior_record = _checked_seal(replay)
+            comparable = lambda value: {k: v for k, v in value.items() if k not in ("sealedAt", "baselineSha256")}
+            _need(comparable(prior_record) == comparable(record), "baseline_completed_archive_conflict")
+            encoded, baseline_sha = replay, prior_record["baselineSha256"]
+        else:
+            _write_once_root(archive_file, encoded, mode=0o644)
+        if completed_context is not None:
+            _need(locks_held() and _private_root_file(Path(active_path)) == prior_raw
+                  and _read_completed_journal(journal_path, operator_uid) == raw_journal,
+                  "baseline_completed_prewrite_evidence_drift")
         _atomic_replace_root(Path(active_path), encoded, mode=0o644)
         return {
             "sealed": True,
@@ -760,6 +1120,137 @@ def reseal_baseline(
         }
 
 
+def _snapshot_reopened_state(prior: dict, live: dict) -> None:
+    sealed = prior.get("state") or {}
+    _need((sealed.get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1"
+          and sealed.get("provenance") == live.get("provenance")
+          and all(sealed.get(k) == live.get(k) for k in
+                  ("vm", "hold", "recoveryPending", "topology", "botVersion", "node",
+                   "exclusivity", "approvedAnnouncement")),
+          "baseline_completed_snapshot_live_binding_mismatch")
+    old_jvm, new_jvm = sealed.get("jvm") or {}, live.get("jvm") or {}
+    comparable = lambda row: {k: v for k, v in row.items() if k not in ("startedAt", "restartCount")}
+    _need(comparable(old_jvm) == comparable(new_jvm)
+          and isinstance(old_jvm.get("startedAt"), str) and isinstance(new_jvm.get("startedAt"), str)
+          and new_jvm["startedAt"] > old_jvm["startedAt"]
+          and type(old_jvm.get("restartCount")) is int and type(new_jvm.get("restartCount")) is int
+          and new_jvm["restartCount"] >= old_jvm["restartCount"],
+          "baseline_completed_snapshot_jvm_drift")
+    old_persistence, new_persistence = sealed.get("persistence") or {}, live.get("persistence") or {}
+    _need(set(old_persistence) == set(new_persistence) == {"session", "datomic", "nodeData"}
+          and all(old_persistence[k].get("path") == new_persistence[k].get("path")
+                  and new_persistence[k].get("verified") is True
+                  for k in new_persistence), "baseline_completed_snapshot_persistence_drift")
+
+
+def _snapshot_reopen_evidence(snapshot_window: str, prior: dict, live: dict) -> dict:
+    # Defined by the independent snapshot coordinator; absent helper is a block.
+    # No fallback to a declared journal, provider hash or caller-supplied JSON.
+    from a6_production_backup import ProductionBackupError
+    try:
+        from a6_snapshot_window_host import completed_snapshot_reopen_check
+        evidence = completed_snapshot_reopen_check(snapshot_window, prior, live)
+    except (ImportError, ProductionBackupError, DeployError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise BaselineError("baseline_completed_snapshot_proof_unverified") from exc
+    from a6_window_journal import _contains_secret_material
+    provenance = prior.get("state", {}).get("provenance", {})
+    expected = {"maintenanceWindow": snapshot_window, "completedWindow": provenance.get("windowId"),
+                "priorBaselineSha256": prior.get("baselineSha256"),
+                "liveContainers": provenance.get("liveContainers")}
+    _need(type(evidence) is dict and not _contains_secret_material(evidence)
+          and set(evidence) == set(expected) | {"attemptSha256", "snapshotProofSha256", "reopenJournalSha256"}
+          and all(evidence.get(k) == v for k,v in expected.items())
+          and all(HEX64.fullmatch(str(evidence.get(k))) is not None for k in
+                  ("attemptSha256", "snapshotProofSha256", "reopenJournalSha256"))
+          and len(canonical_bytes(evidence)) <= 8192,
+          "baseline_completed_snapshot_proof_unverified")
+    return evidence
+
+
+def reseal_completed_after_snapshot(
+    *, authorization: str, snapshot_window: str, active_path: Path = ACTIVE_BASELINE,
+    archive_dir: Path = ARCHIVE_DIR, origin_path: Path = HISTORICAL_ORIGIN,
+    window_state: Path = WINDOW_STATE, guard_dir: Path = GUARD, clock=time.time,
+    **observe_kwargs,
+) -> dict:
+    """Re-seal an already recovered baseline only after a verified cold reopen.
+    This operation never opens, stops, starts, renames or removes a container.
+    """
+    import pwd
+    _need(os.geteuid() == ROOT_UID and authorization == COMPLETED_SNAPSHOT_AUTHORIZATION,
+          "baseline_completed_snapshot_not_authorized")
+    _need(re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}", snapshot_window) is not None,
+          "baseline_completed_snapshot_window_invalid")
+    operator_uid = pwd.getpwnam("caioclavico").pw_uid
+    window_state = Path(window_state)
+    info = window_state.lstat()
+    _need(window_state.is_absolute() and window_state.resolve(strict=True) == window_state
+          and stat.S_ISDIR(info.st_mode) and info.st_uid == operator_uid
+          and stat.S_IMODE(info.st_mode) == 0o700, "baseline_completed_window_directory_untrusted")
+    with _completed_existing_lock(window_state / "a6-window.lock", operator_uid) as win, \
+            _completed_existing_lock(Path(guard_dir) / "announcer-resume.lock", ROOT_UID) as announce:
+        active_path, archive_dir = Path(active_path), Path(archive_dir)
+        prior_raw = _private_root_file(active_path)
+        prior = _checked_seal(prior_raw)
+        def observe():
+            return observe_validated_state(expected_topology="canonical", guard_dir=guard_dir,
+                active_path=active_path, archive_dir=archive_dir, **observe_kwargs)
+        before = observe()
+        old_snapshot = prior.get("completedSnapshotReopen")
+        if isinstance(old_snapshot, dict) and old_snapshot.get("snapshotWindow") == snapshot_window:
+            previous_digest = prior.get("previousBaselineSha256")
+            _need(HEX64.fullmatch(str(previous_digest)) is not None, "baseline_completed_snapshot_archive_invalid")
+            predecessor_path = archive_dir / ("snapshot-predecessor-" + previous_digest + ".json")
+            raw = _private_root_file(predecessor_path)
+            _need(sha256_bytes(raw) == previous_digest
+                  and str(predecessor_path) == prior.get("previousBaselinePath"),
+                  "baseline_completed_snapshot_archive_invalid")
+            source = _checked_seal(raw)
+            _snapshot_reopened_state(source, before)
+            evidence = _snapshot_reopen_evidence(snapshot_window, source, before)
+            _need(old_snapshot == {"snapshotWindow": snapshot_window, "evidence": evidence}
+                  and before["jvm"] == prior["state"]["jvm"] and before["node"] == prior["state"]["node"]
+                  and win() and announce(), "baseline_completed_snapshot_replay_divergent")
+            return {"sealed": True, "idempotent": True, "baselineSha256": prior["baselineSha256"],
+                    "sequence": prior["sequence"], "topology": before["topology"], "botVersion": before["botVersion"]}
+        _need(old_snapshot is None, "baseline_completed_snapshot_already_resealed")
+        _snapshot_reopened_state(prior, before)
+        evidence = _snapshot_reopen_evidence(snapshot_window, prior, before)
+        chain = _load_prior_chain(active_path=active_path, origin_path=origin_path)
+        _need(prior.get("originBaselineSha256") is not None
+              and chain.get("originBaselineSha256") == prior["originBaselineSha256"],
+              "baseline_completed_origin_chain_unverified")
+        prior_sha = sha256_bytes(prior_raw)
+        predecessor_path = archive_dir / ("snapshot-predecessor-" + prior_sha + ".json")
+        body = {"kind": KIND, **chain, "previousBaselinePath": str(predecessor_path),
+                "sealedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock())),
+                "state": before, "completedSnapshotReopen": {"snapshotWindow": snapshot_window, "evidence": evidence}}
+        record = {**body, "baselineSha256": sha256_json(body)}
+        if predecessor_path.exists():
+            _need(_private_root_file(predecessor_path) == prior_raw, "baseline_completed_snapshot_archive_invalid")
+        else:
+            _write_once_root(predecessor_path, prior_raw, mode=0o600)
+        after = observe()
+        _need(after == before and _snapshot_reopen_evidence(snapshot_window, prior, after) == evidence
+              and _private_root_file(active_path) == prior_raw and win() and announce(),
+              "baseline_completed_snapshot_prewrite_drift")
+        archive_file = archive_dir / (f"baseline-snapshot-{body['sequence']:04d}-{snapshot_window}-{prior_sha[:12]}.json")
+        if archive_file.exists():
+            raw = _private_root_file(archive_file)
+            existing = _checked_seal(raw)
+            compare = lambda value: {k: v for k,v in value.items() if k not in ("sealedAt","baselineSha256")}
+            _need(compare(existing) == compare(record), "baseline_completed_snapshot_archive_invalid")
+            record = existing
+        else:
+            _write_once_root(archive_file, canonical_bytes(record), mode=0o644)
+        _need(win() and announce() and _private_root_file(active_path) == prior_raw,
+              "baseline_completed_snapshot_prewrite_drift")
+        _atomic_replace_root(active_path, canonical_bytes(record))
+        return {"sealed": True, "sequence": record["sequence"], "topology": before["topology"],
+                "botVersion": before["botVersion"], "baselineSha256": record["baselineSha256"],
+                "archivePath": str(archive_file), "previousBaselineSha256": prior_sha}
+
+
 def verify_active_baseline(
     *,
     expected_topology: str | None = None,
@@ -767,6 +1258,7 @@ def verify_active_baseline(
     active_path: Path = ACTIVE_BASELINE,
     origin_path: Path = HISTORICAL_ORIGIN,
     guard_dir: Path = GUARD,
+    archive_dir: Path = ARCHIVE_DIR,
     **observe_kwargs,
 ) -> dict:
     raw = _private_root_file(Path(active_path), 262_144)
@@ -780,7 +1272,18 @@ def verify_active_baseline(
         origin_raw = _private_root_file(Path(origin_path), 262_144)
         _need(sha256_bytes(origin_raw) == doc["originBaselineSha256"], "baseline_origin_integrity_mismatch")
 
-    live = observe_validated_state(expected_topology=expected_topology, guard_dir=guard_dir, **observe_kwargs)
+    if doc.get("completedSnapshotReopen") is not None:
+        sha = doc.get("previousBaselineSha256")
+        _need(HEX64.fullmatch(str(sha)) is not None, "baseline_completed_snapshot_archive_invalid")
+        archived = Path(archive_dir) / ("snapshot-predecessor-" + sha + ".json")
+        raw_parent = _private_root_file(archived)
+        parent = _checked_seal(raw_parent)
+        _need(str(archived) == doc.get("previousBaselinePath") and sha256_bytes(raw_parent) == sha
+              and parent["sequence"] + 1 == doc["sequence"]
+              and parent.get("originBaselineSha256") == doc.get("originBaselineSha256"),
+              "baseline_completed_snapshot_archive_invalid")
+    live = observe_validated_state(expected_topology=expected_topology, guard_dir=guard_dir,
+                                  active_path=active_path, archive_dir=archive_dir, **observe_kwargs)
     sealed_state = doc.get("state") or {}
     _need(live["topology"] == sealed_state.get("topology")
           and live["botVersion"] == sealed_state.get("botVersion")
@@ -789,6 +1292,9 @@ def verify_active_baseline(
           and live["exclusivity"] == sealed_state.get("exclusivity")
           and live["hold"] == "true",
           "baseline_live_state_diverged_from_seal")
+    if (sealed_state.get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1":
+        _need(live.get("provenance") == sealed_state["provenance"],
+              "baseline_completed_sealed_provenance_divergent")
     if need_groups:
         _need((live.get("approvedAnnouncement") or {}).get("groupCount", 0) >= 1,
               "baseline_approved_groups_missing")
@@ -803,6 +1309,8 @@ def verify_active_baseline(
         "currentReader": live["node"]["imageDigest"],
         "groupCount": live["approvedAnnouncement"]["groupCount"],
         "state": live,
+        **({"completedSnapshotReopen": doc["completedSnapshotReopen"]}
+           if doc.get("completedSnapshotReopen") is not None else {}),
     }
 
 
@@ -812,6 +1320,8 @@ def main(argv=None) -> int:
     group.add_argument("--observe", action="store_true", help="Somente observar e validar o estado vivo")
     group.add_argument("--verify", action="store_true", help="Verificar o estado vivo contra o baseline selado ativo")
     group.add_argument("--reseal", action="store_true", help="Gerar novo baseline selado encadeado")
+    group.add_argument("--reconcile-completed", metavar="GHA_WINDOW", help="Ressela uma recuperação concluída e comprovada por root; não toca containers")
+    group.add_argument("--reconcile-completed-after-snapshot", metavar="COLD_WINDOW", help="Ressela apenas após snapshot frio e reabertura comprovados; não toca containers")
     parser.add_argument("--topology", choices=("scope-reader", "canonical"), default=None)
     parser.add_argument("--authorization", default="")
     args = parser.parse_args(argv)
@@ -820,8 +1330,11 @@ def main(argv=None) -> int:
             out = observe_validated_state(expected_topology=args.topology)
         elif args.verify:
             out = verify_active_baseline(expected_topology=args.topology)
+        elif args.reconcile_completed_after_snapshot:
+            out = reseal_completed_after_snapshot(authorization=args.authorization, snapshot_window=args.reconcile_completed_after_snapshot)
         else:
-            out = reseal_baseline(authorization=args.authorization, expected_topology=args.topology)
+            out = reseal_baseline(authorization=args.authorization, expected_topology=args.topology,
+                                  completed_window=args.reconcile_completed)
     except (BaselineError, DeployError, OSError, ValueError, KeyError) as exc:
         reason = str(exc) if isinstance(exc, (BaselineError, DeployError)) else "baseline_operation_failed"
         print(reason, file=sys.stderr)

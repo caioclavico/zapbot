@@ -1696,6 +1696,266 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                              side_effect=lambda *a: {"phase": "open", "activeOperations": 0}):
             self.assertFalse(baseline.wait_until_idle(lambda *a, **k: None))
 
+    def _completed_fixture(self):
+        from a6_supervised_deploy import SUPERVISED_STEPS
+        from a6_production_deploy import shutdown_state
+        host = self.host
+        host.containers.pop(PREV_NODE_ID)
+        host.containers.pop(PREV_JVM_ID)
+        host.scope_opener_active = False
+        reader = host.containers[READER_ID]
+        reader["Name"] = "/odisseu-a6-scope-reader-history"
+        reader["State"].update(Running=False, Status="exited", Pid=0)
+        canon = host.containers[CANON_SOURCE_ID]
+        canon["Name"] = "/odisseu-a6-node"
+        canon["State"].update(Running=True, Status="running", Pid=3303, Health={"Status":"healthy"})
+        receipt = host.recovery_root / "node-topology-normalization" / "norm-old" / "receipt.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({"result":"normalized-canonical-node", "transactionId":"norm-old",
+            "canonicalNodeId":CANON_SOURCE_ID, "canonicalNodeImage":NODE_0230_DIGEST, "jvmId":JVM_ID}))
+        common = {"active_path":host.active_baseline, "archive_dir":host.archive_baselines,
+                  "origin_path":host.origin_baseline, "window_state":host.window_state,
+                  "expected_topology":"canonical", **self._observe_kwargs()}
+        baseline.reseal_baseline(authorization=baseline.AUTHORIZATION, **common)
+        prior = host.active_baseline.read_bytes()
+        old_state = json.loads(prior)["state"]
+        window = "gha-12345"
+        drained = []
+        events = []
+        containers = {}
+        for role, original, digest_, newid, exit_ in (
+            ("node", CANON_SOURCE_ID, NODE_0231_DIGEST, "5"*64, 0),
+            ("jvm", JVM_ID, JVM_0231_DIGEST, "6"*64, 143)):
+            d = host.containers[original]
+            drained.append({"Name":d["Name"], "Id":d["Id"], "Image":d["Image"]})
+            new = copy.deepcopy(d)
+            new["Id"], new["Image"] = newid, digest_
+            new["Config"]["Labels"]["org.opencontainers.image.revision"] = REV_0231
+            new["State"].update(StartedAt="2026-12-22T08:00:00Z")
+            host.containers[newid] = new
+            containers[role] = newid
+            d["Name"] += "-previous"
+            d["Created"] = "2026-12-20T00:00:00Z"
+            d["HostConfig"]["RestartPolicy"]["Name"] = "no"
+            d["State"].update(Running=False, Status="exited", Pid=0, ExitCode=exit_,
+                              FinishedAt="2026-12-22T07:00:00Z", Health={"Status":"unhealthy"})
+            events.append({"kind":"done","voluntaryExit":True,"service":role,
+                           "exit":shutdown_state(host.runner,["docker"],original)})
+        host.bot_version = "0.23.1"
+        plan = {"protocol":"POST_V3_UPGRADE","windowId":window,"imageSha":REV_0231,
+                "nodeDigest":NODE_0231_DIGEST,"jvmDigest":JVM_0231_DIGEST,"rollbackSha":REV_0230,
+                "rollbackNodeDigest":NODE_0230_DIGEST,"rollbackJvmDigest":JVM_0230_DIGEST,
+                "auditCodeSha256":"a"*64,"system":"synthetic","database":"synthetic"}
+        audit = {"status":"PASS","blocked":0,"fullSha256":"b"*64,
+                 **{k:1 for k in post_backup.COUNTS}, **{k:True for k in post_backup.CHECKS}}
+        proof = post_backup._proof_payload(plan, {"manifestSha256":"c"*64}, audit)
+        proof["proofSha256"] = post_backup.digest(proof)
+        gate = {"windowId":window, "proofSha256":proof["proofSha256"],
+                "planSha256":post_backup.digest(plan),"containers":containers,"verified":True}
+        gate["gateSha256"] = post_backup.digest(gate)
+        recovery = {"rollbackPredecessorId":JVM_ID,"newJvmId":containers["jvm"],
+                    "nodeId":CANON_SOURCE_ID,"jvmDigest":JVM_0231_DIGEST,
+                    "t0ProofSha256":proof["proofSha256"],"liveAuditFullSha256":audit["fullSha256"],
+                    "t0AuditMatched":True,"hold":"true","effectiveMaxHeapBytes":2 * 1024**3}
+        journal = {"version":1,"windowId":window,"deployComplete":True,"holdRestored":True,
+                   "datomicRestored":False,"pending":None,"blocked":[],"next":None,
+                   "lastCompleted":"validate_game","steps":list(SUPERVISED_STEPS),
+                   "vmHostname":old_state["vm"]["hostname"],
+                   "binding":{"vmHostname":old_state["vm"]["hostname"],"destination":"/var/backups/odisseu-a6/"+window+"/data",
+                              "v3Protocol":"POST_V3_UPGRADE","imageSha":REV_0231,
+                              "nodeDigest":NODE_0231_DIGEST,"jvmDigest":JVM_0231_DIGEST},
+                   "postV3":{"plan":plan,"proof":proof,"liveGate":gate,"gateVerified":True,
+                             "jvmMemoryRecovery":recovery,"drained":{"documents":drained}},
+                   "events":events}
+        jp = host.window_state / "a6-window-checkpoint.json"
+        def write_journal(data):
+            jp.write_text(json.dumps(data))
+            os.chmod(jp,0o600)
+        write_journal(journal)
+        (host.guard_dir / "announcer-resume.lock").touch(mode=0o600)
+        import types
+        for context_patch in (patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=os.geteuid())),
+                              patch.object(baseline, "_root_completed_gate", return_value=(plan,proof,gate))):
+            context_patch.start()
+            self.addCleanup(context_patch.stop)
+        return common, window, journal, write_journal, prior, receipt
+
+    def test_completed_reconciliation_root_bound_readonly_and_idempotent(self):
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        before_norm = receipt.read_bytes()
+        with self.assertRaisesRegex(baseline.BaselineError, "baseline_normalization_receipt_mismatch"):
+            baseline.reseal_baseline(authorization=baseline.AUTHORIZATION, **common)
+        with self.assertRaisesRegex(baseline.BaselineError, "baseline_authorization_invalid"):
+            baseline.reseal_baseline(authorization=baseline.AUTHORIZATION, completed_window=window, **common)
+        result = baseline.reseal_baseline(authorization=baseline.COMPLETED_AUTHORIZATION,
+                                         completed_window=window, **common)
+        self.assertTrue(result["sealed"])
+        self.assertEqual(result["botVersion"], "0.23.1")
+        current = self.host.active_baseline.read_bytes()
+        self.assertEqual(json.loads(current)["previousBaselineSha256"], baseline.sha256_bytes(prior))
+        self.assertEqual(Path(json.loads(current)["previousBaselinePath"]).read_bytes(), prior)
+        self.assertEqual(receipt.read_bytes(), before_norm)
+        self.assertEqual(self.host.mutating_commands, [])
+        # Slots are NOT claimed to be free: retained JVM still mounts Datomic.
+        with self.assertRaisesRegex(DeployError,"previous_container_requires_resolution"):
+            require_new_window_slots(self.host.runner, ["docker"])
+        # The operator's current checkpoint can now be moved for the next window.
+        (self.host.window_state / "a6-window-checkpoint.json").unlink()
+        repeat = baseline.reseal_baseline(authorization=baseline.COMPLETED_AUTHORIZATION,
+                                         completed_window=window, **common)
+        self.assertTrue(repeat["idempotent"])
+        self.assertEqual(self.host.active_baseline.read_bytes(), current)
+        verify_args = {k:v for k,v in common.items() if k != "window_state"}
+        self.assertTrue(baseline.verify_active_baseline(**verify_args)["verified"])
+        # For an archived checkpoint, any modification is refused; the journal
+        # at the operator's active path cannot be used as an alternate proof.
+        archived = next(self.host.archive_baselines.glob("completed-checkpoint-*.json"))
+        archived.write_bytes(archived.read_bytes()+b" ")
+        with self.assertRaisesRegex(baseline.BaselineError,"archive_integrity_mismatch"):
+            baseline.verify_active_baseline(**verify_args)
+
+    def test_completed_reconciliation_adversarial_no_write(self):
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        auth = {"authorization":baseline.COMPLETED_AUTHORIZATION, "completed_window":window, **common}
+        cases = [
+            (lambda x:x.update(deployComplete=False), "journal_not_terminal"),
+            (lambda x:x.update(pending={"op":"x"}), "journal_not_terminal"),
+            (lambda x:x.update(holdRestored=False), "journal_not_terminal"),
+            (lambda x:x.update(steps=x["steps"][:-1]), "journal_not_terminal"),
+            (lambda x:x["binding"].update(imageSha="e"*40), "plan_binding_mismatch"),
+            (lambda x:x["postV3"]["liveGate"].update(gateSha256="d"*64), "live_gate_mismatch"),
+            (lambda x:x["postV3"]["proof"].update(restoreManifestSha256="e"*64), "plan_binding_mismatch"),
+            (lambda x:x["postV3"]["jvmMemoryRecovery"].update(nodeId="f"*64), "recovery_binding_mismatch"),
+            (lambda x:x["postV3"]["drained"]["documents"][0].update(Id="f"*64), "origin_documents_mismatch"),
+            (lambda x:x.update(events=[]), "previous_shutdown_unwitnessed"),
+        ]
+        for edit, reason in cases:
+            with self.subTest(reason=reason):
+                changed = copy.deepcopy(journal)
+                edit(changed)
+                write_journal(changed)
+                with self.assertRaisesRegex(baseline.BaselineError, reason):
+                    baseline.reseal_baseline(**auth)
+                self.assertEqual(self.host.active_baseline.read_bytes(), prior)
+        write_journal(journal)
+        self.host.hold = "false"
+        with self.assertRaisesRegex(baseline.BaselineError,"hold_not_protected"):
+            baseline.reseal_baseline(**auth)
+        self.host.hold = "true"
+        with patch.object(baseline, "_root_completed_gate", side_effect=baseline.BaselineError("root_gate_unverified")):
+            with self.assertRaisesRegex(baseline.BaselineError,"root_gate_unverified"):
+                baseline.reseal_baseline(**auth)
+        self.assertEqual(self.host.active_baseline.read_bytes(), prior)
+        self.assertEqual(self.host.mutating_commands, [])
+
+
+    def test_completed_reconciliation_drift_and_partial_archive_resume(self):
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        args = {"authorization":baseline.COMPLETED_AUTHORIZATION,"completed_window":window,**common}
+        real = baseline.observe_validated_state
+        calls = 0
+        def drift(**kw):
+            nonlocal calls
+            result = real(**kw)
+            calls += 1
+            if calls == 2:
+                self.host.whatsapp_state = "DISCONNECTED"
+            return result
+        with patch.object(baseline, "observe_validated_state", side_effect=drift):
+            with self.assertRaisesRegex(baseline.BaselineError,"whatsapp_not_ready"):
+                baseline.reseal_baseline(**args)
+        self.assertEqual(self.host.active_baseline.read_bytes(), prior)
+        self.host.whatsapp_state = "READY"
+        # Crash after archive commit but before active pointer replacement.
+        with patch.object(baseline, "_atomic_replace_root", side_effect=OSError("simulated crash")):
+            with self.assertRaises(OSError):
+                baseline.reseal_baseline(clock=lambda:1000, **args)
+        archive = next(self.host.archive_baselines.glob("baseline-completed-*.json"))
+        archived_bytes = archive.read_bytes()
+        self.assertEqual(self.host.active_baseline.read_bytes(), prior)
+        result = baseline.reseal_baseline(clock=lambda:2000, **args)
+        self.assertEqual(self.host.active_baseline.read_bytes(), archived_bytes)
+        self.assertEqual(result["baselineSha256"], json.loads(archived_bytes)["baselineSha256"])
+        self.assertEqual(len(list(self.host.archive_baselines.glob("baseline-completed-*.json"))), 1)
+        with self.assertRaisesRegex(baseline.BaselineError,"already_reconciled_other_window"):
+            baseline.reseal_baseline(**{**args,"completed_window":"gha-45678"})
+        self.assertEqual(self.host.mutating_commands, [])
+
+    def test_completed_reconciliation_refuses_busy_replaced_locks_and_bad_receipts(self):
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        args = {"authorization":baseline.COMPLETED_AUTHORIZATION,"completed_window":window,**common}
+        import fcntl
+        lock = self.host.window_state / "a6-window.lock"
+        with lock.open("r+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(baseline.BaselineError,"lock_busy"):
+                baseline.reseal_baseline(**args)
+        with baseline._completed_existing_lock(lock, self.host.uid) as stable:
+            self.assertTrue(stable())
+            lock.rename(lock.with_suffix(".moved"))
+            lock.touch(mode=0o600)
+            self.assertFalse(stable())
+        raw = receipt.read_bytes()
+        receipt.write_bytes(raw+b" ")
+        with self.assertRaisesRegex(baseline.BaselineError,"normalization_chain_mismatch"):
+            baseline.reseal_baseline(**args)
+        receipt.write_bytes(raw)
+        with patch.object(baseline.os,"geteuid",return_value=self.host.uid+1):
+            with self.assertRaisesRegex(baseline.BaselineError,"root_required"):
+                baseline.reseal_baseline(**args)
+        self.assertEqual(self.host.active_baseline.read_bytes(), prior)
+        self.assertEqual(self.host.mutating_commands, [])
+
+
+    def test_completed_snapshot_reseal_requires_coordinator_and_reopen(self):
+        common, window, journal, write_journal, prior, receipt = self._completed_fixture()
+        baseline.reseal_baseline(authorization=baseline.COMPLETED_AUTHORIZATION,completed_window=window,**common)
+        prior_raw = self.host.active_baseline.read_bytes()
+        recovered = json.loads(prior_raw)
+        # Same JVM is observed after a cold stop/reopen; old verification must
+        # fail, not silently forgive the different Docker start time.
+        jvm = self.host._find_container("odisseu-a6-jvm")
+        jvm["State"]["StartedAt"] = "2026-12-23T08:00:00Z"
+        args = {k:v for k,v in common.items() if k != "expected_topology"}
+        verify_args = {k:v for k,v in args.items() if k != "window_state"}
+        with self.assertRaisesRegex(baseline.BaselineError,"live_state_diverged"):
+            baseline.verify_active_baseline(**verify_args)
+        with self.assertRaisesRegex(baseline.BaselineError,"snapshot_reseal_required"):
+            baseline.reseal_baseline(authorization=baseline.AUTHORIZATION,**common)
+        cold = "cold-20261223"
+        evidence = {"maintenanceWindow":cold,"completedWindow":window,"attemptSha256":"a"*64,
+                    "snapshotProofSha256":"b"*64,"reopenJournalSha256":"c"*64,
+                    "priorBaselineSha256":recovered["baselineSha256"],
+                    "liveContainers":recovered["state"]["provenance"]["liveContainers"]}
+        import types
+        snapshot = types.ModuleType("a6_snapshot_window_host")
+        module_patch = patch.dict(sys.modules, {"a6_snapshot_window_host":snapshot})
+        module_patch.start()
+        self.addCleanup(module_patch.stop)
+        with patch.object(snapshot,"completed_snapshot_reopen_check", create=True,
+                          side_effect=ValueError("cold restore unverified")):
+            with self.assertRaisesRegex(baseline.BaselineError,"snapshot_proof_unverified"):
+                baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_SNAPSHOT_AUTHORIZATION,
+                                                        snapshot_window=cold,**args)
+        self.assertEqual(self.host.active_baseline.read_bytes(),prior_raw)
+        with patch.object(snapshot,"completed_snapshot_reopen_check", create=True, return_value=evidence) as check:
+            with self.assertRaisesRegex(baseline.BaselineError,"not_authorized"):
+                baseline.reseal_completed_after_snapshot(authorization=baseline.AUTHORIZATION,snapshot_window=cold,**args)
+            result = baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_SNAPSHOT_AUTHORIZATION,
+                                                              snapshot_window=cold,**args)
+            self.assertGreaterEqual(check.call_count,2)
+            self.assertTrue(result["sealed"])
+            updated = self.host.active_baseline.read_bytes()
+            repeat = baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_SNAPSHOT_AUTHORIZATION,
+                                                              snapshot_window=cold,**args)
+            self.assertTrue(repeat["idempotent"])
+            self.assertEqual(self.host.active_baseline.read_bytes(),updated)
+        verified = baseline.verify_active_baseline(**verify_args)
+        self.assertTrue(verified["verified"])
+        self.assertEqual(verified["completedSnapshotReopen"]["evidence"],evidence)
+        self.assertEqual(self.host.mutating_commands, [])
+
+
     def test_09_operator_uses_root_attestation_for_fresh_snapshot_selection(self):
         owner = os.geteuid()
         root = Path(self.tmp.name).resolve() / "retained-attest"
