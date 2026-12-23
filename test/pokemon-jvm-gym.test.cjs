@@ -13,6 +13,9 @@ test('aliases ginasio/gin e subcomandos', () => {
   assert.equal(present.resolveGymSubcommand('des'), 'desafiar');
   assert.equal(present.resolveGymSubcommand('tm'), 'time');
   assert.equal(present.resolveGymSubcommand('pot'), 'pocao');
+  assert.equal(present.resolveGymSubcommand('frambo-dourada'), 'fruta-dourada');
+  assert.equal(present.resolveGymSubcommand('dourada'), 'fruta-dourada');
+  assert.match(present.formatHelp('gym', '!pk'), /gym frambo-dourada fogo 1/);
 });
 
 test('overview marca desafio habilitado no M4.8', () => {
@@ -29,7 +32,7 @@ test('overview marca desafio habilitado no M4.8', () => {
       }
     ]
   });
-  assert.match(text, /Desafiar/);
+  assert.match(text, /!pk gym npc pedra/);
   assert.match(text, /Pedra/);
   assert.match(text, /🔒/);
 });
@@ -53,7 +56,7 @@ test('formatGymChallengeStart e resolve vitória', () => {
       reservasX: 2,
       reservasO: 2
     }
-  }, '!pk'), /Desafio contra/);
+  }, '!pk'), /Pikachu[\s\S]+Geodude[\s\S]+!pk atacar/);
 
   const win = present.formatGymResolve({
     venceu: true, premio: 'primeira', peDelta: 29, peBatalha: 10,
@@ -93,7 +96,7 @@ test('formatGymChallengeStart e resolve vitória', () => {
         time: [{ nome: 'Charizard', nivel: 36, motivacaoGinasio: 60 }]
       }
     }
-  }, '!pk'), /Motivação: 60%/);
+  }, '!pk'), /60% de motivação/);
 });
 
 test('formatBattleTurn ginásio em andamento', () => {
@@ -127,7 +130,7 @@ test('formatGymHeal e time salvo aponta para defender', () => {
     gymId: 'pedra', indice: 0, antes: 88, depois: 100,
     label: 'Poção de Vida', item: 'pocao'
   }), /88% → 100%/);
-  assert.match(present.formatGymTeamSaved({ indices: [0, 1, 2] }), /defender/i);
+  assert.match(present.formatGymTeamSaved({ indices: [0, 1, 2] }), /!pk gym time[\s\S]+!pk gym/);
 });
 
 test('formatUnavailable aponta a ajuda da categoria', () => {
@@ -164,8 +167,8 @@ test('bloqueios de ginásio orientam a confirmar abandono ou curar o time salvo'
 
 test('time já salvo pode ser usado na insígnia e no território', () => {
   const team = present.formatGymTeam({ completo: true, membros: [{ nome: 'Onix' }] });
-  assert.match(team, /!pk gym npc <tipo>/);
-  assert.match(team, /!pk gym desafiar <tipo>/);
+  assert.match(team, /Onix[\s\S]+!pk gym/);
+  assert.match(team, /próxima insígnia ou território/);
 });
 
 test('abertura e primeiro turno mostram a mesma imunidade no menu de golpes', () => {
@@ -200,7 +203,7 @@ test('menu de ginásio mostra o reserva e não oferece comando de golpe bloquead
   };
   const text = present.formatBattleTurn({ battle });
   assert.match(text, /Titular desmaiou![\s\S]+ativo agora é \*Reserva\*/);
-  const menu = text.split('Golpes de *Reserva*:')[1];
+  const menu = text.split('*Golpes de Reserva*')[1];
   assert.ok(menu);
   assert.match(menu, /Rosnar[^\n]*\n +🔒 Desabilitado/);
   assert.doesNotMatch(menu, /!pk gym atk 1`/);

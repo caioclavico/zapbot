@@ -72,27 +72,36 @@
         (case kind
           (:daily :weekly)
           (do
-            (when-not (= period (:period request))
-              (throw (err/error :mission_period_conflict {:period (:period request) :current period})))
             (let [daily? (= kind :daily)
                   attr (if daily? :save/missoes-diarias-edn :save/missoes-semanais-edn)
                   current (read-edn (get save attr))
                   _ (when (pos? (compare (get current (if daily? "dia" "semana") period) period))
                       (throw (err/error :mission_period_conflict {:period period})))
-                  state (if daily? (catalog/daily-state current day (queries/trainer-level save))
-                            (catalog/weekly-state current week))
-                  reward (if daily? (rewards/daily state draw) (rewards/weekly state draw))
+                  state (if daily? (catalog/daily-state current day (queries/trainer-level save) instant timezone)
+                            (catalog/weekly-state current week instant timezone))
+                  previous? (not= period (:period request))
+                  grace (when previous? (catalog/grace-state kind state period instant timezone (:period request)))
+                  _ (when (and previous?
+                               (or (not= (:period request) (get grace (if daily? "dia" "semana")))
+                                   (nil? grace)))
+                      (throw (err/error :mission_period_conflict {:period (:period request) :current period})))
+                  reward (if daily? (rewards/daily (or grace state) draw) (rewards/weekly (or grace state) draw))
+                  next-state (if previous?
+                               (assoc state "grace-periods"
+                                      (mapv #(if (= % grace) (:state reward) %)
+                                            (catalog/grace-states kind state period instant timezone)))
+                               (:state reward))
                   grant (grant db save sk ref inventory (:items reward) pending adjust)
                   coin-part (when (pos? (long (:coins reward 0)))
                               (economy-store/apply-delta-tx
                                {:sk sk :save save :delta (long (:coins reward))
                                 :operation-id operation-id :source "mission"
                                 :role "primary"}))
-                  tx (into (conj common [:db/add ref attr (pr-str (:state reward))]) (:tx grant))]
+                  tx (into (conj common [:db/add ref attr (pr-str next-state)]) (:tx grant))]
               {:tx (cond-> (into tx (or (:tx coin-part) []))
                      (pos? (:xp reward))
                      (conj [:db/add ref :save/xp-missoes (+ (:save/xp-missoes save 0) (:xp reward))]))
-               :result {:kind (name kind) :period period :ids (:ids reward)
+               :result {:kind (name kind) :period (:period request) :ids (:ids reward)
                         :empty (empty? (:ids reward)) :xp (:xp reward) :coins (:coins reward)
                         :coins-after (or (:operational-after coin-part)
                                          (economy-store/spendable-from-entity save))

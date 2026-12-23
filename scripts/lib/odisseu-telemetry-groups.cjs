@@ -1,4 +1,5 @@
 'use strict';
+const {lidAddress} = require('./odisseu-telemetry-identities.cjs');
 
 // Serialized by Puppeteer. Read the same cached collections used by the
 // bootstrap discovery, never getChats/getChatModel/remote participant fetch.
@@ -83,10 +84,40 @@ function selfMembershipChange(info, notification, present) {
   return group;
 }
 
+async function resolveObservedMemberships(raw, resolver, valid = () => true, offset = 0) {
+  if (!resolver) return valid();
+  // Only the already bounded group projection and explicitly observed IDs.
+  const unresolved = new Map();
+  for (const group of raw.groups || []) for (const member of group.participants || []) {
+    const lid = !member.phone && lidAddress(member.id);
+    if (!lid) continue;
+    const cached = resolver.peek(lid);
+    if (cached !== undefined) { if (cached) member.phone = cached; continue; }
+    if (!unresolved.has(lid)) unresolved.set(lid, []);
+    unresolved.get(lid).push(member);
+  }
+  // Rotate the bounded lookup budget: permanently unresolved early IDs must not starve later groups.
+  const all = [...unresolved];
+  const start = all.length ? offset % all.length : 0;
+  const selected = all.slice(start).concat(all.slice(0,start)).slice(0,400);
+  for (let i=0; i<selected.length; i+=32) {
+    if (!valid()) return false;
+    await Promise.all(selected.slice(i,i+32).map(async ([lid,members]) => {
+      const pn = await resolver.resolve(lid);
+      if (pn) for (const member of members) member.phone = pn;
+    }));
+  }
+  if (!valid()) return false;
+  if (!raw.self.phone && lidAddress(raw.self.id))
+    raw.self.phone = await resolver.resolve(raw.self.id);
+  return valid();
+}
+
 function startGroupSampling(client, telemetry, options = {}) {
   const candidate = Number(options.intervalMs);
   const intervalMs = Number.isSafeInteger(candidate) && candidate >= 300_000 && candidate <= 3_600_000
     ? candidate : 900_000;
+  let identityOffset = 0;
   let timer = null, generation = 0, flight = false, ready = false, stopped = false, resample = false;
   const schedule = ms => {
     clearTimeout(timer);
@@ -107,6 +138,9 @@ function startGroupSampling(client, telemetry, options = {}) {
       if (stopped || !ready || marker !== generation || !raw?.available) return;
       const self = client.info?.wid;
       raw.self = {id:self, phone:client.info?.phoneNumber};
+      if (!(await resolveObservedMemberships(raw, options.identityResolver,
+        () => !stopped && ready && marker === generation, identityOffset))) return;
+      identityOffset += 400;
       await telemetry.setReachAsync(raw, () => !stopped && ready && marker === generation);
     } catch { /* Leave the last observation stale; never log WIDs/names or recover Chromium. */ }
     finally {
@@ -151,4 +185,4 @@ function startGroupSampling(client, telemetry, options = {}) {
   }};
 }
 
-module.exports = {cachedMembershipsInPage,selfMembershipChange,startGroupSampling};
+module.exports = {cachedMembershipsInPage,selfMembershipChange,startGroupSampling,resolveObservedMemberships};

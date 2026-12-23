@@ -6,20 +6,15 @@
             ["os" :as os]
             ["fs" :as fs]))
 
-(def ^:private versao-app
-  (try
-    (.-version (js/require "../package.json"))
-    (catch :default _ "desconhecida")))
+;; Uma só fonte para o pacote instalado e seu histórico, também usada por !pk novidades.
+(def ^:private release-info (js/require "../scripts/lib/odisseu-release-info.cjs"))
+(def ^:private release-instalada (.readInstalledRelease release-info))
 
-;; Ao mudar a versão, substitua todo o changelog pelas mudanças da nova versão.
-(def ^:private changelog-ultima-versao
-  ["Nova funcionalidade de ovos Pokémon e incubadoras"
-   "Acompanhe ovos comuns, raros e épicos com progresso por pontos e tempo"
-   "Use !pokemon ovos, !pokemon ovo e !pokemon incubadoras para consultar seu estado"
-   "Incube ovos com incubadoras permanentes, extras ou especiais"])
+(defn- versao-app []
+  (or (.-version release-instalada) "indisponível"))
 
 (defn- formatar-changelog []
-  (str/join "\n" (map #(str "• " %) changelog-ultima-versao)))
+  (.formatInstalledChangelog release-info release-instalada config/prefix))
 
 (defn- fmt-num [n] (.toFixed n 2))
 (defn- fmt-pct [n] (str (.toFixed n 1) "%"))
@@ -80,7 +75,7 @@
               cpus      (.cpus os)
               load      (.loadavg os)]
           (str "📊 *Status da VM (tio " config/bot-name "):*\n\n"
-               "🏷️ *Versão do app:* " versao-app "\n"
+               "🏷️ *Versão do app:* " (versao-app) "\n"
                "📋 *Novidades desta versão:*\n" (formatar-changelog) "\n\n"
                "🧠 *CPU:* " (count cpus) " núcleos, uso agora ~" (fmt-pct uso-cpu) "\n"
                "   load avg (1/5/15 min): " (fmt-num (aget load 0)) " / "

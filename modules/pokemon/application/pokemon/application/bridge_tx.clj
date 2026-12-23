@@ -391,7 +391,8 @@
                :fugiu (boolean (:fugiu? result))
                :chance (:chance result)
                :chance-base (:chance-base result)
-               :frambo (boolean (:frambo result))
+               :frambo (boolean (or (:frambo result) (:frambo? result)))
+               :frambo-item (:frambo-item result)
                :chances (:chances result)
                :tentativa (:tentativa result)
                :bola (:bola result ball)
@@ -571,7 +572,7 @@
         chances (when aguardando?
                   (capture/chances-painel
                    (long (or (:chance-base-captura battle) 0))
-                   (boolean (:frambo-preparada battle))))]
+                   (capture/fruta-preparada battle)))]
     (cond-> {:operation-id (:operation-id result)
              :duplicate (boolean (:duplicate result))
              :battle (assoc presented
@@ -581,6 +582,7 @@
              :aguardando-captura aguardando?
              :outcome (:outcome battle)
              :chance-base-captura (:chance-base-captura battle)
+             :frambo-item (capture/fruta-preparada battle)
              :tentativas-captura (long (:tentativas-captura battle 0))
              :somente-batalha (boolean (:somente-batalha? battle))
              :reward (when-let [rew (:reward result)]
@@ -642,7 +644,7 @@
   "Pontos de motivação derivados do item — nunca do cliente."
   {"pocao" {:item-id "pocao" :pontos 40 :label "Poção de Vida"}
    "fruta" {:item-id "fruta" :pontos 20 :label "Fruta Frambo"}
-   "fruta-dourada" {:item-id "fruta-dourada" :pontos 100 :label "Fruta Dourada"}})
+   "fruta-dourada" {:item-id "fruta-dourada" :pontos 100 :label "Fruta Frambo Dourada"}})
 
 (defn set-gym-team!
   "Salva escalação 3 índices no save congelado."
@@ -1162,6 +1164,7 @@
              :chance-base (or (:chance-base result) (:chance-base summary))
              :roll (or (:roll result) (:roll summary))
              :frambo (boolean (or (:frambo? result) (:frambo? summary)))
+             :frambo-item (or (:frambo-item result) (:frambo-item summary))
              :tentativas (or (:tentativas result) (:tentativas summary))
              :bola bola-id
              :raid-id (:raid-id raid)
@@ -1207,7 +1210,7 @@
 
 (defn raid-frambo-prepare!
   [store {:keys [chat-id player-id save-id fence-generation operation-id
-                 raid-id agora-ms]
+                 raid-id agora-ms frambo-item]
           :as req}]
   (let [writer-ctx (require-writer! req)
         raid (or (when raid-id (raid-app/get-raid store raid-id))
@@ -1217,6 +1220,7 @@
                 store writer-ctx
                 {:operation-id (str operation-id)
                  :raid-id (:raid-id raid)
+                 :frambo-item frambo-item
                  :agora (or agora-ms (System/currentTimeMillis))})
         summary (or (:summary result) {})]
     {:operation-id (or (:operation-id result) operation-id)
@@ -1224,6 +1228,7 @@
      :frambo-preparada (boolean (or (:frambo-preparada result)
                                     (:frambo summary)
                                     (:duplicate result)))
+     :frambo-item (or (:frambo-item result) (:frambo-item summary) capture/frambo-item-id)
      :tentativas (or (:tentativas result) (:tentativas summary) 0)
      :raid-id (:raid-id raid)
      :save-id save-id
@@ -1232,14 +1237,14 @@
 (defn encounter-frambo-prepare!
   "Prepara Frambo na caça selvagem (estado separado da raide)."
   [store {:keys [chat-id player-id save-id fence-generation operation-id
-                 battle-id]
+                 battle-id frambo-item]
           :as req}]
   (when (or (nil? operation-id) (empty? (str operation-id)))
     (throw (err/error :missing_operation_id {})))
   (let [writer-ctx (require-writer! req)
         result (ports/encounter-frambo-prepare!
                 store writer-ctx
-                (cond-> {:operation-id (str operation-id)}
+                (cond-> {:operation-id (str operation-id) :frambo-item frambo-item}
                   battle-id (assoc :battle-id battle-id)))
         summary (or (:summary result) result)]
     {:operation-id (or (:operation-id result) operation-id)
@@ -1247,9 +1252,11 @@
      :frambo-preparada (boolean (or (:frambo-preparada summary)
                                     (:frambo-preparada result)
                                     (:duplicate result)))
+     :frambo-item (or (:frambo-item result) (:frambo-item summary) capture/frambo-item-id)
      :chance-base (:chance-base summary)
      :chances (:chances summary)
      :frambo (:frambo summary)
+     :frambo-dourada (:frambo-dourada summary)
      :battle-id (:battle-id summary)
      :save-id save-id
      :fence-generation (long fence-generation)}))

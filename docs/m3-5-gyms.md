@@ -21,7 +21,10 @@ Raids **fora**. UI WhatsApp permanece no Node.
 - Derrota: +1 PE; desgaste se ocupado
 - Permanência: >6h → 50 moedas; XP `clamp(floor(ms/30min),1..24)` + amizade
 - Ocupação grava `save-id` explícito; devolução só nesse save
-- Switch A↔B bloqueado com `gym-defense-count > 0`
+- Switch A↔B bloqueado por ocupações atuais do treinador no grupo (qualquer save).
+  O contador persistido é cache; posse, limite e painel usam ocupações reais.
+  A virada semanal libera todos os territórios e grava um único CAS de contagem
+  por treinador, sem contar insígnias, histórico ou NPC como posse.
 
 ## Como rodar
 

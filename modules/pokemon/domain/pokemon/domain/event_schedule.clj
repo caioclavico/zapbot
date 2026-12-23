@@ -4,7 +4,7 @@
   controla se o tick opera (default false até GO 12.8.1)."
   (:require [clojure.string :as str]
             [pokemon.domain.events :as events])
-  (:import [java.time Duration Instant ZoneId ZonedDateTime]
+  (:import [java.time Duration Instant ZoneId ZonedDateTime LocalDate]
            [java.time.temporal ChronoUnit]))
 
 (def default-policy
@@ -46,6 +46,46 @@
 (defn- zone [tz]
   (ZoneId/of (or tz "America/Sao_Paulo")))
 
+(defn seasonal-window [catalog-id policy]
+  (when-let [{:keys [start end]} (:seasonal-window (events/by-id catalog-id))]
+    (let [tz (zone (:timezone policy))
+          millis (fn [day] (.toEpochMilli (.toInstant (.atStartOfDay (LocalDate/parse day) tz))))]
+      {:catalog-id catalog-id :inicio-ms (millis start) :fim-ms (millis end)})))
+
+(defn seasonal-windows [policy]
+  (->> events/catalog
+       (filter :seasonal)
+       (mapv #(seasonal-window (:id %) policy))))
+
+(defn seasonal-occurrence-id [chat-id catalog-id]
+  ;; The catalog ID includes the season/year; stable across timezone changes.
+  (str chat-id ":" catalog-id ":seasonal"))
+
+(defn seasonal-plan [chat-id now policy]
+  (some (fn [{:keys [catalog-id inicio-ms fim-ms]}]
+          (when (<= inicio-ms now (dec fim-ms))
+            {:catalog-id catalog-id :occurrence-id (seasonal-occurrence-id chat-id catalog-id)
+             :chat-id chat-id :inicio-ms now :fim-ms fim-ms :status "active" :seasonal true}))
+        (seasonal-windows policy)))
+
+(defn seasonal-resgate-deadline [occ]
+  (+ (long (:fim-ms occ)) (* 24 60 60 1000)))
+
+(defn seasonal-claimable? [occ now]
+  (and (events/seasonal? (:catalog-id occ))
+       (#{"active" "ended"} (:status occ))
+       (<= (long (:inicio-ms occ)) (long now))
+       (< (long now) (seasonal-resgate-deadline occ))))
+
+;; Stable names for specific seasonal configuration/fixtures.
+(defn christmas-window [policy] (seasonal-window events/christmas-id policy))
+(defn christmas-occurrence-id [chat-id] (seasonal-occurrence-id chat-id events/christmas-id))
+(defn christmas-plan [chat-id now policy]
+  (let [plan (seasonal-plan chat-id now policy)]
+    (when (= events/christmas-id (:catalog-id plan)) plan)))
+(def christmas-resgate-deadline seasonal-resgate-deadline)
+(def christmas-claimable? seasonal-claimable?)
+
 (defn category-of
   [catalog-id]
   (or (some (fn [[cat ids]] (when (some #{catalog-id} ids) cat))
@@ -64,7 +104,7 @@
   "Ids elegíveis excluindo o último evento (anti-consecutivo) quando houver alternativas."
   ([last-catalog-id] (eligible-catalog-ids last-catalog-id default-policy))
   ([last-catalog-id policy]
-   (let [all (mapv :id events/catalog)
+   (let [all (mapv :id (remove :seasonal events/catalog))
          alts (if (and last-catalog-id (> (count all) 1))
                 (filterv #(not= % last-catalog-id) all)
                 all)]

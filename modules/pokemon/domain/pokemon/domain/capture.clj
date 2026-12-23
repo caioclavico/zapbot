@@ -335,6 +335,34 @@
 ;; Fruta Frambo (item `fruta`) — caça e raide.
 (def frambo-item-id "fruta")
 (def frambo-multiplicador-captura 1.5)
+(def frambo-dourada-item-id "fruta-dourada")
+(def frambo-dourada-multiplicador-captura 2.5)
+
+(defn validar-fruta
+  "Normaliza apenas as duas frutas permitidas; true mantém clientes legados."
+  [x]
+  (cond
+    (or (nil? x) (false? x)) nil
+    (or (true? x) (= frambo-item-id x)) frambo-item-id
+    (= frambo-dourada-item-id x) frambo-dourada-item-id
+    :else (throw (err/error :unknown_heal_item {:item x}))))
+
+(defn fruta-preparada
+  "Novos saves usam o item explícito; boolean legado equivale à Frambo comum."
+  [state]
+  (validar-fruta
+   (or (:frambo-preparada state)
+       (when (= (:frambo-tentativa state)
+                (long (or (:tentativas state) (:tentativas-captura state) 0)))
+         (:frambo-item state)))))
+
+(defn fruta-para-tentativa
+  "Uma fruta por tentativa; uma preparação dourada não acumula com a comum."
+  [state inline-frambo?]
+  (let [prepared (fruta-preparada state)]
+    (when (and (= prepared frambo-dourada-item-id) inline-frambo?)
+      (throw (err/error :frambo_already_prepared {})))
+    (or prepared (validar-fruta inline-frambo?))))
 
 (defn chance-com-bola-frambo
   "Chance final: bola (± frambo 1.5×). Sem frambo ≡ chance-com-bola.
@@ -342,13 +370,17 @@
   ([chance-base bola-id frambo?]
    (chance-com-bola-frambo chance-base bola-id frambo? nil))
   ([chance-base bola-id frambo? lim-override]
-   (let [com-bola (chance-com-bola chance-base bola-id lim-override)]
-     (if-not frambo?
+   (let [com-bola (chance-com-bola chance-base bola-id lim-override)
+         item (validar-fruta frambo?)]
+     (if-not item
        com-bola
        (let [lim (long (or lim-override
                            (get-in bolas [bola-id :limite-captura])
                            chance-captura-maxima))]
-         (min lim (Math/round (* (double com-bola) frambo-multiplicador-captura))))))))
+         (min lim (Math/round (* (double com-bola)
+                                (if (= item frambo-dourada-item-id)
+                                  frambo-dourada-multiplicador-captura
+                                  frambo-multiplicador-captura)))))))))
 
 (defn chances-painel
   "Mapa bola→% para UI (antes/depois da fruta)."
@@ -369,8 +401,9 @@
     (throw (err/error :unknown_ball {:bola bola})))
   (let [chance-base (long (or chance-base
                               (chance-base-pos-batalha pokemon status sequencia-capturas)))
-        frambo? (boolean frambo)
-        chance (chance-com-bola-frambo chance-base bola frambo?)
+        item (validar-fruta frambo)
+        frambo? (some? item)
+        chance (chance-com-bola-frambo chance-base bola item)
         roll (long (or roll (rand-int 100)))
         capturou? (< roll chance)
         tentativas (inc (long (or tentativas-anteriores 0)))
@@ -386,6 +419,7 @@
      :chance-base chance-base
      :bola bola
      :frambo? frambo?
+     :frambo-item item
      :roll roll
      :tentativa tentativas
-     :chances (chances-painel chance-base frambo?)}))
+     :chances (chances-painel chance-base item)}))

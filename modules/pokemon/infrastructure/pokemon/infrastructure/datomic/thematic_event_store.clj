@@ -14,6 +14,8 @@
             [pokemon.infrastructure.datomic.thematic-event-progress :as thematic-progress]
             [pokemon.infrastructure.datomic.trainer-progression :as trainer-progression]))
 
+(def ^:dynamic *claim-clock* #(System/currentTimeMillis))
+
 (defn- read-edn [s] (if (string? s) (edn/read-string s) (or s {})))
 
 (defn schedule->map
@@ -63,8 +65,21 @@
   "Ocorrências status=active ainda dentro da janela (gameplay/caça/missões)."
   [db chat-id agora-ms]
   (->> (occurrences-by-status db chat-id "active")
-       (filter #(< (long agora-ms) (long (:fim-ms % 0))))
+       (filter #(<= (long (:inicio-ms % 0)) (long agora-ms) (dec (long (:fim-ms % 0)))))
        vec))
+
+(defn mission-occurrences
+  "Active events plus eligible seasonal occurrences still in the resgate window."
+  [db chat-id agora-ms]
+  (let [active (active-occurrences db chat-id agora-ms)
+        seasonal (for [{:keys [catalog-id]} (sched/seasonal-windows (sched/policy-from-env))
+                       :let [occ (occurrence->map
+                                  (d/pull db '[*] [:thematic-event-occurrence/id
+                                                   (sched/seasonal-occurrence-id chat-id catalog-id)]))]
+                       :when (and occ (sched/seasonal-claimable? occ agora-ms)
+                                  (not (some #(= (:occurrence-id occ) (:occurrence-id %)) active)))]
+                   occ)]
+    (into active seasonal)))
 
 (defn open-occurrences
   "Status=active inclusive já vencidas — para o tick encerrar."
@@ -110,16 +125,22 @@
 (defn set-schedule-enabled!
   [conn chat-id enabled? agora-ms]
   (ensure-schedule! conn chat-id agora-ms)
-  (d/transact conn {:tx-data [[:db/add [:thematic-event-schedule/chat-id chat-id]
-                               :thematic-event-schedule/enabled (boolean enabled?)]]})
+  (let [state (load-schedule (d/db conn) chat-id)]
+    (d/transact conn {:tx-data [[:db/add [:thematic-event-schedule/chat-id chat-id]
+                                :thematic-event-schedule/enabled (boolean enabled?)]
+                               [:db/cas [:thematic-event-schedule/chat-id chat-id]
+                                :thematic-event-schedule/revision (:revision state) (inc (:revision state))]]}))
   (load-schedule (d/db conn) chat-id))
 
 (defn admin-schedule!
   "Agenda next-at / force catalog / duração forçada (h) / enable.
    duration-h ⇒ one-shot: force-duration-h + disable-on-end (sem recorrência)."
   [conn chat-id {:keys [next-at catalog-id enabled? duration-h]}]
+  (when (events/seasonal? catalog-id)
+    (throw (err/error :invalid_query {:reason "seasonal-fixed-calendar"})))
   (ensure-schedule! conn chat-id (or next-at (System/currentTimeMillis)))
-  (let [policy (cond-> {}
+  (let [state (load-schedule (d/db conn) chat-id)
+        policy (cond-> {}
                  catalog-id (assoc :force-catalog-id (str catalog-id))
                  (some? duration-h) (assoc :force-duration-h (long duration-h)
                                            :disable-on-end true))
@@ -131,7 +152,8 @@
              (seq policy)
              (conj [:db/add [:thematic-event-schedule/chat-id chat-id]
                     :thematic-event-schedule/policy-edn (pr-str policy)]))]
-    (d/transact conn {:tx-data tx})
+    (d/transact conn {:tx-data (conj tx [:db/cas [:thematic-event-schedule/chat-id chat-id]
+                                         :thematic-event-schedule/revision (:revision state) (inc (:revision state))])})
     (load-schedule (d/db conn) chat-id)))
 
 (defn- force-catalog-id [sched-m]
@@ -151,7 +173,7 @@
   (cond-> {}
     (disable-on-end? sched-m) (assoc :disable-on-end true)))
 
-(defn tick-chat!
+(defn- tick-chat-once!
   "Processa fim de ocorrências + possível ativação. Idempotente."
   [conn chat-id agora-ms draw]
   (if-not (events/thematic-events-enabled?)
@@ -162,6 +184,11 @@
           open (open-occurrences db chat-id)
           ends (filterv #(sched/should-end? % agora-ms) open)
           actives (filterv #(not (sched/should-end? % agora-ms)) open)
+          policy (sched/policy-from-env)
+          holiday (sched/seasonal-plan chat-id (long agora-ms) policy)
+          prior-seasonal (fn [cid] (occurrence->map (d/pull db '[*] [:thematic-event-occurrence/id
+                                                                    (sched/seasonal-occurrence-id chat-id cid)])))
+          previous-holiday (when holiday (prior-seasonal (:catalog-id holiday)))
           tx-end
           (mapcat
            (fn [occ]
@@ -169,8 +196,8 @@
                    oid (:occurrence-id occ)
                    end-outbox (str "thematic-end:" oid)
                    existing (d/pull db '[*] [:pokemon-outbox/id end-outbox])]
-               (cond-> [[:db/add [:thematic-event-occurrence/id oid]
-                         :thematic-event-occurrence/status "ended"]]
+               (cond-> [[:db/cas [:thematic-event-occurrence/id oid]
+                         :thematic-event-occurrence/status "active" "ended"]]
                  (and ev (not (:announced-end? occ)) (not (:pokemon-outbox/id existing)))
                  (concat (outbox-tx end-outbox chat-id "thematic-event-ended"
                                     (events/announce-end-text ev) agora-ms)
@@ -179,22 +206,32 @@
            ends)
           ;; One-shot piloto: ao encerrar, desliga agenda (impede recorrência em next-at).
           tx-disable
-          (when (and (seq ends) (disable-on-end? sched-m) (:enabled sched-m))
+          (when (and (some #(not (events/seasonal? (:catalog-id %))) ends)
+                     (disable-on-end? sched-m) (:enabled sched-m))
             [[:db/add [:thematic-event-schedule/chat-id chat-id]
               :thematic-event-schedule/enabled false]
              [:db/add [:thematic-event-schedule/chat-id chat-id]
               :thematic-event-schedule/policy-edn (pr-str {})]])
           forced (force-catalog-id sched-m)
-          ;; Não inicia novo evento no mesmo tick em que encerrou (one-shot / anti-corrida).
-          plan (when (and (:enabled sched-m) (empty? ends) (nil? tx-disable))
-                 (if (and forced (empty? actives))
+          ;; O fluxo normal mantém ticks separados. Uma transição sazonal
+          ;; adjacente encerra a anterior e inicia a próxima na mesma TX.
+          plan (when (and (:enabled sched-m) (nil? tx-disable)
+                          (or (empty? ends)
+                              (and holiday
+                                   (every? #(events/seasonal? (:catalog-id %)) ends))))
+                 (cond
+                   ;; Holiday is one-shot and does not change the recurring schedule.
+                   (and holiday (nil? previous-holiday) (empty? actives)) holiday
+                   ;; During the holiday don't open another recurring occurrence.
+                   (and holiday (not= "cancelled" (:status previous-holiday))) nil
+                   (and forced (not (events/seasonal? forced)) (empty? actives))
                    (let [start (long agora-ms)
                          dur (force-duration-ms sched-m forced)
                          oid (sched/occurrence-id chat-id forced start)]
                      {:catalog-id forced :occurrence-id oid
                       :inicio-ms start :fim-ms (+ start dur)
                       :chat-id chat-id :status "active"})
-                   (sched/plan-activation-for-chat
+                   :else (sched/plan-activation-for-chat
                     chat-id
                     {:enabled? true
                      :agora-ms agora-ms
@@ -221,8 +258,9 @@
                  :thematic-event-occurrence/status "active"
                  :thematic-event-occurrence/announced-start? true
                  :thematic-event-occurrence/announced-end? false
-                 :thematic-event-occurrence/created-at (long agora-ms)}
-                [:db/add [:thematic-event-schedule/chat-id chat-id]
+                 :thematic-event-occurrence/created-at (long agora-ms)}]
+               (when-not (:seasonal plan)
+                [[:db/add [:thematic-event-schedule/chat-id chat-id]
                  :thematic-event-schedule/last-catalog-id (:catalog-id plan)]
                 [:db/add [:thematic-event-schedule/chat-id chat-id]
                  :thematic-event-schedule/last-occurrence-id oid]
@@ -230,23 +268,48 @@
                  :thematic-event-schedule/last-start-ms (:inicio-ms plan)]
                 [:db/add [:thematic-event-schedule/chat-id chat-id]
                  :thematic-event-schedule/next-at (sched/next-slot-after (:inicio-ms plan))]
-                [:db/add [:thematic-event-schedule/chat-id chat-id]
-                 :thematic-event-schedule/revision (inc (long (:revision sched-m 0)))]
                 ;; Limpa force-* ; preserva disable-on-end se one-shot
                 [:db/add [:thematic-event-schedule/chat-id chat-id]
-                 :thematic-event-schedule/policy-edn (pr-str policy')]]
+                 :thematic-event-schedule/policy-edn (pr-str policy')]])
                (when ev
                  (outbox-tx start-outbox chat-id "thematic-event-started"
                             (events/announce-start-text ev rem) agora-ms)))))
-          tx (vec (concat tx-end tx-disable tx-start))]
+          next-at (long (:next-at sched-m 0))
+          missed? (and (nil? holiday) (:enabled sched-m) (nil? forced) (nil? plan) (nil? tx-disable)
+                       (some (fn [window]
+                               (and (prior-seasonal (:catalog-id window))
+                                    (>= (long agora-ms) (:fim-ms window))
+                                    (<= (- (:inicio-ms window) (:anti-retroativo-grace-ms policy)) next-at (dec (:fim-ms window)))))
+                             (sched/seasonal-windows policy))
+                       (not (sched/within-anti-retroactive? next-at agora-ms policy)))
+          next-normal (when missed?
+                        (first (drop-while #(<= % (long agora-ms))
+                                           (iterate #(sched/next-slot-after % policy) next-at))))
+          tx-resume (when next-normal [[:db/add [:thematic-event-schedule/chat-id chat-id]
+                                        :thematic-event-schedule/next-at next-normal]])
+          tx (vec (concat tx-end tx-disable tx-start tx-resume))]
       (when (seq tx)
-        (d/transact conn {:tx-data tx}))
+        ;; Single schedule linearization point for seasonal/regular starts/ends.
+        (d/transact conn {:tx-data (into [[:db/cas [:thematic-event-schedule/chat-id chat-id]
+                                          :thematic-event-schedule/revision (:revision sched-m)
+                                          (inc (:revision sched-m))]]
+                                        tx)}))
       {:ended (mapv :occurrence-id ends)
        :started (when (and plan (not (:thematic-event-occurrence/id existing-occ)))
                   (:occurrence-id plan))
        :disabled-on-end (boolean (seq tx-disable))
        :schedule (load-schedule (d/db conn) chat-id)
        :active (active-occurrences (d/db conn) chat-id agora-ms)})))
+
+(defn tick-chat! [conn chat-id agora-ms draw]
+  (loop [attempt 0]
+    (let [result (try {:ok (tick-chat-once! conn chat-id agora-ms draw)}
+                      (catch Exception ex {:error ex}))]
+      (if-let [ex (:error result)]
+        (if (and (err/conflict? ex) (< attempt 8))
+          (recur (inc attempt))
+          (throw ex))
+        (:ok result)))))
 
 (defn cancel-occurrence!
   "Desativação emergencial: status cancelled + anúncio de fim (idempotente).
@@ -257,26 +320,34 @@
         occ (occurrence->map e)]
     (when-not (:thematic-event-occurrence/id e)
       (throw (err/error :not_found {:occurrence-id occurrence-id})))
-    (let [agora (System/currentTimeMillis)
+    (if (and (events/seasonal? (:catalog-id occ)) (not= "active" (:status occ)))
+      occ
+      (let [agora (System/currentTimeMillis)
           chat-id (:chat-id occ)
           sched-m (load-schedule db chat-id)
           ev (events/by-id (:catalog-id occ))
           end-outbox (str "thematic-end:" occurrence-id)
           existing (d/pull db '[*] [:pokemon-outbox/id end-outbox])
-          tx (cond-> [[:db/add [:thematic-event-occurrence/id occurrence-id]
-                       :thematic-event-occurrence/status "cancelled"]]
+          tx (cond-> [(if (events/seasonal? (:catalog-id occ))
+                        [:db/cas [:thematic-event-occurrence/id occurrence-id]
+                         :thematic-event-occurrence/status "active" "cancelled"]
+                        [:db/add [:thematic-event-occurrence/id occurrence-id]
+                         :thematic-event-occurrence/status "cancelled"])]
                (and ev (not (:announced-end? occ)) (not (:pokemon-outbox/id existing)))
                (concat (outbox-tx end-outbox chat-id "thematic-event-ended"
-                                  (events/announce-end-text ev) agora)
+                                  (if (events/seasonal? (:catalog-id occ))
+                                    "🎄 Evento sazonal interrompido pela administração."
+                                    (events/announce-end-text ev)) agora)
                        [[:db/add [:thematic-event-occurrence/id occurrence-id]
                          :thematic-event-occurrence/announced-end? true]])
-               (and sched-m (disable-on-end? sched-m) (:enabled sched-m))
+               (and sched-m (not (events/seasonal? (:catalog-id occ)))
+                    (disable-on-end? sched-m) (:enabled sched-m))
                (concat [[:db/add [:thematic-event-schedule/chat-id chat-id]
                          :thematic-event-schedule/enabled false]
                         [:db/add [:thematic-event-schedule/chat-id chat-id]
                          :thematic-event-schedule/policy-edn (pr-str {})]]))]
       (d/transact conn {:tx-data (vec tx)})
-      (occurrence->map (d/pull (d/db conn) '[*] [:thematic-event-occurrence/id occurrence-id])))))
+      (occurrence->map (d/pull (d/db conn) '[*] [:thematic-event-occurrence/id occurrence-id]))))))
 
 (defn- trainer-level [save]
   (let [stored (long (:save/trainer-level save 1))
@@ -303,9 +374,15 @@
                                          (pr-str (:pending allocated))]))))
 
 (defn- claim-receipt-result
-  [db operation-id]
+  [db operation-id player-key save-id payload-hash]
   (let [prior (d/pull db '[*] [:operation-receipt/id operation-id])]
     (when (:operation-receipt/id prior)
+      (when-not (and (= "missions-claim-event" (:operation-receipt/kind prior))
+                     (= player-key (get-in prior [:operation-receipt/player-key]))
+                     (= save-id (:operation-receipt/save-id prior)))
+        (throw (err/error :operation_forbidden {:operation-id operation-id})))
+      (when-not (= payload-hash (:operation-receipt/payload-hash prior))
+        (throw (err/error :receipt_payload_mismatch {:operation-id operation-id})))
       (let [summary (read-edn (:operation-receipt/summary prior))]
         (assoc (:result summary) :duplicate true :operation-id operation-id)))))
 
@@ -316,12 +393,15 @@
         pk (id/player-key chat-id player-id)
         sk (id/save-key chat-id player-id save-id)]
     (loop [attempt 0]
-      (or (claim-receipt-result (d/db conn) operation-id)
+      (or (claim-receipt-result (d/db conn) operation-id pk save-id payload-hash)
           (let [db (d/db conn)
                 occ (occurrence->map (d/pull db '[*] [:thematic-event-occurrence/id occurrence-id]))
                 _ (when-not occ (throw (err/error :not_found {:occurrence-id occurrence-id})))
                 _ (when-not (= chat-id (:chat-id occ))
                     (throw (err/error :forbidden {:occurrence-id occurrence-id})))
+                _ (when (and (events/seasonal? (:catalog-id occ))
+                             (not (sched/seasonal-claimable? occ (*claim-clock*))))
+                    (throw (err/error :mission_period_conflict {:occurrence-id occurrence-id})))
                 player (d/pull db '[*] [:player/key pk])
                 _ (when (or (not= save-id (:player/active-save-id player))
                             (and (some? fence-generation)
@@ -380,7 +460,7 @@
                       {:ok false :ex ex}))]
               (if (:ok outcome)
                 (:value outcome)
-                (or (claim-receipt-result (d/db conn) operation-id)
+                (or (claim-receipt-result (d/db conn) operation-id pk save-id payload-hash)
                     (let [ex (:ex outcome)]
                       (if (and (err/conflict? ex) (< attempt 8))
                         (recur (inc attempt))

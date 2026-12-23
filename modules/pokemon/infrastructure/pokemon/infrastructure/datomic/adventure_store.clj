@@ -275,7 +275,7 @@
                         :pending-delivered delivered}})))))))
 
 
-(defn- auto-hatch-outbox-entity
+(defn auto-hatch-outbox-entity
   "Outbox idempotente por eggId. Carimba saveId do ovo — nunca o save ativo
   do momento do PI (A→B não pode redirecionar a entrega)."
   [chat-id player-id egg agora]

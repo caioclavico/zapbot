@@ -28,7 +28,15 @@ test('comandos no rodapé são copiáveis e respeitam o prefixo do bot', () => {
 });
 
 test('histórico tem múltiplas versões e consulta pontual sem ecoar entrada', () => {
-  assert.match(changelog(), /v0\.23\.0[\s\S]+v0\.22\.0[\s\S]+v0\.21\.1/);
+  const markdown = readFileSync(join(__dirname, '../CHANGELOG.md'), 'utf8');
+  const expectedRecent = [...markdown.matchAll(/^## (\d+\.\d+\.\d+) /gm)]
+    .slice(0, 3).map(match => match[1]);
+  const renderedRecent = [...changelog().matchAll(/^🏷️ \*v(\d+\.\d+\.\d+)(?: · versão instalada)?\*$/gm)]
+    .map(match => match[1]);
+  assert.equal(expectedRecent.length, 3);
+  assert.deepEqual(renderedRecent, expectedRecent);
+  assert.match(changelog('!', 'v0.23.0'), /Kanto/);
+  assert.match(changelog('!', 'v0.22.0'), /novidades/);
   assert.match(changelog('!', 'v0.21.0'), /silhueta/);
   const one = changelog('!', ' V0.21.1 ');
   assert.match(one, /\*v0\.21\.1\*/);

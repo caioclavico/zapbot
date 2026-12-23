@@ -1728,7 +1728,8 @@ function formatError(err) {
     INSUFFICIENT_ITEM: (() => {
       const det = (err && err.details) || {};
       const itemId = String(det.itemId || det['item-id'] || det.item_id || '').toLowerCase();
-      if (itemId === 'fruta' || itemId === 'fruta-dourada' || itemId === 'frambo') {
+      if (itemId === 'fruta-dourada') return '🌟 Você não possui Frambo Dourada. Confira sua mochila com `!pk mochila`.';
+      if (itemId === 'fruta' || itemId === 'frambo') {
         return [
           '🍓 *Você não possui Frutas Frambo!*',
           '',
@@ -1865,7 +1866,7 @@ function formatError(err) {
     RAID_AUTO_NO_ELIGIBLE_POKEMON: '💚 Nenhum Pokémon com HP cheio e golpe ofensivo para a entrada automática. Cure um Pokémon com !pk joy e tente de novo.',
     INVALID_RAID_MOVE: '❓ Use !pk raid atacar <1-4> com um golpe ofensivo.',
     RAID_CAPTURE_UNAVAILABLE: '❓ Captura indisponível (sem dano, janela expirada ou já capturou).',
-    FRAMBO_ALREADY_PREPARED: '🍓 Frambo já está preparada para a próxima tentativa.',
+    FRAMBO_ALREADY_PREPARED: '🍓 Uma fruta já está preparada para a próxima tentativa. Não é possível acumular Frambo comum e Dourada.',
     RAID_COMBATANT_LOCKED: '🚫 Não dá para trocar de Pokémon no meio do combate da raid. O combatente foi fixado na entrada.',
     RAID_NOT_CREATOR: '🚫 Só quem abriu a raid pode iniciar (quando há criador).',
     NOT_IN_RAID: '❓ Você não está nesta raid.',
@@ -2102,6 +2103,8 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
       ...pokemonFooter([
         podeAtacar ? `\`${prefix} ${verbo} atk ${firstReady + 1}\` — exemplo; escolha um golpe disponível acima` : null,
         podeTrocar ? (verbo === 'gym' ? `\`${prefix} gym trocar\` — veja as opções de troca` : `\`${prefix} ${verbo} trocar <n>\` — informe o número da reserva`) : null,
+        hpX.atual > 0 ? `\`${prefix} ${verbo} pocao\` · \`${prefix} ${verbo} pocao-maxima\` — recuperar HP` : null,
+        status.x ? `\`${prefix} ${verbo} curar\` — curar status (consome item)` : null,
         `\`${prefix} ${verbo} batalha\` — reabra este painel`,
         `\`${prefix} ${verbo} ${verbo === 'gym' ? 'sair' : 'desistir'}\` — encerre sua participação`
       ])
@@ -2565,7 +2568,8 @@ function formatBattleTurn(data, prefix = '!pk') {
         inventory: data.inventory || b.inventory || [],
         chances: data.chances || b.chances || null,
         framboPreparada: Boolean(data.framboPreparada || b.framboPreparada
-          || data['frambo-preparada'] || b['frambo-preparada'])
+          || data['frambo-preparada'] || b['frambo-preparada']),
+        framboItem: data.framboItem || b.framboItem
       }
     }, prefix);
     return `${header}\n\n${menu}\n\n🌿 Liberar: \`${prefix} liberar\``;
@@ -2670,7 +2674,7 @@ function chanceComBola(chanceBase, bolaId, frambo, opts) {
     : { pokebola: [1, 1, 90], 'grande-bola': [16, 13, 90], 'ultra-bola': [19, 13, 95] };
   const [numer, denom, lim] = tabela[bolaId] || [1, 1, raid ? 95 : 90];
   let n = Math.min(lim, aplicarFracao(chanceBase, numer, denom));
-  if (frambo) n = Math.min(lim, Math.round(n * 1.5));
+  if (frambo) n = Math.min(lim, Math.round(n * (frambo === 'fruta-dourada' ? 2.5 : 1.5)));
   return n;
 }
 
@@ -2696,14 +2700,16 @@ function formatCaptureMenu(encounterData, prefix = '!pk') {
   const inv = enc.inventory || [];
   const base = enc.chanceBaseCaptura;
   const tent = Number(enc.tentativasCaptura) || 0;
-  const framboPrep = Boolean(enc.framboPreparada || enc['frambo-preparada']);
+  const goldenPrep = enc.framboItem === 'fruta-dourada';
+  const framboPrep = Boolean(enc.framboPreparada || enc['frambo-preparada'] || goldenPrep);
+  const goldenQty = enc.framboDourada != null ? Number(enc.framboDourada) : qtyBall(inv, 'fruta-dourada');
   const framboQty = enc.frambo != null ? Number(enc.frambo)
     : qtyBall(inv, 'fruta');
   const chances = enc.chances || {};
   // Preferir mapa canônico do motor; fallback local só se o DTO não trouxe chances.
   const pct = (id) => (chances[id] != null
     ? Number(chances[id])
-    : chanceComBola(base, id, framboPrep));
+    : chanceComBola(base, id, goldenPrep ? 'fruta-dourada' : framboPrep));
   const qPoke = qtyBall(inv, 'pokebola');
   const qGrande = qtyBall(inv, 'grande-bola');
   const qUltra = qtyBall(inv, 'ultra-bola');
@@ -2714,7 +2720,7 @@ function formatCaptureMenu(encounterData, prefix = '!pk') {
   ];
   if (framboPrep) {
     return [
-      '🍓 *FRUTA FRAMBO UTILIZADA!*',
+      goldenPrep ? '🌟 *FRAMBO DOURADA PREPARADA!*' : '🍓 *FRUTA FRAMBO UTILIZADA!*',
       '',
       `🐾 Pokémon: ${nome}`,
       '',
@@ -2722,7 +2728,8 @@ function formatCaptureMenu(encounterData, prefix = '!pk') {
       ...linhasChance,
       '',
       `🍓 Frutas Frambo restantes: ${Math.max(0, framboQty)}`,
-      '🍓 Bônus ativo para a próxima tentativa!',
+      `🌟 Frambo Dourada: ${Math.max(0, goldenQty)}`,
+      goldenPrep ? '🌟 Bônus ×2,5 ativo na próxima tentativa; consome 1 Dourada ao lançar a bola, sem acumular.' : '🍓 Bônus ativo para a próxima tentativa!',
       '',
       '🎯 *Escolha sua Pokébola*',
       `${prefix} capturar 1 · ${prefix} capturar 2 · ${prefix} capturar 3`,
@@ -2749,7 +2756,9 @@ function formatCaptureMenu(encounterData, prefix = '!pk') {
     ...linhasChance,
     '',
     `🍓 Frutas Frambo: ${framboQty}`,
+    `🌟 Frambo Dourada: ${goldenQty}`,
     `*Use \`${prefix} fruta\` para aumentar suas chances!*`,
+    `\`${prefix} frambo-dourada\` — ×2,5 chance na próxima tentativa, sem acumular.`,
     '',
     `Tentativas restantes: ${3 - tent} de 3.`,
     `📖 Capturar: ${prefix} capturar <bola>`
@@ -2780,12 +2789,15 @@ function formatCaptureResult(data, prefix = '!pk') {
       fugiu: s.fugiu,
       chance: s.chance,
       bola: s.bola,
-      tentativa: s.tentativa
+      tentativa: s.tentativa,
+      framboItem: s.framboItem
     };
   }
   const bolaId = data.bola || 'pokebola';
   const meta = BOLA_LABEL[bolaId] || { nome: bolaId, emoji: '⚪' };
   const chance = data.chance != null ? data.chance : '?';
+  const douradaUsada = data.framboItem === 'fruta-dourada'
+    ? '🌟 1 Frambo Dourada consumida nesta tentativa.' : null;
   const selvagem = (data.encounter && data.encounter.pokemonO
     && (data.encounter.pokemonO.nome || data.encounter.pokemonO.species))
     || (data.registro && (data.registro.nome || data.registro.species))
@@ -2809,6 +2821,7 @@ function formatCaptureResult(data, prefix = '!pk') {
       '🎉 *POKÉMON CAPTURADO!*',
       `✅ ${selvagem} foi capturado!`,
       `⚪ ${meta.nome} · ${chance}% · nº ${idx}`,
+      douradaUsada,
       `🔥 Sequência: ${seq} captura${seq === 1 ? '' : 's'}`,
       '',
       '*Recompensas*',
@@ -2830,6 +2843,7 @@ function formatCaptureResult(data, prefix = '!pk') {
   if (data.fugiu) {
     return [
       `💨 A ${meta.nome} falhou e *${selvagem}* fugiu! (${chance}% de chance)`,
+      douradaUsada,
       (data.tentativa || 0) >= 3 ? 'As três tentativas de captura acabaram.' : null,
       '💔 Sequência de capturas selvagens encerrada (Pokémon fugiu).',
       '✨ +1 XP consolação.'
@@ -2838,6 +2852,7 @@ function formatCaptureResult(data, prefix = '!pk') {
 
   return [
     `💥 A ${meta.nome} falhou, mas *${selvagem}* continua aqui! (${chance}% de chance)`,
+    ...(douradaUsada ? [douradaUsada] : []),
     formatCaptureMenu({
       encounter: {
         aguardandoCaptura: true,
@@ -2889,7 +2904,8 @@ const GYM_SUB = {
   sair: 'desistir', desistir: 'desistir', render: 'desistir',
   batalha: 'batalha', painel: 'batalha',
   pot: 'pocao', pocao: 'pocao', 'poção': 'pocao',
-  fru: 'fruta', fruta: 'fruta', 'fruta-dourada': 'fruta-dourada', dourada: 'fruta-dourada',
+  fru: 'fruta', fruta: 'fruta', frambo: 'fruta', 'fruta-dourada': 'fruta-dourada',
+  'frambo-dourada': 'fruta-dourada', dourada: 'fruta-dourada',
   ran: 'ranking', ranking: 'ranking',
   hist: 'historico', historico: 'historico', 'histórico': 'historico',
   temporadas: 'temporadas', temporada: 'temporadas'
@@ -3132,10 +3148,12 @@ function formatGymDefenderTeam(data, gymId, prefix = '!pk', provided = false) {
 }
 
 function formatGymHeal(data, prefix = '!pk') {
+  const dourada = data.item === 'fruta-dourada';
   return [
-    `🧪 Defensor ${Number(data.indice) + 1} recuperou motivação no ginásio *${data.gymId}*:`,
+    `${dourada ? '🌟' : '🧪'} Defensor ${Number(data.indice) + 1} recuperou motivação no ginásio *${data.gymId}*:`,
     `${data.antes}% → ${data.depois}%`,
     `${data.label || data.item} consumida.`,
+    dourada ? 'Frambo Dourada: até +100 pontos de motivação, limite de 100%.' : null,
     data.duplicate ? '_idempotente: mesma operação já persistida_' : null,
     ...pokemonFooter([`\`${prefix} gym ${data.gymId}\` — veja a equipe defensora`])
   ].filter(x => x != null).join('\n');
@@ -3453,6 +3471,7 @@ const RAID_SUB = {
   atk: 'atacar', atacar: 'atacar',
   cap: 'capturar', capturar: 'capturar',
   frambo: 'frambo', framb: 'frambo', razz: 'frambo',
+  'frambo-dourada': 'fruta-dourada', 'fruta-dourada': 'fruta-dourada', dourada: 'fruta-dourada',
   fruta: 'fruta',
   tm: 'time', time: 'time',
   st: 'status', status: 'status',
@@ -3986,7 +4005,9 @@ function formatRaidCaptureUi(data, prefix = '!pk', opts = {}) {
   const inv = (data && data.inventory) || (ui && ui.inventory) || [];
   const framboQty = ui && ui.frambo != null ? ui.frambo
     : (qtyBall(inv, 'fruta') || '?');
-  const prepared = Boolean(ui && (ui.framboPreparada || ui['frambo-preparada']))
+  const goldenPrep = (ui && ui.framboItem || cap.framboItem) === 'fruta-dourada';
+  const goldenQty = ui && ui.framboDourada != null ? ui.framboDourada : qtyBall(inv, 'fruta-dourada');
+  const prepared = goldenPrep || Boolean(ui && (ui.framboPreparada || ui['frambo-preparada']))
     || Boolean(cap.framboPreparada || cap['frambo-preparada'])
     || Boolean(opts && opts.afterFrambo);
   const chances = (ui && ui.chances) || cap.chances || {};
@@ -3999,7 +4020,7 @@ function formatRaidCaptureUi(data, prefix = '!pk', opts = {}) {
     if (fromMap != null) return Number(fromMap);
     const hasAnyMotor = chances && Object.keys(chances).length > 0;
     if (hasAnyMotor) return NaN; // não inventar % divergente do motor
-    return chanceComBola(baseChance, id, prepared, { raid: true });
+    return chanceComBola(baseChance, id, goldenPrep ? 'fruta-dourada' : prepared, { raid: true });
   };
   const pct = (id) => {
     const n = pctNum(id);
@@ -4014,9 +4035,9 @@ function formatRaidCaptureUi(data, prefix = '!pk', opts = {}) {
   const lines = [];
   if (afterFrambo) {
     lines.push(
-      '🍓 *FRUTA FRAMBO PREPARADA!*',
+      goldenPrep ? '🌟 *FRAMBO DOURADA PREPARADA!*' : '🍓 *FRUTA FRAMBO PREPARADA!*',
       '',
-      'Bônus ativo na *próxima* tentativa — a fruta só é consumida ao lançar a bola.',
+      goldenPrep ? 'Bônus ×2,5 na *próxima* tentativa — 1 Dourada é consumida ao lançar a bola; não acumula.' : 'Bônus ativo na *próxima* tentativa — a fruta só é consumida ao lançar a bola.',
       ''
     );
   }
@@ -4024,7 +4045,7 @@ function formatRaidCaptureUi(data, prefix = '!pk', opts = {}) {
     `🎯 *CAPTURA DO CHEFE — ${String(chefe).toUpperCase()}*`,
     `Tentativas: ${tent}/${maxT}`,
     prepared
-      ? '🍓 Bônus Frambo: *PREPARADO* (consome 1 fruta na próxima bola)'
+      ? (goldenPrep ? '🌟 Bônus Frambo Dourada ×2,5: *PREPARADO* (consome 1 Dourada na próxima bola)' : '🍓 Bônus Frambo: *PREPARADO* (consome 1 fruta na próxima bola)')
       : '🍓 Bônus Frambo: inativo',
     '',
     'Escolha sua Poké Bola:',
@@ -4034,7 +4055,8 @@ function formatRaidCaptureUi(data, prefix = '!pk', opts = {}) {
     `3️⃣ Ultra Bola — ${pct('ultra-bola')} · estoque ${stock('ultra-bola')}`,
     '',
     // Estoque real atual (prepare não debita; consumo só na tentativa).
-    `🍓 Frutas no estoque: ${framboQty}${prepared ? ' (1 será consumida na próxima tentativa)' : ''}`,
+    `🍓 Frutas no estoque: ${framboQty}${prepared && !goldenPrep ? ' (1 será consumida na próxima tentativa)' : ''}`,
+    `🌟 Frambo Dourada: ${goldenQty}${goldenPrep ? ' (1 será consumida na próxima tentativa)' : ''}`,
     '',
     '*Comandos:*',
     `\`${prefix} raid capturar 1\``,
@@ -4043,7 +4065,8 @@ function formatRaidCaptureUi(data, prefix = '!pk', opts = {}) {
     `\`${prefix} raid liberar\` — dispensar sem gastar bola`
   );
   if (!prepared) {
-    lines.push(`\`${prefix} raid fruta\` — preparar Frambo (não consome ainda)`);
+    lines.push(`\`${prefix} raid fruta\` — preparar Frambo (não consome ainda)`,
+      `\`${prefix} raid frambo-dourada\` — preparar Dourada (×2,5; não acumula)`);
   }
   return lines.join('\n');
 }
@@ -4174,6 +4197,7 @@ function formatRaidCapture(data, prefix = '!pk') {
   const bola = data.bola || 'pokebola';
   const bolaNome = bolaLabelRaid(bola);
   const frambo = Boolean(data.frambo);
+  const framboNome = data.framboItem === 'fruta-dourada' ? 'Frambo Dourada' : 'Frambo';
   const chefe = (data.chefe && (data.chefe.nome || data.chefe.species)) || 'chefe';
   const tent = data.tentativas != null ? Number(data.tentativas) : null;
   const maxT = 3;
@@ -4188,7 +4212,7 @@ function formatRaidCapture(data, prefix = '!pk') {
       reward.moedas > 0 ? textoMoedas(reward.moedas) : null
     ].filter(Boolean);
     return [
-      `✅ Capturou *${chefe}* com ${bolaNome}${frambo ? ' + Frambo' : ''}! (${data.chance != null ? data.chance : '?'}%)`,
+      `✅ Capturou *${chefe}* com ${bolaNome}${frambo ? ' + ' + framboNome : ''}! (${data.chance != null ? data.chance : '?'}%)`,
       'Entrou na coleção (nv.1).',
       ...(lines.length ? ['', '🎁 *Recompensas já recebidas pela vitória da raide*', ...lines] : [])
     ].join('\n');
@@ -4198,17 +4222,18 @@ function formatRaidCapture(data, prefix = '!pk') {
   if (aindaPode) {
     return [
       `💥 *O ${chefe} escapou da ${bolaNome}!*`,
-      data.chance != null ? `🎯 Chance era ${data.chance}%${frambo ? ' (Frambo)' : ''}.` : null,
+      data.chance != null ? `🎯 Chance era ${data.chance}%${frambo ? ' (' + framboNome + ')' : ''}.` : null,
       '🎯 Você ainda pode tentar capturá-lo.',
       tent != null ? `Tentativas: ${tent}/${maxT}` : null,
-      frambo ? '🍓 Frambo consumida nesta tentativa.' : null,
+      frambo ? `${data.framboItem === 'fruta-dourada' ? '🌟' : '🍓'} ${framboNome} consumida nesta tentativa.` : null,
       `Tente de novo: ${prefix} raid capturar 1|2|3`,
-      `Preparar Frambo: ${prefix} raid fruta`
+      `Preparar Frambo: ${prefix} raid fruta · ${prefix} raid frambo-dourada`
     ].filter(Boolean).join('\n');
   }
   return [
     `💥 *O ${chefe} escapou da ${bolaNome}!*`,
     `Tentativas esgotadas (${maxT}/${maxT}).`,
+    ...(data.framboItem === 'fruta-dourada' ? ['🌟 Frambo Dourada consumida nesta tentativa.'] : []),
     '🎁 As recompensas pela vitória foram mantidas.',
     'A janela de captura encerrou para você (sem fuga aleatória do chefe).'
   ].join('\n');
@@ -4942,6 +4967,23 @@ function formatMissionReward(mission) {
   return parts.length ? parts.join(' • ') : 'recompensa histórica';
 }
 
+function missionTiming(group, command, now = Date.now()) {
+  if (!group) return [];
+  const reset = Date.parse(group.resetAt || group['reset-at']);
+  const lines = [];
+  if (Number.isFinite(reset)) {
+    const minutes = Math.max(0, Math.ceil((reset - now) / 60000));
+    lines.push('⏳ Renova em ' + Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min');
+  }
+  const ready = (group.missions || []).filter(m => m.estado === 'completed').length;
+  if (ready) lines.push('🎁 ' + ready + ' prontas: ' + command + ' resgatar');
+  if (group.grace && group.grace.ready > 0) {
+    const minutes = Math.max(0, Math.ceil((Date.parse(group.grace.deadline) - now) / 60000));
+    lines.push('🎁 ' + group.grace.ready + ' do período anterior (vence em ' + Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min): ' + command + ' resgatar anterior');
+  }
+  return lines;
+}
+
 function formatMissionList(kind, group, prefix) {
   const daily = kind === 'daily';
   const title = daily ? '📋 *Missões diárias*' : '📅 *Missões semanais*';
@@ -4954,9 +4996,11 @@ function formatMissionList(kind, group, prefix) {
   for (const mission of (group && group.missions) || []) {
     const state = mission.estado;
     const icon = state === 'rewarded' ? '🎁' : state === 'completed' ? '✅' : '⬜';
+    if (mission.optional) lines.push('   Objetivo opcional');
     lines.push(`${icon} *${mission.nome || mission.objetivo || mission.id}*: ${mission.objetivo || ''} — ${mission.progresso || 0}/${mission.meta || 0}`,
       `   ${formatMissionReward(mission)}${state === 'rewarded' ? ' (resgatada)' : ''}`);
   }
+  lines.push(...missionTiming(group && {...group, missions: []}, prefix + ' missoes ' + (daily ? 'diarias' : 'semanais')));
   const ready = ((group && group.missions) || []).some(m => m.estado === 'completed');
   lines.push('', ready
     ? `🎁 Há recompensa disponível: ${prefix} missoes ${daily ? 'diarias' : 'semanais'} resgatar.`
@@ -4968,6 +5012,8 @@ function formatMissionRewards(mission) {
   const parts = [];
   const rewards = mission.recompensas || {};
   const qty = (id) => Number(rewards[id] || 0);
+  if (qty('pedra-trovao')) parts.push(qty('pedra-trovao') + ' Pedra do Trovão');
+  if (qty('fruta-dourada')) parts.push(qty('fruta-dourada') + ' Frambo Dourada');
   if (qty('fruta')) parts.push(`${qty('fruta')} Frambo`);
   if (qty('pokebola')) parts.push(`${qty('pokebola')} Poké Bolas`);
   if (qty('grande-bola')) parts.push(`${qty('grande-bola')} Grande Bolas`);
@@ -4986,14 +5032,20 @@ function formatMissionRewards(mission) {
 }
 
 function formatMissionEventList(events, prefix) {
-  const active = (events || []).filter((e) => e && (e.status === 'active' || e.available));
+  const active = (events || []).filter((e) => e && (e.status === 'active' || e.available || e.claimable));
   if (!active.length) return '🎉 Nenhum evento de missões ativo no momento.';
   const lines = [];
   for (const ev of active) {
     const title = `${ev.emoji || '🎉'} *${String(ev.nome || ev.id || '').toUpperCase()}*`;
     lines.push(title);
     const rem = ev.remainingLabel || ev['remaining-label'] || ev.remaining_label;
-    if (rem) lines.push(`⏳ Termina em ${rem}`);
+    if (rem && ev.status === 'active') lines.push(`⏳ Termina em ${rem}`);
+    const claimCommand = ev.claimCommand || ev['claim-command'];
+    if (claimCommand && ev.claimable) {
+      const deadline = Date.parse(ev.claimUntil || ev['claim-until']);
+      const minutes = Math.max(0, Math.ceil((deadline - Date.now()) / 60000));
+      if (Number.isFinite(deadline)) lines.push('🎁 Resgate vence em ' + Math.floor(minutes/60) + 'h ' + minutes%60 + 'min: ' + prefix + ' missoes evento resgatar ' + claimCommand);
+    }
     lines.push('', `${ev.emoji || '🎯'} *MISSÕES DO EVENTO*`, '');
     let i = 1;
     for (const mission of ev.missions || []) {
@@ -5035,6 +5087,9 @@ function formatMissionsSummary(data, prefix = '!pk') {
     `☀️ Diárias: ${dailyDone != null ? dailyDone : '?'}/${dailyTotal != null ? dailyTotal : '?'} concluídas`,
     `📅 Semanais: ${weeklyDone != null ? weeklyDone : '?'}/${weeklyTotal != null ? weeklyTotal : '?'} concluídas`
   ];
+  lines.push(...missionTiming(data.daily, prefix + ' missoes diarias'), ...missionTiming(data.weekly, prefix + ' missoes semanais'));
+  const seasonalClaims = (data.events || []).filter(e => e && e.claimable && (e.claimCommand || e['claim-command']));
+  for (const e of seasonalClaims) lines.push('🎁 ' + (e.nome || 'Evento') + ': ' + prefix + ' missoes evento resgatar ' + (e.claimCommand || e['claim-command']));
   if (activeEvents.length) {
     const labels = activeEvents.map((e) => {
       const rem = e.remainingLabel || e['remaining-label'];
@@ -5512,7 +5567,8 @@ const HELP_TOPICS = {
       `\`${p} capturar\` — menu de bolas e chances`,
       `\`${p} capturar pokebola|grande-bola|ultra-bola\``,
       `\`${p} liberar\` — deixa o selvagem ir (mantém XP/PE de batalha; zera sequência)`,
-      `\`${p} fruta\` — Frambo (+chance na próxima tentativa)`,
+      `\`${p} fruta\` — Frambo (×1,5 na próxima tentativa)`,
+      `\`${p} frambo-dourada\` — Dourada (×2,5 na próxima tentativa, sem acumular; consome 1 ao lançar)`,
       '',
       '*Sequência de capturas*',
       '• Toda captura bem-sucedida dá XP e PE extras desde a 1ª',
@@ -5554,7 +5610,8 @@ const HELP_TOPICS = {
       `\`${p} raid capturar pokebola|grande-bola|ultra-bola\``,
       `\`${p} raid liberar\` — dispensar captura (mantém recompensas)`,
       `\`${p} raid liberar\` — dispensar captura (mantém recompensas)`,
-      `\`${p} raid frambo\` — prepara Frambo`,
+      `\`${p} raid frambo\` — prepara Frambo ×1,5`,
+      `\`${p} raid frambo-dourada\` — prepara Dourada ×2,5 (sem acumular com outra fruta)`,
       '',
       '*Regras*',
       '• Um Pokémon por treinador; se desmaiar, você fica fora',
@@ -5634,8 +5691,11 @@ const HELP_TOPICS = {
       `\`${p} gym time 1 2 4\` — salva o trio; \`${p} gym time\` — consulta`,
       `\`${p} gym defender fogo\` — usa o trio salvo; \`${p} gym defender fogo 1 2 4\` — escolhe na hora`,
       'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym sair\`',
+      `\`${p} gym pocao\` · \`${p} gym pocao-maxima\` · \`${p} gym curar\` — itens em batalha (consomem turno)`,
+      `\`${p} gym pocao fogo 1\` — motivação de defensor, não HP de combate`,
       'Pra sair de uma raid, use \`' + p + ' raid sair\`.',
       'Caça, raid e PvP não andam o turno do ginásio.',
+      `\`${p} gym frambo-dourada fogo 1\` — recupera até +100 pontos de motivação (limite 100%) do defensor 1 do seu território; consome 1 Frambo Dourada.`,
       '',
       '*Regras*',
       '• Oito ginásios: Pedra, Água, Elétrico, Planta, Venenoso, Psíquico, Fogo, Terrestre',
@@ -5694,7 +5754,8 @@ const HELP_TOPICS = {
       `\`${p} equipar <n> <item>\` — exp-share, restos, banda, oculos ou faixa-foco`,
       '',
       'Bolas: Pokébola, Grande Bola, Ultra Bola.',
-      'Frambo aumenta a chance da próxima captura.',
+      'Frambo ×1,5 e Frambo Dourada ×2,5 aumentam a chance da próxima captura; somente uma por tentativa, respeitando o teto da bola.',
+      `\`${p} frambo-dourada\` · \`${p} raid frambo-dourada\` · \`${p} gym frambo-dourada fogo 1\``,
       `\`${p} item equipado 3\` — consulte o Pokémon nº 3; sem o número, vê o ativo`,
       `\`${p} ovos\` — veja a lista e as raridades dos ovos`,
       `\`${p} professor doces\` — veja os doces por família`,
@@ -5978,6 +6039,9 @@ const HELP_TOPICS = {
       `\`${p} missoes\` · \`${p} missoes diaria|semanal|evento\``,
       `\`${p} missoes resgatar\` — quando completo`,
       '',
+      'Alias: ' + p + ' evento.',
+      'Natal: ' + p + ' missoes evento resgatar natal',
+      'Virada: ' + p + ' missoes evento resgatar virada (até 24h após o término).',
       'Surtos aumentam encontros de certas espécies enquanto ativos.',
       'Recompensas de missão vão à mochila / pendências.'
     ].join('\n')
@@ -6179,7 +6243,8 @@ const ALIASES = {
   cancelar: 'cancelar', can: 'cancelar',
   batalhar: 'batalhar', abrir: 'batalhar', entrar: 'batalhar',
   sair: 'sair', sai: 'sair',
-  fruta: 'fruta', frambo: 'fruta', framb: 'fruta', razz: 'fruta'
+  fruta: 'fruta', frambo: 'fruta', framb: 'fruta', razz: 'fruta',
+  'frambo-dourada': 'fruta-dourada', 'fruta-dourada': 'fruta-dourada', dourada: 'fruta-dourada'
 };
 
 const MAX_POTION_ALIASES = new Set([
@@ -6213,7 +6278,7 @@ function battleContextHeader(kind, turn, opts = {}) {
 
 /** Ações de combate que um escopo cacar/pvp pode promover a cmd top-level. */
 const SCOPED_COMBAT_ACTIONS = new Set([
-  'atacar', 'defender', 'capturar', 'liberar', 'fruta',
+  'atacar', 'defender', 'capturar', 'liberar', 'fruta', 'fruta-dourada',
   'pocao', 'pocao-maxima', 'curar', 'status'
 ]);
 
@@ -6231,6 +6296,21 @@ function resolveScopedCommand(tokens) {
     pvp: 'pvp', duel: 'pvp',
     raid: 'raid', raide: 'raid', raids: 'raid'
   })[raw[0]] || null;
+  // Ginásio/Elite/Campeão jogam turnos NPC pelo endpoint de encontro.
+  // Poção de motivação continua no handler de ginásio quando recebe <ginásio> <n>.
+  const npcScope = ({ gym: 'gym', gin: 'gym', ginasio: 'gym', elite: 'elite', campeao: 'campeao' })[raw[0]];
+  if (npcScope) {
+    const args = raw.slice(1);
+    const maxN = maxPotionTokenCount(args);
+    const action = resolveCommand(args);
+    if (maxN) {
+      return { cmd: 'pocao-maxima', scope: npcScope, resto: args.slice(maxN), tokens: raw };
+    }
+    if (action === 'curar' || (action === 'pocao'
+        && !(npcScope === 'gym' && args.length > 1 && resolveGymId(args[1])))) {
+      return { cmd: action, scope: npcScope, resto: args.slice(1), tokens: raw };
+    }
+  }
   if (!scope) {
     // !pk pocao maxima | poção máxima — consumir 1 ou 2 tokens.
     const maxN = maxPotionTokenCount(raw);
@@ -6343,6 +6423,11 @@ function planPotionRoute(tokens) {
  * Dado o plano + estado lido do JVM, escolhe mutação ou ambiguidade.
  * state: { raid, encounter, pvpBattle, playerId, suaVezRaid?, inventoryQty }
  */
+function encounterPotionScope(enc) {
+  if (!enc || !enc.active || enc.aguardandoCaptura) return null;
+  return enc.kind === 'gym' || enc.gymId ? gymBattleMode(enc) : 'cacar';
+}
+
 function resolvePotionDispatch(plan, state = {}) {
   if (!plan || !plan.itemId) {
     return { action: 'noop', mutate: false, method: null, reason: 'not-potion' };
@@ -6364,18 +6449,21 @@ function resolvePotionDispatch(plan, state = {}) {
   const playerId = state.playerId;
   const raidOk = raidCombatEligibleForPlayer(state.raid, playerId);
   const enc = state.encounter;
-  const encOk = !!(enc && enc.active && !enc.aguardandoCaptura);
+  const encScope = encounterPotionScope(enc);
   const battle = state.pvpBattle;
   const pvpOk = !!(battle && battle.phase === 'active' && state.pvpSideOk);
   const scope = plan.scope || 'auto';
   const candidates = [];
-  if (scope !== 'pvp' && scope !== 'cacar' && raidOk) candidates.push('raid');
-  if (scope !== 'pvp' && scope !== 'raid' && encOk) candidates.push('cacar');
-  if (scope !== 'cacar' && scope !== 'raid' && pvpOk) candidates.push('pvp');
+  if (raidOk) candidates.push('raid');
+  if (encScope) candidates.push(encScope);
+  if (pvpOk) candidates.push('pvp');
 
   let chosen = null;
-  if (scope === 'raid' || scope === 'cacar' || scope === 'pvp') {
+  if (['raid', 'cacar', 'pvp', 'gym', 'elite', 'campeao'].includes(scope)) {
     chosen = scope;
+    if (!candidates.includes(chosen)) {
+      return { action: 'error', mutate: false, method: null, reason: 'no-battle-in-context' };
+    }
   } else if (candidates.length >= 1) {
     // Sem escopo explícito durante combate: orientar, nunca mutar.
     return {
@@ -6394,8 +6482,8 @@ function resolvePotionDispatch(plan, state = {}) {
   if (chosen === 'raid') {
     return { action: 'raid-item', mutate: true, method: 'raidUseItem', itemId: plan.itemId, chosen };
   }
-  if (chosen === 'cacar') {
-    return { action: 'hunt-item', mutate: true, method: 'confirmBattleTurn', itemId: plan.itemId, chosen };
+  if (['cacar', 'gym', 'elite', 'campeao'].includes(chosen)) {
+    return { action: chosen === 'cacar' ? 'hunt-item' : 'gym-item', mutate: true, method: 'confirmBattleTurn', itemId: plan.itemId, chosen };
   }
   if (chosen === 'pvp') {
     return { action: 'pvp-item', mutate: true, method: 'confirmPvpTurn', itemId: plan.itemId, chosen };
@@ -6428,8 +6516,12 @@ function ambiguousBattlePrompt(prefix, contexts, opts = {}) {
       lines.push(kind === 'potion'
         ? `🌿 Caçada: \`${prefix} cacar ${potionLabel}\``
         : `🌿 Caçada: \`${prefix} cacar atacar 1\``);
-    } else if (c === 'ginasio' || c === 'gym') {
-      lines.push(`🏛️ Ginásio: \`${prefix} ginasio\``);
+    } else if (['ginasio', 'gym', 'elite', 'campeao'].includes(c)) {
+      const scope = c === 'ginasio' ? 'gym' : c;
+      const label = ({ gym: 'Ginásio', elite: 'Elite', campeao: 'Campeão' })[scope];
+      lines.push(kind === 'potion'
+        ? `🏛️ ${label}: \`${prefix} ${scope} ${potionLabel}\``
+        : `🏛️ ${label}: \`${prefix} ${scope} atk 1\``);
     }
   }
   if (kind === 'potion') {
@@ -6493,6 +6585,7 @@ function resolveCommand(tokens) {
   if (!tokens || !tokens.length) return 'menu';
   if (maxPotionTokenCount(tokens)) return 'pocao-maxima';
   const raw = (tokens[0] || '').toLowerCase();
+  if (['fruta', 'frambo'].includes(raw) && String(tokens[1] || '').toLowerCase() === 'dourada') return 'fruta-dourada';
   // Alias legado: !pk 1 … !pk 4 escolhe o golpe pelo índice.
   if (/^[1-4]$/.test(raw)) return 'atacar';
   return ALIASES[raw] || null;
@@ -6808,6 +6901,7 @@ module.exports = {
   resolveRaidSubcommand,
   resolveRaidPotionTokens,
   potionContextGuide,
+  encounterPotionScope,
   resolveRaidGym,
   RAID_GYMS,
   formatRaidPrazo,

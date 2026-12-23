@@ -20,9 +20,8 @@
     (nth pool (draw key (count pool)))))
 
 (defn daily [state draw]
-  (let [ready (filterv #(and (>= (get-in state ["progresso" (:id %)] 0) (:meta %))
-                             (not (some #{(:id %)} (get state "resgatadas"))))
-                       (catalog/scaled-daily (get state "nivel" 1)))
+  (let [ready (filterv #(catalog/ready? :daily state %)
+                       (catalog/definitions :daily state))
         items (reduce (fn [acc mission]
                         (let [id (:id mission)
                               roll (draw [id :ball] 100)
@@ -37,15 +36,14 @@
      :ids (mapv :id ready) :xp (reduce + 0 (map :xp ready)) :coins 0 :items items}))
 
 (defn weekly [state draw]
-  (let [ready (filterv #(and (>= (if (#{"pvp" "presentes"} (:id %))
-                                  (get state (:id %) 0) (count (distinct (get state (:id %) []))))
-                                (:meta %))
-                             (not (some #{(:id %)} (get state "resgatadas")))) catalog/weekly)
+  (let [ready (filterv #(catalog/ready? :weekly state %) (catalog/definitions :weekly state))
         coins (reduce + 0 (map :moedas ready))
+        evolution? (and (pos? coins) (or (not= 2 (get state "version")) (not (get state "evolution-rewarded"))))
         items (reduce #(merge-with + %1 (base-items %2)) {} ready)]
-    {:state (update state "resgatadas" #(into (vec %) (map :id ready)))
+    {:state (cond-> (update state "resgatadas" #(into (vec %) (map :id ready)))
+              (and evolution? (= 2 (get state "version"))) (assoc "evolution-rewarded" true))
      :ids (mapv :id ready) :xp 0 :coins coins
-     :items (cond-> items (pos? coins)
+     :items (cond-> items evolution?
               (update (evolution-item draw :weekly-evolution-index) (fnil inc 0)))}))
 
 (defn gift [roll]

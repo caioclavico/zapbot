@@ -163,3 +163,28 @@ test('cartão de presente já vem no pacote e preserva a confirmação como lege
   assert.equal(result.messages[0].type, 'image');
   assert.equal(result.messages[0].text, caption);
 });
+
+test('missões mostram renovação, prontas, opcionais e resgate do período anterior', () => {
+  const next = new Date(Date.now() + 3600000).toISOString();
+  const m = {daily: {period: '2026-12-29', resetAt: next,
+    missions: [{id: 'ovos', nome: 'Incubador', objetivo: 'Chocar ovos', meta: 1, progresso: 1, estado: 'completed', optional: true}],
+    grace: {period: '2026-12-28', deadline: next, ready: 1}}, weekly: {missions: []}};
+  const all = present.formatMissions(m, 'all');
+  const daily = present.formatMissions(m, 'daily');
+  assert.match(all, /Renova em/);
+  assert.match(all, /1 prontas/);
+  assert.match(daily, /Objetivo opcional/);
+  assert.match(daily, /missoes diarias resgatar anterior/);
+});
+
+test('Natal encerrado mantém resgate explícito e mostra Frambo Dourada', () => {
+  const deadline = new Date(Date.now() + 3600000).toISOString();
+  const event = {id: 'natal-em-kanto-2026', nome: 'Natal em Kanto', status: 'ended',
+    claimable: true, claimCommand: 'natal', claimUntil: deadline, missions: [{nome: 'Presente', estado: 'completed',
+      meta: 1, progresso: 1, recompensas: {'fruta-dourada': 1}, doces: {snorunt: 2}}]};
+  const output = present.formatMissions({events: [event]}, 'evento');
+  assert.match(output, /NATAL EM KANTO/);
+  assert.match(output, /1 Frambo Dourada/);
+  assert.match(output, /missoes evento resgatar natal/);
+  assert.doesNotMatch(output, /Termina em/);
+});
