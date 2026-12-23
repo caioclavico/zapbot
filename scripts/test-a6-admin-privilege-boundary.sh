@@ -38,6 +38,21 @@ su -s /bin/sh caioclavico -c 'PYTHONPATH=/work/scripts python3 -c "from a6_admin
 test "$(stat -c '%U:%G %a' /usr/local/libexec/odisseu-a6/a6-root-backup)" = 'root:root 755'
 generation="$(readlink -f /usr/local/lib/odisseu-a6/current)"
 test "$(stat -c '%U:%G %a' "$generation/a6_root_backup.py")" = 'root:root 644'
+test "$(stat -c '%U:%G %a' "$generation/a6_validate_admin_bundle.py")" = 'root:root 644'
+cmp "$installer/a6_validate_admin_bundle.py" "$generation/a6_validate_admin_bundle.py"
+/usr/bin/python3 -I - "$generation" <<'PYTEST'
+import hashlib, json, pathlib, sys
+sys.dont_write_bytecode = True
+generation = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(generation))
+import a6_snapshot_policy
+from a6_validate_admin_bundle import EXPECTED
+import a6_validate_admin_bundle as validator
+assert pathlib.Path(validator.__file__).parent == generation
+manifest = json.loads((generation / "bundle-manifest.json").read_bytes())
+assert set(manifest["files"]) == EXPECTED - {"bundle-manifest.json"}
+assert manifest["files"]["a6_validate_admin_bundle.py"] == hashlib.sha256((generation/"a6_validate_admin_bundle.py").read_bytes()).hexdigest()
+PYTEST
 test "$(stat -c '%U:%G %a' /var/backups/odisseu-a6)" = 'root:root 700'
 test "$(stat -c '%U:%G %a' /etc/odisseu-a6/chromium-seccomp.json)" = 'root:root 644'
 install -d -o root -g root -m 0700 /var/backups/odisseu-a6/probe

@@ -35,6 +35,7 @@ EXPECTED = {
     "a6_maintenance_ops.py",
     "a6_capacity.py",
     "a6_install_admin.py",
+    "a6_validate_admin_bundle.py",
     "a6_image_transfer.py",
     "a6_github_app.py",
     "a6_operational_window.py",
