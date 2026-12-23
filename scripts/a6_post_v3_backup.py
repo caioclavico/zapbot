@@ -18,7 +18,7 @@ import tempfile
 from a6_production_backup import (ProductionBackupError, _active_writer, _quiescence_reason,
                                   _files, _verify, read_manifest)
 from a6_writer_policy import INVENTORY
-from a6_production_contract import JVM_MOUNTS, NODE_MOUNTS, mounts_match
+from a6_production_contract import JVM_MIN_MEMORY, JVM_MOUNTS, NODE_MOUNTS, mounts_match
 from a6_production_deploy import DeployError, _mounts, _token
 from a6_maintenance_ops import command, parse_http
 
@@ -448,3 +448,83 @@ def gate_status(admin, window):
     if gate != {**body, "gateSha256": digest(body)}:
         raise ProductionBackupError("post_v3_live_gate_mismatch")
     return gate
+
+
+def _ephemeral_diff_clean(diff_text):
+    stubs = {"/"}
+    for mount in JVM_MOUNTS:
+        parts = Path(mount["destination"]).parts
+        for index in range(2, len(parts) + 1):
+            stubs.add("/" + "/".join(parts[1:index]))
+    for raw in diff_text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        kind, _, path = line.partition(" ")
+        if kind not in ("A", "C"):
+            return False
+        if path in stubs or path == "/tmp" or path.startswith("/tmp/"):
+            continue
+        return False
+    return True
+
+
+def retire_superseded(admin, window):
+    value = plan(window)
+    proof = status(admin, window)
+    if proof["imageSha"] != value["imageSha"] or proof["jvmDigest"] != value["jvmDigest"]:
+        raise ProductionBackupError("post_v3_proof_plan_mismatch")
+    superseded = "odisseu-a6-jvm-superseded-" + window
+    names = set(admin._read(["docker", "ps", "-a", "--filter", "name=odisseu-a6-jvm",
+                             "--format", "{{.Names}}"]).splitlines())
+    base_docs = json.loads(admin._read(["docker", "inspect", "odisseu-a6-jvm", "odisseu-a6-jvm-previous"]))
+    if not isinstance(base_docs, list) or len(base_docs) != 2:
+        raise ProductionBackupError("post_v3_superseded_base_invalid")
+    live_jvm, prev_jvm = base_docs
+    live_state = live_jvm.get("State") or {}
+    prev_state = prev_jvm.get("State") or {}
+    if (live_jvm.get("Name") != "/odisseu-a6-jvm"
+            or live_jvm.get("Image") != value["jvmDigest"]
+            or live_state.get("Running") is not True
+            or (live_state.get("Health") or {}).get("Status") != "healthy"
+            or int((live_jvm.get("HostConfig") or {}).get("Memory") or 0) < JVM_MIN_MEMORY):
+        raise ProductionBackupError("post_v3_live_jvm_not_upgraded")
+    if (prev_jvm.get("Name") != "/odisseu-a6-jvm-previous"
+            or prev_jvm.get("Image") != value["rollbackJvmDigest"]
+            or prev_state.get("Running") is not False
+            or prev_state.get("Pid") != 0
+            or prev_state.get("Status") != "exited"):
+        raise ProductionBackupError("post_v3_previous_jvm_invalid")
+    if superseded not in names:
+        _exclusive_writer(admin)
+        return {"windowId": window, "retired": False, "alreadyAbsent": True}
+    sup_docs = json.loads(admin._read(["docker", "inspect", superseded]))
+    if not isinstance(sup_docs, list) or len(sup_docs) != 1:
+        raise ProductionBackupError("post_v3_superseded_inspect_invalid")
+    sup = sup_docs[0]
+    sup_id = str(sup.get("Id") or "")
+    sup_state = sup.get("State") or {}
+    sup_host = sup.get("HostConfig") or {}
+    if (sup.get("Name") != "/" + superseded
+            or not re.fullmatch(r"[0-9a-f]{64}", sup_id)
+            or sup_id in {live_jvm.get("Id"), prev_jvm.get("Id")}
+            or sup.get("Image") != value["jvmDigest"]
+            or int(sup_host.get("Memory") or 0) >= JVM_MIN_MEMORY
+            or sup_state.get("Running") is not False
+            or sup_state.get("Pid") != 0
+            or sup_state.get("Status") != "exited"
+            or sup_state.get("ExitCode") not in (0, 143)
+            or (sup_host.get("RestartPolicy") or {}).get("Name") != "no"
+            or not mounts_match(_mounts(sup), JVM_MOUNTS)):
+        raise ProductionBackupError("post_v3_superseded_state_invalid")
+    diff_out = admin._read(["docker", "diff", sup_id])
+    if not _ephemeral_diff_clean(diff_out):
+        raise ProductionBackupError("post_v3_superseded_writable_layer_dirty")
+    removed = admin._run(["docker", "rm", sup_id])
+    if removed.returncode:
+        raise ProductionBackupError("post_v3_superseded_remove_failed")
+    still = admin._read(["docker", "ps", "-a", "-q", "--no-trunc", "--filter", "id=" + sup_id]).split()
+    if still:
+        raise ProductionBackupError("post_v3_superseded_remove_unconfirmed")
+    _exclusive_writer(admin)
+    return {"windowId": window, "retired": True, "containerId": sup_id}

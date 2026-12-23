@@ -181,6 +181,8 @@ class World:
                 return None
             document = _inspect(service, publish, container["running"], privileged, cap_add, self.health)
             document["Image"] = container["image"]
+            if "memory" in container:
+                document["HostConfig"]["Memory"] = container["memory"]
             documents.append(document)
         return documents
 
@@ -284,7 +286,11 @@ class World:
         image = self._resolve(rest[-1])
         if image is None:
             return Result("Error response from daemon: No such image: " + rest[-1], 125)
-        self.containers[name] = {"image": image, "running": True}
+        memory = int(rest[rest.index("--memory") + 1]) if "--memory" in rest else None
+        entry = {"image": image, "running": True}
+        if memory is not None:
+            entry["memory"] = memory
+        self.containers[name] = entry
         if name == "odisseu-a6-jvm":
             self.ran_jvm = True
             self.writes = 0

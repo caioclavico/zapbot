@@ -331,8 +331,8 @@ def ensure(window):
 def cli(argv=None):
     args = sys.argv[1:] if argv is None else argv
     post_ops = ('--post-v3-preflight', '--post-v3-backup', '--post-v3-audit', '--post-v3-status',
-                '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-provision-plan',
-                '--post-v3-auto-plan', '--post-v3-auto-plan-check')
+                '--post-v3-live-gate', '--post-v3-gate-status', '--post-v3-retire-superseded',
+                '--post-v3-provision-plan', '--post-v3-auto-plan', '--post-v3-auto-plan-check')
     actions = {
         '--snapshot-proof-begin': 'begin',
         '--snapshot-proof-source': 'source',

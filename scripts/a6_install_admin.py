@@ -141,7 +141,7 @@ def install(stage, bundle_sha, root=Path("/"), checkpoint=lambda _: None):
         private(rules)
         verbs = ("preflight", "status", "ensure", "backup", "snapshot-status", "post-v3-preflight",
                  "post-v3-backup", "post-v3-audit", "post-v3-status", "post-v3-live-gate",
-                 "post-v3-gate-status", "post-v3-provision-plan",
+                 "post-v3-gate-status", "post-v3-retire-superseded", "post-v3-provision-plan",
                  "post-v3-auto-plan", "post-v3-auto-plan-check")
         sudoers_lines = [
             "Cmnd_Alias ODISSEU_A6_BACKUP = "

@@ -174,6 +174,18 @@ class AdministrativeFixture:
             if not self.gate:
                 raise backup.ProductionBackupError("post_v3_record_invalid")
             return copy.deepcopy(self.gate)
+        if action == "retire-superseded":
+            superseded = "odisseu-a6-jvm-superseded-" + self.plan["windowId"]
+            entry = self.world.containers.get(superseded)
+            if entry is None:
+                return {"windowId": self.plan["windowId"], "retired": False, "alreadyAbsent": True}
+            if entry.get("running") is not False:
+                raise backup.ProductionBackupError("post_v3_superseded_state_invalid")
+            prev = self.world.containers.get("odisseu-a6-jvm-previous")
+            if prev is None or prev.get("running") is not False or prev.get("image") != self.plan["rollbackJvmDigest"]:
+                raise backup.ProductionBackupError("post_v3_previous_jvm_invalid")
+            self.world.containers.pop(superseded)
+            return {"windowId": self.plan["windowId"], "retired": True, "containerId": self.world.shutdown_id(entry)}
         raise AssertionError(action)
 
 
@@ -684,6 +696,135 @@ class PostV3RunnerTests(unittest.TestCase):
                         self.assertNotIn("stop", cmd)
                         self.assertNotIn("rm", cmd)
                         self.assertNotIn("SIGKILL", " ".join(cmd))
+
+    def test_undersized_candidate_jvm_upgrades_memory_preserves_previous_and_passes_live_audit(self):
+        from a6_production_contract import JVM_MIN_MEMORY
+        legacy_memory = 805306368
+        original_run = self.world._run
+        original_http = self.world._http
+        force_legacy_once = [True]
+
+        def legacy_first_run(rest):
+            res = original_run(rest)
+            name = rest[rest.index("--name") + 1]
+            if name == "odisseu-a6-jvm" and force_legacy_once[0]:
+                force_legacy_once[0] = False
+                self.world.containers[name]["memory"] = legacy_memory
+            return res
+
+        def oom_when_undersized(script):
+            if "/a6-v3-xp-post-audit" in script:
+                mem = self.world.containers["odisseu-a6-jvm"].get("memory", legacy_memory)
+                if mem < JVM_MIN_MEMORY:
+                    return lab.Result('{"ok":false,"error":{"code":"internal_error"}}\n500')
+            return original_http(script)
+
+        with patch.object(self.world, "_run", side_effect=legacy_first_run), \
+             patch.object(self.world, "_http", side_effect=oom_when_undersized):
+            first = self.run_window()
+            self.assertFalse(first["deployComplete"], first)
+            self.assertIn("post_v3_live_audit_failed", first["blocked"])
+            self.assertEqual(first["next"], "update_node")
+            self.assertEqual(self.hold.read(), "true")
+            prev_before = copy.deepcopy(self.world.containers["odisseu-a6-jvm-previous"])
+
+            second = self.run_window()
+        self.assertTrue(second["deployComplete"], second)
+        self.assertEqual(second["blocked"], [])
+        self.assertEqual(self.hold.read(), "true")
+        self.assertEqual(self.world.containers["odisseu-a6-jvm"]["memory"], JVM_MIN_MEMORY)
+        self.assertEqual(self.world.containers["odisseu-a6-jvm-previous"], prev_before)
+        self.assertNotIn("odisseu-a6-jvm-superseded-post-v3-test", self.world.containers)
+        self.assertIn("retire-superseded", self.helper.calls)
+        self.assertEqual(load(self.root)["steps"], list(ops.SUPERVISED_STEPS))
+
+    def test_retire_superseded_helper_validates_ephemeral_diff_and_preserves_rollback(self):
+        from types import SimpleNamespace
+        from a6_production_contract import JVM_MIN_MEMORY
+
+        window = "post-v3-test"
+        superseded_name = "odisseu-a6-jvm-superseded-" + window
+        sup_id = "1" * 64
+        live_id = "2" * 64
+        prev_id = "3" * 64
+
+        def doc(name, cid, image, running, memory, health="healthy"):
+            return {
+                "Id": cid,
+                "Name": "/" + name,
+                "Image": image,
+                "HostConfig": {"Memory": memory, "RestartPolicy": {"Name": "no"}},
+                "Mounts": [{
+                    "Type": item["type"],
+                    "Name": item.get("name") or "",
+                    "Source": item.get("source") or "",
+                    "Destination": item["destination"],
+                    "RW": item["rw"],
+                } for item in JVM_MOUNTS],
+                "State": {
+                    "Running": running,
+                    "Pid": 11 if running else 0,
+                    "Status": "running" if running else "exited",
+                    "ExitCode": 0 if running else 143,
+                    "Health": {"Status": health},
+                },
+            }
+
+        state = {
+            "present": True,
+            "diff": "A /data\nA /data/datomic-local\nC /tmp\nC /tmp/hsperfdata_root\nA /tmp/hsperfdata_root/1\n",
+        }
+        removed_ids = []
+
+        class FakeAdmin:
+            DATOMIC_VOLUME = "odisseu-a6-cutover-datomic"
+
+            def _read(self_admin, args):
+                if args[:4] == ["docker", "ps", "-a", "--filter"] and "name=odisseu-a6-jvm" in args:
+                    rows = ["odisseu-a6-jvm", "odisseu-a6-jvm-previous"]
+                    if state["present"]:
+                        rows.append(superseded_name)
+                    return "\n".join(rows) + "\n"
+                if args[:4] == ["docker", "ps", "-a", "--filter"] and "volume=" in " ".join(args):
+                    rows = ["odisseu-a6-jvm\trunning", "odisseu-a6-jvm-previous\texited"]
+                    if state["present"]:
+                        rows.append(superseded_name + "\texited")
+                    return "\n".join(rows) + "\n"
+                if args[:2] == ["docker", "inspect"] and args[2:] == ["odisseu-a6-jvm", "odisseu-a6-jvm-previous"]:
+                    return json.dumps([
+                        doc("odisseu-a6-jvm", live_id, PLAN["jvmDigest"], True, JVM_MIN_MEMORY),
+                        doc("odisseu-a6-jvm-previous", prev_id, PLAN["rollbackJvmDigest"], False, 805306368),
+                    ])
+                if args[:2] == ["docker", "inspect"] and args[2:] == [superseded_name]:
+                    return json.dumps([doc(superseded_name, sup_id, PLAN["jvmDigest"], False, 805306368)])
+                if args[:2] == ["docker", "diff"]:
+                    return state["diff"]
+                if args[:5] == ["docker", "ps", "-a", "-q", "--no-trunc"]:
+                    return ""
+                raise AssertionError(args)
+
+            def _run(self_admin, args):
+                self.assertEqual(args, ["docker", "rm", sup_id])
+                removed_ids.append(args[-1])
+                state["present"] = False
+                return SimpleNamespace(returncode=0, stdout=sup_id + "\n", stderr="")
+
+        proof_body = backup._proof_payload(PLAN, {"manifestSha256": "c" * 64}, AUDIT)
+        proof = {**proof_body, "proofSha256": backup.digest(proof_body)}
+        with patch.object(backup, "plan", return_value=copy.deepcopy(PLAN)), \
+             patch.object(backup, "status", return_value=proof), \
+             patch.object(backup, "_run", return_value="clojure.main -m odisseu.bridge.http-server\n"):
+            fake_admin = FakeAdmin()
+            state["diff"] = "A /unexpected/state.edn\n"
+            with self.assertRaisesRegex(backup.ProductionBackupError, "writable_layer_dirty"):
+                backup.retire_superseded(fake_admin, window)
+            self.assertEqual(removed_ids, [])
+            state["diff"] = "A /data\nA /data/datomic-local\nC /tmp\nC /tmp/hsperfdata_root\nA /tmp/hsperfdata_root/1\n"
+            retired = backup.retire_superseded(fake_admin, window)
+            self.assertEqual(retired, {"windowId": window, "retired": True, "containerId": sup_id})
+            self.assertEqual(removed_ids, [sup_id])
+            again = backup.retire_superseded(fake_admin, window)
+            self.assertEqual(again, {"windowId": window, "retired": False, "alreadyAbsent": True})
 
 
 
