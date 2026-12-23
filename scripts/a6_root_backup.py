@@ -342,6 +342,31 @@ def cli(argv=None):
         '--snapshot-proof-drain': 'drain',
         '--snapshot-proof-reopen': 'reopen',
     }
+    if len(args) == 2 and args[0] == '--snapshot-policy-reenroll':
+        from a6_snapshot_policy import reenroll_snapshot_policy
+        try:
+            result = reenroll_snapshot_policy(authorization=args[1])
+        except (ProductionBackupError, DeployError, OSError, KeyError, TypeError, ValueError):
+            print('backup_admin_blocked snapshot_policy_reenroll_refused', file=sys.stderr)
+            return 2
+        print(json.dumps(result))
+        return 0
+    completed_actions = {
+        '--snapshot-proof-begin-completed': 'begin-completed',
+        '--snapshot-proof-begin-completed-both': 'begin-completed-both',
+        '--snapshot-proof-park-completed': 'park-completed',
+        '--snapshot-proof-return-completed-names': 'return-completed-names',
+    }
+    if len(args) == 3 and args[0] in completed_actions:
+        from a6_snapshot_window_host import main as snapshot_host_main
+        try:
+            # Explicit root-only maintenance authorization; no deploy dispatch.
+            result = snapshot_host_main(args[1], action=completed_actions[args[0]], authorization=args[2])
+        except (ProductionBackupError, DeployError, OSError, KeyError, TypeError, ValueError):
+            print('backup_admin_blocked snapshot_completed_begin_refused', file=sys.stderr)
+            return 2
+        print(json.dumps(result))
+        return 0
     if len(args) == 2 and args[0] in actions:
         from a6_snapshot_window_host import main as snapshot_host_main
         try:

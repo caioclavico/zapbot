@@ -116,7 +116,7 @@ def fingerprint(doc, role, volume=VOLUME, replacement=None):
         raise ArchiveError("retained_definition_unknown") from e
 
 
-def make_intent(pair, revision, volume=VOLUME, replacement=None):
+def make_intent(pair, revision, volume=VOLUME, replacement=None, *, completed_window=None):
     _need(set(pair) == set(ROLES) and SHA.fullmatch(revision or ""), "retained_roles_invalid")
     rows = {}
     for role in ROLES:
@@ -131,6 +131,10 @@ def make_intent(pair, revision, volume=VOLUME, replacement=None):
     if replacement is not None:
         body["replacement"] = {"definitionSha256": replacement.fingerprint,
                                "snapshotProofSha256": replacement.snapshot_proof}
+    if completed_window is not None:
+        _need(replacement is not None and isinstance(completed_window, str)
+              and re.fullmatch(r"gha-[1-9][0-9]{0,19}", completed_window), "retained_completed_origin_invalid")
+        body["completedRecoveryWindow"] = completed_window
     return body
 
 
@@ -138,6 +142,7 @@ def _validate_intent(doc, volume):
     _need(isinstance(doc, dict) and set(doc) in (
         {"kind", "revision", "volume", "roles"},
         {"kind", "revision", "volume", "roles", "replacement"},
+        {"kind", "revision", "volume", "roles", "replacement", "completedRecoveryWindow"},
     ) and doc["kind"] == KIND and doc["volume"] == volume
           and SHA.fullmatch(str(doc["revision"])) and isinstance(doc["roles"], dict)
           and set(doc["roles"]) == set(ROLES), "retained_receipt_invalid")
@@ -154,6 +159,10 @@ def _validate_intent(doc, volume):
         replacement = doc["replacement"]
         _need(isinstance(replacement, dict) and set(replacement) == {"definitionSha256", "snapshotProofSha256"}
               and all(HEX.fullmatch(str(v)) for v in replacement.values()), "retained_receipt_invalid")
+    if "completedRecoveryWindow" in doc:
+        _need(isinstance(doc["completedRecoveryWindow"], str)
+              and re.fullmatch(r"gha-[1-9][0-9]{0,19}", doc["completedRecoveryWindow"]),
+              "retained_completed_origin_invalid")
     return doc
 
 
@@ -212,8 +221,13 @@ def load_committed(root=ROOT, owner=0, volume=VOLUME, backup_root=Path("/var/bac
         from a6_fresh_snapshot_emission import require_committed_selection
         from a6_production_backup import ProductionBackupError
         try:
-            require_committed_selection(Path(backup_root), volume,
-                                        intent["replacement"]["snapshotProofSha256"])
+            if "completedRecoveryWindow" in intent:
+                require_committed_selection(Path(backup_root), volume,
+                                            intent["replacement"]["snapshotProofSha256"],
+                                            completed_window=intent["completedRecoveryWindow"])
+            else:
+                require_committed_selection(Path(backup_root), volume,
+                                            intent["replacement"]["snapshotProofSha256"])
         except (ProductionBackupError, OSError, ValueError, TypeError) as exc:
             raise ArchiveError("retained_fresh_snapshot_selection_unverified") from exc
     return _CommittedIntent(intent)
@@ -284,7 +298,7 @@ def _publish(root, name, value):
             os.unlink(temp)
 
 
-def transition(*, root, owner, revision, inspect, rename, stable, rollback=False, volume=VOLUME, replacement=None):
+def transition(*, root, owner, revision, inspect, rename, stable, rollback=False, volume=VOLUME, replacement=None, completed_window=None):
     """Run only under the existing window lock and HOLD; crash recovery returns original names."""
     root = Path(root)
     _dir(root, owner)
@@ -296,14 +310,14 @@ def transition(*, root, owner, revision, inspect, rename, stable, rollback=False
         _need(not rollback and done is None and restored is None, "retained_archive_state_unknown")
         pair = {role: inspect(previous(role)) for role in ROLES}
         _need(all(isinstance(doc, dict) for doc in pair.values()), "retained_original_missing")
-        intent = make_intent(pair, revision, volume, replacement)
+        intent = make_intent(pair, revision, volume, replacement, completed_window=completed_window)
         _need(all(inspect(row["after"]) is None for row in intent["roles"].values()),
               "retained_archive_name_occupied")
         _publish(root, "intent.json", intent)
     else:
         _validate_intent(intent, volume)
-        _need(intent["revision"] == revision and restored is None,
-              "retained_archive_state_unknown")
+        _need(intent["revision"] == revision and restored is None
+              and intent.get("completedRecoveryWindow") == completed_window, "retained_archive_state_unknown")
         if done is not None:
             _need(not rollback, "retained_committed_rollback_requires_review")
             receipt = load_committed(root, owner, volume)

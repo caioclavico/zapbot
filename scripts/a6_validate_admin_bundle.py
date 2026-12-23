@@ -65,6 +65,7 @@ EXPECTED = {
     "a6_snapshot_operation_poll.py",
     "a6_snapshot_window_producer.py",
     "a6_snapshot_window_host.py",
+    "a6_snapshot_policy.py",
     "a6_panel_lineage_attestation.py",
     "a6_jvm_memory_recovery.py",
     "a6-operational-window.sh",

@@ -15,7 +15,7 @@ import uuid
 from a6_fresh_snapshot_emission import ATTEMPT, SnapshotOperationRead, _completed_target, begin, need
 from a6_production_backup import ProductionBackupError
 from a6_rollback_replacement import Book
-from a6_snapshot_archive_link import METADATA
+from a6_snapshot_archive_link import METADATA, origin_fields, origin_kwargs, read_origin
 from a6_snapshot_backup import GCE, ID, NAME, _snapshot, _time, digest
 from a6_window_journal import WindowJournal
 
@@ -64,7 +64,8 @@ class SnapshotOperationWrite(SnapshotOperationRead):
         return value
 
 
-def open_attempt(destination, *, provider, source_disk, failed_window, original, stable):
+def open_attempt(destination, *, provider, source_disk, failed_window=None, completed_window=None, original, stable):
+    origin_binding = origin_fields(failed_window=failed_window, completed_window=completed_window)
     destination = Path(destination)
     Book(destination.parent)
     need(os.geteuid() == 0 and stable() is True, "snapshot_window_begin_guard_unavailable")
@@ -72,7 +73,7 @@ def open_attempt(destination, *, provider, source_disk, failed_window, original,
     origin = _source(provider, source_disk)
     destination.mkdir(mode=0o700)
     nonce = begin(destination, project=provider.project, zone=provider.zone,
-                  snapshot_name="odisseu-0231-cold-" + secrets.token_hex(12), failed_window=failed_window,
+                  snapshot_name="odisseu-0231-cold-" + secrets.token_hex(12), **origin_kwargs(origin_binding),
                   original=original, stable=stable)
     b = Book(destination)
     a = b.read(ATTEMPT)
@@ -93,6 +94,7 @@ def _bound_origin(book, *, provider, source_disk):
          and a.get("window") == book.path.name and a.get("project") == provider.project
          and a.get("zone") == provider.zone and o["origin"] == _source(provider, source_disk),
          "snapshot_window_attempt_origin_unbound")
+    read_origin(a)
     return a, o
 
 
