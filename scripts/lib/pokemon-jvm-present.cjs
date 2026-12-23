@@ -2102,6 +2102,8 @@ function formatBattleState(battle, prefix = '!pk', opts = {}) {
       ...pokemonFooter([
         podeAtacar ? `\`${prefix} ${verbo} atk ${firstReady + 1}\` — exemplo; escolha um golpe disponível acima` : null,
         podeTrocar ? (verbo === 'gym' ? `\`${prefix} gym trocar\` — veja as opções de troca` : `\`${prefix} ${verbo} trocar <n>\` — informe o número da reserva`) : null,
+        hpX.atual > 0 ? `\`${prefix} ${verbo} pocao\` · \`${prefix} ${verbo} pocao-maxima\` — recuperar HP` : null,
+        status.x ? `\`${prefix} ${verbo} curar\` — curar status (consome item)` : null,
         `\`${prefix} ${verbo} batalha\` — reabra este painel`,
         `\`${prefix} ${verbo} ${verbo === 'gym' ? 'sair' : 'desistir'}\` — encerre sua participação`
       ])
@@ -5634,6 +5636,8 @@ const HELP_TOPICS = {
       `\`${p} gym time 1 2 4\` — salva o trio; \`${p} gym time\` — consulta`,
       `\`${p} gym defender fogo\` — usa o trio salvo; \`${p} gym defender fogo 1 2 4\` — escolhe na hora`,
       'No combate: \`' + p + ' gym atk 1\` · \`' + p + ' gym trocar 2\` · \`' + p + ' gym sair\`',
+      `\`${p} gym pocao\` · \`${p} gym pocao-maxima\` · \`${p} gym curar\` — itens em batalha (consomem turno)`,
+      `\`${p} gym pocao fogo 1\` — motivação de defensor, não HP de combate`,
       'Pra sair de uma raid, use \`' + p + ' raid sair\`.',
       'Caça, raid e PvP não andam o turno do ginásio.',
       '',
@@ -6231,6 +6235,21 @@ function resolveScopedCommand(tokens) {
     pvp: 'pvp', duel: 'pvp',
     raid: 'raid', raide: 'raid', raids: 'raid'
   })[raw[0]] || null;
+  // Ginásio/Elite/Campeão jogam turnos NPC pelo endpoint de encontro.
+  // Poção de motivação continua no handler de ginásio quando recebe <ginásio> <n>.
+  const npcScope = ({ gym: 'gym', gin: 'gym', ginasio: 'gym', elite: 'elite', campeao: 'campeao' })[raw[0]];
+  if (npcScope) {
+    const args = raw.slice(1);
+    const maxN = maxPotionTokenCount(args);
+    const action = resolveCommand(args);
+    if (maxN) {
+      return { cmd: 'pocao-maxima', scope: npcScope, resto: args.slice(maxN), tokens: raw };
+    }
+    if (action === 'curar' || (action === 'pocao'
+        && !(npcScope === 'gym' && args.length > 1 && resolveGymId(args[1])))) {
+      return { cmd: action, scope: npcScope, resto: args.slice(1), tokens: raw };
+    }
+  }
   if (!scope) {
     // !pk pocao maxima | poção máxima — consumir 1 ou 2 tokens.
     const maxN = maxPotionTokenCount(raw);
@@ -6343,6 +6362,11 @@ function planPotionRoute(tokens) {
  * Dado o plano + estado lido do JVM, escolhe mutação ou ambiguidade.
  * state: { raid, encounter, pvpBattle, playerId, suaVezRaid?, inventoryQty }
  */
+function encounterPotionScope(enc) {
+  if (!enc || !enc.active || enc.aguardandoCaptura) return null;
+  return enc.kind === 'gym' || enc.gymId ? gymBattleMode(enc) : 'cacar';
+}
+
 function resolvePotionDispatch(plan, state = {}) {
   if (!plan || !plan.itemId) {
     return { action: 'noop', mutate: false, method: null, reason: 'not-potion' };
@@ -6364,18 +6388,21 @@ function resolvePotionDispatch(plan, state = {}) {
   const playerId = state.playerId;
   const raidOk = raidCombatEligibleForPlayer(state.raid, playerId);
   const enc = state.encounter;
-  const encOk = !!(enc && enc.active && !enc.aguardandoCaptura);
+  const encScope = encounterPotionScope(enc);
   const battle = state.pvpBattle;
   const pvpOk = !!(battle && battle.phase === 'active' && state.pvpSideOk);
   const scope = plan.scope || 'auto';
   const candidates = [];
-  if (scope !== 'pvp' && scope !== 'cacar' && raidOk) candidates.push('raid');
-  if (scope !== 'pvp' && scope !== 'raid' && encOk) candidates.push('cacar');
-  if (scope !== 'cacar' && scope !== 'raid' && pvpOk) candidates.push('pvp');
+  if (raidOk) candidates.push('raid');
+  if (encScope) candidates.push(encScope);
+  if (pvpOk) candidates.push('pvp');
 
   let chosen = null;
-  if (scope === 'raid' || scope === 'cacar' || scope === 'pvp') {
+  if (['raid', 'cacar', 'pvp', 'gym', 'elite', 'campeao'].includes(scope)) {
     chosen = scope;
+    if (!candidates.includes(chosen)) {
+      return { action: 'error', mutate: false, method: null, reason: 'no-battle-in-context' };
+    }
   } else if (candidates.length >= 1) {
     // Sem escopo explícito durante combate: orientar, nunca mutar.
     return {
@@ -6394,8 +6421,8 @@ function resolvePotionDispatch(plan, state = {}) {
   if (chosen === 'raid') {
     return { action: 'raid-item', mutate: true, method: 'raidUseItem', itemId: plan.itemId, chosen };
   }
-  if (chosen === 'cacar') {
-    return { action: 'hunt-item', mutate: true, method: 'confirmBattleTurn', itemId: plan.itemId, chosen };
+  if (['cacar', 'gym', 'elite', 'campeao'].includes(chosen)) {
+    return { action: chosen === 'cacar' ? 'hunt-item' : 'gym-item', mutate: true, method: 'confirmBattleTurn', itemId: plan.itemId, chosen };
   }
   if (chosen === 'pvp') {
     return { action: 'pvp-item', mutate: true, method: 'confirmPvpTurn', itemId: plan.itemId, chosen };
@@ -6428,8 +6455,12 @@ function ambiguousBattlePrompt(prefix, contexts, opts = {}) {
       lines.push(kind === 'potion'
         ? `🌿 Caçada: \`${prefix} cacar ${potionLabel}\``
         : `🌿 Caçada: \`${prefix} cacar atacar 1\``);
-    } else if (c === 'ginasio' || c === 'gym') {
-      lines.push(`🏛️ Ginásio: \`${prefix} ginasio\``);
+    } else if (['ginasio', 'gym', 'elite', 'campeao'].includes(c)) {
+      const scope = c === 'ginasio' ? 'gym' : c;
+      const label = ({ gym: 'Ginásio', elite: 'Elite', campeao: 'Campeão' })[scope];
+      lines.push(kind === 'potion'
+        ? `🏛️ ${label}: \`${prefix} ${scope} ${potionLabel}\``
+        : `🏛️ ${label}: \`${prefix} ${scope} atk 1\``);
     }
   }
   if (kind === 'potion') {
@@ -6808,6 +6839,7 @@ module.exports = {
   resolveRaidSubcommand,
   resolveRaidPotionTokens,
   potionContextGuide,
+  encounterPotionScope,
   resolveRaidGym,
   RAID_GYMS,
   formatRaidPrazo,

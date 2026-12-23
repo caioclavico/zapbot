@@ -933,6 +933,11 @@
                                    :ginasio ginasio}))]
               (envelope-jvm pedido (.formatRaidOpened jvm-present data prefix))))))
 
+      (contains? #{"cura" "curar" "cur"} sub)
+      (envelope-jvm pedido
+        (str "❓ A raid permite poções de HP durante o combate; não permite cura de status. Use "
+             prefix " raid pocao ou " prefix " raid pocao-maxima."))
+
       (= "cancelar" sub)
       (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
               op-id (.stableOperationId jvm-transport
@@ -3397,12 +3402,29 @@
                                                          (str config/prefix "pk")))))
 
                 "curar"
-                (p/let [enc (desempenho/medir! ctx "pokemon_jvm_encounter"
-                               #(.getEncounter jvm #js {:chatId chat-id :playerId player-id}))
-                        encontro (.-encounter enc)]
-                  (if (and encontro (.-active encontro) (not (.-aguardandoCaptura encontro)))
-                    ;; Mid-caça: status do ativo + turno do selvagem (legado curar-na-cacada).
-                    (let [st (some-> encontro .-pokemonX .-status)
+                (let [prefix (str config/prefix "pk")
+                      scope (or (.-scope scoped) "auto")]
+                  (p/let [enc (desempenho/medir! ctx "pokemon_jvm_encounter"
+                                 #(.getEncounter jvm #js {:chatId chat-id :playerId player-id}))
+                          pvp (.getActivePvp jvm #js {:chatId chat-id})
+                          raid-data (.getActiveRaid jvm #js {:chatId chat-id :playerId player-id})
+                          encontro (.-encounter enc)
+                          enc-scope (.encounterPotionScope jvm-present encontro)
+                          pvp-b (.-battle pvp)
+                          side (lado-pvp pvp-b player-id)
+                          pvp-ok? (and side (= "active" (some-> pvp-b .-phase)))
+                          raid-ok? (.raidCombatEligibleForPlayer jvm-present (.-raid raid-data) player-id)
+                          candidatos (cond-> []
+                                       enc-scope (conj enc-scope)
+                                       pvp-ok? (conj "pvp")
+                                       raid-ok? (conj "raid"))
+                          escolhido (if (= scope "auto")
+                                      (when (= 1 (count candidatos)) (first candidatos))
+                                      scope)
+                          st (cond
+                               (= escolhido enc-scope) (some-> encontro .-status .-x)
+                               (= escolhido "pvp") (some-> pvp-b .-status (aget side))
+                               :else nil)
                           item-cura (case (str st)
                                       "queimado" "atadura"
                                       "envenenado" "antidoto"
@@ -3411,40 +3433,58 @@
                                       "congelado" "degelo"
                                       "confuso" "persim"
                                       nil)]
-                      (cond
-                        (nil? st)
-                        (envelope-turno pedido
-                          (turno-apresentado
-                           (str "❓ Seu Pokémon ativo não tem status para curar.\n\n"
-                                (.formatBattleState jvm-present encontro (str config/prefix "pk")))
-                           encontro player-id)
-                          nil)
-                        (nil? item-cura)
-                        (envelope-jvm pedido
-                                      (str "❓ Status `" st "` sem item de cura mapeado."))
-                        :else
-                        (confirmar-turno-encontro!
-                         jvm ctx pedido chat-id player-id encontro
-                         {:action "item" :item-id item-cura})))
-                    (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
-                            n-str (first resto)
-                            idx (when-not (str/blank? (str n-str))
-                                  (let [n (js/parseInt n-str 10)]
-                                    (when-not (js/isNaN n) (dec n))))
-                            op-id (.stableOperationId jvm-transport
-                                                      (:requestId pedido)
-                                                      (str "item-curar:" (or idx "ativo")))
-                            data (desempenho/medir! ctx "pokemon_jvm_item_use"
-                                   #(.useItem jvm
-                                      (clj->js (cond-> {:chatId chat-id
-                                                        :playerId player-id
-                                                        :saveId (.-activeSaveId ativo)
-                                                        :fenceGeneration (.-fenceGeneration ativo)
-                                                        :operationId op-id
-                                                        :kind "curar"}
-                                                 (some? idx) (assoc :collectionIndex idx)))))]
-                      (envelope-jvm pedido (.formatItemUse jvm-present data
-                                                           (str config/prefix "pk"))))))
+                    (cond
+                      (and (= scope "auto") (> (count candidatos) 1))
+                      (envelope-jvm pedido
+                        (str "❓ Escolha a batalha para curar status:\n"
+                             (str/join "\n" (map #(str prefix " " % " curar") candidatos))
+                             "\nNenhum item foi utilizado."))
+
+                      (and escolhido (not (some #{escolhido} candidatos)))
+                      (envelope-jvm pedido "❓ Não há batalha ativa nesse contexto.")
+
+                      (= escolhido "raid")
+                      (envelope-jvm pedido
+                        (str "❓ A raid permite poções de HP durante o combate; não permite cura de status. Use "
+                             prefix " raid pocao ou " prefix " raid pocao-maxima."))
+
+                      (and escolhido (seq resto))
+                      (envelope-jvm pedido
+                        (str "❓ Em batalha, cure somente o Pokémon ativo com " prefix " " escolhido " curar."))
+
+                      (and escolhido (nil? st))
+                      (envelope-jvm pedido "❓ Seu Pokémon ativo não tem status para curar.")
+
+                      (and escolhido (nil? item-cura))
+                      (envelope-jvm pedido (str "❓ Status `" st "` sem item de cura mapeado."))
+
+                      (= escolhido "pvp")
+                      (confirmar-turno-pvp! jvm ctx pedido chat-id player-id pvp-b
+                                            {:action "item" :item-id item-cura})
+
+                      escolhido
+                      (confirmar-turno-encontro! jvm ctx pedido chat-id player-id encontro
+                                                 {:action "item" :item-id item-cura})
+
+                      :else
+                      (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                              n-str (first resto)
+                              idx (when-not (str/blank? (str n-str))
+                                    (let [n (js/parseInt n-str 10)]
+                                      (when-not (js/isNaN n) (dec n))))
+                              op-id (.stableOperationId jvm-transport
+                                                        (:requestId pedido)
+                                                        (str "item-curar:" (or idx "ativo")))
+                              data (desempenho/medir! ctx "pokemon_jvm_item_use"
+                                     #(.useItem jvm
+                                        (clj->js (cond-> {:chatId chat-id
+                                                          :playerId player-id
+                                                          :saveId (.-activeSaveId ativo)
+                                                          :fenceGeneration (.-fenceGeneration ativo)
+                                                          :operationId op-id
+                                                          :kind "curar"}
+                                                   (some? idx) (assoc :collectionIndex idx)))))]
+                        (envelope-jvm pedido (.formatItemUse jvm-present data prefix))))))
 
                 ("pocao" "pocao-maxima")
                 (let [item-id (if (= cmd "pocao-maxima") "pocao-maxima" "pocao")
@@ -3460,21 +3500,15 @@
                           encontro (some-> enc-data .-encounter)
                           pvp-b (.-battle pvp)
                           raid-ok? (.raidCombatEligibleForPlayer jvm-present raid player-id)
-                          enc-ok? (and encontro (.-active encontro) (not (.-aguardandoCaptura encontro)))
+                          enc-scope (some-> (.encounterPotionScope jvm-present encontro) keyword)
                           pvp-ok? (and (= "active" (some-> pvp-b .-phase))
                                        (lado-pvp pvp-b player-id))
                           candidatos (cond-> []
-                                       (and (not= escopo-cmd :pvp) (not= escopo-cmd :cacar) raid-ok?)
-                                       (conj :raid)
-                                       (and (not= escopo-cmd :pvp) (not= escopo-cmd :raid) enc-ok?)
-                                       (conj :cacar)
-                                       (and (not= escopo-cmd :cacar) (not= escopo-cmd :raid) pvp-ok?)
-                                       (conj :pvp))
+                                       raid-ok? (conj :raid)
+                                       enc-scope (conj enc-scope)
+                                       pvp-ok? (conj :pvp))
                           ;; Sem escopo explícito em combate: orientar (sem mutação).
-                          escolhido (cond
-                                      (#{:raid :cacar :pvp} escopo-cmd) escopo-cmd
-                                      (seq candidatos) nil
-                                      :else nil)]
+                          escolhido (when-not (= :auto escopo-cmd) escopo-cmd)]
                     (cond
                       (and (nil? escolhido) (seq candidatos))
                       (envelope-jvm pedido (.potionContextGuide jvm-present prefix
@@ -3530,10 +3564,21 @@
                          jvm ctx pedido chat-id player-id pvp-b
                          {:action "item" :item-id item-id}))
 
-                      (= :cacar escolhido)
-                      (if-not enc-ok?
+                      (#{:cacar :gym :elite :campeao} escolhido)
+                      (cond
+                        (not= escolhido enc-scope)
                         (envelope-jvm pedido
-                                      (str "❓ Sem caçada ativa. Use " prefix " cacar pocao."))
+                          (if enc-scope
+                            (str "❓ O combate ativo é outro. Use "
+                                 prefix " " (name enc-scope) " " cmd ".")
+                            "❓ Não há batalha ativa nesse contexto."))
+
+                        (seq resto)
+                        (envelope-jvm pedido
+                          (str "❓ Durante a batalha, use " prefix " " (name escolhido) " " cmd
+                               " para curar apenas o Pokémon ativo."))
+
+                        :else
                         (confirmar-turno-encontro!
                          jvm ctx pedido chat-id player-id encontro
                          {:action "item" :item-id item-id}))

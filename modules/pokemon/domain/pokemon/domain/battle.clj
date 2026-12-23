@@ -1198,7 +1198,13 @@
       :item
       (let [id (shop/normalizar-item (str item-id))
             meta (shop/item id)
-            gate (resolve-status-gate battle :x rng)]
+            ;; Cura de status é ação do treinador, não golpe do Pokémon:
+            ;; o próprio sono/paralisia/confusão não impede usar o antídoto correto.
+            ;; apply-item-status-cure valida o estado canônico e o item correspondente;
+            ;; o store consome o item e confirma o turno na mesma transação.
+            gate (if (contains? shop/status-cura id)
+                   {:battle battle :impedido? false}
+                   (resolve-status-gate battle :x rng))]
         (if (:impedido? gate)
           (let [b (wild-response (:battle gate) false rng)]
             (-> b (update :turn-index inc)
@@ -1710,7 +1716,9 @@
         :item
         (let [id (shop/normalizar-item (str item-id))
               meta (shop/item id)
-              gate (resolve-status-gate battle actor-side rng :fecha-rodada? (= actor-side :o))]
+              gate (if (contains? shop/status-cura id)
+                     {:battle battle :impedido? false}
+                     (resolve-status-gate battle actor-side rng :fecha-rodada? (= actor-side :o)))]
           (if (:impedido? gate)
             (let [b (:battle gate)
                   b (cond-> b
