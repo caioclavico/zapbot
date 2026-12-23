@@ -167,3 +167,34 @@
     (is (= "nova" (:raid-id (raid-app/active-raid s chat))))
     (is (= events-before (raid-auto/pending-events s {:limit 100})))
     (is (= (dec bola) (qty s chat "ash" "ultra-bola")))))
+
+(deftest frambo-dourada-em-captura-anterior-preserva-estoque-e-ponteiro
+  (let [[s conn] (fresh!)
+        chat "grupo-fruta-dourada"
+        _ (boot! s chat "ash")
+        _ (reward/admin-seed-reward! s {:operation-id "seed-gold"
+                                       :chat-id chat :player-id "ash" :save-id "a"
+                                       :item {:item-id "fruta-dourada" :qty 2}})
+        _ (open! s chat "antiga-gold" 1000)
+        _ (win! s conn chat "antiga-gold" 1000)
+        _ (open! s chat "nova-gold" 1020)
+        now 1021
+        gold (qty s chat "ash" "fruta-dourada")
+        fruta (qty s chat "ash" "fruta")
+        prep (merge (writer s chat "ash" "prep-gold" now)
+                    {:raid-id "antiga-gold" :frambo-item "fruta-dourada"})
+        cap (merge (writer s chat "ash" "falha-gold" now)
+                   {:raid-id "antiga-gold" :bola "ultra-bola" :roll 99})]
+    (is (= 2 gold))
+    (tx/raid-frambo-prepare! s prep)
+    (is (:duplicate (tx/raid-frambo-prepare! s prep)))
+    (let [ui (get-in (reads/active-raid s chat "ash" {:agora-ms now})
+                     [:capturas-pendentes 0 :captura-ui])]
+      (is (= "fruta-dourada" (:frambo-item ui)))
+      (is (= gold (:frambo-dourada ui)))
+      (is (:frambo-preparada ui)))
+    (is (false? (:capturou (tx/raid-capture! s cap))))
+    (is (:duplicate (tx/raid-capture! s cap)))
+    (is (= (dec gold) (qty s chat "ash" "fruta-dourada")))
+    (is (= fruta (qty s chat "ash" "fruta")))
+    (is (= "nova-gold" (:raid-id (raid-app/active-raid s chat))))))
