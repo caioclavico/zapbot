@@ -1523,21 +1523,26 @@ def _update_service(wrapped, observation, sha, service, digest, image, env, back
     return None
 
 
-def _validate_jvm(wrapped, prefix, direct, checkpoints, seen):
+def probe_jvm_runtime_contract(wrapped, prefix):
+    """Validação 100% somente leitura de entrypoint, privilégios/capabilities e contrato HTTP da JVM."""
     entry = wrapped(prefix + ["inspect", "--format", "{{json .Config.Cmd}}{{json .Config.Entrypoint}}", "odisseu-a6-jvm"])
     privileged = wrapped(prefix + ["inspect", "--format", "{{.HostConfig.Privileged}}", "odisseu-a6-jvm"])
     status = wrapped(prefix + ["exec", "odisseu-a6-jvm", "cat", "/proc/self/status"])
     contract = wrapped(prefix + ["exec", "odisseu-a6-node", "node", "-e", CONTRACT])
     cap = _cap_sys_admin(_out(status) if _ok(status) else "")
-    reason = None
     if not _ok(entry) or "jvm-storage-entrypoint.sh" not in _out(entry):
-        reason = "entrypoint_missing"
-    elif not _ok(privileged) or _out(privileged).strip() != "false":
-        reason = "privileged_or_sys_admin"
-    elif cap is None or cap is True:
-        reason = "privileged_or_sys_admin"
-    elif not _ok(contract) or _out(contract).strip() != "up":
-        reason = "contract_incompatible"
+        return "entrypoint_missing"
+    if not _ok(privileged) or _out(privileged).strip() != "false":
+        return "privileged_or_sys_admin"
+    if cap is None or cap is True:
+        return "privileged_or_sys_admin"
+    if not _ok(contract) or _out(contract).strip() != "up":
+        return "contract_incompatible"
+    return None
+
+
+def _validate_jvm(wrapped, prefix, direct, checkpoints, seen):
+    reason = probe_jvm_runtime_contract(wrapped, prefix)
     if reason is None:
         _mark(checkpoints, {
             "step": "validate_jvm",

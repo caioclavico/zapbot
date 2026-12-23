@@ -3,16 +3,20 @@
 
 Recria de forma controlada e transacional `odisseu-a6-jvm` usando exatamente a
 mesma imagem candidata homologada da janela aberta, elevando a memória do
-container para >= 3 GiB (`JVM_MIN_MEMORY_BYTES`) e o heap Java para >= 2 GiB
-(`-Xmx2g`), preservando:
+container para exatamente 3 GiB (`JVM_MIN_MEMORY_BYTES = 3221225472`) e o heap
+Java para exatamente 2 GiB (`-Xmx2g`), preservando:
 - `HOLD=true` intocado durante toda a operação;
-- `WindowLock` exclusivo e testemunhos atômicos no mesmo `a6-window-checkpoint.json`;
-- `odisseu-a6-node` intocado em `quiescent` (`activeOperations == 0`);
-- `odisseu-a6-jvm` em `frozen` (`activeWrites == 0`, `admittedWrites == 0`, sem `thaw`);
+- `WindowLock` exclusivo, fase `PREPARATION` e testemunhos atômicos no mesmo
+  `a6-window-checkpoint.json`;
+- `odisseu-a6-node` intocado em `quiescent` (`activeOperations == 0`) com mesmo ID
+  antes e depois;
+- `odisseu-a6-jvm` em `frozen` (`activeWrites == 0`, `admittedWrites == 0`, sem `thaw`),
+  validado de forma 100% somente leitura sem acionar `_rollback` automático;
 - Predecessor de rollback `odisseu-a6-jvm-previous` (`0.23.0`) intocado (`exited`);
 - Container candidato anterior (`768 MiB / -Xmx384m`) desligado voluntariamente via
-  `SIGTERM` com saída testemunhada e preservado parado (`--restart=no`) como
-  `odisseu-a6-jvm-rollback-<sha12>`;
+  `SIGTERM` com saída testemunhada, `--restart=no` confirmado antes do `rename` e
+  antes do `run`, preservado parado como `odisseu-a6-jvm-rollback-<sha12>`;
+- `JAVA_TOOL_OPTIONS` nunca emitido em texto puro (somente flag/bytes de `-Xmx` e SHA-256);
 - Execução da auditoria viva `/ops/maintenance/a6-v3-xp-post-audit` comparada
   campo a campo e por `fullSha256` contra a prova T0 selada (`post-v3-proof.json`),
   parando fail-closed em qualquer divergência e sem avançar para `update_node`,
@@ -63,11 +67,23 @@ from a6_production_deploy import (
     voluntary_shutdown,
 )
 from a6_recovery_admission import RecoveryBlocked, require_host_recovery_clear
-from a6_runtime_materialize import Materializer, ensure_jvm_heap_options
+from a6_runtime_materialize import (
+    Materializer,
+    ensure_jvm_heap_options,
+    summarize_jvm_heap_options,
+)
 from a6_window_journal import WindowJournal, WindowLock, load, state_dir, write_audit
 
 RECOVERY_AUTHORIZATION = "autorizar-recriar-jvm-memoria-a6"
 WINDOW_ID_RE = re.compile(r"^(?:gha-[1-9][0-9]{0,19}|odisseu-[a-z0-9-]{3,55})$")
+CONTAINER_ID_RE = re.compile(r"^[a-f0-9]{64}$")
+MEM_AVAILABLE_RE = re.compile(r"^MemAvailable:\s+([0-9]+)\s+kB$", re.MULTILINE)
+
+JVM_TARGET_MEMORY_BYTES = JVM_MIN_MEMORY_BYTES  # Exatos 3 GiB (3221225472)
+JVM_TARGET_HEAP_BYTES = JVM_MIN_HEAP_MB * 1024 * 1024  # Exatos 2 GiB (2147483648)
+JVM_HOST_RESERVE_BYTES = 512 * 1024 * 1024  # 512 MiB de margem operacional
+JVM_MIN_MEM_AVAILABLE_BEFORE_RUN_BYTES = JVM_TARGET_MEMORY_BYTES + JVM_HOST_RESERVE_BYTES  # 3.5 GiB
+JVM_MIN_MEM_AVAILABLE_RESIZED_BYTES = 1024 * 1024 * 1024  # 1 GiB quando o container de 3 GiB já roda
 
 
 def _default_runner(args):
@@ -111,19 +127,140 @@ def _env_dict(doc):
     return result
 
 
-def _has_min_heap(jto_value: str) -> bool:
-    try:
-        normalized = ensure_jvm_heap_options(jto_value)
-    except DeployError:
-        return False
-    return normalized == " ".join(jto_value.split()) and bool(jto_value.strip())
-
-
 def _preserved_candidate_name(image_sha: str) -> str:
     name = "odisseu-a6-jvm-rollback-" + str(image_sha)[:12]
     if not preserved_legacy_container_name(name):
         raise DeployError("jvm_recovery_preserved_name_invalid")
     return name
+
+
+def _read_mem_available_bytes(wrapped) -> int:
+    res = wrapped(["cat", "/proc/meminfo"])
+    if not ops._ok(res):
+        raise DeployError("jvm_recovery_meminfo_unreadable")
+    match = MEM_AVAILABLE_RE.search(ops._out(res))
+    if match is None:
+        raise DeployError("jvm_recovery_meminfo_unreadable")
+    avail_bytes = int(match.group(1)) * 1024
+    if avail_bytes <= 0:
+        raise DeployError("jvm_recovery_meminfo_unreadable")
+    return avail_bytes
+
+
+def _require_mem_available(wrapped, min_bytes: int) -> int:
+    avail = _read_mem_available_bytes(wrapped)
+    if avail < min_bytes:
+        raise DeployError("jvm_recovery_insufficient_memory")
+    return avail
+
+
+def _require_no_external_processes(wrapped, *, observation_processes=None, prefix=None) -> None:
+    if observation_processes is not None:
+        if not str(observation_processes).strip():
+            raise DeployError("processes_unreadable")
+        if ops._external(observation_processes):
+            raise DeployError("external_datomic_client")
+    host_ps = wrapped(["ps", "-eo", "args"])
+    if not ops._ok(host_ps) or not ops._out(host_ps).strip():
+        raise DeployError("processes_unreadable")
+    if ops._external(ops._out(host_ps)):
+        raise DeployError("external_datomic_client")
+    if prefix is not None:
+        jvm_ps = wrapped(prefix + ["exec", "odisseu-a6-jvm", "ps", "-eo", "args"])
+        if not ops._ok(jvm_ps) or not ops._out(jvm_ps).strip():
+            raise DeployError("processes_unreadable")
+        if ops._external(ops._out(jvm_ps)):
+            raise DeployError("external_datomic_client")
+
+
+def _exact_recovery_shutdown_witness(journal, observed_exit: dict) -> bool:
+    if observed_exit.get("running") is not False:
+        return False
+    return any(
+        e.get("kind") == "done"
+        and e.get("op") == "jvm_memory_recovery_shutdown"
+        and e.get("service") == "jvm"
+        and e.get("voluntaryExit") is True
+        and e.get("exit") == observed_exit
+        for e in (journal.data.get("events") or [])
+    )
+
+
+def _verified_journal_resize_binding(
+    journal,
+    *,
+    preserved_id: str,
+    preserved_name: str,
+    new_jvm_id: str,
+    prev_id: str,
+    node_id: str,
+) -> bool:
+    ids = (preserved_id, new_jvm_id, prev_id, node_id)
+    if any(not CONTAINER_ID_RE.fullmatch(str(i or "")) for i in ids):
+        return False
+    if len(set(ids)) != 4:
+        return False
+    events = journal.data.get("events") or []
+    preserve_ok = any(
+        e.get("kind") == "done"
+        and e.get("op") == "jvm_memory_recovery"
+        and e.get("verb") == "preserve_candidate"
+        and e.get("ok") is True
+        and e.get("containerId") == preserved_id
+        and e.get("preservedName") == preserved_name
+        and e.get("restartPolicy") == "no"
+        for e in events
+    )
+    run_ok = any(
+        e.get("kind") == "done"
+        and e.get("op") == "jvm_memory_recovery"
+        and e.get("verb") == "run"
+        and e.get("ok") is True
+        and e.get("previousCandidateId") == preserved_id
+        and e.get("newJvmId") == new_jvm_id
+        and e.get("nodeIdBefore") == node_id
+        and e.get("nodeIdAfter") == node_id
+        for e in events
+    )
+    return preserve_ok and run_ok
+
+
+def _verified_prior_recovery_receipt(
+    receipt,
+    *,
+    plan: dict,
+    proof: dict,
+    validated_t0_audit: dict,
+    preserved_id: str,
+    preserved_name: str,
+    prev_id: str,
+    new_jvm_id: str,
+    node_id: str,
+    jto_summary: dict,
+) -> bool:
+    if not isinstance(receipt, dict):
+        return False
+    if any(k in receipt for k in ("javaToolOptions", "currentJavaToolOptions", "targetJavaToolOptions")):
+        return False
+    expected = {
+        "previousCandidateId": preserved_id,
+        "preservedCandidateName": preserved_name,
+        "rollbackPredecessorId": prev_id,
+        "newJvmId": new_jvm_id,
+        "nodeId": node_id,
+        "jvmDigest": plan["jvmDigest"],
+        "memoryBytes": JVM_TARGET_MEMORY_BYTES,
+        "targetHeapFlag": JVM_DEFAULT_HEAP_FLAG,
+        "targetHeapBytes": JVM_TARGET_HEAP_BYTES,
+        "targetJavaToolOptionsSha256": jto_summary["sha256"],
+        "liveAuditFullSha256": validated_t0_audit["fullSha256"],
+        "t0ProofSha256": proof["proofSha256"],
+        "t0AuditMatched": True,
+        "jvmPhase": "frozen",
+        "nodePhase": "quiescent",
+        "hold": "true",
+    }
+    return all(receipt.get(k) == v for k, v in expected.items())
 
 
 def _verify_common_preconditions(
@@ -160,17 +297,41 @@ def _verify_common_preconditions(
     ):
         raise DeployError("jvm_recovery_checkpoint_state_invalid")
 
+    phase = record.get("phase")
+    phase_history = record.get("phaseHistory")
+    if phase != "PREPARATION" or (phase_history is not None and phase_history != ["PREPARATION"]):
+        raise DeployError("jvm_recovery_phase_invalid")
+
+    post_state = record.get("postV3") or {}
+    if not isinstance(post_state, dict):
+        raise DeployError("jvm_recovery_checkpoint_state_invalid")
+    if (
+        "gateVerified" in post_state
+        or "liveGate" in post_state
+        or "gateVerified" in record
+        or "liveGate" in record
+        or record.get("v3ReleaseEvidence") is not None
+    ):
+        raise DeployError("jvm_recovery_gate_already_recorded")
+    if (
+        record.get("resumeAttempted", False) is not False
+        or post_state.get("resumeAttempted", False) is not False
+    ):
+        raise DeployError("jvm_recovery_resume_already_attempted")
+
     binding = record.get("binding") or {}
     if binding.get("v3Protocol") != v3.POST_V3_UPGRADE:
         raise DeployError("post_v3_checkpoint_protocol_mismatch")
     steps = record.get("steps") or []
-    blocked = record.get("blocked") or []
+    blocked = record.get("blocked")
     if (
         record.get("lastCompleted") != "validate_jvm"
         or record.get("next") != "update_node"
         or "update_jvm" not in steps
         or "validate_jvm" not in steps
         or "update_node" in steps
+        or "validate_whatsapp" in steps
+        or "v3_release_gate" in steps
         or "resume" in steps
         or blocked not in (["post_v3_live_audit_failed"], [])
     ):
@@ -194,7 +355,6 @@ def _verify_common_preconditions(
     ):
         raise DeployError("post_v3_plan_binding_mismatch")
 
-    post_state = record.get("postV3") or {}
     if post_state.get("plan") != plan:
         raise DeployError("post_v3_checkpoint_plan_mismatch")
 
@@ -220,6 +380,7 @@ def _verify_common_preconditions(
         raise DeployError(pre_errors[0])
     if not vm_matches(observation.get("vm") or {}):
         raise DeployError("vm_mismatch")
+    _require_no_external_processes(wrapped, observation_processes=observation.get("processes"))
 
     node_doc = _inspect_one(wrapped, prefix, "odisseu-a6-node")
     jvm_doc = _inspect_one(wrapped, prefix, "odisseu-a6-jvm")
@@ -236,6 +397,7 @@ def _verify_common_preconditions(
         or (node_doc.get("State") or {}).get("Running") is not True
         or ((node_doc.get("State") or {}).get("Health") or {}).get("Status") != "healthy"
         or not mounts_match(_mounts(node_doc), NODE_MOUNTS)
+        or not CONTAINER_ID_RE.fullmatch(str(node_doc.get("Id") or ""))
     ):
         raise DeployError("jvm_recovery_node_state_invalid")
 
@@ -244,6 +406,7 @@ def _verify_common_preconditions(
         or (jvm_doc.get("State") or {}).get("Running") is not True
         or ((jvm_doc.get("State") or {}).get("Health") or {}).get("Status") != "healthy"
         or not mounts_match(_mounts(jvm_doc), JVM_MOUNTS)
+        or not CONTAINER_ID_RE.fullmatch(str(jvm_doc.get("Id") or ""))
     ):
         raise DeployError("jvm_recovery_candidate_state_invalid")
 
@@ -251,12 +414,18 @@ def _verify_common_preconditions(
     original_jvm_ids = [
         d.get("Id") for d in drained_docs if str(d.get("Name") or "").lstrip("/") == "odisseu-a6-jvm"
     ]
+    original_node_ids = [
+        d.get("Id") for d in drained_docs if str(d.get("Name") or "").lstrip("/") == "odisseu-a6-node"
+    ]
+    if original_node_ids and node_doc.get("Id") != original_node_ids[0]:
+        raise DeployError("jvm_recovery_node_identity_drift")
     if (
         prev_doc.get("Image") != plan["rollbackJvmDigest"]
         or (prev_doc.get("State") or {}).get("Status") != "exited"
         or (prev_doc.get("State") or {}).get("Running") is not False
         or not original_jvm_ids
         or prev_doc.get("Id") != original_jvm_ids[0]
+        or not CONTAINER_ID_RE.fullmatch(str(prev_doc.get("Id") or ""))
     ):
         raise DeployError("post_v3_previous_image_mismatch")
 
@@ -297,21 +466,69 @@ def _verify_common_preconditions(
 
     jvm_env = _env_dict(jvm_doc)
     current_jto = jvm_env.get("JAVA_TOOL_OPTIONS", "")
-    target_jto = ensure_jvm_heap_options(current_jto)
+    current_jto_summary = summarize_jvm_heap_options(current_jto)
+    target_jto = ensure_jvm_heap_options(current_jto, exact=True)
+    target_jto_summary = summarize_jvm_heap_options(target_jto)
+
     current_mem = int((jvm_doc.get("HostConfig") or {}).get("Memory") or 0)
-    target_mem = max(current_mem, JVM_MIN_MEMORY_BYTES)
+    if current_mem > JVM_TARGET_MEMORY_BYTES:
+        raise DeployError("jvm_recovery_memory_exceeds_exact_budget")
+    target_mem = JVM_TARGET_MEMORY_BYTES
+
     preserved_name = _preserved_candidate_name(plan["imageSha"])
     preserved_doc = _inspect_one(wrapped, prefix, preserved_name)
 
-    already_resized = (
-        current_mem >= JVM_MIN_MEMORY_BYTES
-        and _has_min_heap(current_jto)
-        and preserved_doc is not None
-        and (preserved_doc.get("State") or {}).get("Status") == "exited"
-        and (preserved_doc.get("State") or {}).get("Running") is False
+    already_resized = False
+    if preserved_doc is not None:
+        observed_preserved_exit = shutdown_state(wrapped, prefix, preserved_name)
+        preserved_restart = ((preserved_doc.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name")
+        exact_current_budget = (
+            current_mem == JVM_TARGET_MEMORY_BYTES
+            and current_jto_summary["heapFlag"] == JVM_DEFAULT_HEAP_FLAG
+            and current_jto_summary["heapBytes"] == JVM_TARGET_HEAP_BYTES
+            and target_jto == " ".join(current_jto.split())
+        )
+        preserved_valid = (
+            preserved_doc.get("Image") == plan["jvmDigest"]
+            and (preserved_doc.get("State") or {}).get("Status") == "exited"
+            and (preserved_doc.get("State") or {}).get("Running") is False
+            and preserved_restart == "no"
+            and observed_preserved_exit.get("containerId") == preserved_doc.get("Id")
+            and _exact_recovery_shutdown_witness(journal, observed_preserved_exit)
+            and _verified_journal_resize_binding(
+                journal,
+                preserved_id=preserved_doc.get("Id") or "",
+                preserved_name=preserved_name,
+                new_jvm_id=jvm_doc.get("Id") or "",
+                prev_id=prev_doc.get("Id") or "",
+                node_id=node_doc.get("Id") or "",
+            )
+        )
+        if not (exact_current_budget and preserved_valid):
+            raise DeployError("jvm_recovery_preserved_slot_occupied")
+        already_resized = True
+
+    if blocked == []:
+        if not already_resized or not _verified_prior_recovery_receipt(
+            post_state.get("jvmMemoryRecovery"),
+            plan=plan,
+            proof=proof,
+            validated_t0_audit=validated_t0_audit,
+            preserved_id=preserved_doc["Id"],
+            preserved_name=preserved_name,
+            prev_id=prev_doc["Id"],
+            new_jvm_id=jvm_doc["Id"],
+            node_id=node_doc["Id"],
+            jto_summary=current_jto_summary,
+        ):
+            raise DeployError("jvm_recovery_unverified_clear_blocked")
+
+    min_mem_required = (
+        JVM_MIN_MEM_AVAILABLE_RESIZED_BYTES
+        if already_resized
+        else JVM_MIN_MEM_AVAILABLE_BEFORE_RUN_BYTES
     )
-    if not already_resized and preserved_doc is not None:
-        raise DeployError("jvm_recovery_preserved_slot_occupied")
+    mem_available = _require_mem_available(wrapped, min_mem_required)
 
     return {
         "record": record,
@@ -328,8 +545,11 @@ def _verify_common_preconditions(
         "jvmEnv": jvm_env,
         "currentMemoryBytes": current_mem,
         "targetMemoryBytes": target_mem,
-        "currentJavaToolOptions": current_jto,
+        "currentHeapSummary": current_jto_summary,
         "targetJavaToolOptions": target_jto,
+        "targetHeapSummary": target_jto_summary,
+        "memAvailableBytes": mem_available,
+        "minMemAvailableBytes": min_mem_required,
         "preservedCandidateName": preserved_name,
         "alreadyResized": already_resized,
     }
@@ -360,6 +580,7 @@ def plan_jvm_memory_recovery(
         return {
             "mode": "plan",
             "windowId": window_id,
+            "phase": "PREPARATION",
             "hold": "true",
             "alreadyResized": ctx["alreadyResized"],
             "imageSha": ctx["plan"]["imageSha"],
@@ -367,11 +588,18 @@ def plan_jvm_memory_recovery(
             "rollbackJvmDigest": ctx["plan"]["rollbackJvmDigest"],
             "rollbackPredecessorId": ctx["prevDoc"]["Id"],
             "currentCandidateId": ctx["jvmDoc"]["Id"],
+            "nodeId": ctx["nodeDoc"]["Id"],
             "preservedCandidateName": ctx["preservedCandidateName"],
             "currentMemoryBytes": ctx["currentMemoryBytes"],
             "targetMemoryBytes": ctx["targetMemoryBytes"],
-            "currentJavaToolOptions": ctx["currentJavaToolOptions"],
-            "targetJavaToolOptions": ctx["targetJavaToolOptions"],
+            "currentHeapFlag": ctx["currentHeapSummary"]["heapFlag"],
+            "currentHeapBytes": ctx["currentHeapSummary"]["heapBytes"],
+            "currentJavaToolOptionsSha256": ctx["currentHeapSummary"]["sha256"],
+            "targetHeapFlag": ctx["targetHeapSummary"]["heapFlag"],
+            "targetHeapBytes": ctx["targetHeapSummary"]["heapBytes"],
+            "targetJavaToolOptionsSha256": ctx["targetHeapSummary"]["sha256"],
+            "memAvailableBytes": ctx["memAvailableBytes"],
+            "minMemAvailableBytes": ctx["minMemAvailableBytes"],
             "minHeapMb": JVM_MIN_HEAP_MB,
             "defaultHeapFlag": JVM_DEFAULT_HEAP_FLAG,
             "nodePhase": "quiescent",
@@ -395,7 +623,7 @@ def execute_jvm_memory_recovery(
     helper_fn=post_v3,
     materializer_factory=None,
 ) -> dict:
-    """Executa recriação controlada da JVM (3 GiB / -Xmx2g) e auditoria viva comparada ao T0."""
+    """Executa recriação controlada da JVM (exatos 3 GiB / -Xmx2g) e auditoria viva comparada ao T0."""
     if authorization != RECOVERY_AUTHORIZATION:
         raise DeployError("jvm_recovery_authorization_required")
 
@@ -420,6 +648,7 @@ def execute_jvm_memory_recovery(
         direct = ctx["direct"]
         preserved_name = ctx["preservedCandidateName"]
         old_candidate_id = ctx["jvmDoc"]["Id"]
+        node_id_before = ctx["nodeDoc"]["Id"]
         old_env = ctx["jvmEnv"]
 
         j_token = ops._JOURNAL.set(journal)
@@ -435,9 +664,11 @@ def execute_jvm_memory_recovery(
         try:
             if not ctx["alreadyResized"]:
                 live_jvm = copy.deepcopy(ctx["observation"]["jvm"])
-                live_jvm["memory"] = ctx["targetMemoryBytes"]
+                live_jvm["memory"] = JVM_TARGET_MEMORY_BYTES
                 run_ref = image_ref("jvm", plan["imageSha"], plan["jvmDigest"])
                 raw_argv = recreate_argv("jvm", run_ref, live_jvm, direct)
+                if raw_argv[raw_argv.index("--memory") + 1] != str(JVM_TARGET_MEMORY_BYTES):
+                    raise DeployError("jvm_recovery_memory_budget_mismatch")
 
                 batch_scope = old_env.get("RELEASE_ANNOUNCEMENT_BATCH_SCOPE")
                 if materializer_factory is not None:
@@ -448,69 +679,184 @@ def execute_jvm_memory_recovery(
                         announcement_window=window_id if batch_scope is not None else None,
                         announcement_sha=plan["imageSha"] if batch_scope is not None else None,
                         announcement_batch_scope=batch_scope,
+                        exact_jvm_heap=True,
                     )
                 mat.preflight("jvm")
-                resolved_argv, cleanup = mat(raw_argv, "jvm")
                 try:
-                    stopped = voluntary_shutdown(
-                        wrapped,
-                        prefix,
-                        "odisseu-a6-jvm",
-                        "jvm",
-                        journal,
-                        "jvm_memory_recovery_shutdown",
-                        lambda: ops._drain_for_shutdown(wrapped, prefix, "jvm"),
-                    )
-                    if shutdown_state(wrapped, prefix, "odisseu-a6-jvm") != stopped:
-                        journal.intent("jvm_memory_recovery_shutdown", shutdown=True, service="jvm")
-                        raise DeployError("shutdown_exit_state_drift")
-                    ops._single_writer(ops._volume_holders(wrapped, prefix), [])
+                    resolved_argv, cleanup = mat(raw_argv, "jvm")
+                    try:
+                        _require_mem_available(wrapped, JVM_MIN_MEM_AVAILABLE_BEFORE_RUN_BYTES)
 
-                    journal.intent(
-                        "jvm_memory_recovery",
-                        verb="preserve_candidate",
-                        containerId=stopped["containerId"],
-                        preservedName=preserved_name,
-                    )
-                    upd = wrapped(prefix + ["update", "--restart=no", stopped["containerId"]])
-                    ren = wrapped(prefix + ["rename", stopped["containerId"], preserved_name])
-                    if not ops._ok(upd) or not ops._ok(ren):
-                        journal.note(
-                            "recovery_blocked",
-                            service="jvm",
-                            verb="preserve_candidate",
-                            reason="docker_failed",
+                        def _drain_and_verify_before_stop():
+                            _require_no_external_processes(wrapped, prefix=prefix)
+                            return ops._drain_for_shutdown(wrapped, prefix, "jvm")
+
+                        stopped = voluntary_shutdown(
+                            wrapped,
+                            prefix,
+                            "odisseu-a6-jvm",
+                            "jvm",
+                            journal,
+                            "jvm_memory_recovery_shutdown",
+                            _drain_and_verify_before_stop,
                         )
-                        raise DeployError("jvm_recovery_preserve_candidate_failed")
-                    journal.done("jvm_memory_recovery", verb="preserve_candidate", ok=True)
+                        if shutdown_state(wrapped, prefix, "odisseu-a6-jvm") != stopped:
+                            journal.intent("jvm_memory_recovery_shutdown", shutdown=True, service="jvm")
+                            raise DeployError("shutdown_exit_state_drift")
+                        ops._single_writer(ops._volume_holders(wrapped, prefix), [])
 
-                    ops._single_writer(ops._volume_holders(wrapped, prefix), [])
-                    journal.intent(
-                        "jvm_memory_recovery",
-                        verb="run",
-                        memoryBytes=ctx["targetMemoryBytes"],
-                        javaToolOptions=ctx["targetJavaToolOptions"],
-                    )
-                    run_res = wrapped(resolved_argv)
+                        journal.intent(
+                            "jvm_memory_recovery",
+                            verb="preserve_candidate",
+                            containerId=stopped["containerId"],
+                            preservedName=preserved_name,
+                        )
+                        upd = wrapped(prefix + ["update", "--restart=no", stopped["containerId"]])
+                        if not ops._ok(upd):
+                            journal.note(
+                                "recovery_blocked",
+                                service="jvm",
+                                verb="preserve_candidate",
+                                step="update_restart_no",
+                                reason="docker_update_failed",
+                            )
+                            raise DeployError("jvm_recovery_update_restart_failed")
+
+                        stopped_after_update = shutdown_state(wrapped, prefix, "odisseu-a6-jvm")
+                        doc_after_update = _inspect_one(wrapped, prefix, "odisseu-a6-jvm")
+                        restart_after_update = (
+                            ((doc_after_update or {}).get("HostConfig") or {}).get("RestartPolicy") or {}
+                        ).get("Name")
+                        if (
+                            stopped_after_update != stopped
+                            or doc_after_update is None
+                            or doc_after_update.get("Id") != stopped["containerId"]
+                            or restart_after_update != "no"
+                        ):
+                            journal.note(
+                                "recovery_blocked",
+                                service="jvm",
+                                verb="preserve_candidate",
+                                step="verify_before_rename",
+                                reason="restart_or_identity_drift",
+                            )
+                            raise DeployError("jvm_recovery_restart_policy_not_verified")
+
+                        ren = wrapped(prefix + ["rename", stopped["containerId"], preserved_name])
+                        if not ops._ok(ren):
+                            journal.note(
+                                "recovery_blocked",
+                                service="jvm",
+                                verb="preserve_candidate",
+                                step="rename",
+                                reason="docker_rename_failed",
+                            )
+                            raise DeployError("jvm_recovery_preserve_candidate_failed")
+
+                        stopped_after_rename = shutdown_state(wrapped, prefix, preserved_name)
+                        doc_after_rename = _inspect_one(wrapped, prefix, preserved_name)
+                        restart_after_rename = (
+                            ((doc_after_rename or {}).get("HostConfig") or {}).get("RestartPolicy") or {}
+                        ).get("Name")
+                        if (
+                            _inspect_one(wrapped, prefix, "odisseu-a6-jvm") is not None
+                            or stopped_after_rename != stopped
+                            or doc_after_rename is None
+                            or doc_after_rename.get("Id") != stopped["containerId"]
+                            or doc_after_rename.get("Image") != plan["jvmDigest"]
+                            or restart_after_rename != "no"
+                        ):
+                            journal.note(
+                                "recovery_blocked",
+                                service="jvm",
+                                verb="preserve_candidate",
+                                step="verify_before_run",
+                                reason="preserved_state_drift",
+                            )
+                            raise DeployError("jvm_recovery_preserved_candidate_invalid")
+
+                        journal.done(
+                            "jvm_memory_recovery",
+                            verb="preserve_candidate",
+                            ok=True,
+                            containerId=stopped["containerId"],
+                            preservedName=preserved_name,
+                            restartPolicy="no",
+                        )
+
+                        ops._single_writer(ops._volume_holders(wrapped, prefix), [])
+                        _require_no_external_processes(wrapped)
+                        _require_mem_available(wrapped, JVM_MIN_MEM_AVAILABLE_BEFORE_RUN_BYTES)
+
+                        journal.intent(
+                            "jvm_memory_recovery",
+                            verb="run",
+                            previousCandidateId=stopped["containerId"],
+                            nodeIdBefore=node_id_before,
+                            memoryBytes=JVM_TARGET_MEMORY_BYTES,
+                            targetHeapFlag=ctx["targetHeapSummary"]["heapFlag"],
+                            targetHeapBytes=ctx["targetHeapSummary"]["heapBytes"],
+                            targetJavaToolOptionsSha256=ctx["targetHeapSummary"]["sha256"],
+                        )
+                        run_res = wrapped(resolved_argv)
+                    finally:
+                        cleanup()
                 finally:
-                    cleanup()
+                    if getattr(mat, "lock", None) is not None:
+                        mat.lock.close()
 
                 if not ops._ok(run_res):
                     journal.note("recovery_blocked", service="jvm", verb="run", reason="docker_failed")
                     raise DeployError("jvm_recovery_run_failed")
-                journal.done("jvm_memory_recovery", verb="run", ok=True)
+
+                created_doc = _inspect_one(wrapped, prefix, "odisseu-a6-jvm")
+                node_after_run = _inspect_one(wrapped, prefix, "odisseu-a6-node")
+                if (
+                    created_doc is None
+                    or node_after_run is None
+                    or not CONTAINER_ID_RE.fullmatch(str(created_doc.get("Id") or ""))
+                    or created_doc["Id"] in {old_candidate_id, ctx["prevDoc"]["Id"], node_id_before}
+                    or node_after_run.get("Id") != node_id_before
+                ):
+                    journal.note(
+                        "recovery_blocked",
+                        service="jvm",
+                        verb="run",
+                        reason="identity_invariant_failed",
+                    )
+                    raise DeployError("jvm_recovery_identity_invariant_failed")
+
+                journal.done(
+                    "jvm_memory_recovery",
+                    verb="run",
+                    ok=True,
+                    previousCandidateId=old_candidate_id,
+                    newJvmId=created_doc["Id"],
+                    nodeIdBefore=node_id_before,
+                    nodeIdAfter=node_after_run["Id"],
+                )
 
             new_doc = _inspect_one(wrapped, prefix, "odisseu-a6-jvm")
             preserved_doc = _inspect_one(wrapped, prefix, preserved_name)
             prev_after = _inspect_one(wrapped, prefix, "odisseu-a6-jvm-previous")
-            if new_doc is None or preserved_doc is None or prev_after is None:
+            node_after = _inspect_one(wrapped, prefix, "odisseu-a6-node")
+            if new_doc is None or preserved_doc is None or prev_after is None or node_after is None:
                 raise DeployError("jvm_recovery_post_inspect_missing")
+
+            if (
+                node_after.get("Id") != node_id_before
+                or len({new_doc.get("Id"), preserved_doc.get("Id"), prev_after.get("Id"), node_after.get("Id")}) != 4
+            ):
+                raise DeployError("jvm_recovery_identity_invariant_failed")
 
             new_env = _env_dict(new_doc)
             expected_env = dict(old_env, JAVA_TOOL_OPTIONS=ctx["targetJavaToolOptions"])
+            new_jto_summary = summarize_jvm_heap_options(new_env.get("JAVA_TOOL_OPTIONS", ""))
             if (
                 new_doc.get("Image") != plan["jvmDigest"]
-                or int((new_doc.get("HostConfig") or {}).get("Memory") or 0) != ctx["targetMemoryBytes"]
+                or int((new_doc.get("HostConfig") or {}).get("Memory") or 0) != JVM_TARGET_MEMORY_BYTES
+                or new_jto_summary["heapFlag"] != JVM_DEFAULT_HEAP_FLAG
+                or new_jto_summary["heapBytes"] != JVM_TARGET_HEAP_BYTES
                 or new_env != expected_env
                 or not mounts_match(_mounts(new_doc), JVM_MOUNTS)
             ):
@@ -524,11 +870,21 @@ def execute_jvm_memory_recovery(
             ):
                 raise DeployError("post_v3_previous_image_mismatch")
 
+            observed_preserved_after = shutdown_state(wrapped, prefix, preserved_name)
             if (
                 preserved_doc.get("Image") != plan["jvmDigest"]
                 or (preserved_doc.get("State") or {}).get("Status") != "exited"
                 or (preserved_doc.get("State") or {}).get("Running") is not False
                 or ((preserved_doc.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") != "no"
+                or not _exact_recovery_shutdown_witness(journal, observed_preserved_after)
+                or not _verified_journal_resize_binding(
+                    journal,
+                    preserved_id=preserved_doc["Id"],
+                    preserved_name=preserved_name,
+                    new_jvm_id=new_doc["Id"],
+                    prev_id=prev_after["Id"],
+                    node_id=node_after["Id"],
+                )
             ):
                 raise DeployError("jvm_recovery_preserved_candidate_invalid")
 
@@ -538,11 +894,7 @@ def execute_jvm_memory_recovery(
             if final_health != "healthy":
                 raise DeployError("health_unhealthy")
 
-            val_err = ops._validate_jvm(wrapped, prefix, direct, [], [])
-            if val_err is not None:
-                raise DeployError("jvm_recovery_validate_jvm_failed")
-
-            _flags(wrapped, prefix)
+            _require_no_external_processes(wrapped, prefix=prefix)
             v3._frozen(wrapped, prefix)
             jvm_after_boot = mops.jvm_status(wrapped, prefix)
             if (
@@ -553,6 +905,19 @@ def execute_jvm_memory_recovery(
                 or jvm_after_boot.get("failedWrites") != 0
             ):
                 raise DeployError("jvm_recovery_not_frozen_after_boot")
+
+            # Validação 100% somente leitura: NUNCA chama _validate_jvm nem _rollback.
+            val_err = ops.probe_jvm_runtime_contract(wrapped, prefix)
+            if val_err is not None:
+                journal.note(
+                    "recovery_blocked",
+                    service="jvm",
+                    verb="validate_jvm",
+                    reason=val_err,
+                )
+                raise DeployError("jvm_recovery_validate_jvm_failed:" + val_err)
+
+            _flags(wrapped, prefix)
 
             journal.intent("jvm_memory_recovery_live_audit", pokemonId=v3.POKEMON_ID)
             try:
@@ -576,11 +941,15 @@ def execute_jvm_memory_recovery(
                 raise DeployError("post_v3_live_fingerprint_mismatch")
 
             ops._single_writer(ops._volume_holders(wrapped, prefix), ["odisseu-a6-jvm"])
+            _require_no_external_processes(wrapped, prefix=prefix)
+            node_final_doc = _inspect_one(wrapped, prefix, "odisseu-a6-node")
             jvm_final = mops.jvm_status(wrapped, prefix)
             node_final = mops.node_status(wrapped, prefix)
             final_hold = str(hold_reader.read() or "").strip()
             if (
-                jvm_final.get("phase") != "frozen"
+                node_final_doc is None
+                or node_final_doc.get("Id") != node_id_before
+                or jvm_final.get("phase") != "frozen"
                 or jvm_final.get("activeWrites") != 0
                 or jvm_final.get("admittedWrites") != 0
                 or node_final.get("phase") != "quiescent"
@@ -607,9 +976,12 @@ def execute_jvm_memory_recovery(
                 "preservedCandidateName": preserved_name,
                 "rollbackPredecessorId": prev_after["Id"],
                 "newJvmId": new_doc["Id"],
+                "nodeId": node_final_doc["Id"],
                 "jvmDigest": plan["jvmDigest"],
-                "memoryBytes": ctx["targetMemoryBytes"],
-                "javaToolOptions": ctx["targetJavaToolOptions"],
+                "memoryBytes": JVM_TARGET_MEMORY_BYTES,
+                "targetHeapFlag": new_jto_summary["heapFlag"],
+                "targetHeapBytes": new_jto_summary["heapBytes"],
+                "targetJavaToolOptionsSha256": new_jto_summary["sha256"],
                 "liveAuditFullSha256": validated_live["fullSha256"],
                 "t0ProofSha256": proof["proofSha256"],
                 "t0AuditMatched": True,
@@ -637,6 +1009,7 @@ def execute_jvm_memory_recovery(
             return {
                 "ok": True,
                 "windowId": window_id,
+                "phase": "PREPARATION",
                 "deployComplete": False,
                 "datomicRestored": False,
                 "hold": "true",

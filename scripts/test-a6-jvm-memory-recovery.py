@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Testes automatizados da proteção de memória/heap da JVM (3 GiB / -Xmx2g) e recuperação da mesma janela."""
+"""Testes automatizados da proteção de memória/heap da JVM (exatos 3 GiB / -Xmx2g) e recuperação da mesma janela."""
 from __future__ import annotations
 
 import copy
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -20,7 +19,9 @@ import a6_jvm_memory_recovery as rec
 from a6_post_v3_backup import digest
 from a6_production_contract import (
     CURRENT,
+    JVM_DEFAULT_HEAP_FLAG,
     JVM_ENV_KEYS,
+    JVM_MIN_HEAP_MB,
     JVM_MIN_MEMORY_BYTES,
     JVM_MOUNTS,
     NETWORK,
@@ -29,8 +30,12 @@ from a6_production_contract import (
     VM,
     preserved_legacy_container_name,
 )
-from a6_production_deploy import DeployError, recreate_argv
-from a6_runtime_materialize import ENV_PLACEHOLDER, Materializer, ensure_jvm_heap_options
+from a6_production_deploy import DeployError, INVENTORY, recreate_argv
+from a6_runtime_materialize import (
+    Materializer,
+    ensure_jvm_heap_options,
+    summarize_jvm_heap_options,
+)
 from a6_v3_release_gate import POKEMON_ID, POST_V3_UPGRADE
 from a6_window_journal import WindowJournal, load
 
@@ -40,7 +45,6 @@ ROLLBACK_SHA = "ec0c73ed3d3ca0045322d37bc89b7b05160ea2da"
 CANDIDATE_JVM_DIGEST = "sha256:f03f1ae19b5250c71290333d36d16e82e17b006bae145383a154cb470c8dea91"
 CANDIDATE_NODE_DIGEST = "sha256:22a31e4c86a8ac4d15bdfbe92c4d70371fc9774c000525dc90a9f283e6225660"
 ROLLBACK_JVM_DIGEST = "sha256:10689586c4e35f772f57d794709c70443992a76c8b14dc83601b09007767dffd"
-ROLLBACK_NODE_DIGEST = "sha256:56001eb33e3f71bfc97981b45b9464d018daed83601b09007767dffd1234567"[:71]
 ROLLBACK_NODE_DIGEST = "sha256:56001eb33e3f71bfc97981b45b9464d018daed836a70e537386e92e691960793"
 
 OLD_ROLLBACK_JVM_ID = "b6ed0ed799432aecb56b9e215455238fbf731e085e1a0c8e4867a45990d6ae1d"
@@ -48,6 +52,7 @@ OLD_CANDIDATE_JVM_ID = "12079d3f8634698db43f9121c28fae82bf959f4ab3a35bf703e276c9
 NEW_CANDIDATE_JVM_ID = "999999998634698db43f9121c28fae82bf959f4ab3a35bf703e276c90d678c7d"
 NODE_ID = "a75c632d0b86f47d04c0ad99140d0f54ec8f94b0ed81c3d01004ded6f999c79f"
 BATCH_SCOPE = "0.23.1|7384cb660227bae9ea6e1b11fb2bc9969588c6380ef18b7a33fee254b44e6867|120363231939572938@g.us"
+EXTERNAL_TRANSACT_CMD = "clojure " + next(row["path"] for row in INVENTORY if row["transact"])
 
 SAMPLE_AUDIT = {
     "status": "PASS",
@@ -101,6 +106,7 @@ class FakeHold:
 
 class FakeWorld:
     def __init__(self, tmp_dir: Path):
+        tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.tmp_dir = tmp_dir
         self.hold = FakeHold("true")
         self.commands = []
@@ -111,6 +117,21 @@ class FakeWorld:
         self.jvm_admitted_writes = 0
         self.node_phase = "quiescent"
         self.node_active_ops = 0
+
+        self.mem_available_kb = 5806 * 1024  # 5806 MiB como observado em odisseu-core
+        self.mem_available_kb_after_rename = None
+        self.host_processes = "/sbin/init\npython3 a6_operational_window.py\n"
+        self.host_processes_after_rename = None
+        self.jvm_processes = "clojure -M:bridge-http\n"
+        self.jvm_cap_eff = "00000000a80425fb"
+        self.node_contract_stdout = "up\n"
+
+        self.fail_docker_update = False
+        self.skip_docker_update_mutation = False
+        self.fail_docker_rename = False
+        self.next_created_jvm_id = NEW_CANDIDATE_JVM_ID
+        self.mutate_node_id_on_run = None
+        self.new_jvm_override = None
 
         jvm_env = (
             [f"{k}=secret-{k.lower()}" for k in JVM_ENV_KEYS if k != "JAVA_TOOL_OPTIONS"]
@@ -142,7 +163,7 @@ class FakeWorld:
                 },
                 "HostConfig": {
                     "NetworkMode": NETWORK,
-                    "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
+                    "RestartPolicy": {"Name": "unless-stopped", "MaximumRetryCount": 0},
                     "Privileged": False,
                     "CapAdd": [],
                     "CapDrop": ["CAP_SYS_ADMIN"],
@@ -279,7 +300,7 @@ class FakeWorld:
 
         self.state_dir = tmp_dir / "window-state"
         self.state_dir.mkdir(mode=0o700)
-        binding = {
+        self.binding = {
             "destination": f"/var/backups/odisseu-a6/{WINDOW_ID}/data",
             "imageSha": CANDIDATE_SHA,
             "jvmDigest": CANDIDATE_JVM_DIGEST,
@@ -291,7 +312,7 @@ class FakeWorld:
             "version": 1,
             "windowId": WINDOW_ID,
             "vmHostname": "odisseu-core",
-            "binding": binding,
+            "binding": self.binding,
             "phase": "PREPARATION",
             "phaseHistory": ["PREPARATION"],
             "deployComplete": False,
@@ -306,6 +327,7 @@ class FakeWorld:
                 "authorization",
                 "preflight",
                 "images",
+                "hold_release",
                 "node_maintenance",
                 "jvm_drain",
                 "quiescence",
@@ -347,7 +369,7 @@ class FakeWorld:
                 },
             },
         }
-        WindowJournal(self.state_dir, WINDOW_ID, binding, data=initial_data).update(
+        WindowJournal(self.state_dir, WINDOW_ID, self.binding, data=initial_data).update(
             blocked=["post_v3_live_audit_failed"]
         )
 
@@ -376,6 +398,7 @@ class FakeWorld:
             announcement_window=window_id if batch_scope is not None else None,
             announcement_sha=image_sha if batch_scope is not None else None,
             announcement_batch_scope=batch_scope,
+            exact_jvm_heap=True,
         )
         orig_prepare = mat.prepare
 
@@ -390,8 +413,16 @@ class FakeWorld:
 
     def runner(self, args):
         self.commands.append(list(args))
-        if args[0] == "hostname":
+        if args == ["hostname"]:
             return SimpleNamespace(returncode=0, stdout="odisseu-core\n", stderr="")
+        if args == ["cat", "/proc/meminfo"]:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f"MemTotal:        8123392 kB\nMemFree:         4200000 kB\nMemAvailable:    {self.mem_available_kb} kB\n",
+                stderr="",
+            )
+        if args == ["ps", "-eo", "args"]:
+            return SimpleNamespace(returncode=0, stdout=self.host_processes, stderr="")
         if args[0] == "curl":
             url = args[-1]
             mapping = {
@@ -494,9 +525,9 @@ class FakeWorld:
             joined = " ".join(cmd)
             if target == "odisseu-a6-jvm":
                 if cmd == ["cat", "/proc/self/status"]:
-                    return SimpleNamespace(returncode=0, stdout="Name:\tjava\nCapEff:\t00000000a80425fb\n", stderr="")
+                    return SimpleNamespace(returncode=0, stdout=f"Name:\tjava\nCapEff:\t{self.jvm_cap_eff}\n", stderr="")
                 if cmd == ["ps", "-eo", "args"]:
-                    return SimpleNamespace(returncode=0, stdout="clojure -M:bridge-http\n", stderr="")
+                    return SimpleNamespace(returncode=0, stdout=self.jvm_processes, stderr="")
                 if "bridge-maintenance.edn" in joined:
                     return SimpleNamespace(
                         returncode=0,
@@ -526,7 +557,7 @@ class FakeWorld:
                 if "/ops/maintenance/a6-v3-xp-post-audit" in joined:
                     jvm_mem = self.containers["odisseu-a6-jvm"]["HostConfig"]["Memory"]
                     jto = [e for e in self.containers["odisseu-a6-jvm"]["Config"]["Env"] if e.startswith("JAVA_TOOL_OPTIONS=")][0]
-                    if jvm_mem < JVM_MIN_MEMORY_BYTES or "-Xmx2g" not in jto:
+                    if jvm_mem != JVM_MIN_MEMORY_BYTES or "-Xmx2g" not in jto:
                         return SimpleNamespace(
                             returncode=0,
                             stdout='{"ok":false,"error":{"code":"internal_error"}}\n500',
@@ -553,7 +584,7 @@ class FakeWorld:
                     }
                     return SimpleNamespace(returncode=0, stdout=json.dumps(body) + "\n200", stderr="")
                 if "/health" in joined or "up" in joined:
-                    return SimpleNamespace(returncode=0, stdout="up\n", stderr="")
+                    return SimpleNamespace(returncode=0, stdout=self.node_contract_stdout, stderr="")
             raise AssertionError("unhandled exec: " + repr(args))
         if sub == "kill":
             assert args[2] == "--signal=SIGTERM"
@@ -569,11 +600,16 @@ class FakeWorld:
             return SimpleNamespace(returncode=0, stdout=args[3] + "\n", stderr="")
         if sub == "update":
             assert args[2] == "--restart=no"
+            if self.fail_docker_update:
+                return SimpleNamespace(returncode=1, stdout="", stderr="update error")
             doc = self._find(args[3])
             assert doc is not None
-            doc["HostConfig"]["RestartPolicy"]["Name"] = "no"
+            if not self.skip_docker_update_mutation:
+                doc["HostConfig"]["RestartPolicy"]["Name"] = "no"
             return SimpleNamespace(returncode=0, stdout=args[3] + "\n", stderr="")
         if sub == "rename":
+            if self.fail_docker_rename:
+                return SimpleNamespace(returncode=1, stdout="", stderr="rename error")
             src, dst_name = args[2], args[3]
             doc = self._find(src)
             assert doc is not None
@@ -581,15 +617,20 @@ class FakeWorld:
             del self.containers[old_key]
             doc["Name"] = "/" + dst_name
             self.containers[dst_name] = doc
+            if self.mem_available_kb_after_rename is not None:
+                self.mem_available_kb = self.mem_available_kb_after_rename
+            if self.host_processes_after_rename is not None:
+                self.host_processes = self.host_processes_after_rename
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if sub == "run":
             mem = int(args[args.index("--memory") + 1])
             env_file = Path(args[args.index("--env-file") + 1])
             env_lines = env_file.read_text(encoding="utf-8").splitlines()
             new_doc = copy.deepcopy(self._find(OLD_CANDIDATE_JVM_ID))
-            new_doc["Id"] = NEW_CANDIDATE_JVM_ID
+            new_doc["Id"] = self.next_created_jvm_id
             new_doc["Name"] = "/odisseu-a6-jvm"
             new_doc["HostConfig"]["Memory"] = mem
+            new_doc["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
             new_doc["Config"]["Env"] = env_lines
             new_doc["State"].update({
                 "Status": "running",
@@ -600,8 +641,12 @@ class FakeWorld:
                 "FinishedAt": "0001-01-01T00:00:00Z",
                 "Health": {"Status": "healthy"},
             })
+            if callable(self.new_jvm_override):
+                self.new_jvm_override(new_doc)
             self.containers["odisseu-a6-jvm"] = new_doc
-            return SimpleNamespace(returncode=0, stdout=NEW_CANDIDATE_JVM_ID + "\n", stderr="")
+            if self.mutate_node_id_on_run is not None:
+                self.containers["odisseu-a6-node"]["Id"] = self.mutate_node_id_on_run
+            return SimpleNamespace(returncode=0, stdout=new_doc["Id"] + "\n", stderr="")
         raise AssertionError("unhandled docker command: " + repr(args))
 
 
@@ -612,13 +657,9 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
         self.addCleanup(env_patch.stop)
         os.environ.pop("GITHUB_ACTIONS", None)
         os.environ.pop("GITHUB_EVENT_NAME", None)
-        self.tmp = tempfile.TemporaryDirectory(
-            dir="/private/tmp" if Path("/private/tmp").is_dir() else None
-        )
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.guard_dir = self.root / "guard"
-        self.guard_dir.mkdir(mode=0o700)
 
     def test_versioned_contract_and_recreate_argv_enforce_3gib_and_2gib_heap(self):
         self.assertEqual(JVM_MIN_MEMORY_BYTES, 3 * 1024 * 1024 * 1024)
@@ -639,27 +680,32 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
             "-Xms64m -Xmx2g -XX:+UseG1GC",
         )
         self.assertEqual(
-            ensure_jvm_heap_options("-Xms64m -Xmx1024m -XX:+UseG1GC"),
+            ensure_jvm_heap_options("-Xms64m -Xmx2048m -XX:+UseG1GC", exact=True),
             "-Xms64m -Xmx2g -XX:+UseG1GC",
         )
         self.assertEqual(
-            ensure_jvm_heap_options("-Xms64m -Xmx2g -XX:+UseG1GC"),
-            "-Xms64m -Xmx2g -XX:+UseG1GC",
-        )
-        self.assertEqual(
-            ensure_jvm_heap_options("-Xms64m -Xmx3g -XX:+UseG1GC"),
+            ensure_jvm_heap_options("-Xms64m -Xmx3g -XX:+UseG1GC", exact=False),
             "-Xms64m -Xmx3g -XX:+UseG1GC",
         )
-        self.assertEqual(
-            ensure_jvm_heap_options("-Xms64m -XX:+UseG1GC"),
-            "-Xms64m -XX:+UseG1GC -Xmx2g",
-        )
+        with self.assertRaisesRegex(DeployError, "jvm_heap_option_exceeds_exact_budget"):
+            ensure_jvm_heap_options("-Xms64m -Xmx3g -XX:+UseG1GC", exact=True)
+        for duplicate in ("-Xmx384m -Xmx2g", "-Xms64m -Xmx2g -Xmx2g"):
+            with self.assertRaisesRegex(DeployError, "jvm_heap_option_duplicate"):
+                ensure_jvm_heap_options(duplicate, exact=False)
+            with self.assertRaisesRegex(DeployError, "jvm_heap_option_duplicate"):
+                ensure_jvm_heap_options(duplicate, exact=True)
+            with self.assertRaisesRegex(DeployError, "jvm_heap_option_duplicate"):
+                summarize_jvm_heap_options(duplicate)
         for invalid in ("-Xmx0", "-Xmxabc", "-Xmx384m\nEVIL=1"):
             with self.assertRaises(DeployError):
                 ensure_jvm_heap_options(invalid)
 
-    def test_plan_is_strictly_read_only(self):
+    def test_plan_is_strictly_read_only_and_redacts_java_tool_options(self):
         world = FakeWorld(self.root)
+        env = world.containers["odisseu-a6-jvm"]["Config"]["Env"]
+        for idx, entry in enumerate(env):
+            if entry.startswith("JAVA_TOOL_OPTIONS="):
+                env[idx] = entry + " -Dsecret.apiKey=SENSITIVE_VALUE_XYZ"
         with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
             report = rec.plan_jvm_memory_recovery(
                 WINDOW_ID,
@@ -669,16 +715,24 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
                 helper_fn=world.helper_fn,
             )
         self.assertEqual(report["mode"], "plan")
+        self.assertEqual(report["phase"], "PREPARATION")
         self.assertEqual(report["currentMemoryBytes"], 805306368)
         self.assertEqual(report["targetMemoryBytes"], JVM_MIN_MEMORY_BYTES)
-        self.assertEqual(report["currentJavaToolOptions"], "-Xms64m -Xmx384m -XX:+UseG1GC")
-        self.assertEqual(report["targetJavaToolOptions"], "-Xms64m -Xmx2g -XX:+UseG1GC")
+        self.assertEqual(report["currentHeapFlag"], "-Xmx384m")
+        self.assertEqual(report["currentHeapBytes"], 384 * 1024 * 1024)
+        self.assertEqual(report["targetHeapFlag"], JVM_DEFAULT_HEAP_FLAG)
+        self.assertEqual(report["targetHeapBytes"], JVM_MIN_HEAP_MB * 1024 * 1024)
+        self.assertNotIn("currentJavaToolOptions", report)
+        self.assertNotIn("targetJavaToolOptions", report)
+        self.assertNotIn("SENSITIVE_VALUE_XYZ", json.dumps(report))
+        self.assertNotIn("apiKey", json.dumps(report))
         self.assertTrue(report["batchScopePresent"])
         self.assertTrue(preserved_legacy_container_name(report["preservedCandidateName"]))
         for cmd in world.commands:
-            self.assertNotIn(cmd[1] if len(cmd) > 1 else "", {"kill", "rename", "update", "run"})
+            if cmd[0] == "docker":
+                self.assertNotIn(cmd[1], {"kill", "rename", "update", "run", "start", "stop", "rm"})
 
-    def test_preconditions_fail_closed(self):
+    def test_preconditions_and_phase_gate_resume_blocked_negatives(self):
         world = FakeWorld(self.root)
         with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
             for env_case in (
@@ -727,6 +781,57 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
                 )
             world.hold.value = "true"
 
+            # Item (2): restringir fase PREPARATION, proibir gateVerified/liveGate/resumeAttempted e blocked=[] sem recibo
+            base_cp = load(world.state_dir)
+
+            def _write_cp(mutated):
+                cp_path = world.state_dir / "a6-window-checkpoint.json"
+                cp_path.write_text(json.dumps(mutated), encoding="utf-8")
+
+            for bad_phase in (
+                dict(copy.deepcopy(base_cp), phase="CUTOVER"),
+                dict(copy.deepcopy(base_cp), phase="AUDIT_OK"),
+                dict(copy.deepcopy(base_cp), phaseHistory=["PREPARATION", "PREFLIGHT_OK"]),
+            ):
+                _write_cp(bad_phase)
+                with self.assertRaisesRegex(DeployError, "jvm_recovery_phase_invalid"):
+                    rec.plan_jvm_memory_recovery(
+                        WINDOW_ID, state=world.state_dir, runner=world.runner, hold=world.hold, helper_fn=world.helper_fn
+                    )
+
+            for gate_mut in (
+                {"gateVerified": True},
+                {"gateVerified": False},
+                {"liveGate": {"verified": True}},
+            ):
+                bad_gate = copy.deepcopy(base_cp)
+                bad_gate["postV3"].update(gate_mut)
+                _write_cp(bad_gate)
+                with self.assertRaisesRegex(DeployError, "jvm_recovery_gate_already_recorded"):
+                    rec.plan_jvm_memory_recovery(
+                        WINDOW_ID, state=world.state_dir, runner=world.runner, hold=world.hold, helper_fn=world.helper_fn
+                    )
+
+            for resume_mut in (
+                dict(copy.deepcopy(base_cp), resumeAttempted=True),
+                dict(copy.deepcopy(base_cp), postV3=dict(copy.deepcopy(base_cp["postV3"]), resumeAttempted=True)),
+            ):
+                _write_cp(resume_mut)
+                with self.assertRaisesRegex(DeployError, "jvm_recovery_resume_already_attempted"):
+                    rec.plan_jvm_memory_recovery(
+                        WINDOW_ID, state=world.state_dir, runner=world.runner, hold=world.hold, helper_fn=world.helper_fn
+                    )
+
+            unverified_clear = copy.deepcopy(base_cp)
+            unverified_clear["blocked"] = []
+            _write_cp(unverified_clear)
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_unverified_clear_blocked"):
+                rec.plan_jvm_memory_recovery(
+                    WINDOW_ID, state=world.state_dir, runner=world.runner, hold=world.hold, helper_fn=world.helper_fn
+                )
+
+            _write_cp(base_cp)
+
             world.jvm_admitted_writes = 1
             with self.assertRaisesRegex(DeployError, "jvm_recovery_writes_not_zero"):
                 rec.execute_jvm_memory_recovery(
@@ -750,8 +855,269 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
                     helper_fn=world.helper_fn,
                 )
 
-    def test_happy_path_recreates_3gib_2gib_preserves_both_containers_verifies_t0_and_is_idempotent(self):
+    def test_external_datomic_client_blocked_initially_and_before_run(self):
+        # Caso A: cliente Datomic externo dentro da observação inicial (container JVM)
+        world_a = FakeWorld(self.root / "ext-a")
+        world_a.jvm_processes = f"clojure -M:bridge-http\n{EXTERNAL_TRANSACT_CMD}\n"
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "external_datomic_client"):
+                rec.plan_jvm_memory_recovery(
+                    WINDOW_ID, state=world_a.state_dir, runner=world_a.runner, hold=world_a.hold, helper_fn=world_a.helper_fn
+                )
+
+        # Caso B: cliente Datomic externo surge no host imediatamente antes do docker run
+        (self.root / "ext-b").mkdir(mode=0o700)
+        world_b = FakeWorld(self.root / "ext-b")
+        world_b.host_processes_after_rename = f"/sbin/init\n{EXTERNAL_TRANSACT_CMD}\n"
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "external_datomic_client"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=world_b.state_dir,
+                    runner=world_b.runner,
+                    hold=world_b.hold,
+                    helper_fn=world_b.helper_fn,
+                    materializer_factory=world_b.materializer_factory,
+                )
+        docker_verbs = [c[1] for c in world_b.commands if c[0] == "docker"]
+        self.assertNotIn("run", docker_verbs)
+
+    def test_already_resized_rejects_unwitnessed_stopped_container_and_id_or_node_drift(self):
+        # Caso A: container parado arbitrário ocupando preserved_name sem shutdown witness nem vínculo no journal
+        (self.root / "unwit").mkdir(mode=0o700)
+        world = FakeWorld(self.root / "unwit")
+        world.containers["odisseu-a6-jvm"]["Id"] = NEW_CANDIDATE_JVM_ID
+        world.containers["odisseu-a6-jvm"]["HostConfig"]["Memory"] = JVM_MIN_MEMORY_BYTES
+        world.containers["odisseu-a6-jvm"]["Config"]["Env"] = [
+            "JAVA_TOOL_OPTIONS=-Xms64m -Xmx2g -XX:+UseG1GC" if e.startswith("JAVA_TOOL_OPTIONS=") else e
+            for e in world.containers["odisseu-a6-jvm"]["Config"]["Env"]
+        ]
+        preserved_name = f"odisseu-a6-jvm-rollback-{CANDIDATE_SHA[:12]}"
+        arbitrary_stopped = copy.deepcopy(world.containers["odisseu-a6-jvm-previous"])
+        arbitrary_stopped["Id"] = OLD_CANDIDATE_JVM_ID
+        arbitrary_stopped["Name"] = "/" + preserved_name
+        arbitrary_stopped["Image"] = CANDIDATE_JVM_DIGEST
+        world.containers[preserved_name] = arbitrary_stopped
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_preserved_slot_occupied"):
+                rec.plan_jvm_memory_recovery(
+                    WINDOW_ID, state=world.state_dir, runner=world.runner, hold=world.hold, helper_fn=world.helper_fn
+                )
+
+        # Caso B: novo container retorna o mesmo ID do candidato anterior -> bloqueado
+        (self.root / "same-id").mkdir(mode=0o700)
+        world_same = FakeWorld(self.root / "same-id")
+        world_same.next_created_jvm_id = OLD_CANDIDATE_JVM_ID
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_identity_invariant_failed"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=world_same.state_dir,
+                    runner=world_same.runner,
+                    hold=world_same.hold,
+                    helper_fn=world_same.helper_fn,
+                    materializer_factory=world_same.materializer_factory,
+                )
+
+        # Caso C: ID do Node muda durante a recriação -> bloqueado
+        (self.root / "node-drift").mkdir(mode=0o700)
+        world_node = FakeWorld(self.root / "node-drift")
+        world_node.mutate_node_id_on_run = "e" * 64
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_identity_invariant_failed"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=world_node.state_dir,
+                    runner=world_node.runner,
+                    hold=world_node.hold,
+                    helper_fn=world_node.helper_fn,
+                    materializer_factory=world_node.materializer_factory,
+                )
+
+    def test_update_failure_and_restart_policy_verified_before_rename_and_before_run(self):
+        # Caso A: docker update --restart=no falha -> para imediatamente antes de rename/run
+        (self.root / "upd-fail").mkdir(mode=0o700)
+        world_upd = FakeWorld(self.root / "upd-fail")
+        world_upd.fail_docker_update = True
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_update_restart_failed"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=world_upd.state_dir,
+                    runner=world_upd.runner,
+                    hold=world_upd.hold,
+                    helper_fn=world_upd.helper_fn,
+                    materializer_factory=world_upd.materializer_factory,
+                )
+        verbs_upd = [c[1] for c in world_upd.commands if c[0] == "docker"]
+        self.assertNotIn("rename", verbs_upd)
+        self.assertNotIn("run", verbs_upd)
+
+        # Caso B: docker update retorna 0 mas RestartPolicy continua != no -> para antes de rename/run
+        (self.root / "upd-noop").mkdir(mode=0o700)
+        world_noop = FakeWorld(self.root / "upd-noop")
+        world_noop.skip_docker_update_mutation = True
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_restart_policy_not_verified"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=world_noop.state_dir,
+                    runner=world_noop.runner,
+                    hold=world_noop.hold,
+                    helper_fn=world_noop.helper_fn,
+                    materializer_factory=world_noop.materializer_factory,
+                )
+        verbs_noop = [c[1] for c in world_noop.commands if c[0] == "docker"]
+        self.assertNotIn("rename", verbs_noop)
+        self.assertNotIn("run", verbs_noop)
+
+        # Caso C: docker rename falha -> para antes de run
+        (self.root / "ren-fail").mkdir(mode=0o700)
+        world_ren = FakeWorld(self.root / "ren-fail")
+        world_ren.fail_docker_rename = True
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_preserve_candidate_failed"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=world_ren.state_dir,
+                    runner=world_ren.runner,
+                    hold=world_ren.hold,
+                    helper_fn=world_ren.helper_fn,
+                    materializer_factory=world_ren.materializer_factory,
+                )
+        verbs_ren = [c[1] for c in world_ren.commands if c[0] == "docker"]
+        self.assertNotIn("run", verbs_ren)
+
+    def test_pure_readonly_validate_jvm_never_triggers_rollback_on_failure(self):
+        cases = [
+            (
+                "entrypoint",
+                lambda w: setattr(
+                    w,
+                    "new_jvm_override",
+                    lambda doc: doc["Config"].update({"Cmd": ["clojure", "-M:bridge-http"], "Entrypoint": []}),
+                ),
+                "jvm_recovery_validate_jvm_failed:entrypoint_missing",
+            ),
+            (
+                "priv-true",
+                lambda w: setattr(
+                    w,
+                    "new_jvm_override",
+                    lambda doc: doc["HostConfig"].update({"Privileged": True}),
+                ),
+                "jvm_recovery_validate_jvm_failed:privileged_or_sys_admin",
+            ),
+            (
+                "cap-sys-admin",
+                lambda w: setattr(
+                    w,
+                    "new_jvm_override",
+                    lambda _doc: setattr(w, "jvm_cap_eff", "00000000a82425fb"),
+                ),
+                "jvm_recovery_validate_jvm_failed:privileged_or_sys_admin",
+            ),
+            (
+                "contract-down",
+                lambda w: setattr(
+                    w,
+                    "new_jvm_override",
+                    lambda _doc: setattr(w, "node_contract_stdout", "down\n"),
+                ),
+                "jvm_recovery_validate_jvm_failed:contract_incompatible",
+            ),
+        ]
+        for label, configure, expected_err in cases:
+            with self.subTest(case=label):
+                case_dir = self.root / f"val-{label}"
+                case_dir.mkdir(mode=0o700)
+                world = FakeWorld(case_dir)
+                configure(world)
+                with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+                    with self.assertRaisesRegex(DeployError, expected_err):
+                        rec.execute_jvm_memory_recovery(
+                            WINDOW_ID,
+                            authorization=rec.RECOVERY_AUTHORIZATION,
+                            state=world.state_dir,
+                            runner=world.runner,
+                            hold=world.hold,
+                            helper_fn=world.helper_fn,
+                            materializer_factory=world.materializer_factory,
+                        )
+                # Provar que NENHUM rollback automático ocorreu: candidata continua frozen e predecessores parados
+                docker_cmds = [c for c in world.commands if c[0] == "docker"]
+                self.assertEqual([c[1] for c in docker_cmds].count("kill"), 1)
+                self.assertEqual([c[1] for c in docker_cmds].count("rename"), 1)
+                self.assertEqual([c[1] for c in docker_cmds].count("run"), 1)
+                self.assertNotIn("start", [c[1] for c in docker_cmds])
+                self.assertEqual(world.containers["odisseu-a6-jvm"]["Id"], NEW_CANDIDATE_JVM_ID)
+                self.assertTrue(world.containers["odisseu-a6-jvm"]["State"]["Running"])
+                self.assertEqual(world.jvm_phase, "frozen")
+                self.assertFalse(world.containers["odisseu-a6-jvm-previous"]["State"]["Running"])
+                preserved_name = f"odisseu-a6-jvm-rollback-{CANDIDATE_SHA[:12]}"
+                self.assertFalse(world.containers[preserved_name]["State"]["Running"])
+
+    def test_exact_2gib_3gib_budget_and_mem_available_before_stop_and_before_run(self):
+        # Caso A: container candidato com -Xmx3g (> 2 GiB) -> recusado antes de tocar containers
+        (self.root / "xmx-3g").mkdir(mode=0o700)
+        world_3g = FakeWorld(self.root / "xmx-3g")
+        world_3g.containers["odisseu-a6-jvm"]["Config"]["Env"] = [
+            "JAVA_TOOL_OPTIONS=-Xms64m -Xmx3g -XX:+UseG1GC" if e.startswith("JAVA_TOOL_OPTIONS=") else e
+            for e in world_3g.containers["odisseu-a6-jvm"]["Config"]["Env"]
+        ]
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_heap_option_exceeds_exact_budget"):
+                rec.plan_jvm_memory_recovery(
+                    WINDOW_ID, state=world_3g.state_dir, runner=world_3g.runner, hold=world_3g.hold, helper_fn=world_3g.helper_fn
+                )
+
+        # Caso B: MemAvailable insuficiente antes do stop (< 3.5 GiB)
+        (self.root / "mem-pre").mkdir(mode=0o700)
+        world_mem_pre = FakeWorld(self.root / "mem-pre")
+        world_mem_pre.mem_available_kb = 3200 * 1024  # 3200 MiB < 3584 MiB
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_insufficient_memory"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=world_mem_pre.state_dir,
+                    runner=world_mem_pre.runner,
+                    hold=world_mem_pre.hold,
+                    helper_fn=world_mem_pre.helper_fn,
+                    materializer_factory=world_mem_pre.materializer_factory,
+                )
+        self.assertNotIn("kill", [c[1] for c in world_mem_pre.commands if c[0] == "docker"])
+
+        # Caso C: MemAvailable cai abaixo de 3.5 GiB antes do docker run -> para sem iniciar container
+        (self.root / "mem-run").mkdir(mode=0o700)
+        world_mem_run = FakeWorld(self.root / "mem-run")
+        world_mem_run.mem_available_kb_after_rename = 3400 * 1024  # 3400 MiB < 3584 MiB
+        with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_insufficient_memory"):
+                rec.execute_jvm_memory_recovery(
+                    WINDOW_ID,
+                    authorization=rec.RECOVERY_AUTHORIZATION,
+                    state=world_mem_run.state_dir,
+                    runner=world_mem_run.runner,
+                    hold=world_mem_run.hold,
+                    helper_fn=world_mem_run.helper_fn,
+                    materializer_factory=world_mem_run.materializer_factory,
+                )
+        self.assertNotIn("run", [c[1] for c in world_mem_run.commands if c[0] == "docker"])
+
+    def test_happy_path_recreates_3gib_2gib_redacts_secrets_verifies_t0_and_is_idempotent(self):
         world = FakeWorld(self.root)
+        env = world.containers["odisseu-a6-jvm"]["Config"]["Env"]
+        for idx, entry in enumerate(env):
+            if entry.startswith("JAVA_TOOL_OPTIONS="):
+                env[idx] = entry + " -Djavax.net.ssl.trustStorePassword=SUPER_SECRET_TRUSTSTORE_PW"
+
         with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
             result = rec.execute_jvm_memory_recovery(
                 WINDOW_ID,
@@ -764,37 +1130,52 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
             )
 
         self.assertTrue(result["ok"])
+        self.assertEqual(result["phase"], "PREPARATION")
         self.assertIs(result["deployComplete"], False)
         self.assertIs(result["datomicRestored"], False)
         self.assertEqual(result["hold"], "true")
         self.assertEqual(result["jvmPhase"], "frozen")
         self.assertEqual(result["nodePhase"], "quiescent")
         self.assertEqual(result["memoryBytes"], JVM_MIN_MEMORY_BYTES)
-        self.assertEqual(result["javaToolOptions"], "-Xms64m -Xmx2g -XX:+UseG1GC")
+        self.assertEqual(result["targetHeapFlag"], JVM_DEFAULT_HEAP_FLAG)
+        self.assertEqual(result["targetHeapBytes"], JVM_MIN_HEAP_MB * 1024 * 1024)
+        self.assertNotIn("javaToolOptions", result)
         self.assertEqual(result["previousCandidateId"], OLD_CANDIDATE_JVM_ID)
         self.assertEqual(result["rollbackPredecessorId"], OLD_ROLLBACK_JVM_ID)
         self.assertEqual(result["newJvmId"], NEW_CANDIDATE_JVM_ID)
+        self.assertEqual(result["nodeId"], NODE_ID)
         self.assertTrue(result["t0AuditMatched"])
         self.assertEqual(result["liveAuditFullSha256"], SAMPLE_AUDIT["fullSha256"])
 
-        # Predecessor 0.23.0 intocado e candidato antigo preservado parado
+        # Predecessor 0.23.0 intocado e candidato antigo preservado parado com --restart=no
         self.assertEqual(world.containers["odisseu-a6-jvm-previous"]["Id"], OLD_ROLLBACK_JVM_ID)
         self.assertFalse(world.containers["odisseu-a6-jvm-previous"]["State"]["Running"])
         preserved_name = f"odisseu-a6-jvm-rollback-{CANDIDATE_SHA[:12]}"
         self.assertIn(preserved_name, world.containers)
         self.assertEqual(world.containers[preserved_name]["Id"], OLD_CANDIDATE_JVM_ID)
         self.assertFalse(world.containers[preserved_name]["State"]["Running"])
+        self.assertEqual(world.containers[preserved_name]["HostConfig"]["RestartPolicy"]["Name"], "no")
 
-        # Novo odisseu-a6-jvm tem 3 GiB, -Xmx2g e manteve RELEASE_ANNOUNCEMENT_BATCH_SCOPE sem vazar segredos no argv
+        # Novo odisseu-a6-jvm tem exatos 3 GiB, -Xmx2g, preservou -D no env interno, mas NUNCA emitiu nos artefatos
         new_jvm = world.containers["odisseu-a6-jvm"]
         self.assertEqual(new_jvm["HostConfig"]["Memory"], JVM_MIN_MEMORY_BYTES)
-        self.assertIn("JAVA_TOOL_OPTIONS=-Xms64m -Xmx2g -XX:+UseG1GC", new_jvm["Config"]["Env"])
+        self.assertIn(
+            "JAVA_TOOL_OPTIONS=-Xms64m -Xmx2g -XX:+UseG1GC -Djavax.net.ssl.trustStorePassword=SUPER_SECRET_TRUSTSTORE_PW",
+            new_jvm["Config"]["Env"],
+        )
         self.assertIn(f"RELEASE_ANNOUNCEMENT_BATCH_SCOPE={BATCH_SCOPE}", new_jvm["Config"]["Env"])
         joined_cmds = "\n".join(" ".join(c) for c in world.commands)
         self.assertNotIn("secret-odisseu_bridge_token", joined_cmds)
+        self.assertNotIn("SUPER_SECRET_TRUSTSTORE_PW", joined_cmds)
+
+        cp_text = (world.state_dir / "a6-window-checkpoint.json").read_text(encoding="utf-8")
+        audit_text = (world.state_dir / result["auditRecord"]).read_text(encoding="utf-8")
+        for blob in (json.dumps(result), cp_text, audit_text):
+            self.assertNotIn("SUPER_SECRET_TRUSTSTORE_PW", blob)
+            self.assertNotIn("trustStorePassword", blob)
 
         # Checkpoint atualizado, sem colisões para retomada posterior do Node
-        cp = load(world.state_dir)
+        cp = json.loads(cp_text)
         self.assertEqual(cp["blocked"], [])
         self.assertIs(cp["deployComplete"], False)
         self.assertEqual(cp["next"], "update_node")
@@ -805,7 +1186,7 @@ class JvmMemoryProtectionAndRecoveryTests(unittest.TestCase):
         inv = residues.inventory(world.runner, ["docker"])
         self.assertEqual(residues.collisions(inv, world.plan, cp["postV3"], obs), [])
 
-        # Segunda execução é idempotente: não mata nem recria de novo, apenas revalida auditoria viva == T0
+        # Segunda execução é idempotente: valida recibo anterior, shutdown witness e vínculo no journal sem recriar
         before_count = len(world.commands)
         with patch("a6_jvm_memory_recovery.require_host_recovery_clear"):
             second = rec.execute_jvm_memory_recovery(

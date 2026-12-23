@@ -36,8 +36,31 @@ def _xmx_bytes(amount: int, unit: str) -> int:
     return amount * scale
 
 
-def ensure_jvm_heap_options(raw_value: str) -> str:
-    """Garante pelo menos -Xmx2g (JVM_MIN_HEAP_MB) em JAVA_TOOL_OPTIONS sem descartar demais flags."""
+def summarize_jvm_heap_options(raw_value: str) -> dict:
+    """Extrai apenas flag/bytes de heap (-Xmx) e SHA-256, sem expor propriedades -D sensíveis."""
+    if not isinstance(raw_value, str) or any(c in raw_value for c in '\r\n\0'):
+        raise DeployError('environment_unrepresentable')
+    tokens = raw_value.split()
+    heap_flag = None
+    heap_bytes = None
+    for token in tokens:
+        if token.startswith('-Xmx'):
+            match = _XMX_RE.fullmatch(token)
+            if match is None:
+                raise DeployError('jvm_heap_option_invalid')
+            if heap_flag is not None:
+                raise DeployError('jvm_heap_option_duplicate')
+            heap_flag = token
+            heap_bytes = _xmx_bytes(int(match.group(1)), match.group(2))
+    return {
+        'heapFlag': heap_flag,
+        'heapBytes': heap_bytes,
+        'sha256': hashlib.sha256(raw_value.encode('utf-8')).hexdigest(),
+    }
+
+
+def ensure_jvm_heap_options(raw_value: str, *, exact: bool = False) -> str:
+    """Garante -Xmx2g (mínimo em deploy geral; exato quando exact=True) e rejeita -Xmx duplicados."""
     if not isinstance(raw_value, str) or any(c in raw_value for c in '\r\n\0'):
         raise DeployError('environment_unrepresentable')
     min_bytes = JVM_MIN_HEAP_MB * 1024 * 1024
@@ -49,8 +72,15 @@ def ensure_jvm_heap_options(raw_value: str) -> str:
             match = _XMX_RE.fullmatch(token)
             if match is None:
                 raise DeployError('jvm_heap_option_invalid')
+            if seen_xmx:
+                raise DeployError('jvm_heap_option_duplicate')
             seen_xmx = True
-            if _xmx_bytes(int(match.group(1)), match.group(2)) < min_bytes:
+            parsed_bytes = _xmx_bytes(int(match.group(1)), match.group(2))
+            if exact:
+                if parsed_bytes > min_bytes:
+                    raise DeployError('jvm_heap_option_exceeds_exact_budget')
+                out.append(JVM_DEFAULT_HEAP_FLAG)
+            elif parsed_bytes < min_bytes:
                 out.append(JVM_DEFAULT_HEAP_FLAG)
             else:
                 out.append(token)
@@ -84,9 +114,10 @@ class Materializer:
     def __init__(self, prefix, root='/dev/shm', profiles=None, v3_release=False,
                  private_dashboard_profile=None, raid_text_pilot_group=None, retrospective_group=None, retrospective_all=None,
                  retrospective_require_history=None, announcement_window=None, announcement_sha=None,
-                 announcement_batch_scope=None):
+                 announcement_batch_scope=None, exact_jvm_heap=False):
         self.prefix = list(prefix)
         self.v3_release = v3_release is True
+        self.exact_jvm_heap = exact_jvm_heap is True
         self.root = Path(root) / ('odisseu-a6-runtime-' + str(os.geteuid()))
         if announcement_window is not None or announcement_sha is not None:
             if not (isinstance(announcement_window, str)
@@ -263,7 +294,11 @@ class Materializer:
         if self.lock is None:
             self.prepare()
         doc = self._inspect(service)
-        self._environment(service, doc)
+        env = self._environment(service, doc)
+        if service == 'jvm':
+            for item in env:
+                if item.startswith('JAVA_TOOL_OPTIONS='):
+                    ensure_jvm_heap_options(item.split('=', 1)[1], exact=self.exact_jvm_heap)
         self._private_dashboard(service)
         self._seccomp(service, doc)
 
@@ -273,11 +308,14 @@ class Materializer:
         doc = self._inspect(service)
         env = self._environment(service, doc)
         if service == 'jvm':
+            has_jto = any(item.startswith('JAVA_TOOL_OPTIONS=') for item in env)
             env = [
-                'JAVA_TOOL_OPTIONS=' + ensure_jvm_heap_options(item.split('=', 1)[1])
+                'JAVA_TOOL_OPTIONS=' + ensure_jvm_heap_options(item.split('=', 1)[1], exact=self.exact_jvm_heap)
                 if item.startswith('JAVA_TOOL_OPTIONS=') else item
                 for item in env
             ]
+            if not has_jto:
+                env.append('JAVA_TOOL_OPTIONS=' + JVM_DEFAULT_HEAP_FLAG)
         if service == 'jvm' and self.v3_release:
             # Only the JVM is allowed to receive release flags. All other
             # existing tokens and variables remain untouched, never logged.
