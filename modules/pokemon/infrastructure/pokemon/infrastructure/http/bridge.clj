@@ -1367,7 +1367,8 @@
                           save-id (g body "saveId" "save-id")
                           fence (long-or-nil (g body "fenceGeneration" "fence-generation"))
                           operation-id (g body "operationId" "operation-id")
-                          battle-id (g body "battleId" "battle-id")]
+                          battle-id (g body "battleId" "battle-id")
+                          frambo-item (g body "framboItem" "frambo-item")]
                       (when (or (str/blank? chat-id) (str/blank? player-id)
                                 (str/blank? save-id) (str/blank? operation-id)
                                 (nil? fence))
@@ -1381,7 +1382,8 @@
                                                  :save-id save-id
                                                  :fence-generation fence
                                                  :operation-id operation-id}
-                                          battle-id (assoc :battle-id battle-id)))))))
+                                          battle-id (assoc :battle-id battle-id)
+                                          frambo-item (assoc :frambo-item frambo-item)))))))
 
                 (= path "/v1/battles/start")
                 (do (require-method! ex #{"POST"})
@@ -2144,6 +2146,7 @@
                           fence (long-or-nil (g body "fenceGeneration" "fence-generation"))
                           operation-id (g body "operationId")
                           raid-id (g body "raidId" "raid-id")
+                          frambo-item (g body "framboItem" "frambo-item")
                           agora (long-or-nil (g body "agoraMs" "agora"))]
                       (when (or (str/blank? chat-id) (str/blank? player-id)
                                 (str/blank? save-id) (nil? fence)
@@ -2159,6 +2162,7 @@
                                                  :fence-generation fence
                                                  :operation-id operation-id}
                                           raid-id (assoc :raid-id raid-id)
+                                          frambo-item (assoc :frambo-item frambo-item)
                                           (some? agora) (assoc :agora-ms agora)))))))
 
                 (= path "/v1/joy")

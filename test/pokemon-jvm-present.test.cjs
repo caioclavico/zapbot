@@ -620,3 +620,28 @@ test('gym defender distingue o trio pessoal da defesa do território', () => {
   assert.match(lider, /!pk gym agua/);
   assert.doesNotMatch(lider, /não mudou|gym desafiar/);
 });
+
+test('Frambo Dourada no menu caçada e raid: escolha explícita, multiplicador e estoque', () => {
+  const wild = { encounter: { aguardandoCaptura: true, pokemonO: { nome: 'Mew', raridade: 'mitico' },
+    chanceBaseCaptura: 3, framboDourada: 1, frambo: 2 } };
+  assert.match(present.formatCaptureMenu(wild), /!pk frambo-dourada/);
+  assert.equal(present.resolveCommand(['frambo-dourada']), 'fruta-dourada');
+  assert.equal(present.resolveCommand(['frambo', 'dourada']), 'fruta-dourada');
+  assert.equal(present.resolveRaidSubcommand('frambo-dourada'), 'fruta-dourada');
+  wild.encounter.framboItem = 'fruta-dourada';
+  wild.encounter.framboPreparada = true;
+  const prepared = present.formatCaptureMenu(wild);
+  assert.match(prepared, /DOURADA PREPARADA/);
+  assert.match(prepared, /Ultra Bola: .*chance 10%/);
+  assert.match(prepared, /×2,5/);
+  const raid = { raid: { chefe: { nome: 'Mew' } }, capturaUi: { chanceBase: 4, framboDourada: 1, frambo: 2 } };
+  assert.match(present.formatRaidCaptureUi(raid), /!pk raid frambo-dourada/);
+  raid.capturaUi.framboItem = 'fruta-dourada';
+  raid.capturaUi.framboPreparada = true;
+  const raidPrepared = present.formatRaidCaptureUi(raid, '!pk', { afterFrambo: true });
+  assert.match(raidPrepared, /DOURADA PREPARADA/);
+  assert.match(raidPrepared, /Ultra Bola — 20%/);
+  assert.doesNotMatch(raidPrepared, /preparar Frambo \(/);
+  assert.match(present.formatRaidCapture({capturou: false, frambo: true, framboItem: 'fruta-dourada',
+    bola: 'ultra-bola', chance: 20, tentativas: 1}), /Frambo Dourada consumida/);
+});

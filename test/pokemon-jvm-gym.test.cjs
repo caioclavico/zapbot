@@ -13,6 +13,9 @@ test('aliases ginasio/gin e subcomandos', () => {
   assert.equal(present.resolveGymSubcommand('des'), 'desafiar');
   assert.equal(present.resolveGymSubcommand('tm'), 'time');
   assert.equal(present.resolveGymSubcommand('pot'), 'pocao');
+  assert.equal(present.resolveGymSubcommand('frambo-dourada'), 'fruta-dourada');
+  assert.equal(present.resolveGymSubcommand('dourada'), 'fruta-dourada');
+  assert.match(present.formatHelp('gym', '!pk'), /gym frambo-dourada fogo 1/);
 });
 
 test('overview marca desafio habilitado no M4.8', () => {
