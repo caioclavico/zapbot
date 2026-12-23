@@ -44,6 +44,7 @@ from a6_post_v3_backup import digest, validate_audit
 from a6_post_v3_upgrade import _flags
 from a6_production_backup import ProductionBackupError
 from a6_production_contract import (
+    JVM_CLOJURE_HEAP_OVERRIDE_FLAG,
     JVM_DEFAULT_HEAP_FLAG,
     JVM_MIN_HEAP_MB,
     JVM_MIN_MEMORY_BYTES,
@@ -72,7 +73,11 @@ from a6_production_deploy import (
 from a6_recovery_admission import RecoveryBlocked, require_host_recovery_clear
 from a6_runtime_materialize import (
     Materializer,
+    _HEAP_OVERRIDE_FLAG_PREFIXES,
+    _XMX_RE,
     _validate_batch_scope_format,
+    _xmx_bytes,
+    ensure_jvm_command_heap,
     ensure_jvm_heap_options,
     summarize_jvm_heap_options,
     validate_jvm_heap_overrides,
@@ -224,9 +229,16 @@ def _require_no_live_gate_file(helper_fn, destination: str) -> None:
 
 
 _SENSITIVE_LABEL_RE = re.compile(r"TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL", re.I)
+_MAX_HEAP_FLAG_RE = re.compile(r"^-XX:MaxHeapSize=([1-9][0-9]*)$")
 
 
-def _append_container_labels(raw_argv: list[str], jvm_doc: dict, image_sha: str) -> list[str]:
+def _build_recovery_run_argv(
+    raw_argv: list[str],
+    run_ref: str,
+    jvm_doc: dict,
+    image_sha: str,
+    target_cmd: list[str],
+) -> list[str]:
     labels = (jvm_doc.get("Config") or {}).get("Labels") or {}
     if not isinstance(labels, dict):
         raise DeployError("jvm_recovery_labels_invalid")
@@ -244,11 +256,89 @@ def _append_container_labels(raw_argv: list[str], jvm_doc: dict, image_sha: str)
         if key == "org.opencontainers.image.revision" and val == image_sha:
             continue
         extra_flags.extend(["--label", f"{key}={val}"])
-    if not extra_flags:
-        return list(raw_argv)
     out = list(raw_argv)
-    out[-1:-1] = extra_flags
+    if run_ref not in out:
+        raise DeployError("jvm_recovery_run_argv_invalid")
+    img_idx = out.index(run_ref)
+    if extra_flags:
+        out[img_idx:img_idx] = extra_flags
+        img_idx += len(extra_flags)
+    out[img_idx + 1:] = list(target_cmd)
     return out
+
+
+def probe_live_jvm_effective_heap(wrapped, prefix) -> int:
+    """Confere fail-closed o heap máximo efetivo do processo Java vivo (PID 1) no container.
+
+    Valida simultaneamente:
+      1. `/proc/1/cmdline`: PID 1 é `java`, contém `clojure.main`, não traz flags de heap/RAM
+         conflitantes após `-Xmx` e o último `-Xmx` da linha de comando do Java vale exatos 2 GiB
+         (comprovando que `-J-Xmx2g` sobrepôs `-Xmx256m` do alias `:bridge-http`).
+      2. `jinfo -flag MaxHeapSize 1` (executado com `JAVA_TOOL_OPTIONS`/`JDK_JAVA_OPTIONS`/`_JAVA_OPTIONS`
+         limpos e `-J-Xmx32m` próprio): o HotSpot vivo reporta `-XX:MaxHeapSize=2147483648`.
+    """
+    cmdline_res = wrapped(prefix + ["exec", "odisseu-a6-jvm", "cat", "/proc/1/cmdline"])
+    if not ops._ok(cmdline_res):
+        raise DeployError("jvm_recovery_effective_heap_mismatch")
+    raw_cmdline = ops._out(cmdline_res)
+    tokens = [tok for tok in raw_cmdline.split("\x00") if tok]
+    if (
+        not tokens
+        or not (tokens[0] == "java" or tokens[0].endswith("/java"))
+        or "clojure.main" not in tokens
+    ):
+        raise DeployError("jvm_recovery_effective_heap_mismatch")
+
+    jvm_flags = tokens[1:tokens.index("clojure.main")]
+    last_xmx_bytes = None
+    skip_next = False
+    for tok in jvm_flags:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok in ("-classpath", "-cp"):
+            skip_next = True
+            continue
+        if tok.startswith("-Xmx"):
+            match = _XMX_RE.fullmatch(tok)
+            if match is None:
+                raise DeployError("jvm_recovery_effective_heap_mismatch")
+            last_xmx_bytes = _xmx_bytes(int(match.group(1)), match.group(2))
+        elif any(tok.startswith(p) for p in _HEAP_OVERRIDE_FLAG_PREFIXES if p not in ("-Xmx", "-Xms")):
+            raise DeployError("jvm_recovery_effective_heap_mismatch")
+
+    if last_xmx_bytes != JVM_TARGET_HEAP_BYTES:
+        raise DeployError("jvm_recovery_effective_heap_mismatch")
+
+    jinfo_res = wrapped(
+        prefix
+        + [
+            "exec",
+            "odisseu-a6-jvm",
+            "env",
+            "-u",
+            "JAVA_TOOL_OPTIONS",
+            "-u",
+            "JDK_JAVA_OPTIONS",
+            "-u",
+            "_JAVA_OPTIONS",
+            "jinfo",
+            "-J-Xms8m",
+            "-J-Xmx32m",
+            "-flag",
+            "MaxHeapSize",
+            "1",
+        ]
+    )
+    if not ops._ok(jinfo_res):
+        raise DeployError("jvm_recovery_effective_heap_mismatch")
+    flag_match = _MAX_HEAP_FLAG_RE.fullmatch(ops._out(jinfo_res).strip())
+    if flag_match is None:
+        raise DeployError("jvm_recovery_effective_heap_mismatch")
+    effective_max_heap = int(flag_match.group(1))
+    if effective_max_heap != JVM_TARGET_HEAP_BYTES:
+        raise DeployError("jvm_recovery_effective_heap_mismatch")
+    return effective_max_heap
 
 
 def _verify_recreated_jvm_contract(
@@ -291,8 +381,9 @@ def _verify_recreated_jvm_contract(
         or new_sec != src_sec
     ):
         raise DeployError("jvm_recovery_security_drift")
+    expected_cmd, _ = ensure_jvm_command_heap(src_cfg.get("Cmd"), exact=True)
     if check_runtime_fields and (
-        (new_cfg.get("Cmd") or []) != (src_cfg.get("Cmd") or [])
+        (new_cfg.get("Cmd") or []) != expected_cmd
         or (new_cfg.get("Entrypoint") or []) != (src_cfg.get("Entrypoint") or [])
         or bool(new_host.get("Privileged")) is not False
         or bool(src_host.get("Privileged")) is not False
@@ -410,7 +501,9 @@ def _verified_prior_recovery_receipt(
         "jvmDigest": plan["jvmDigest"],
         "memoryBytes": JVM_TARGET_MEMORY_BYTES,
         "targetHeapFlag": JVM_DEFAULT_HEAP_FLAG,
+        "targetCmdHeapFlag": JVM_CLOJURE_HEAP_OVERRIDE_FLAG,
         "targetHeapBytes": JVM_TARGET_HEAP_BYTES,
+        "effectiveMaxHeapBytes": JVM_TARGET_HEAP_BYTES,
         "targetJavaToolOptionsSha256": jto_summary["sha256"],
         "batchScopeSha256": batch_scope_sha256,
         "liveAuditFullSha256": validated_t0_audit["fullSha256"],
@@ -631,6 +724,9 @@ def _verify_common_preconditions(
     current_jto_summary = summarize_jvm_heap_options(current_jto)
     target_jto = ensure_jvm_heap_options(current_jto, exact=True)
     target_jto_summary = summarize_jvm_heap_options(target_jto)
+    target_cmd, cmd_heap_summary = ensure_jvm_command_heap(
+        (jvm_doc.get("Config") or {}).get("Cmd"), exact=True
+    )
     batch_scope_sha256 = _batch_scope_sha256(jvm_env.get("RELEASE_ANNOUNCEMENT_BATCH_SCOPE"))
 
     current_mem = int((jvm_doc.get("HostConfig") or {}).get("Memory") or 0)
@@ -649,6 +745,8 @@ def _verify_common_preconditions(
             current_mem == JVM_TARGET_MEMORY_BYTES
             and current_jto_summary["heapFlag"] == JVM_DEFAULT_HEAP_FLAG
             and current_jto_summary["heapBytes"] == JVM_TARGET_HEAP_BYTES
+            and cmd_heap_summary["currentCmdHeapFlag"] == JVM_CLOJURE_HEAP_OVERRIDE_FLAG
+            and cmd_heap_summary["currentCmdHeapBytes"] == JVM_TARGET_HEAP_BYTES
             and target_jto == " ".join(current_jto.split())
         )
         preserved_valid = (
@@ -670,6 +768,7 @@ def _verify_common_preconditions(
         if not (exact_current_budget and preserved_valid):
             raise DeployError("jvm_recovery_preserved_slot_occupied")
         _verify_recreated_jvm_contract(jvm_doc, preserved_doc, plan)
+        probe_live_jvm_effective_heap(wrapped, prefix)
         already_resized = True
 
     if blocked == []:
@@ -715,6 +814,8 @@ def _verify_common_preconditions(
         "currentHeapSummary": current_jto_summary,
         "targetJavaToolOptions": target_jto,
         "targetHeapSummary": target_jto_summary,
+        "targetCmd": target_cmd,
+        "cmdHeapSummary": cmd_heap_summary,
         "memAvailableBytes": mem_available,
         "minMemAvailableBytes": min_mem_required,
         "preservedCandidateName": preserved_name,
@@ -763,6 +864,8 @@ def plan_jvm_memory_recovery(
             "currentHeapBytes": ctx["currentHeapSummary"]["heapBytes"],
             "currentJavaToolOptionsSha256": ctx["currentHeapSummary"]["sha256"],
             "targetHeapFlag": ctx["targetHeapSummary"]["heapFlag"],
+            "targetCmdHeapFlag": ctx["cmdHeapSummary"]["targetCmdHeapFlag"],
+            "currentCmdHeapFlag": ctx["cmdHeapSummary"]["currentCmdHeapFlag"],
             "targetHeapBytes": ctx["targetHeapSummary"]["heapBytes"],
             "targetJavaToolOptionsSha256": ctx["targetHeapSummary"]["sha256"],
             "memAvailableBytes": ctx["memAvailableBytes"],
@@ -834,10 +937,12 @@ def execute_jvm_memory_recovery(
                 live_jvm = copy.deepcopy(ctx["observation"]["jvm"])
                 live_jvm["memory"] = JVM_TARGET_MEMORY_BYTES
                 run_ref = image_ref("jvm", plan["imageSha"], plan["jvmDigest"])
-                raw_argv = _append_container_labels(
+                raw_argv = _build_recovery_run_argv(
                     recreate_argv("jvm", run_ref, live_jvm, direct),
+                    run_ref,
                     ctx["jvmDoc"],
                     plan["imageSha"],
+                    ctx["targetCmd"],
                 )
                 if raw_argv[raw_argv.index("--memory") + 1] != str(JVM_TARGET_MEMORY_BYTES):
                     raise DeployError("jvm_recovery_memory_budget_mismatch")
@@ -1090,6 +1195,17 @@ def execute_jvm_memory_recovery(
 
             _flags(wrapped, prefix)
 
+            try:
+                effective_max_heap_bytes = probe_live_jvm_effective_heap(wrapped, prefix)
+            except DeployError as exc:
+                journal.note(
+                    "recovery_blocked",
+                    service="jvm",
+                    verb="verify_effective_heap",
+                    reason=str(exc),
+                )
+                raise
+
             journal.intent("jvm_memory_recovery_live_audit", pokemonId=v3.POKEMON_ID)
             try:
                 live_audit_raw = v3._get(
@@ -1151,7 +1267,9 @@ def execute_jvm_memory_recovery(
                 "jvmDigest": plan["jvmDigest"],
                 "memoryBytes": JVM_TARGET_MEMORY_BYTES,
                 "targetHeapFlag": new_jto_summary["heapFlag"],
+                "targetCmdHeapFlag": JVM_CLOJURE_HEAP_OVERRIDE_FLAG,
                 "targetHeapBytes": new_jto_summary["heapBytes"],
+                "effectiveMaxHeapBytes": effective_max_heap_bytes,
                 "targetJavaToolOptionsSha256": new_jto_summary["sha256"],
                 "batchScopeSha256": batch_scope_sha256,
                 "liveAuditFullSha256": validated_live["fullSha256"],

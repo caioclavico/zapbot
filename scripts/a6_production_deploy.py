@@ -15,6 +15,7 @@ import time
 from a6_mount_policy import LIVE_VOLUME, assess, assess_observed
 from a6_production_contract import (
     CURRENT,
+    JVM_CONTAINER_CMD,
     JVM_MIN_MEMORY_BYTES,
     JVM_MOUNTS,
     NODE_MOUNTS,
@@ -115,6 +116,7 @@ def recreate_argv(service, image, live, docker_direct=False):
             "--mount", "type=bind,source=/run/odisseu-control,target=/run/odisseu-control",
             "--env-file", "<inspect-ao-vivo-sem-log>",
             image,
+            *JVM_CONTAINER_CMD,
         ]
     elif service == "node":
         if not mounts_match(live["mounts"], NODE_MOUNTS):

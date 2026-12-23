@@ -6,8 +6,11 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -20,6 +23,8 @@ from a6_post_v3_backup import digest
 from a6_production_backup import ProductionBackupError
 from a6_production_contract import (
     CURRENT,
+    JVM_CLOJURE_HEAP_OVERRIDE_FLAG,
+    JVM_CONTAINER_CMD,
     JVM_DEFAULT_HEAP_FLAG,
     JVM_ENV_KEYS,
     JVM_MIN_HEAP_MB,
@@ -34,6 +39,7 @@ from a6_production_contract import (
 from a6_production_deploy import DeployError, INVENTORY, recreate_argv
 from a6_runtime_materialize import (
     Materializer,
+    ensure_jvm_command_heap,
     ensure_jvm_heap_options,
     summarize_jvm_heap_options,
     validate_jvm_heap_overrides,
@@ -163,6 +169,12 @@ class FakeWorld:
         self.ingress_payloads = []
         self.after_docker_sub = {}
         self.after_drain_status = None
+        self.jvm_effective_max_heap_override = None
+        self.jvm_cmdline_override = None
+        self.audit_calls = 0
+        self.jvm_effective_max_heap_override = None
+        self.jvm_cmdline_override = None
+        self.audit_calls = 0
 
         jvm_env = (
             [f"{k}=secret-{k.lower()}" for k in JVM_ENV_KEYS if k != "JAVA_TOOL_OPTIONS"]
@@ -613,6 +625,122 @@ class FakeWorld:
                     return SimpleNamespace(returncode=0, stdout=f"Name:\tjava\nCapEff:\t{self.jvm_cap_eff}\n", stderr="")
                 if cmd == ["ps", "-eo", "args"]:
                     return SimpleNamespace(returncode=0, stdout=self.jvm_processes, stderr="")
+                if cmd == ["cat", "/proc/1/cmdline"]:
+                    if self.jvm_cmdline_override is not None:
+                        if isinstance(self.jvm_cmdline_override, SimpleNamespace):
+                            return self.jvm_cmdline_override
+                        return SimpleNamespace(returncode=0, stdout=self.jvm_cmdline_override, stderr="")
+                    container_cmd = self.containers["odisseu-a6-jvm"]["Config"].get("Cmd") or []
+                    extra_j = []
+                    if (
+                        len(container_cmd) >= 3
+                        and container_cmd[0] == "/usr/local/bin/jvm-storage-entrypoint.sh"
+                        and container_cmd[1] == "clojure"
+                        and container_cmd[-1] == "-M:bridge-http"
+                    ):
+                        extra_j = [tok[2:] for tok in container_cmd[2:-1] if tok.startswith("-J")]
+                    argv_pid1 = [
+                        "/opt/java/openjdk/bin/java",
+                        "-XX:-OmitStackTraceInFastThrow",
+                        "-Xms64m",
+                        "-Xmx256m",
+                        "-XX:+UseG1GC",
+                        *extra_j,
+                        "-Dclojure.basis=.cpcache/76183122.basis",
+                        "-classpath",
+                        "apps/odisseu/src",
+                        "clojure.main",
+                        "-m",
+                        "odisseu.bridge.http-server",
+                    ]
+                    return SimpleNamespace(returncode=0, stdout="\x00".join(argv_pid1) + "\x00", stderr="")
+                if "jinfo" in cmd and "MaxHeapSize" in cmd:
+                    assert cmd[:7] == [
+                        "env",
+                        "-u",
+                        "JAVA_TOOL_OPTIONS",
+                        "-u",
+                        "JDK_JAVA_OPTIONS",
+                        "-u",
+                        "_JAVA_OPTIONS",
+                    ], cmd
+                    if self.jvm_effective_max_heap_override is not None:
+                        if isinstance(self.jvm_effective_max_heap_override, SimpleNamespace):
+                            return self.jvm_effective_max_heap_override
+                        return SimpleNamespace(
+                            returncode=0,
+                            stdout=f"-XX:MaxHeapSize={self.jvm_effective_max_heap_override}\n",
+                            stderr="",
+                        )
+                    container_cmd = self.containers["odisseu-a6-jvm"]["Config"].get("Cmd") or []
+                    effective = (
+                        JVM_MIN_HEAP_MB * 1024 * 1024
+                        if JVM_CLOJURE_HEAP_OVERRIDE_FLAG in container_cmd
+                        else 256 * 1024 * 1024
+                    )
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=f"-XX:MaxHeapSize={effective}\n",
+                        stderr="",
+                    )
+                if cmd == ["cat", "/proc/1/cmdline"]:
+                    if self.jvm_cmdline_override is not None:
+                        if isinstance(self.jvm_cmdline_override, SimpleNamespace):
+                            return self.jvm_cmdline_override
+                        return SimpleNamespace(returncode=0, stdout=self.jvm_cmdline_override, stderr="")
+                    container_cmd = self.containers["odisseu-a6-jvm"]["Config"].get("Cmd") or []
+                    extra_j = []
+                    if (
+                        len(container_cmd) >= 3
+                        and container_cmd[0] == "/usr/local/bin/jvm-storage-entrypoint.sh"
+                        and container_cmd[1] == "clojure"
+                        and container_cmd[-1] == "-M:bridge-http"
+                    ):
+                        extra_j = [tok[2:] for tok in container_cmd[2:-1] if tok.startswith("-J")]
+                    argv_pid1 = [
+                        "/opt/java/openjdk/bin/java",
+                        "-XX:-OmitStackTraceInFastThrow",
+                        "-Xms64m",
+                        "-Xmx256m",
+                        "-XX:+UseG1GC",
+                        *extra_j,
+                        "-Dclojure.basis=.cpcache/76183122.basis",
+                        "-classpath",
+                        "apps/odisseu/src",
+                        "clojure.main",
+                        "-m",
+                        "odisseu.bridge.http-server",
+                    ]
+                    return SimpleNamespace(returncode=0, stdout="\x00".join(argv_pid1) + "\x00", stderr="")
+                if "jinfo" in cmd and "MaxHeapSize" in cmd:
+                    assert cmd[:7] == [
+                        "env",
+                        "-u",
+                        "JAVA_TOOL_OPTIONS",
+                        "-u",
+                        "JDK_JAVA_OPTIONS",
+                        "-u",
+                        "_JAVA_OPTIONS",
+                    ], cmd
+                    if self.jvm_effective_max_heap_override is not None:
+                        if isinstance(self.jvm_effective_max_heap_override, SimpleNamespace):
+                            return self.jvm_effective_max_heap_override
+                        return SimpleNamespace(
+                            returncode=0,
+                            stdout=f"-XX:MaxHeapSize={self.jvm_effective_max_heap_override}\n",
+                            stderr="",
+                        )
+                    container_cmd = self.containers["odisseu-a6-jvm"]["Config"].get("Cmd") or []
+                    effective = (
+                        JVM_MIN_HEAP_MB * 1024 * 1024
+                        if JVM_CLOJURE_HEAP_OVERRIDE_FLAG in container_cmd
+                        else 256 * 1024 * 1024
+                    )
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=f"-XX:MaxHeapSize={effective}\n",
+                        stderr="",
+                    )
                 if "bridge-maintenance.edn" in joined:
                     return SimpleNamespace(
                         returncode=0,
@@ -646,9 +774,15 @@ class FakeWorld:
                     }
                     return SimpleNamespace(returncode=0, stdout=json.dumps(body) + "\n200", stderr="")
                 if "/ops/maintenance/a6-v3-xp-post-audit" in joined:
+                    self.audit_calls += 1
                     jvm_mem = self.containers["odisseu-a6-jvm"]["HostConfig"]["Memory"]
                     jto = [e for e in self.containers["odisseu-a6-jvm"]["Config"]["Env"] if e.startswith("JAVA_TOOL_OPTIONS=")][0]
-                    if jvm_mem != JVM_MIN_MEMORY_BYTES or "-Xmx2g" not in jto:
+                    container_cmd = self.containers["odisseu-a6-jvm"]["Config"].get("Cmd") or []
+                    if (
+                        jvm_mem != JVM_MIN_MEMORY_BYTES
+                        or "-Xmx2g" not in jto
+                        or JVM_CLOJURE_HEAP_OVERRIDE_FLAG not in container_cmd
+                    ):
                         return SimpleNamespace(
                             returncode=0,
                             stdout='{"ok":false,"error":{"code":"internal_error"}}\n500',
@@ -802,6 +936,12 @@ class FakeWorld:
                     cap_drops.append("CAP_" + args[idx + 1] if not args[idx + 1].startswith("CAP_") else args[idx + 1])
             if cname == "odisseu-a6-jvm":
                 mem = int(args[args.index("--memory") + 1])
+                env_idx = args.index("--env-file")
+                # Image ref sits after any extra --label flags placed after --env-file <path>
+                cursor = env_idx + 2
+                while cursor < len(args) and args[cursor] == "--label":
+                    cursor += 2
+                trailing_cmd = list(args[cursor + 1:])
                 new_doc = copy.deepcopy(self._find(OLD_CANDIDATE_JVM_ID))
                 new_doc["Id"] = self.next_created_jvm_id
                 new_doc["Name"] = "/odisseu-a6-jvm"
@@ -814,6 +954,8 @@ class FakeWorld:
                 merged_labels = dict(new_doc["Config"].get("Labels") or {})
                 merged_labels.update(labels)
                 new_doc["Config"]["Labels"] = merged_labels
+                if trailing_cmd:
+                    new_doc["Config"]["Cmd"] = trailing_cmd
                 new_doc["Config"]["Env"] = env_lines
                 new_doc["State"].update({
                     "Status": "running",
@@ -2260,6 +2402,245 @@ class ResumeSameWindowAfterJvmRecoveryTests(unittest.TestCase):
         self.assertEqual(world.containers["odisseu-a6-node-failed"]["Id"], NEW_CANDIDATE_NODE_ID)
         self.assertFalse(world.containers["odisseu-a6-node-failed"]["State"]["Running"])
         self.assertEqual(world.containers["odisseu-a6-jvm"]["Id"], NEW_CANDIDATE_JVM_ID)
+
+    def test_clojure_cmd_heap_override_and_effective_heap_probe_fail_closed_before_audit(self):
+        cmd_out, summary = ensure_jvm_command_heap(
+            ["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-M:bridge-http"],
+            exact=True,
+        )
+        self.assertEqual(cmd_out, list(JVM_CONTAINER_CMD))
+        self.assertIsNone(summary["currentCmdHeapFlag"])
+        self.assertEqual(summary["targetCmdHeapFlag"], "-J-Xmx2g")
+
+        # Preserves benign -J flags before -M:bridge-http and normalizes existing -J-Xmx
+        cmd_benign, _ = ensure_jvm_command_heap(
+            ["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-J-Dfile.encoding=UTF-8", "-J-Xmx512m", "-M:bridge-http"],
+            exact=True,
+        )
+        self.assertEqual(
+            cmd_benign,
+            ["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-J-Dfile.encoding=UTF-8", "-J-Xmx2g", "-M:bridge-http"],
+        )
+
+        for bad_cmd, expected in (
+            (["clojure", "-M:bridge-http"], "jvm_cmd_unexpected_structure"),
+            (["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-M:bridge-http", "-J-Xmx2g"], "jvm_cmd_unexpected_structure"),
+            (["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-Sdeps", "{}", "-M:bridge-http"], "jvm_cmd_unexpected_structure"),
+            (["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-J-Xmx512m", "-J-Xmx2g", "-M:bridge-http"], "jvm_heap_option_duplicate"),
+            (["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-J-Xmx3g", "-M:bridge-http"], "jvm_heap_option_exceeds_exact_budget"),
+            (["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-J-XX:MaxRAMPercentage=50", "-M:bridge-http"], "jvm_heap_override_conflict"),
+        ):
+            with self.assertRaisesRegex(DeployError, expected):
+                ensure_jvm_command_heap(bad_cmd, exact=True)
+
+        # Effective heap check runs AFTER boot and BEFORE live audit (audit_calls stays 0 on mismatch!)
+        for case_name, setup_fn in (
+            ("256m-override-won", lambda w: setattr(w, "jvm_effective_max_heap_override", 256 * 1024 * 1024)),
+            ("jinfo-failed", lambda w: setattr(w, "jvm_effective_max_heap_override", SimpleNamespace(returncode=1, stdout="", stderr="attach failed"))),
+            (
+                "cmdline-last-xmx-256m",
+                lambda w: setattr(
+                    w,
+                    "jvm_cmdline_override",
+                    "/opt/java/openjdk/bin/java\x00-Xms64m\x00-Xmx256m\x00clojure.main\x00-m\x00odisseu.bridge.http-server\x00",
+                ),
+            ),
+        ):
+            with self.subTest(effective_heap=case_name):
+                w = FakeWorld(self.root / f"eff-heap-{case_name}")
+                setup_fn(w)
+                with self.assertRaisesRegex(DeployError, "jvm_recovery_effective_heap_mismatch"):
+                    rec.execute_jvm_memory_recovery(
+                        WINDOW_ID,
+                        authorization=rec.RECOVERY_AUTHORIZATION,
+                        state=w.state_dir,
+                        runner=w.runner,
+                        hold=w.hold,
+                        helper_fn=w.helper_fn,
+                        materializer_factory=w.materializer_factory,
+                    )
+                self.assertEqual(w.audit_calls, 0)
+                cp = load(w.state_dir)
+                self.assertEqual(cp["blocked"], ["post_v3_live_audit_failed"])
+                self.assertNotIn("jvmMemoryRecovery", cp["postV3"])
+
+
+class IsolatedCandidateContainerHeapTests(unittest.TestCase):
+    """Teste real do maxMemory / MaxHeapSize da JVM em container candidato isolado (--network none)."""
+
+    @classmethod
+    def _select_candidate_image(cls) -> str | None:
+        if shutil.which("docker") is None:
+            return None
+        info = subprocess.run(["docker", "info"], capture_output=True, text=True, check=False)
+        if info.returncode != 0:
+            return None
+        candidates = []
+        env_img = os.environ.get("A6_CANDIDATE_JVM_TEST_IMAGE", "").strip()
+        if env_img:
+            candidates.append(env_img)
+        candidates.append("odisseu-jvm:a6-staging-local")
+        for ref in candidates:
+            insp = subprocess.run(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", ref],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if insp.returncode == 0 and insp.stdout.strip():
+                return ref
+        return None
+
+    def test_real_isolated_candidate_container_enforces_2gib_max_memory_over_bridge_http_256m(self):
+        image = self._select_candidate_image()
+        if image is None:
+            if os.environ.get("A6_CANDIDATE_JVM_TEST_IMAGE"):
+                self.fail("A6_CANDIDATE_JVM_TEST_IMAGE definida mas indisponível no Docker local")
+            self.skipTest("Docker local ou imagem candidata isolada indisponível neste passo")
+
+        repo_root = Path(__file__).resolve().parents[1]
+        entry_script = repo_root / "docker" / "jvm-storage-entrypoint.sh"
+        self.assertTrue(entry_script.is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for sub in ("datomic-a", "journal-a", "maint-a", "ctl-a", "datomic-b", "journal-b", "maint-b", "ctl-b"):
+                (tmp_path / sub).mkdir(mode=0o755)
+
+            cname_without = f"a6-iso-heap-no-j-{os.getpid()}"
+            cname_with = f"a6-iso-heap-with-j-{os.getpid()}"
+            self.addCleanup(
+                lambda: subprocess.run(
+                    ["docker", "rm", "-f", cname_without, cname_with],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            )
+
+            def start_isolated(cname: str, suffix: str, cmd_args: list[str]) -> None:
+                argv = [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    cname,
+                    "--network",
+                    "none",
+                    "--memory",
+                    str(JVM_MIN_MEMORY_BYTES),
+                    "--cap-drop",
+                    "SYS_ADMIN",
+                    "--security-opt",
+                    "no-new-privileges:true",
+                    "-v",
+                    f"{entry_script}:/usr/local/bin/jvm-storage-entrypoint.sh:ro",
+                    "-v",
+                    f"{tmp_path / ('datomic-' + suffix)}:/data/datomic-local",
+                    "-v",
+                    f"{tmp_path / ('journal-' + suffix)}:/data/journal",
+                    "-v",
+                    f"{tmp_path / ('maint-' + suffix)}:/data/maint",
+                    "-v",
+                    f"{tmp_path / ('ctl-' + suffix)}:/run/odisseu-control",
+                    "-e",
+                    "ODISSEU_BRIDGE_TOKEN=isolated-test-token",
+                    "-e",
+                    "ODISSEU_JOURNAL_DIR=/data/journal",
+                    "-e",
+                    "ODISSEU_MAINT_DIR=/data/maint",
+                    "-e",
+                    "ODISSEU_BRIDGE_MAINTENANCE_SOCKET=/run/odisseu-control/maint.sock",
+                    "-e",
+                    "JAVA_TOOL_OPTIONS=-Xms64m -Xmx2g -XX:+UseG1GC",
+                    image,
+                    *cmd_args,
+                ]
+                res = subprocess.run(argv, capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+            def wait_java_pid1(cname: str) -> None:
+                deadline = time.monotonic() + 30.0
+                while time.monotonic() < deadline:
+                    probe = subprocess.run(
+                        ["docker", "exec", cname, "cat", "/proc/1/cmdline"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if probe.returncode == 0 and "clojure.main" in probe.stdout:
+                        return
+                    time.sleep(0.25)
+                logs = subprocess.run(["docker", "logs", cname], capture_output=True, text=True, check=False)
+                self.fail(f"PID 1 Java não subiu em {cname}: {logs.stdout}\n{logs.stderr}")
+
+            def runner_targeting(cname: str):
+                def _run(args):
+                    rewritten = [cname if tok == "odisseu-a6-jvm" else tok for tok in args]
+                    return subprocess.run(rewritten, capture_output=True, text=True, check=False)
+                return _run
+
+            # 1) Controle negativo: sem -J-Xmx2g, :bridge-http (-Xmx256m) vence JAVA_TOOL_OPTIONS (-Xmx2g)
+            start_isolated(
+                cname_without,
+                "a",
+                ["/usr/local/bin/jvm-storage-entrypoint.sh", "clojure", "-M:bridge-http"],
+            )
+            # 2) Correção oficial: JVM_CONTAINER_CMD inclui -J-Xmx2g imediatamente antes de -M:bridge-http
+            start_isolated(cname_with, "b", list(JVM_CONTAINER_CMD))
+
+            wait_java_pid1(cname_without)
+            wait_java_pid1(cname_with)
+
+            with self.assertRaisesRegex(DeployError, "jvm_recovery_effective_heap_mismatch"):
+                rec.probe_live_jvm_effective_heap(runner_targeting(cname_without), ["docker"])
+
+            effective_bytes = rec.probe_live_jvm_effective_heap(runner_targeting(cname_with), ["docker"])
+            self.assertEqual(effective_bytes, 2 * 1024 * 1024 * 1024)
+
+            # Comprova também Runtime.getRuntime().maxMemory() usando exatamente o argv JVM expandido pelo
+            # wrapper /usr/local/bin/clojure (.cpcache/*.jvm = -Xms64m -Xmx256m -XX:+UseG1GC seguido de -Xmx2g)
+            cmdline_raw = subprocess.run(
+                ["docker", "exec", cname_with, "cat", "/proc/1/cmdline"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cmdline_raw.returncode, 0, cmdline_raw.stderr)
+            pid1_argv = [tok for tok in cmdline_raw.stdout.split("\x00") if tok]
+            main_idx = pid1_argv.index("clojure.main")
+            # Ordem real comprovada: -Xmx256m (de :bridge-http) vem ANTES de -Xmx2g (de -J-Xmx2g)
+            self.assertLess(pid1_argv.index("-Xmx256m"), pid1_argv.index("-Xmx2g"))
+            self.assertLess(pid1_argv.index("-Xmx2g"), main_idx)
+
+            runtime_max = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--memory",
+                    str(JVM_MIN_MEMORY_BYTES),
+                    "--cap-drop",
+                    "SYS_ADMIN",
+                    "--security-opt",
+                    "no-new-privileges:true",
+                    "-e",
+                    "JAVA_TOOL_OPTIONS=-Xms64m -Xmx2g -XX:+UseG1GC",
+                    "--entrypoint",
+                    pid1_argv[0],
+                    image,
+                    *pid1_argv[1 : main_idx + 1],
+                    "-e",
+                    "(println (.maxMemory (Runtime/getRuntime)))",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(runtime_max.returncode, 0, runtime_max.stderr)
+            self.assertEqual(int(runtime_max.stdout.strip().splitlines()[-1]), 2 * 1024 * 1024 * 1024)
 
 
 if __name__ == "__main__":

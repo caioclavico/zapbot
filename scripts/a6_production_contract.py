@@ -22,6 +22,13 @@ NETWORK = "odisseu-a6-cutover_default"
 JVM_MIN_MEMORY_BYTES = 3 * 1024 * 1024 * 1024
 JVM_MIN_HEAP_MB = 2048
 JVM_DEFAULT_HEAP_FLAG = "-Xmx2g"
+JVM_CLOJURE_HEAP_OVERRIDE_FLAG = f"-J{JVM_DEFAULT_HEAP_FLAG}"
+JVM_CONTAINER_CMD = (
+    "/usr/local/bin/jvm-storage-entrypoint.sh",
+    "clojure",
+    JVM_CLOJURE_HEAP_OVERRIDE_FLAG,
+    "-M:bridge-http",
+)
 
 JVM_MOUNTS = (
     {"type": "volume", "name": DATOMIC_VOLUME, "destination": "/data/datomic-local", "rw": True},

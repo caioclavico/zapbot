@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 
 from a6_production_contract import (
+    JVM_CLOJURE_HEAP_OVERRIDE_FLAG,
     JVM_DEFAULT_HEAP_FLAG,
     JVM_ENV_KEYS,
     JVM_MIN_HEAP_MB,
@@ -155,6 +156,82 @@ def ensure_jvm_heap_options(raw_value: str, *, exact: bool = False) -> str:
             raise DeployError('jvm_heap_option_missing')
         out.append(JVM_DEFAULT_HEAP_FLAG)
     return ' '.join(out)
+
+
+def ensure_jvm_command_heap(cmd, *, exact: bool = True) -> tuple[list[str], dict]:
+    """Garante `-J-Xmx2g` imediatamente antes de `-M:bridge-http` no Cmd da JVM.
+
+    Ordem do wrapper na imagem `Dockerfile.jvm` (`eclipse-temurin:21-jdk-jammy`):
+      1. `/__cacert_entrypoint.sh` -> `exec "$@"`
+      2. `/usr/local/bin/jvm-storage-entrypoint.sh` -> valida mount/CapEff e `exec "$@"`
+      3. `/usr/local/bin/clojure`: parseia `-J*` antes de `-M:bridge-http` em `jvm_opts`
+         (sem alterar a chave de cache `.cpcache/<ck>`) e executa:
+         `exec "$JAVA_CMD" ... "${jvm_cache_opts[@]}" "${jvm_opts[@]}" ... clojure.main ...`
+         onde `jvm_cache_opts` contém `-Xmx256m` do alias `:bridge-http`. Como o HotSpot
+         honra o último `-Xmx` da linha de comando, `-J-Xmx2g` em `jvm_opts` é necessário
+         e suficiente para sobrepor `-Xmx256m` sem alterar imagem nem demais flags.
+    """
+    if not isinstance(cmd, (list, tuple)) or len(cmd) < 3:
+        raise DeployError('jvm_cmd_unexpected_structure')
+    items = list(cmd)
+    if any(not isinstance(item, str) or not item or any(c in item for c in '\r\n\0') for item in items):
+        raise DeployError('jvm_cmd_unexpected_structure')
+    if (
+        items[0] != '/usr/local/bin/jvm-storage-entrypoint.sh'
+        or items[1] != 'clojure'
+        or items[-1] != '-M:bridge-http'
+    ):
+        raise DeployError('jvm_cmd_unexpected_structure')
+
+    target_bytes = JVM_MIN_HEAP_MB * 1024 * 1024
+    pre_opts = items[2:-1]
+    out_pre: list[str] = []
+    seen_xmx = False
+    current_flag = None
+    current_bytes = None
+    for tok in pre_opts:
+        if not tok.startswith('-J') or len(tok) <= 2 or any(ch.isspace() for ch in tok):
+            raise DeployError('jvm_cmd_unexpected_structure')
+        inner = tok[2:]
+        if inner.startswith('-Xmx'):
+            match = _XMX_RE.fullmatch(inner)
+            if match is None:
+                raise DeployError('jvm_heap_option_invalid')
+            if seen_xmx:
+                raise DeployError('jvm_heap_option_duplicate')
+            seen_xmx = True
+            current_flag = tok
+            current_bytes = _xmx_bytes(int(match.group(1)), match.group(2))
+            if exact:
+                if current_bytes > target_bytes:
+                    raise DeployError('jvm_heap_option_exceeds_exact_budget')
+                out_pre.append(JVM_CLOJURE_HEAP_OVERRIDE_FLAG)
+            elif current_bytes < target_bytes:
+                out_pre.append(JVM_CLOJURE_HEAP_OVERRIDE_FLAG)
+            else:
+                out_pre.append(tok)
+        elif inner.startswith('-Xms'):
+            match = _XMS_RE.fullmatch(inner)
+            if match is None:
+                raise DeployError('jvm_heap_option_invalid')
+            if exact and _xmx_bytes(int(match.group(1)), match.group(2)) > target_bytes:
+                raise DeployError('jvm_heap_option_exceeds_exact_budget')
+            out_pre.append(tok)
+        elif any(inner.startswith(p) for p in _HEAP_OVERRIDE_FLAG_PREFIXES if p not in ('-Xmx', '-Xms')):
+            raise DeployError('jvm_heap_override_conflict')
+        else:
+            out_pre.append(tok)
+
+    if not seen_xmx:
+        out_pre.append(JVM_CLOJURE_HEAP_OVERRIDE_FLAG)
+
+    target_cmd = [items[0], items[1], *out_pre, items[-1]]
+    return target_cmd, {
+        'currentCmdHeapFlag': current_flag,
+        'currentCmdHeapBytes': current_bytes,
+        'targetCmdHeapFlag': JVM_CLOJURE_HEAP_OVERRIDE_FLAG,
+        'targetCmdHeapBytes': target_bytes,
+    }
 
 
 def _private(path, mode):
@@ -458,8 +535,9 @@ class Materializer:
                         raise DeployError('seccomp_argv_invalid')
             else:
                 resolved.append(arg)
+        env_idx = resolved.index(ENV_PLACEHOLDER)
         if service == 'jvm' and seccomp:
-            resolved[-1:-1] = ['--security-opt', seccomp]
+            resolved[env_idx + 1 : env_idx + 1] = ['--security-opt', seccomp]
         old = os.umask(0o077)
         path = None
         try:
