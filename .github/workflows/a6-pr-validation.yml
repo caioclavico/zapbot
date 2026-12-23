@@ -144,6 +144,10 @@ jobs:
           python3 scripts/test-a6-post-v3-plan.py
           python3 scripts/test-a6-automatic-plan.py
           python3 scripts/test-a6-admin-post-recovery-release.py
+          python3 scripts/test-a6-completed-snapshot-origin.py
+          python3 scripts/test-a6-completed-slots.py
+          python3 scripts/test-a6-completed-additional-holder.py
+          python3 scripts/test-a6-snapshot-policy.py
           python3 scripts/test-a6-container-residues.py
           python3 scripts/test-a6-v3-recovery.py
           python3 scripts/test-a6-integrated-lab.py

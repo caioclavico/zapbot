@@ -12,6 +12,7 @@ import tempfile
 
 from a6_fresh_snapshot_emission import ATTEMPT, Book, FreshArchiveBinding, emit, need, select_issued
 from a6_production_deploy import shutdown_witness
+from a6_snapshot_archive_link import origin_kwargs
 from a6_restore_disk_observation import AUDIT_PROTOCOL, REPORT_FIELDS, verified_observation
 from a6_snapshot_backup import HASH, ProductionBackupError, _manifest, _time
 
@@ -86,6 +87,7 @@ def issue_and_check(destination, *, nonce, provider, operation, source_disk, res
     need(os.geteuid() == 0 and stable() is True, "coordinator_guard_unavailable")
     attempt = Book(destination).read(ATTEMPT)
     need(isinstance(attempt, dict) and attempt.get("nonce") == nonce, "coordinator_attempt_missing")
+    origin = origin_kwargs(attempt)
     report = _check_report(_private_read(report_file, LIMIT), _private_read(signature_file, 64),
                            key=_private_read(key_file, 4096), expected_key=pinned_key, expected_auditor=auditor)
     need(source_disk != restore_disk or provider.zone != restore_zone, "isolated_audit_restore_equals_source")
@@ -131,8 +133,8 @@ def issue_and_check(destination, *, nonce, provider, operation, source_disk, res
                   observe=observe, stable=stable)
     from a6_rollback_replacement import source_fingerprint
     need(source_fingerprint(read_original()) == attempt["original"], "coordinator_archive_original_divergent")
-    select_issued(destination, result["volume"], attempt["failedWindow"], nonce,
-                  result["proofSha256"], stable)
-    proof = FreshArchiveBinding(destination, result["volume"], attempt["failedWindow"], provider).proof(read_original())
+    select_issued(destination, result["volume"], nonce=nonce, proof=result["proofSha256"],
+                  stable=stable, **origin)
+    proof = FreshArchiveBinding(destination, result["volume"], provider=provider, **origin).proof(read_original())
     need(proof == result["proofSha256"] and stable() is True, "coordinator_archive_proof_divergent")
     return result

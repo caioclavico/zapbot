@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import stat
 import subprocess
@@ -16,7 +17,8 @@ import tempfile
 from time import monotonic, sleep
 
 from a6_fresh_snapshot_emission import ATTEMPT, need
-from a6_operational_window import finish_snapshot_proof, github_hold
+from a6_operational_window import github_hold
+from a6_snapshot_audit_coordinator import issue_and_check as finish_snapshot_proof
 from a6_production_backup import _active_writer
 from a6_production_contract import DATOMIC_SOURCE, DATOMIC_VOLUME, VM
 from a6_production_deploy import DeployError, refuse_forced_docker, shutdown_state, shutdown_witness, voluntary_shutdown
@@ -39,6 +41,15 @@ JVM_PREFIX = ["/usr/bin/docker", "--host", "unix:///run/docker.sock"]
 PUBLIC_KEY = "restore-verifier-public.pem"
 COLD = "cold-source-observation.json"
 FAILED_WINDOW = Path("/home/caioclavico/.odisseu-a6-window/a6-window-checkpoint.json")
+COMPLETED_INTENT = "completed-recovery-maintenance-intent.json"
+COMPLETED_AUTH = "autorizar-manutenir-rollback-recuperacao-concluida-a6"
+COMPLETED_BOTH_AUTH = "autorizar-manutenir-dois-holders-recuperacao-concluida-a6"
+COMPLETED_PARK_BOTH_AUTH = "autorizar-estacionar-dois-holders-recuperacao-concluida-a6"
+COMPLETED_KIND = "odisseu-a6-completed-recovery-maintenance-v1"
+COMPLETED_PARK_AUTH = "autorizar-estacionar-predecessor-recuperacao-concluida-a6"
+COMPLETED_RETURN_AUTH = "autorizar-retornar-nomes-recuperacao-concluida-a6"
+
+
 
 
 @contextlib.contextmanager
@@ -354,7 +365,551 @@ def _failed_window(original):
     return value["windowId"]
 
 
-def main(window_id, *, action="finish"):
+def _completed_checkpoint(expected_window):
+    """Read the existing completed checkpoint only; no new deploy journal."""
+    fd = os.open(FAILED_WINDOW, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == pwd.getpwnam("caioclavico").pw_uid
+             and st.st_nlink == 1 and stat.S_IMODE(st.st_mode) == 0o600
+             and 0 < st.st_size <= 512 * 1024, "snapshot_completed_checkpoint_untrusted")
+        raw = f.read(512 * 1024 + 1)
+    d = json.loads(raw)
+    from a6_release_announcement import STEPS
+    need(d.get("windowId") == expected_window and d.get("steps") == STEPS
+         and d.get("lastCompleted") == "validate_game" and d.get("deployComplete") is True
+         and d.get("holdRestored") is True and d.get("datomicRestored") is False
+         and d.get("pending") is None and d.get("blocked") == []
+         and (d.get("postV3") or {}).get("gateVerified") is True,
+         "snapshot_completed_checkpoint_divergent")
+    return d, hashlib.sha256(raw).hexdigest()
+
+
+def _completed_checkpoint_sha(expected_window):
+    return _completed_checkpoint(expected_window)[1]
+
+
+def _completed_fields(baseline, original, *, inspect=_inspect, checkpoint_sha=_completed_checkpoint_sha):
+    """Bind the historical recovery, verified baseline and exact predecessor.
+
+    `baseline` must come from verify_active_baseline under the existing locks.
+    This is NOT a fabricated failed-window record.
+    """
+    from a6_retained_rollback import fingerprint
+    state = baseline.get("state") or {}
+    provenance = state.get("provenance") or {}
+    window = provenance.get("windowId")
+    need(baseline.get("verified") is True and state.get("topology") == "canonical"
+         and state.get("hold") == "true" and provenance.get("kind") == "canonical-completed-recovery-v1"
+         and isinstance(window, str) and VALID_WINDOW.fullmatch(window)
+         and HASH.fullmatch(str(baseline.get("baselineSha256")))
+         and HASH.fullmatch(str(provenance.get("checkpointSha256")))
+         and checkpoint_sha(window) == provenance["checkpointSha256"],
+         "snapshot_completed_baseline_unverified")
+    live = {r: inspect("odisseu-a6-" + r) for r in ("node", "jvm")}
+    prior = {"node": inspect("odisseu-a6-node-previous"), "jvm": original}
+    need(all(live[r]["Id"] == state[r]["containerId"] == provenance["liveContainers"][r]
+             and live[r]["Image"] == state[r]["imageDigest"]
+             and prior[r]["Id"] == provenance["rollbackContainers"][r]
+             and prior[r]["Name"] == "/odisseu-a6-" + r + "-previous"
+             and prior[r]["Config"]["Labels"].get("org.opencontainers.image.revision") == provenance["rollbackSha"]
+             for r in live), "snapshot_completed_pair_divergent")
+    need(len({d["Id"] for d in (*live.values(), *prior.values())}) == 4,
+         "snapshot_completed_pair_divergent")
+    return {"kind": COMPLETED_KIND, "completedWindow": window,
+            "baselineSha256": baseline["baselineSha256"], "checkpointSha256": provenance["checkpointSha256"],
+            "gateSha256": provenance["gateSha256"], "rollbackSha": provenance["rollbackSha"],
+            "live": {r: {"id": live[r]["Id"], "image": live[r]["Image"]} for r in live},
+            "previous": {r: {"id": prior[r]["Id"], "image": prior[r]["Image"],
+                             "fingerprint": fingerprint(prior[r], r)} for r in prior},
+            "original": source_fingerprint(original)}
+
+
+def _completed_additional(intent, *, inspect=_inspect, checkpoint=_completed_checkpoint):
+    """The one stopped JVM candidate preserved by memory recovery, not a generic residue."""
+    from a6_retained_rollback import fingerprint
+    from a6_rollback_replacement import clean_stopped, original_mount
+    j, raw_hash = checkpoint(intent["completedWindow"])
+    recovery = j["postV3"].get("jvmMemoryRecovery") or {}
+    name, oid = recovery.get("preservedCandidateName"), recovery.get("previousCandidateId")
+    need(raw_hash == intent["checkpointSha256"] and isinstance(name, str)
+         and re.fullmatch(r"odisseu-a6-jvm-rollback-[0-9a-f]{12,40}", name)
+         and isinstance(oid, str) and HASH.fullmatch(oid)
+         and oid not in {d["id"] for d in (*intent["live"].values(), *intent["previous"].values())}
+         and recovery.get("newJvmId") == intent["live"]["jvm"]["id"]
+         and recovery.get("rollbackPredecessorId") == intent["previous"]["jvm"]["id"]
+         and recovery.get("jvmDigest") == intent["live"]["jvm"]["image"]
+         and recovery.get("t0AuditMatched") is True and recovery.get("hold") == "true",
+         "snapshot_completed_additional_recovery_unbound")
+    doc = inspect(name)
+    need(doc["Name"] == "/" + name and doc["Id"] == oid and doc["Image"] == recovery["jvmDigest"]
+         and (doc["Config"].get("Labels") or {}).get("org.opencontainers.image.revision") == j["binding"]["imageSha"],
+         "snapshot_completed_additional_identity_diverged")
+    clean_stopped(doc, "exited")
+    original_mount(doc, DATOMIC_VOLUME)
+    return {"name": name, "id": oid, "image": doc["Image"], "fingerprint": fingerprint(doc, "jvm"),
+            "sourceFingerprint": source_fingerprint(doc)}
+
+
+def _completed_intent(destination):
+    book = Book(destination)
+    attempt, intent = book.read(ATTEMPT), book.read(COMPLETED_INTENT)
+    need(isinstance(attempt, dict), "snapshot_completed_attempt_missing")
+    if "completedRecoveryWindow" not in attempt:
+        need(intent is None, "snapshot_completed_origin_mismatch")
+        return None
+    keys = {"kind", "completedWindow", "baselineSha256", "checkpointSha256", "gateSha256", "rollbackSha", "live", "previous", "original", "attemptSha256"}
+    need(isinstance(intent, dict) and set(intent) in (keys, keys | {"additional"})
+         and intent.get("kind") == COMPLETED_KIND
+         and intent.get("completedWindow") == attempt["completedRecoveryWindow"]
+         and "failedWindow" not in attempt and intent.get("attemptSha256") == digest(attempt)
+         and intent.get("original") == attempt["original"], "snapshot_completed_intent_unbound")
+    return intent
+
+
+def _completed_holders_preflight(*, original_present=True, additional_name=None, allow_cold=False, runner=_run):
+    """Before any maintenance downtime, reject *every* unexpected holder.
+
+    Only the stopped predecessor selected by the intent may be extra. The
+    prior singleton, if any, is independently revalidated through the existing
+    strict guard; no new mount exclusions are introduced here.
+    """
+    from a6_supervised_deploy import _volume_holders
+    from a6_container_residues import observed_retained_archive, require_exclusive_holders
+    rows = _volume_holders(runner, JVM_PREFIX)
+    live = [row for row in rows if row[0] == ACTIVE]
+    need(len(live) == 1 and live[0][1] in (("running", "exited") if allow_cold else ("running",)),
+         "snapshot_completed_park_writer_diverged")
+    if original_present:
+        need(rows.count((ORIGINAL, "exited")) == 1, "snapshot_completed_park_holder_diverged")
+        rows.remove((ORIGINAL, "exited"))
+    if additional_name is not None:
+        need(isinstance(additional_name, str) and re.fullmatch(r"odisseu-a6-jvm-rollback-[0-9a-f]{12,40}", additional_name)
+             and rows.count((additional_name, "exited")) == 1, "snapshot_completed_additional_holder_diverged")
+        rows.remove((additional_name, "exited"))
+    require_exclusive_holders(rows, observed_archive=observed_retained_archive(runner, JVM_PREFIX))
+    return True
+
+
+def _completed_capacity_preflight(*, data_root=Path(DATOMIC_SOURCE), runner=_run):
+    from a6_capacity import budget
+    # Metadata only; never hash/copy the database while its writer is active.
+    size = runner(["/usr/bin/du", "-sb", str(data_root)])
+    need(size.returncode == 0 and re.fullmatch(r"[0-9]+", size.stdout.split()[0] if size.stdout.split() else ""),
+         "snapshot_completed_capacity_unknown")
+    free = min(shutil.disk_usage(p).free for p in (data_root, BACKUP_ROOT))
+    return budget(free, int(size.stdout.split()[0]))
+
+
+def _completed_live_identity(intent, *, inspect=_inspect, checkpoint_sha=_completed_checkpoint_sha):
+    from a6_retained_rollback import fingerprint
+    need(checkpoint_sha(intent["completedWindow"]) == intent["checkpointSha256"],
+         "snapshot_completed_checkpoint_changed")
+    for role in ("node", "jvm"):
+        observed = inspect("odisseu-a6-" + role)
+        need({"id": observed["Id"], "image": observed["Image"]} == intent["live"][role],
+             "snapshot_completed_live_identity_changed")
+        previous = inspect("odisseu-a6-" + role + "-previous")
+        expected = intent["previous"][role]
+        need(previous["Id"] == expected["id"] and previous["Image"] == expected["image"]
+             and fingerprint(previous, role) == expected["fingerprint"],
+             "snapshot_completed_previous_changed")
+    need(source_fingerprint(inspect(ORIGINAL)) == intent["original"],
+         "snapshot_completed_original_changed")
+    if "additional" in intent:
+        row = intent["additional"]
+        doc = inspect(row["name"])
+        need(doc["Id"] == row["id"] and doc["Image"] == row["image"]
+             and source_fingerprint(doc) == row["sourceFingerprint"]
+             and fingerprint(doc, "jvm") == row["fingerprint"], "snapshot_completed_additional_changed")
+    return True
+
+
+def completed_snapshot_reopen_check(snapshot_window, prior_baseline, observed_state):
+    """Reconcile the baseline following the *same* successful cold maintenance.
+
+    Caller holds the existing window and announcer locks. Never starts/stops a
+    service, changes HOLD, or grants parking based on an operator journal alone.
+    """
+    from a6_fresh_snapshot_emission import FreshArchiveBinding
+    from a6_snapshot_archive_link import ComputeRead
+    destination = backup_window(BACKUP_ROOT, snapshot_window)
+    intent = _completed_intent(destination)
+    need(intent is not None and prior_baseline.get("baselineSha256") == intent["baselineSha256"],
+         "snapshot_completed_reopen_prior_mismatch")
+    s = prior_baseline.get("state") or {}
+    provenance = s.get("provenance") or {}
+    need(provenance.get("kind") == "canonical-completed-recovery-v1"
+         and provenance.get("windowId") == intent["completedWindow"]
+         and provenance.get("checkpointSha256") == intent["checkpointSha256"]
+         and provenance.get("gateSha256") == intent["gateSha256"]
+         and observed_state.get("provenance") == provenance
+         and observed_state.get("hold") == "true"
+         and all(observed_state[r]["containerId"] == intent["live"][r]["id"]
+                 and observed_state[r]["imageDigest"] == intent["live"][r]["image"]
+                 and observed_state[r]["phase"] == "open" for r in ("node", "jvm"))
+         and observed_state["node"] == s["node"]
+         and observed_state["jvm"]["startedAt"] > s["jvm"]["startedAt"],
+         "snapshot_completed_reopen_identity_mismatch")
+    _completed_live_identity(intent)
+    attempt = Book(destination).read(ATTEMPT)
+    raw = _private_read(destination / "quiescence" / JOURNAL, 512 * 1024)
+    j = json.loads(raw)
+    ev = j.get("events") or []
+    exits = [e for e in ev if e.get("kind") == "done" and e.get("voluntaryExit") is True and e.get("service") == "jvm"]
+    need(j.get("windowId") == snapshot_window and j.get("pending") is None
+         and j.get("deployComplete") is False and j.get("holdReleased") is False
+         and ev and ev[0].get("kind") == "snapshot_attempt_opened"
+         and ev[0].get("attemptSha256") == digest(attempt)
+         and len(exits) == 1 and exits[0].get("exit", {}).get("containerId") == intent["live"]["jvm"]["id"]
+         and exits[0]["exit"].get("running") is False
+         and exits[0]["exit"].get("startedAt") == s["jvm"]["startedAt"]
+         and _time(exits[0]["exit"].get("finishedAt")) < _time(observed_state["jvm"]["startedAt"])
+         and any(e.get("kind") == "snapshot_jvm_reopen_requested" for e in ev)
+         and ev[-1].get("kind") == "snapshot_runtime_reopened" and ev[-1].get("whatsappReady") is True,
+         "snapshot_completed_reopen_witness_missing")
+    provider = ComputeRead(VM["project"], VM["zone"])
+    proof = FreshArchiveBinding(destination, DATOMIC_VOLUME, provider=provider,
+                                completed_window=intent["completedWindow"]).proof(_inspect(ORIGINAL))
+    need(HASH.fullmatch(str(proof)) and _completed_live_identity(intent),
+         "snapshot_completed_reopen_proof_missing")
+    if "additional" in intent:
+        from a6_fresh_snapshot_emission import CompletedAdditionalHolderBinding
+        extra = CompletedAdditionalHolderBinding(destination, DATOMIC_VOLUME, provider=provider,
+                                                 completed_window=intent["completedWindow"])
+        need(HASH.fullmatch(str(extra.proof(_inspect(intent["additional"]["name"])))),
+             "snapshot_completed_additional_reopen_proof_missing")
+    return {"maintenanceWindow": snapshot_window, "completedWindow": intent["completedWindow"],
+            "attemptSha256": digest(attempt), "snapshotProofSha256": proof,
+            "reopenJournalSha256": hashlib.sha256(raw).hexdigest(),
+            "priorBaselineSha256": prior_baseline["baselineSha256"],
+            "liveContainers": {r: intent["live"][r]["id"] for r in ("node", "jvm")}}
+
+
+def _inspect_optional(ref):
+    p = _run(JVM_PREFIX + ["inspect", "--type=container", ref])
+    if p.returncode == 1 and (p.stderr.strip().endswith("No such object: " + ref)
+                              or p.stderr.strip().endswith("No such container: " + ref)):
+        return None
+    need(p.returncode == 0, "snapshot_completed_docker_observation_failed")
+    value = json.loads(p.stdout)
+    need(isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict),
+         "snapshot_completed_docker_observation_failed")
+    return value[0]
+
+
+def _engine_create_parked(name, body):
+    """The only new Docker API verb: create a *stopped* parked container.
+
+    Callers validate the exact generated payload against protected original;
+    no arbitrary socket path, URL, credentials, image pull, or start callback.
+    """
+    import http.client, socket
+    from urllib.parse import urlencode
+    path = Path("/run/docker.sock")
+    st = path.lstat()
+    need(stat.S_ISSOCK(st.st_mode) and st.st_uid == 0 and not path.is_symlink(),
+         "snapshot_completed_docker_socket_untrusted")
+    class Unix(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(self.timeout)
+            self.sock.connect(str(path))
+    c = Unix("localhost", timeout=30)
+    try:
+        c.request("POST", "/v1.45/containers/create?" + urlencode({"name": name}),
+                  json.dumps(body, separators=(",", ":")).encode(), {"Content-Type": "application/json"})
+        response = c.getresponse()
+        data = response.read(16385)
+        need(response.status == 201 and len(data) <= 16384, "snapshot_completed_parked_create_refused")
+        value = json.loads(data)
+        need(HASH.fullmatch(str(value.get("Id"))) is not None, "snapshot_completed_parked_create_unknown")
+        return value["Id"]
+    finally:
+        c.close()
+
+
+class CompletedParkingOperations:
+    """Constrained callbacks for existing ArchiveBinding.park state machine."""
+    def __init__(self, maintenance, book, binding, *, inspect=_inspect_optional, run=_run,
+                 engine_create=_engine_create_parked, stable=lambda: False, slot=ORIGINAL):
+        self.maintenance, self.book, self.binding = maintenance, book, binding
+        need(slot == ORIGINAL or re.fullmatch(r"odisseu-a6-jvm-rollback-[0-9a-f]{12,40}", slot),
+             "snapshot_completed_park_slot_invalid")
+        self.slot = slot
+        self.inspect, self.run, self.engine_create, self.stable = inspect, run, engine_create, stable
+
+    def _docker(self, *args):
+        p = self.run(JVM_PREFIX + list(args))
+        need(p.returncode == 0, "snapshot_completed_park_docker_refused")
+        return p.stdout
+
+    def _original(self):
+        from a6_rollback_replacement import clean_stopped, original_mount
+        row = self.book.read("definition.json")
+        need(row is not None, "snapshot_completed_park_definition_missing")
+        original = row["original"]
+        expected = self.maintenance["previous"]["jvm"]
+        need(original["Id"] == expected["id"] and original["Image"] == expected["image"]
+             and original["Name"] == "/" + self.slot
+             and original["Id"] not in {item["id"] for item in self.maintenance.get("live", {}).values()}
+             and source_fingerprint(original) == self.maintenance["original"],
+             "snapshot_completed_park_original_diverged")
+        clean_stopped(original, "exited")
+        original_mount(original, DATOMIC_VOLUME)
+        return original
+
+    def history(self, original):
+        expected = self.maintenance["previous"]["jvm"]
+        need(self.stable() and original["Id"] == expected["id"] and original["Image"] == expected["image"]
+             and source_fingerprint(original) == self.maintenance["original"],
+             "snapshot_completed_park_history_diverged")
+        return self.maintenance["checkpointSha256"]
+
+    def create(self, name, body, image):
+        from a6_rollback_replacement import payload, parked_mount, park_volume
+        original = self._original()
+        shadow = self.slot + "-parked-" + original["Id"][:12]
+        need(self.stable() and name == shadow and body == payload(original, True)
+             and image == original["Image"] and self.inspect(name) is None,
+             "snapshot_completed_park_create_scope")
+        host = body["HostConfig"]
+        mounts = host.get("Mounts") or []
+        target = [m for m in mounts if m.get("Target") == "/data/datomic-local"]
+        need(target == [parked_mount(original)] and all(m.get("Source") != DATOMIC_VOLUME for m in mounts)
+             and not host.get("VolumesFrom") and not any(DATOMIC_VOLUME in x for x in (host.get("Binds") or []))
+             and host.get("Privileged") is False and host.get("AutoRemove") is False
+             and (host.get("RestartPolicy") or {}).get("Name") == "no",
+             "snapshot_completed_park_create_mount_scope")
+        # The exact local tag in Config must still resolve to the pinned Image.
+        # Docker may normalize Config.Image differently if passed a digest; do
+        # not change the definition or allow an implicit pull.
+        for reference in (body["Image"], image):
+            rows = json.loads(self._docker("image", "inspect", reference))
+            need(len(rows) == 1 and rows[0]["Id"] == image,
+                 "snapshot_completed_park_image_drift")
+        # A preexisting parking volume without a witnessed container is unknown.
+        # After a crash the existing shadow is observed by park() before create.
+        p = self.run(JVM_PREFIX + ["volume", "inspect", park_volume(original)])
+        need(p.returncode == 1 and ("no such volume" in p.stderr.lower()),
+             "snapshot_completed_park_volume_preexisting_or_unknown")
+        need(self.stable() and self.inspect(name) is None, "snapshot_completed_park_create_scope")
+        self.engine_create(name, body)
+
+    def remove(self, oid):
+        from a6_rollback_replacement import clean_stopped
+        original = self._original()
+        row = self.book.read("parked.json")
+        retired = self.book.read("retire.json")
+        need(self.stable() and oid == original["Id"] and row is not None and retired == row
+             and row["id"] != oid and self.binding.proof(original) == row["snapshotProofSha256"],
+             "snapshot_completed_park_remove_scope")
+        current, parked = self.inspect(oid), self.inspect(row["id"])
+        need(current is not None and parked is not None and current["Name"] == "/" + self.slot
+             and source_fingerprint(current) == self.maintenance["original"],
+             "snapshot_completed_park_pre_remove_drift")
+        clean_stopped(current, "exited")
+        # Fresh accepted replacement proof already verifies all mounts and exact
+        # definition, including alternate RO mount. Do not remove live slots,
+        # named volumes, image, backups, or use force / -v.
+        claim = self.binding.parked(self.book, parked, daemon_apparmor=self.daemon_apparmor)
+        need(claim.identifier == row["id"] and claim.fingerprint == row["fingerprint"]
+             and self.stable(), "snapshot_completed_park_pre_remove_drift")
+        self._docker("rm", oid)
+        need(self.inspect(oid) is None, "snapshot_completed_park_remove_unknown")
+        # The pinned image must still exist after container removal.
+        rows = json.loads(self._docker("image", "inspect", original["Image"]))
+        need(len(rows) == 1 and rows[0]["Id"] == original["Image"],
+             "snapshot_completed_park_image_unavailable")
+
+    def rename(self, oid, name):
+        row = self.book.read("parked.json")
+        need(self.stable() and row is not None and self.book.read("retire.json") == row
+             and oid == row["id"] and name == self.slot and self.inspect(name) is None,
+             "snapshot_completed_park_rename_scope")
+        doc = self.inspect(oid)
+        claim = self.binding.parked(self.book, doc, daemon_apparmor=self.daemon_apparmor)
+        need(claim.identifier == oid and self.stable(), "snapshot_completed_park_rename_scope")
+        self._docker("rename", oid, name)
+
+
+def _park_completed_additional(destination, intent, *, provider, stable, return_names=False):
+    """Park only the additional stopped candidate using its *distinct* proof."""
+    from a6_fresh_snapshot_emission import CompletedAdditionalHolderBinding
+    from a6_retained_rollback import daemon_default_apparmor
+    row = intent["additional"]
+    destination = Path(destination)
+    path = destination / "completed-additional-replacement"
+    if not os.path.lexists(path):
+        need(not return_names and stable(), "snapshot_completed_additional_park_not_committed")
+        path.mkdir(mode=0o700)
+    b = Book(path)
+    binding = CompletedAdditionalHolderBinding(destination, DATOMIC_VOLUME, provider=provider,
+                                               completed_window=intent["completedWindow"])
+    old = b.read("definition.json")
+    original = old["original"] if old is not None else _inspect(row["name"])
+    need(original["Id"] == row["id"] and original["Image"] == row["image"]
+         and source_fingerprint(original) == row["sourceFingerprint"],
+         "snapshot_completed_additional_park_original_diverged")
+    proof = binding.proof(original)
+    need(HASH.fullmatch(str(proof)) and stable(), "snapshot_completed_additional_park_proof_unverified")
+    # Generic parking callbacks receive the specific independently witnessed
+    # holder as their sole allowed original; the running JVM is never eligible.
+    narrow = {**intent, "previous": {"jvm": row}, "original": row["sourceFingerprint"]}
+    ops = CompletedParkingOperations(narrow, b, binding, stable=stable, slot=row["name"])
+    opts = json.loads(ops._docker("info", "--format", "{{json .SecurityOptions}}"))
+    ops.daemon_apparmor = daemon_default_apparmor(opts)
+    if b.read("committed.json") is None:
+        need(not return_names, "snapshot_completed_additional_park_not_committed")
+        claim = binding.park(book=b, inspect=_inspect_optional, create=ops.create, remove=ops.remove,
+            rename=ops.rename, history=ops.history, stable=stable, daemon_apparmor=ops.daemon_apparmor,
+            previous_name=row["name"])
+    else:
+        claim = binding.parked(b, _inspect_optional(b.read("committed.json")["id"]),
+                              daemon_apparmor=ops.daemon_apparmor, committed=True)
+    parked = _inspect_optional(claim.identifier)
+    need(_inspect_optional(original["Id"]) is None and parked is not None
+         and parked["Name"] == "/" + row["name"] and claim.snapshot_proof == proof
+         and stable(), "snapshot_completed_additional_park_commit_unverified")
+    # Historical candidate already has a rollback alias; keep exact alias,
+    # same image and separately sealed bound receipt, no singleton overwrite.
+    b.seal("completed-additional-holder-archive.json", {"kind":"odisseu-a6-completed-additional-holder-archive-v1",
+        "completedWindow":intent["completedWindow"],"originalId":row["id"],"parkedId":claim.identifier,
+        "image":row["image"],"name":row["name"],"snapshotProofSha256":proof,
+        "fingerprint":claim.fingerprint})
+    return proof
+
+
+def _completed_park_archive(destination, *, stable, authorization, return_names=False):
+    from a6_operational_baseline import verify_active_baseline
+    from a6_fresh_snapshot_emission import FreshArchiveBinding
+    from a6_snapshot_archive_link import ComputeRead
+    from a6_retained_rollback import (archived, previous, fingerprint, transition,
+                                     attest_selection, daemon_default_apparmor)
+    from a6_container_residues import require_new_window_slots
+    from a6_rollback_replacement import clean_stopped, original_mount
+    need(stable() is True, "snapshot_completed_park_authorization_invalid")
+    intent = _completed_intent(destination)
+    need(intent is not None, "snapshot_completed_park_intent_missing")
+    required_authorization = COMPLETED_RETURN_AUTH if return_names else (COMPLETED_PARK_BOTH_AUTH if "additional" in intent else COMPLETED_PARK_AUTH)
+    need(authorization == required_authorization, "snapshot_completed_park_authorization_invalid")
+    baseline = verify_active_baseline(expected_topology="canonical", need_groups=True)
+    state = baseline["state"]
+    reopen_record = baseline.get("completedSnapshotReopen")
+    need(isinstance(reopen_record, dict) and reopen_record.get("snapshotWindow") == destination.name,
+         "snapshot_completed_park_reseal_required")
+    reseal = reopen_record.get("evidence")
+    expected_reseal = {"maintenanceWindow": destination.name, "completedWindow": intent["completedWindow"],
+                       "attemptSha256": intent["attemptSha256"], "priorBaselineSha256": intent["baselineSha256"],
+                       "liveContainers": {r: intent["live"][r]["id"] for r in ("node", "jvm")}}
+    need(isinstance(reseal, dict) and all(reseal.get(k) == v for k, v in expected_reseal.items())
+         and HASH.fullmatch(str(reseal.get("snapshotProofSha256")))
+         and HASH.fullmatch(str(reseal.get("reopenJournalSha256")))
+         and baseline["baselineSha256"] != intent["baselineSha256"],
+         "snapshot_completed_park_reseal_required")
+    raw = _private_read(destination / "quiescence" / JOURNAL, 512 * 1024)
+    need(hashlib.sha256(raw).hexdigest() == reseal["reopenJournalSha256"],
+         "snapshot_completed_park_reopen_changed")
+    provider = ComputeRead(VM["project"], VM["zone"])
+    link = FreshArchiveBinding(destination, DATOMIC_VOLUME, provider=provider,
+                               completed_window=intent["completedWindow"])
+    parent_stable = stable
+    def stable():
+        try:
+            current = verify_active_baseline(expected_topology="canonical", need_groups=True)
+            additional_row = intent.get("additional")
+            extra = (additional_row["name"] if additional_row is not None
+                     and _inspect_optional(additional_row["id"]) is not None else None)
+            return (parent_stable() and current["baselineSha256"] == baseline["baselineSha256"]
+                    and current.get("completedSnapshotReopen") == reopen_record
+                    and current["state"]["jvm"] == state["jvm"] and current["state"]["node"] == state["node"]
+                    and _completed_checkpoint_sha(intent["completedWindow"]) == intent["checkpointSha256"]
+                    and _completed_holders_preflight(original_present=_inspect_optional(intent["previous"]["jvm"]["id"]) is not None,
+                                                     additional_name=extra))
+        except (DeployError, OSError, ValueError, KeyError, TypeError):
+            return False
+    need(stable(), "snapshot_completed_park_guard_changed")
+    # Different root-owned transaction directory: never overwrite historical
+    # retained rollback or use the original failed-window archive entry point.
+    replacement_path = destination / "replacement"
+    archive_path = destination / "completed-retained-archive"
+    for p in (replacement_path, archive_path):
+        if not os.path.lexists(p):
+            p.mkdir(mode=0o700)
+        Book(p)
+    b = Book(replacement_path)
+    ops = CompletedParkingOperations(intent, b, link, stable=stable)
+    opts = json.loads(ops._docker("info", "--format", "{{json .SecurityOptions}}"))
+    ops.daemon_apparmor = daemon_default_apparmor(opts)
+    old = b.read("definition.json")
+    original = old["original"] if old is not None else _inspect(ORIGINAL)
+    need(original["Id"] == intent["previous"]["jvm"]["id"] and source_fingerprint(original) == intent["original"]
+         and link.proof(original) == reseal["snapshotProofSha256"], "snapshot_completed_park_original_diverged")
+    clean_stopped(original, "exited")
+    original_mount(original, DATOMIC_VOLUME)
+    old_node = _inspect_optional(intent["previous"]["node"]["id"])
+    need(old_node is not None and old_node["Image"] == intent["previous"]["node"]["image"]
+         and fingerprint(old_node, "node", DATOMIC_VOLUME) == intent["previous"]["node"]["fingerprint"],
+         "snapshot_completed_park_node_diverged")
+    original_now = _inspect_optional(original["Id"])
+    additional = intent.get("additional")
+    additional_present = additional is not None and _inspect_optional(additional["id"]) is not None
+    _completed_holders_preflight(original_present=original_now is not None,
+                                 additional_name=additional["name"] if additional_present else None)
+    extra_proof = None
+    if additional is not None:
+        extra_proof = _park_completed_additional(destination, intent, provider=provider,
+                                                 stable=stable, return_names=return_names)
+        need(extra_proof != reseal["snapshotProofSha256"], "snapshot_completed_additional_proof_not_distinct")
+        _completed_holders_preflight(original_present=original_now is not None)
+    if b.read("committed.json") is None:
+        need(not return_names, "snapshot_completed_park_not_committed")
+        claim = link.park(book=b, inspect=_inspect_optional, create=ops.create, remove=ops.remove,
+                          rename=ops.rename, history=ops.history, stable=stable,
+                          daemon_apparmor=ops.daemon_apparmor)
+    else:
+        record = b.read("committed.json")
+        claim = link.parked(b, _inspect_optional(record["id"]), daemon_apparmor=ops.daemon_apparmor, committed=True)
+    need(_inspect_optional(original["Id"]) is None and claim.snapshot_proof == reseal["snapshotProofSha256"]
+         and stable(), "snapshot_completed_park_commit_unverified")
+    revision = intent["rollbackSha"]
+    def only_rename(oid, name):
+        actors = {"node": old_node["Id"], "jvm": claim.identifier}
+        role = next((r for r, v in actors.items() if v == oid), None)
+        need(role is not None and name in (archived(role, revision), previous(role))
+             and _inspect_optional(name) is None and stable(), "snapshot_completed_archive_rename_scope")
+        if role == "jvm":
+            need(link.parked(b, _inspect_optional(oid), daemon_apparmor=ops.daemon_apparmor,
+                             committed=True) == claim, "snapshot_completed_archive_parked_diverged")
+        else:
+            need(fingerprint(_inspect_optional(oid), "node", DATOMIC_VOLUME) == intent["previous"]["node"]["fingerprint"],
+                 "snapshot_completed_archive_node_diverged")
+        ops._docker("rename", oid, name)
+    verdict = transition(root=archive_path, owner=0, revision=revision, inspect=_inspect_optional,
+                         rename=only_rename, stable=stable, rollback=return_names,
+                         volume=DATOMIC_VOLUME, replacement=claim, completed_window=intent["completedWindow"])
+    if return_names:
+        return {"result": verdict, "hold": True, "deployStarted": False}
+    attest_selection(archive_path, 0, DATOMIC_VOLUME)
+    require_new_window_slots(_run, JVM_PREFIX)
+    need(stable(), "snapshot_completed_park_final_guard_changed")
+    return {"result": verdict, "hold": True, "deployStarted": False,
+            "stoppedSelectedContainersParked": 2 if extra_proof is not None else 1,
+            "runtimeUnchanged": True, "rollbackPreserved": True}
+
+
+def _completed_cold_stable(intent, parent_stable):
+    from a6_operational_baseline import ACTIVE_BASELINE, _private_root_file, sha256_json
+    if not parent_stable():
+        return False
+    active = json.loads(_private_root_file(ACTIVE_BASELINE))
+    body = {k: v for k, v in active.items() if k != "baselineSha256"}
+    return (active.get("baselineSha256") == intent["baselineSha256"]
+            and sha256_json(body) == intent["baselineSha256"] and _completed_live_identity(intent)
+            and _completed_holders_preflight(additional_name=(intent.get("additional") or {}).get("name"), allow_cold=True))
+
+
+def main(window_id, *, action="finish", authorization=""):
     need(os.geteuid() == 0 and os.uname().nodename.split(".")[0] == VM["hostname"],
          "snapshot_window_host_not_authorized")
     release_path = Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True)
@@ -366,14 +921,30 @@ def main(window_id, *, action="finish"):
          and HASH.fullmatch(str(policy["verifierPublicSha256"])), "snapshot_window_policy_unbound")
     provider = SnapshotOperationWrite(VM["project"], VM["zone"])
     hold = github_hold()
-    with WindowLock(FAILED_WINDOW.parent) as win_lock, _exclusive_existing_lock(GUARD / "announcer-resume.lock", owner=0) as held:
+    # Existing legacy attempts retain their old lock path. A completed-origin
+    # attempt never uses the generic WindowLock which can create a new inode.
+    completed_actions = ("begin-completed", "begin-completed-both", "park-completed", "return-completed-names")
+    completed_lock = action in completed_actions
+    if action not in ("begin", *completed_actions):
+        completed_lock = _completed_intent(backup_window(BACKUP_ROOT, window_id)) is not None
+    if completed_lock:
+        from a6_operational_baseline import _completed_existing_lock
+        operator = pwd.getpwnam("caioclavico")
+        window_guard = _completed_existing_lock(FAILED_WINDOW.parent / "a6-window.lock",
+                                                operator.pw_uid, window_operator=operator)
+        announcer_guard = _completed_existing_lock(GUARD / "announcer-resume.lock", 0)
+    else:
+        window_guard = WindowLock(FAILED_WINDOW.parent)
+        announcer_guard = _exclusive_existing_lock(GUARD / "announcer-resume.lock", owner=0)
+    with window_guard as win_lock, announcer_guard as held:
         def stable():
-            return (win_lock.fd is not None and held() and hold.read() == "true"
+            locked = win_lock() if completed_lock else win_lock.fd is not None
+            return (locked and held() and hold.read() == "true"
                     and not os.path.lexists(GUARD / "recovery-pending")
                     and Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True) == release_path
                     and Book(POLICY_DIR).read("policy.json") == policy)
         need(stable() is True, "snapshot_window_protected_state_unavailable")
-        if action == "begin":
+        if action in ("begin", "begin-completed", "begin-completed-both"):
             need(isinstance(window_id, str) and NAME.fullmatch(window_id) and window_id.startswith("cold-"),
                  "snapshot_window_attempt_name_invalid")
             original = _inspect(ORIGINAL)
@@ -383,23 +954,89 @@ def main(window_id, *, action="finish"):
                  and all(HASH.fullmatch(x["Id"]) for x in (jvm, node)),
                  "snapshot_window_runtime_not_open")
             destination = BACKUP_ROOT / window_id
+            completed = None
+            if action in ("begin-completed", "begin-completed-both"):
+                need(authorization == (COMPLETED_BOTH_AUTH if action == "begin-completed-both" else COMPLETED_AUTH),
+                     "snapshot_completed_authorization_invalid")
+                from a6_operational_baseline import verify_active_baseline
+                completed = _completed_fields(verify_active_baseline(expected_topology="canonical", need_groups=True), original)
+                if action == "begin-completed-both":
+                    completed["additional"] = _completed_additional(completed)
+                _completed_holders_preflight(additional_name=(completed.get("additional") or {}).get("name"))
+                _completed_capacity_preflight()
+                origin = {"completed_window": completed["completedWindow"]}
+            else:
+                need(authorization == "", "snapshot_completed_authorization_invalid")
+                origin = {"failed_window": _failed_window(original)}
             result = open_attempt(destination, provider=provider, source_disk=policy["sourceDisk"],
-                                  failed_window=_failed_window(original), original=original, stable=stable)
+                                  original=original, stable=stable, **origin)
             b = Book(destination)
             b.seal(RUNTIME, {"attempt": digest(b.read(ATTEMPT)), "jvm": jvm["Id"], "node": node["Id"]})
+            if completed is not None:
+                b.seal(COMPLETED_INTENT, {**completed, "attemptSha256": digest(b.read(ATTEMPT))})
+                _completed_live_identity(completed)
             need(stable() is True, "snapshot_window_protected_state_unavailable")
             return result
         destination = backup_window(BACKUP_ROOT, window_id)
+        if action in ("park-completed", "return-completed-names"):
+            return _completed_park_archive(destination, stable=stable, authorization=authorization,
+                                           return_names=action == "return-completed-names")
         host = HostWindow(destination)
-        with WindowLock(host.journal_dir):
+        completed = _completed_intent(destination)
+        if completed is not None:
+            need(completed_lock, "snapshot_completed_lock_required")
+            old_stable = stable
+            def stable():
+                return _completed_cold_stable(completed, old_stable)
+            need(stable() is True, "snapshot_completed_guard_changed")
+        if completed is not None:
+            from a6_operational_baseline import _completed_existing_lock
+            lock_path = host.journal_dir / "a6-window.lock"
+            parent = host.journal_dir.lstat()
+            need(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0
+                 and stat.S_IMODE(parent.st_mode) == 0o700, "snapshot_completed_cold_lock_parent_untrusted")
+            try:
+                fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                os.close(fd)
+            except FileExistsError:
+                pass
+            cold_guard = _completed_existing_lock(lock_path, 0)
+        else:
+            cold_guard = WindowLock(host.journal_dir)
+        with cold_guard as cold_lock:
+            if completed is not None:
+                prior_stable = stable
+                def stable():
+                    parent_now = host.journal_dir.lstat()
+                    return (parent_now.st_dev == parent.st_dev and parent_now.st_ino == parent.st_ino
+                            and stat.S_ISDIR(parent_now.st_mode) and parent_now.st_uid == 0
+                            and stat.S_IMODE(parent_now.st_mode) == 0o700 and cold_lock()
+                            and prior_stable())
+                need(stable() is True, "snapshot_completed_cold_lock_changed")
             if action == "drain":
+                if completed is not None:
+                    _completed_holders_preflight(additional_name=(completed.get("additional") or {}).get("name"))
+                    _completed_capacity_preflight()
                 return host.drain(stable=stable)
             if action == "reopen":
                 return host.reopen(stable=stable)
             if action == "source":
+                extra_name = (completed.get("additional") or {}).get("name") if completed else None
+                before = _inspect(extra_name) if extra_name else None
                 host.seal_cold_source(host.production_source_audit, stable=stable)
                 host.read_source_baseline()
+                if extra_name:
+                    from a6_fresh_snapshot_emission import seal_completed_additional_holder_cold
+                    seal_completed_additional_holder_cold(destination, completed_window=completed["completedWindow"],
+                        volume=DATOMIC_VOLUME, holder_before=before, holder_after=_inspect(extra_name),
+                        cold_state=host.cold_for_snapshot(), stable=stable)
                 return {"quiescenceVerified": True, "sourceAuditSealed": True}
+            if action in ("submit", "seal", "finish") and completed is not None and "additional" in completed:
+                from a6_fresh_snapshot_emission import _checked_additional_cold, _check_additional_holder
+                cold = _checked_additional_cold(destination, DATOMIC_VOLUME, completed["completedWindow"])
+                _check_additional_holder(_inspect(completed["additional"]["name"]), cold["holder"], DATOMIC_VOLUME)
+                need(cold["coldState"] == host.cold_for_snapshot() and stable(),
+                     "snapshot_completed_additional_cold_changed")
             if action == "submit":
                 return submit_for_exact_read(destination, provider=provider, source_disk=policy["sourceDisk"],
                                              cold_state=host.cold_for_snapshot, stable=stable)
@@ -407,5 +1044,19 @@ def main(window_id, *, action="finish"):
                 return seal_completed(destination, provider=provider, source_disk=policy["sourceDisk"],
                                       cold_state=host.cold_for_snapshot, stable=stable, require_exact_read_window=True)
             need(action == "finish", "snapshot_window_action_invalid")
+            extra_name = (completed.get("additional") or {}).get("name") if completed else None
+            if extra_name:
+                from a6_fresh_snapshot_emission import (SEALED, fresh_status, finalize_completed_additional_holder)
+                # If the signed primary proof was already committed, only
+                # reverify it; never issue another snapshot or same proof.
+                if host.book.read(SEALED) is not None:
+                    result = fresh_status(destination, DATOMIC_VOLUME, provider, completed_window=completed["completedWindow"])
+                    host.cold_for_snapshot()
+                else:
+                    result = host.finish(provider=provider, source_disk=policy["sourceDisk"], policy_dir=POLICY_DIR,
+                                         pinned_key=policy["verifierPublicSha256"], stable=stable)
+                extra = finalize_completed_additional_holder(destination, completed_window=completed["completedWindow"],
+                    volume=DATOMIC_VOLUME, holder=_inspect(extra_name), provider=provider, stable=stable)
+                return {**result, "additionalHolderProofSha256": extra}
             return host.finish(provider=provider, source_disk=policy["sourceDisk"], policy_dir=POLICY_DIR,
                                pinned_key=policy["verifierPublicSha256"], stable=stable)

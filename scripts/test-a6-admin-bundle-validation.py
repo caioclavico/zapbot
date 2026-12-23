@@ -27,7 +27,7 @@ EXPECTED = (
     "a6_snapshot_backup.py", "a6_rollback_replacement.py", "a6_snapshot_archive_link.py",
     "a6_fresh_snapshot_emission.py", "a6_restore_disk_observation.py",
     "a6_snapshot_audit_coordinator.py", "a6_snapshot_operation_poll.py",
-    "a6_snapshot_window_producer.py", "a6_snapshot_window_host.py",
+    "a6_snapshot_window_producer.py", "a6_snapshot_window_host.py", "a6_snapshot_policy.py",
     "a6_panel_lineage_attestation.py", "a6_jvm_memory_recovery.py",
     "a6-operational-window.sh", "a6-hold-recovery.sh", "bundle-manifest.json",
 )

@@ -76,17 +76,43 @@ class ComputeRead:
         return self._get("zones/" + zone + "/disks/" + name)
 
 
-def _link(record, proof, failed_window):
-    return {"protocol": KIND, "failedWindow": failed_window, "window": record["window"],
+def origin_fields(*, failed_window=None, completed_window=None):
+    """A completed recovery is a different authority from an aborted cutover."""
+    _need((failed_window is None) != (completed_window is None),
+          "snapshot_archive_origin_required")
+    key, window = (("failedWindow", failed_window) if completed_window is None else
+                   ("completedRecoveryWindow", completed_window))
+    _need(isinstance(window, str) and bool(VALID_WINDOW.fullmatch(window)),
+          "snapshot_archive_origin_invalid")
+    return {key: window}
+
+
+def read_origin(document):
+    _need(isinstance(document, dict) and
+          len({"failedWindow", "completedRecoveryWindow"} & document.keys()) == 1,
+          "snapshot_archive_origin_required")
+    return origin_fields(failed_window=document.get("failedWindow"),
+                         completed_window=document.get("completedRecoveryWindow"))
+
+
+def origin_kwargs(document):
+    origin = read_origin(document)
+    return {"failed_window": origin["failedWindow"]} if "failedWindow" in origin else {
+        "completed_window": origin["completedRecoveryWindow"]}
+
+
+def _link(record, proof, failed_window=None, *, completed_window=None):
+    origin = origin_fields(failed_window=failed_window, completed_window=completed_window)
+    return {"protocol": KIND, **origin, "window": record["window"],
             "volume": record["volume"], "proofSha256": proof,
             "snapshotIdentitySha256": digest(record["snapshot"]),
             "previousSha256": record["previousSha256"], "restoredDiskId": record["restoreDiskId"]}
 
 
-def issue_linked(destination, *, failed_window, provider, source_disk_name, snapshot_name,
-                 restored_disk_name, restored_disk_zone, **observations):
-    _need(os.geteuid() == 0 and isinstance(failed_window, str) and bool(VALID_WINDOW.fullmatch(failed_window)),
-          "snapshot_archive_issuer_required")
+def issue_linked(destination, *, failed_window=None, completed_window=None, provider, source_disk_name,
+                 snapshot_name, restored_disk_name, restored_disk_zone, **observations):
+    _need(os.geteuid() == 0, "snapshot_archive_issuer_required")
+    origin = origin_fields(failed_window=failed_window, completed_window=completed_window)
     book = Book(destination)
     _need(book.read(LINK) is None, "snapshot_archive_link_already_exists")
     source = provider.disk(source_disk_name)
@@ -100,19 +126,19 @@ def issue_linked(destination, *, failed_window, provider, source_disk_name, snap
                     source=source, snapshot=snapshot, restored_disk=restored, **observations)
     record, proof = _load(destination, observations["volume"])
     _need(outcome["proofSha256"] == proof, "snapshot_archive_proof_divergent")
-    book.seal(LINK, _link(record, proof, failed_window))
+    book.seal(LINK, _link(record, proof, **origin_kwargs(origin)))
     return linked_status(destination, observations["volume"])
 
 
-def _bound(destination, volume, *, failed_window=None):
+def _bound(destination, volume, *, failed_window=None, completed_window=None):
     record, proof = _load(destination, volume)
     raw = Book(destination).read(LINK)
-    _need(isinstance(raw, dict) and isinstance(raw.get("failedWindow"), str)
-          and bool(VALID_WINDOW.fullmatch(raw["failedWindow"]))
-          and raw == _link(record, proof, raw["failedWindow"]),
+    origin = read_origin(raw)
+    _need(raw == _link(record, proof, **origin_kwargs(origin)),
           "snapshot_archive_link_missing_or_divergent")
-    if failed_window is not None:
-        _need(raw["failedWindow"] == failed_window, "snapshot_archive_wrong_window")
+    if failed_window is not None or completed_window is not None:
+        _need(origin == origin_fields(failed_window=failed_window, completed_window=completed_window),
+              "snapshot_archive_wrong_window")
     return record, proof
 
 
@@ -127,12 +153,14 @@ def linked_status(destination, volume):
 class ArchiveBinding:
     """Consume a root-owned link with a fresh authenticated retention observation."""
 
-    def __init__(self, destination, volume, failed_window, provider):
+    def __init__(self, destination, volume, failed_window=None, provider=None, *, completed_window=None):
         self.destination, self.volume = Path(destination), volume
-        self.failed_window, self.provider = failed_window, provider
+        self.origin = origin_fields(failed_window=failed_window, completed_window=completed_window)
+        self.failed_window, self.completed_window, self.provider = failed_window, completed_window, provider
+        _need(provider is not None, "snapshot_archive_provider_required")
 
     def proof(self, original):
-        record, proof = _bound(self.destination, self.volume, failed_window=self.failed_window)
+        record, proof = _bound(self.destination, self.volume, **origin_kwargs(self.origin))
         _need(record["previousSha256"] == source_fingerprint(original), "snapshot_archive_original_divergent")
         live = require_retained(self.destination, self.volume, self.provider.snapshot)
         _need(live["proofSha256"] == proof, "snapshot_archive_proof_divergent")
