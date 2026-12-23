@@ -200,14 +200,21 @@
         (for [occ (or thematic-occurrences [])
               :let [view (events/occurrence->event-view occ)
                     st (event-missions/occurrence-state events-edn (:occurrence-id occ))
-                    rem (event-schedule/remaining-ms occ agora-ms)]
-              :when view]
+                    rem (event-schedule/remaining-ms occ agora-ms)
+                    status (events/status-at view instant)
+                    seasonal? (events/seasonal? (:catalog-id occ))
+                    ready? (seq (event-missions/claim-ready (:catalog-id occ) st))
+                    grace? (and seasonal? ready? (event-schedule/seasonal-claimable? occ agora-ms))]
+              :when (and view (or (not seasonal?) (= "active" status) grace?))]
           (-> view
-              (assoc :status (events/status-at view instant)
-                     :available (= "active" (events/status-at view instant))
+              (assoc :status status
+                     :available (= "active" status)
                      :remaining-ms rem
                      :remaining-label (event-schedule/format-remaining rem)
-                     :missions (event-missions/project-missions (:catalog-id occ) st))))]
+                     :missions (event-missions/project-missions (:catalog-id occ) st))
+              (cond-> seasonal?
+                (assoc :claimable (boolean grace?)
+                       :claim-until (str (Instant/ofEpochMilli (event-schedule/seasonal-resgate-deadline occ)))))))]
     (vec (concat thematic legacy))))
 
 (defn snapshot

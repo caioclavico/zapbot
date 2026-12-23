@@ -38,7 +38,7 @@ async function renderOutbreak(event) {
 }
 
 async function buildEventCommand(plan, prefix = '!pk',
-  {now = Date.now, loadOpening = loadThematicOpeningByCatalogId, renderSurge = renderOutbreak} = {}) {
+  {now = Date.now, loadOpening = loadThematicOpeningByCatalogId, renderSurge = renderOutbreak, missions = null} = {}) {
   const planned = plan && (plan.eventoAtual || plan['evento-atual'] || plan.evento);
   const surge = Array.isArray(planned?.especies) && planned.especies.some(s => typeof s === 'string' && s.trim()) ? planned : null;
   const raw = plan && (plan.eventosTematicos || plan['eventos-tematicos']);
@@ -50,10 +50,20 @@ async function buildEventCommand(plan, prefix = '!pk',
     return (start == null || (typeof start === 'number' && start <= time)) &&
       (end == null || (typeof end === 'number' && end > time));
   }).slice(0, 7) : [];
-  const text = formatEventInfo({
+  let text = formatEventInfo({
     eventoAtual: surge,
     eventosTematicos: active.map(e => ({nome: label(e.nome), emoji: label(e.emoji, 5)}))
   }, prefix, time);
+  const seasonals = new Map([['natal-em-kanto-2026','natal'],['festival-da-virada-2026-2027','virada']]);
+  const details = active.filter(e => seasonals.has(e.id)).map(e => {
+    const end = e.fimMs ?? e['fim-ms'];
+    const hours = Number.isFinite(end) ? Math.max(0, Math.ceil((end-time)/3600000)) : null;
+    return '🎯 ' + label(e.nome) + (hours == null ? '' : ' · ' + hours + 'h restantes') + ': ' + prefix + ' missoes evento';
+  });
+  const pending = (Array.isArray(missions?.events) ? missions.events : [])
+    .filter(e => e && e.claimable === true && seasonals.has(e.id))
+    .map(e => '🎁 Resgate ' + label(e.nome || e.id) + ': ' + prefix + ' missoes evento resgatar ' + seasonals.get(e.id));
+  if (details.length || pending.length) text += '\n\n' + [...details,...pending].join('\n');
   for (const e of active) {
     const image = await Promise.resolve().then(() => loadOpening(e.id)).catch(() => null);
     if (image) return {text,image};

@@ -912,3 +912,38 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest resgate-natal-encerrado-seleciona-ocorrencia-correta
+  (async done
+    (let [original @http/cliente-jvm
+          jvm? http/jvm-configurado?
+          chamados (atom [])
+          message #js {:id #js {:_serialized "msg-natal"}
+                       :from "grupo@g.us" :author "ash@c.us"
+                       :reply (fn [& _] (p/resolved nil))}
+          missions #js {:daily #js {} :weekly #js {}
+                        :events #js [#js {:id "festival-dragoes" :status "active" :occurrenceId "outra"}
+                                     #js {:id "natal-em-kanto-2026" :status "ended" :claimable true :claimCommand "natal"
+                                          :occurrenceId "grupo:g:natal-em-kanto-2026:seasonal"}
+                                     #js {:id "festival-da-virada-2026-2027" :status "active" :claimable true :claimCommand "virada"
+                                          :occurrenceId "grupo:g:festival-da-virada-2026-2027:seasonal"}]}
+          client (clj->js {:getMissions (fn [_] (p/resolved missions))
+                          :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 7}))
+                          :claimEventMissions (fn [body]
+                                                (swap! chamados conj (js->clj body :keywordize-keys true))
+                                                (p/resolved #js {:ids #js ["natal-ovo"] :items #js [] :pending #js []}))})]
+      (set! http/jvm-configurado? (fn [] true))
+      (reset! http/cliente-jvm client)
+      (-> (isolado! (fn []
+                      (p/let [_ (http/executar message "missoes" "evento resgatar natal")
+                              _ (http/executar message "missoes" "evento resgatar virada")
+                              _ (http/executar message "missoes" "evento resgatar incorreto")]
+                        (is (= 2 (count @chamados)))
+                        (is (= "grupo:g:natal-em-kanto-2026:seasonal" (:occurrenceId (first @chamados))))
+                        (is (= "grupo:g:festival-da-virada-2026-2027:seasonal" (:occurrenceId (second @chamados))))
+                        (is (= "a" (:saveId (first @chamados)))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? jvm?)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))

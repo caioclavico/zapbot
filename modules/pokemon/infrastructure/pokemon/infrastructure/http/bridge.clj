@@ -664,7 +664,8 @@
                 (= path "/v1/thematic-events/tick")
                 (do (require-method! ex #{"POST"})
                     (let [body (read-body ex)
-                          agora (long-or-nil (g body "agoraMs" "agora"))
+                          agora (when allow-test-rng?
+                                  (long-or-nil (g body "agoraMs" "agora")))
                           chat-id (g body "chatId")
                           draw (long-or-nil (g body "draw"))
                           limit (or (long-or-nil (g body "limit")) 32)]
