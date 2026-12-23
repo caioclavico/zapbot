@@ -191,7 +191,8 @@
                              :recovery-catalog recovery-cat
                              :maintenance-dir maintenance-dir
                              :maintenance-token maintenance-token
-                             :before-resume! #(pokemon-schema/ensure-trainer-character! conn)
+                             :before-resume! #(do (pokemon-schema/ensure-trainer-character! conn)
+                                                   (pokemon-schema/ensure-raid-capture-frambo-item! conn))
                              ;; Audit read-only through the already-open writer connection.
                              ;; The route is maintenance-token protected and never creates a client.
                              :gym-audit! #(gym-audit/summarize (d/db conn)

@@ -106,8 +106,9 @@
     (is (<= com 90)))
   (let [painel (capture/chances-painel 40 true)]
     (is (= 60 (get painel "pokebola")))
-    (is (= 90 (get painel "grande-bola")))
-    (is (= 90 (get painel "ultra-bola")))))
+    ;; Baseline 5c335d1 usa bônus por bola antes do teto, não 90% fixos.
+    (is (= 74 (get painel "grande-bola")))
+    (is (= 87 (get painel "ultra-bola")))))
 
 (deftest captura-comuns-mais-faceis-que-lendarios-pos-batalha
   (let [c (capture/chance-base-pos-batalha
@@ -120,7 +121,8 @@
            (capture/chance-com-bola l "pokebola")))))
 
 (deftest eventos-catalogo-tematico-sem-doce-generico
-  (is (= 7 (count events/catalog)))
+  (is (= 7 (count (remove :seasonal events/catalog))))
+  (is (= 2 (count (filter :seasonal events/catalog))))
   (doseq [ev events/catalog]
     (is (seq (:tipos-favorecidos ev)))
     (is (seq (:familias-doce ev)))

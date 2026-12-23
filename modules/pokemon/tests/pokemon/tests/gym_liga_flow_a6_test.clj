@@ -4,6 +4,7 @@
             [datomic.client.api :as d]
             [odisseu.persistence.datomic :as persistence]
             [pokemon.application.bridge-tx :as tx]
+            [pokemon.application.bridge-reads :as reads]
             [pokemon.application.collection :as collection]
             [pokemon.application.gym :as gym-app]
             [pokemon.application.joy :as joy-app]
@@ -15,7 +16,11 @@
             [pokemon.application.writer :as writer]
             [pokemon.domain.gym :as gym]
             [pokemon.infrastructure.datomic.gym-store :as gym-store]
-            [pokemon.infrastructure.datomic.store :as store]))
+            [pokemon.infrastructure.datomic.store :as store]
+            [pokemon.infrastructure.http.bridge :as bridge]
+            [pokemon.infrastructure.http.json :as json])
+  (:import [java.net URI]
+           [java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers]))
 
 (def ^:private system "odisseu-liga-flow")
 (def ^:private storage-rel ".datomic-local/liga-flow")
@@ -367,3 +372,107 @@
     (is (= "2026-12-14" (:week (league/get-gym-season s chat fim-sp))))
     (is (empty? (:processed (league/tick! s fim-antigo))))
     (is (= fim-antigo (:fim-ms (gym/ajustar-calendario-temporada (assoc legado :closed? true)))))))
+
+(deftest virada-de-dois-territorios-nao-deixa-contador-fantasma
+  (let [s (fresh-store!) chat "grupo-267" player "ash" agora 1764558000000]
+    (trainer/bootstrap! s)
+    (trainer/create-trainer! s {:chat-id chat :player-id player})
+    (doseq [n ["A" "B" "C"]]
+      (collection/adicionar-pokemon! s chat player (mon n ["rock" "water"]) 80 nil))
+    (gym-app/set-gym-team! s chat player [0 1 2])
+    (gym-app/resolve-challenge!
+     s chat player {:operation-id "267-insignia" :gym-id "pedra" :venceu? true
+                    :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
+                    :pedra-roll 99 :nome "Ash" :modo "insignia" :agora agora})
+    (doseq [gid ["pedra" "agua"]]
+      (gym-app/resolve-challenge!
+       s chat player {:operation-id (str "267-" gid) :gym-id gid :venceu? true
+                      :dia "2026-12-01" :indices [0 1 2] :participacao {0 1}
+                      :pedra-roll 99 :nome "Ash" :modo "territorio" :agora agora}))
+    (is (= 2 (count (ports/list-gym-occupations-for-player s chat player))))
+    (is (= 2 (:gym-defense-count (reads/gyms-overview s chat player {}))))
+    (let [fim (:fim-ms (gym/semana-territorial agora))]
+      (is (= 1 (count (:processed (league/tick! s fim)))))
+      (is (empty? (ports/list-gym-occupations-for-player s chat player)))
+      (is (every? #(nil? (:ocupacao %)) (:gyms (reads/gyms-overview s chat player {}))))
+      (is (= 0 (:gym-defense-count (reads/gyms-overview s chat player {}))))
+      (is (= 0 (:player/gym-defense-count (d/pull (d/db (:conn s)) '[*]
+                                                    [:player/key (str chat "|" player)]))))
+      (is (empty? (:processed (league/tick! s (+ fim 1000))))))))
+
+(deftest contagem-real-isola-grupo-e-save-e-rejeita-underflow
+  (let [s (fresh-store!) chat "grupo-267-a" outro-grupo "grupo-267-b"
+        player "ash" agora 1764558000000
+        count-ui (fn [g p] (:gym-defense-count (reads/gyms-overview s g p {})))
+        cache! (fn [g p n]
+                 (d/transact (:conn s)
+                             {:tx-data [[:db/add [:player/key (str g "|" p)]
+                                         :player/gym-defense-count n]]}))
+        raw (fn [g p] (:player/gym-defense-count
+                       (d/pull (d/db (:conn s)) '[*] [:player/key (str g "|" p)])))
+        win! (fn [g gid modo suffix]
+               (gym-app/resolve-challenge!
+                s g player {:operation-id (str g "-" gid "-" modo "-" suffix)
+                            :gym-id gid :venceu? true :dia "2026-12-01"
+                            :indices [0 1 2] :participacao {0 1}
+                            :pedra-roll 99 :nome "Ash" :modo modo :agora agora}))
+        error-code (fn [f] (try (f) :ok (catch Exception ex (err/error-code ex))))]
+    (trainer/bootstrap! s)
+    (doseq [g [chat outro-grupo]]
+      (trainer/create-trainer! s {:chat-id g :player-id player})
+      (doseq [[n tipos] [["A" ["rock" "water"]] ["B" ["water" "electric"]] ["C" ["rock" "electric"]]]]
+        (collection/adicionar-pokemon! s g player (mon n tipos) 80 nil))
+      (gym-app/set-gym-team! s g player [0 1 2]))
+    (trainer/create-trainer! s {:chat-id chat :player-id "misty"})
+    (win! outro-grupo "pedra" "territorio" "b")
+    ;; Contador antigo alto no grupo A e outro grupo ocupado não impedem troca A/B.
+    (cache! chat player 1)
+    (is (= 0 (count-ui chat player)))
+    (is (= 1 (count-ui outro-grupo player)))
+    (let [server (bridge/start! {:store s :port 0 :token "test"})
+          client (HttpClient/newHttpClient)]
+      (try
+        (doseq [[g expected] [[chat 0] [outro-grupo 1]]]
+          (let [req (-> (HttpRequest/newBuilder (URI/create
+                                                  (str (:base-url server) "/v1/gyms?chatId=" g "&playerId=" player)))
+                        (.header "Authorization" "Bearer test")
+                        (.header "X-Actor-Player-Id" player)
+                        .GET .build)
+                res (.send client req (HttpResponse$BodyHandlers/ofString))
+                body (json/read-str (.body res))]
+            (is (= 200 (.statusCode res)))
+            (is (= expected (get-in body ["data" "gymDefenseCount"])))))
+        (finally (bridge/stop! server))))
+    (is (= :ok (error-code #(trainer/switch-save! s chat player "b"))))
+    (is (= 0 (raw chat player)))
+    (is (= "b" (ports/active-save-id s chat player)))
+    (trainer/switch-save! s chat player "a")
+    (doseq [gid ["pedra" "agua"]]
+      (win! chat gid "insignia" "unlock")
+      (win! chat gid "territorio" "a"))
+    (is (= 2 (count-ui chat player)))
+    (is (= 0 (count-ui chat "misty")))
+    ;; Under-count não abre uma brecha para terceiro território nem troca de save.
+    (cache! chat player 0)
+    (is (= 2 (count-ui chat player)))
+    (is (= :gym_defense_pending (error-code #(trainer/switch-save! s chat player "b"))))
+    (is (= :gym_territory_limit (error-code #(win! chat "eletrico" "territorio" "third"))))
+    (is (nil? (ports/get-gym-occupation s chat "eletrico")))
+    (league/abandon! s (writer/freeze-writer s chat player)
+                     {:operation-id "267-abandona" :gym-id "pedra" :agora (+ agora 1000)})
+    (is (= 1 (raw chat player)))
+    (is (= 1 (count-ui chat player)))
+    ;; Ocupação histórica em outro save continua uma posse do treinador/grupo.
+    ;; Só a fixture descartável simula a recuperação antiga: não muda a regra do dono.
+    (d/transact (:conn s)
+                {:tx-data [[:db/add [:gym-occupation/key (str chat "|agua")]
+                            :gym-occupation/save-id "b"]]})
+    (cache! chat player 0)
+    (is (= "b" (get-in (reads/gym-detail s chat player "agua" {}) [:gym :ocupacao :save-id])))
+    (is (= 1 (count-ui chat player)))
+    (is (= :gym_defense_pending (error-code #(trainer/switch-save! s chat player "b"))))
+    (is (= :not_gym_leader
+           (error-code #(league/abandon! s (writer/freeze-writer s chat player)
+                                        {:operation-id "267-alheio" :gym-id "agua" :agora (+ agora 2000)}))))
+    (is (= 1 (count-ui outro-grupo player)))
+    (is (= 1 (count-ui chat player)))))

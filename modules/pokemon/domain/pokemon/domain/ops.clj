@@ -43,10 +43,11 @@
      (true? frambo) (assoc :frambo true))))
 
 (defn encounter-frambo-prep-payload
-  [{:keys [battle-id]}]
+  [{:keys [battle-id frambo-item]}]
   (reward/canonicalize
-   {:battle-id (str battle-id)
-    :action "encounter-frambo-prep"}))
+   (cond-> {:battle-id (str battle-id)
+            :action "encounter-frambo-prep"}
+     (= "fruta-dourada" frambo-item) (assoc :frambo-item frambo-item))))
 
 (defn encounter-release-payload
   "Payload canônico de liberar selvagem após vitória (sem captura)."
@@ -242,9 +243,10 @@
    {:raid-id raid-id :kind "raid-release"}))
 
 (defn raid-frambo-prep-payload
-  [{:keys [raid-id]}]
+  [{:keys [raid-id frambo-item]}]
   (reward/canonicalize
-   {:raid-id raid-id :kind "raid-frambo-prep"}))
+   (cond-> {:raid-id raid-id :kind "raid-frambo-prep"}
+     (= "fruta-dourada" frambo-item) (assoc :frambo-item frambo-item))))
 
 (defn raid-turn-skip-payload
   [{:keys [raid-id expected-turn-index observed-turn-expires-at]}]

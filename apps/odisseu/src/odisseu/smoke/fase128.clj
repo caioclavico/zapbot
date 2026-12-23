@@ -3,6 +3,7 @@
   (:require [clojure.test :as test]
             [pokemon.tests.fase128-missions-candy-capture-test]
             [pokemon.tests.missions-a431-test]
+            [pokemon.tests.missions-rotation-test]
             [pokemon.tests.profile-a551-test]
             [pokemon.tests.capture-m33-test]))
 
@@ -10,6 +11,7 @@
   [& _]
   (let [summaries [(test/run-tests 'pokemon.tests.fase128-missions-candy-capture-test)
                    (test/run-tests 'pokemon.tests.missions-a431-test)
+                   (test/run-tests 'pokemon.tests.missions-rotation-test)
                    (test/run-tests 'pokemon.tests.profile-a551-test)
                    (test/run-tests 'pokemon.tests.capture-m33-test)]
         fails (reduce + 0 (map :fail summaries))

@@ -3,7 +3,8 @@
   Progresso só conta dentro da janela da ocorrência. Doces usam professor-cards."
   (:require [clojure.string :as str]
             [pokemon.domain.events :as events]
-            [pokemon.domain.profile :as profile]))
+            [pokemon.domain.profile :as profile]
+            [pokemon.domain.raid-gym-theme :as type-theme]))
 
 (defn occurrence-state
   "Estado do jogador para uma ocorrência (mapa strings)."
@@ -56,6 +57,9 @@
            (or (empty? need-families)
                (contains? need-families (str/lower-case (str (or family species ""))))))
 
+      :egg-hatch (= :egg-hatched type)
+      :captura-tipos (and (= :wild-captured type) (boolean (seq types)))
+
       (:raid-join :raid-participou)
       (and (#{:raid-joined :raid-won} type) true)
 
@@ -79,12 +83,27 @@
      (fn [s mission]
        (let [id (:id mission)
              meta (long (:meta mission 1))
-             cur (long (get-in s ["progresso" id] 0))]
-         (if (or (contains? premiados id)
+             cur (long (get-in s ["progresso" id] 0))
+             participation? (contains? #{"raid-join" "raid-participou"} (str (:acao mission)))
+             raid-id (when (and participation? (#{:raid-joined :raid-won} (:type action)))
+                       (second (:source action)))
+             already? (and raid-id
+                           (or (some #{raid-id} (get-in s ["raid-participations" id]))
+                               (and (= :raid-won (:type action)) (:joined-in-occurrence? action))))]
+         (if (or already? (contains? premiados id)
                  (>= cur meta)
                  (not (action-matches? mission action)))
            s
-           (assoc-in s ["progresso" id] (min meta (inc cur))))))
+           (if (= "captura-tipos" (:acao mission))
+             (let [types (->> (:types action)
+                              (filter string?)
+                              (map type-theme/normalize-type)
+                              (filter #(contains? type-theme/type-venues %)))
+                   seen (vec (take meta (distinct (concat (get-in s ["captured-types" id] []) types))))]
+               (-> s (assoc-in ["captured-types" id] seen)
+                     (assoc-in ["progresso" id] (count seen))))
+             (cond-> (assoc-in s ["progresso" id] (min meta (inc cur)))
+               raid-id (update-in ["raid-participations" id] (fnil conj []) raid-id))))))
      st
      (mission-defs catalog-id))))
 

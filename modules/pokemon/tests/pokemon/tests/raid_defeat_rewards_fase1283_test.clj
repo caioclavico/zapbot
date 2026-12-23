@@ -254,6 +254,9 @@
             (fight-until! s chat rid #{"vitoria" "derrota"}))
           ash (ports/get-save s chat "ash" "a")]
       (is (= 2 (count (:rewards last-atk))))
+      (doseq [pid ["ash" "misty"]]
+        (let [event (d/pull (d/db conn) '[*] [:mission-event/key (pr-str ["raid-won" rid pid "a"])])]
+          (is (= :raid-won (:type (edn/read-string (:mission-event/data-edn event)))))))
       (is (= "vitoria" (:fase raid)))
       (is (true? (:venceu last-atk)))
       (is (every? #(and (= 50 (:moedas %)) (= 6 (:pe %)) (= 6 (:xp-pokemon %)))
@@ -592,3 +595,28 @@
             (is (= persisted (read-state)))
             (is (= 50 (:coins (player-save))))
             (is (= 6 (:pe-raids (player-save))))))))))
+
+(deftest eligible-raid-participant-switches-save-before-victory
+  (let [{:keys [s conn]} (fresh! "win-switch")
+        chat "c-win-switch" rid "raid-win-switch"]
+    (boot! s chat "ash" mon-vitoria)
+    (boot! s chat "misty" mon-vitoria)
+    (open! s chat rid chefe-fraco)
+    (join-start! s chat rid ["ash" "misty"])
+    (d/transact conn {:tx-data [[:db/add [:raid/id rid] :raid/hp-chefe 40]]})
+    (with-redefs [raid/calcular-dano (fn [& _] {:dano 20 :multiplicador 1})]
+      (let [r (raid-app/get-raid s rid)
+            first-pid (:vez r)
+            req (fn [r op] {:chat-id chat :player-id (:vez r) :save-id "a"
+                            :raid-id rid :operation-id op
+                            :fence-generation (fence s chat (:vez r))
+                            :expected-turn-index (:turn-index r) :move-index 0 :agora-ms 10})]
+        (tx/raid-attack! s (req r "switch-first"))
+        (trainer/switch-save! s chat first-pid "b")
+        (let [r2 (raid-app/get-raid s rid)
+              result (tx/raid-attack! s (req r2 "switch-last"))]
+          (is (:venceu result))
+          (is (= 2 (count (:rewards result))))
+          (let [event (d/pull (d/db conn) '[*] [:mission-event/key (pr-str ["raid-won" rid first-pid "a"])])]
+            (is (= "a" (:save-id (edn/read-string (:mission-event/data-edn event))))))
+          (is (nil? (:mission-event/key (d/pull (d/db conn) '[*] [:mission-event/key (pr-str ["raid-won" rid first-pid "b"])])))))))))

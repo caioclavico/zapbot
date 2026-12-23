@@ -1,6 +1,7 @@
 (ns pokemon.infrastructure.datomic.mission-events
   "Enriquece a TX canônica antes do commit. Nenhum callback ou fila em memória."
   (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [datomic.client.api :as d]
             [pokemon.domain.battle :as battle]
             [pokemon.domain.errors :as err]
@@ -103,19 +104,31 @@
            (not (:already summary)) (not (:refreshed result)) (not (:refreshed summary)))
       (let [rid (or (:raid-id summary) (get-in result [:raid :raid-id]))]
         (assoc base :type :raid-joined
-               :source ["raid-join" rid (:player-id writer)]
+               :source ["raid-join" rid (:player-id writer) (:save-id writer)]
+               :values [rid]
                :raid-won? false))
 
-      (and (= kind "raid-attack") (:venceu? result))
-      (let [rid (or (get-in result [:raid :raid-id])
-                    (:raid-id summary)
-                    (:operation-receipt/id receipt))]
-        (assoc base :type :raid-won
-               :source ["raid-won" rid (:player-id writer)]
-               :raid-won? true)))))
+      (and (= kind "egg-hatch") (not (:duplicate result)) (= :hatched (get-in result [:egg :state])))
+      (assoc base :type :egg-hatched :source ["egg-hatched" (get-in result [:egg :egg-id])]))))
+
+(defn- raid-victory-events [writer built]
+  ;; The canonical reward receipts are the authoritative eligibility set, not
+  ;; the last-attacking player and not an arbitrary HTTP-provided list.
+  (let [rid (get-in built [:result :raid :raid-id])]
+    (when (and rid (get-in built [:result :venceu?]))
+      (for [r (:tx built)
+            :when (and (map? r) (= "raid-reward" (:operation-receipt/kind r))
+                       (= "vitoria" (:outcome (read-edn (:operation-receipt/summary r)))))
+            :let [[chat pid] (str/split (:operation-receipt/player-key r) #"\|" 2)
+                  slot (:operation-receipt/save-id r)]
+            :when (= chat (:chat-id writer))]
+        {:receipt-id (:operation-receipt/id r)
+         :event {:chat-id chat :player-id pid :save-id slot :type :raid-won
+                 :source ["raid-won" rid pid slot] :values [rid]
+                 :raid-won? true}}))))
 
 (defn- thematic-action [event]
-  (select-keys event [:type :types :values :family :species :raid-won?]))
+  (select-keys event [:type :types :values :family :species :raid-won? :source]))
 
 (defn- apply-thematic-progress
   "Atualiza missoes-eventos-edn para ocorrências ativas do chat (dentro da janela)."
@@ -124,6 +137,13 @@
     (let [agora (.toEpochMilli instant)
           occs (thematic/active-occurrences db (:chat-id event) agora)
           action (thematic-action event)
+          join-instant (when (= :raid-won (:type event))
+                         (let [[_ rid pid slot] (:source event)]
+                           (some (fn [source]
+                                   (let [e (d/pull db '[*] [:mission-event/key (pr-str source)])
+                                         data (when (:mission-event/key e) (read-edn (:mission-event/data-edn e)))]
+                                     (when (= slot (:save-id data)) (:instant data))))
+                                 [["raid-join" rid pid slot] ["raid-join" rid pid]])))
           events0 (thematic-progress/read-state (:save/missoes-eventos-edn save))]
       (when (seq occs)
         {:active-ids (mapv :occurrence-id occs)
@@ -133,29 +153,43 @@
            (if-not (event-missions/within-window? occ agora)
              edn
              (let [st0 (event-missions/occurrence-state edn (:occurrence-id occ))
+                   join-ms (when join-instant (.toEpochMilli (Instant/parse join-instant)))
+                   action (cond-> action
+                            (and join-ms (<= (:inicio-ms occ) join-ms) (< join-ms (:fim-ms occ)))
+                            (assoc :joined-in-occurrence? true))
                    st' (event-missions/apply-action st0 (:catalog-id occ) action)]
                (event-missions/upsert-occurrence-state edn (:occurrence-id occ) st'))))
           events0
           occs)}))))
 
-(defn attach
-  "Invocado somente pelo writer transacional com o resultado/recibo da ação.
-  Evento, progresso e recibo entram no mesmo d/transact da ação original."
-  [db writer built instant]
-  (let [receipt (some #(when (and (map? %) (:operation-receipt/id %)) %) (:tx built))
-        event (when receipt (source-event db writer built receipt))]
-    (if-not event built
-      (let [{:keys [chat-id player-id save-id]} event
+(defn- attach-one
+  [db built receipt event instant]
+  (let [{:keys [chat-id player-id save-id]} event
             sk (id/save-key chat-id player-id save-id)
             pk (id/player-key chat-id player-id)
             save (d/pull db '[*] [:save/key sk])
             player (d/pull db '[*] [:player/key pk])
             key (pr-str (:source event))
-            existing (d/pull db '[*] [:mission-event/key key])]
+            previous-key (when (#{:raid-joined :raid-won} (:type event))
+                           (pr-str (vec (take 3 (:source event)))))
+            previous (when previous-key (d/pull db '[*] [:mission-event/key previous-key]))
+            previous-event (when (:mission-event/key previous) (read-edn (:mission-event/data-edn previous)))
+            existing (d/pull db '[*] [:mission-event/key key])
+            legacy-same? (and previous-event
+                              (= (select-keys previous-event [:chat-id :player-id :save-id :type])
+                                 (select-keys event [:chat-id :player-id :save-id :type])))
+            ;; Passive entitlement belongs to the exact save already rewarded by
+            ;; the canonical raid transaction, even if its owner switched saves.
+            ;; Never use this exception for an actor-driven mission event.
+            raid-reward? (and (= :raid-won (:type event))
+                              (= "raid-reward" (:operation-receipt/kind receipt))
+                              (= pk (:operation-receipt/player-key receipt))
+                              (= save-id (:operation-receipt/save-id receipt)))]
         (when-not (:save/key save) (throw (err/error :save_not_found {:save-id save-id})))
-        (when-not (= save-id (:player/active-save-id player))
+        (when-not (or raid-reward? (= save-id (:player/active-save-id player)))
           (throw (err/error :stale_writer_fence {:player-id player-id :save-id save-id})))
-        (if (:mission-event/key existing)
+        (if legacy-same? built
+          (if (:mission-event/key existing)
           (let [old (read-edn (:mission-event/data-edn existing))]
             (when-not (= (select-keys event [:chat-id :player-id :save-id :type :source])
                          (select-keys old [:chat-id :player-id :save-id :type :source]))
@@ -177,7 +211,7 @@
                 updated (progress/apply-event
                          (read-edn (:save/missoes-diarias-edn save))
                          (read-edn (:save/missoes-semanais-edn save))
-                         (queries/trainer-level save-after) event)
+                         (queries/trainer-level save-after) (assoc event :instant instant))
                 thematic-edn (apply-thematic-progress db save-after event instant)
                 lookup [:save/key sk]
                 ;; O CAS do ator já está na TX; vencedor PvP pode ser o outro save.
@@ -186,11 +220,12 @@
                                     (:tx built))
                 tx (cond-> [{:mission-event/key key
                              :mission-event/save lookup
-                             :mission-event/operation (or (:db/id receipt) "mission-source-receipt")
-                             :mission-event/data-edn (pr-str event)}
-                            [:db/cas [:player/key pk] :player/active-save-id save-id save-id]
+                             :mission-event/operation (or (:db/id receipt) (str "mission-source-" (:operation-receipt/id receipt)))
+                             :mission-event/data-edn (pr-str event)}]
+                     (not raid-reward?)
+                     (into [[:db/cas [:player/key pk] :player/active-save-id save-id save-id]
                             [:db/cas [:player/key pk] :player/fence-generation
-                             (:player/fence-generation player) (:player/fence-generation player)]]
+                             (:player/fence-generation player) (:player/fence-generation player)]])
                      (not revision-cas?)
                      (conj [:db/cas lookup :save/revision (:save/revision save) (inc (:save/revision save 0))])
                      (:daily updated)
@@ -206,6 +241,18 @@
             (-> built
                 (update :tx #(into (mapv (fn [item]
                                           (if (= item receipt)
-                                            (assoc item :db/id (or (:db/id receipt) "mission-source-receipt")
+                                            (assoc item :db/id (or (:db/id receipt) (str "mission-source-" (:operation-receipt/id receipt)))
                                                    :operation-receipt/summary (pr-str summary)) item)) %) tx))
-                (assoc-in [:result :mission-event] key))))))))
+                (update-in [:result :mission-event] #(or % key))))))))
+
+(defn attach
+  "Eventos, progresso e recibos na mesma transação da ação original."
+  [db writer built instant]
+  (let [receipt (some #(when (and (map? %) (:operation-receipt/id %)) %) (:tx built))
+        regular (when receipt (source-event db writer built receipt))
+        fanout (raid-victory-events writer built)
+        base (if regular (attach-one db built receipt regular instant) built)]
+    (reduce (fn [b {:keys [receipt-id event]}]
+              (let [r (some #(when (and (map? %) (= receipt-id (:operation-receipt/id %))) %) (:tx b))]
+                (attach-one db b r event instant)))
+            base fanout)))

@@ -54,24 +54,29 @@ function roleFor(participants, ids) {
   return roles.size === 1 ? roles.values().next().value : inconsistent;
 }
 
-async function checkRole(chat, client, id) {
-  if (!identity(id)) return unavailable;
-  const current = roleFor(chat.participants, new Set([id]));
-  if (current !== null) return current;
-  if (typeof client?.getContactLidAndPhone !== 'function') return unavailable;
+async function verifiedAliases(client, id) {
+  if (!identity(id) || typeof client?.getContactLidAndPhone !== 'function') return null;
   const matches = await bounded(() => client.getContactLidAndPhone([id]), 1500);
-  if (!Array.isArray(matches) || matches.length !== 1) return unavailable;
+  if (!Array.isArray(matches) || matches.length !== 1) return null;
   const lid = serial(matches[0]?.lid), pn = serial(matches[0]?.pn);
   // Only the official mapping for this exact input. Do not guess by digits,
   // contact display name, prior admin record, or permission from another chat.
   if (!identity(lid) || !identity(pn) || !lid.endsWith('@lid') || !pn.endsWith('@c.us')
-      || (id !== lid && id !== pn)) return unavailable;
-  return roleFor(chat.participants, new Set([lid, pn])) ?? unavailable;
+      || (id !== lid && id !== pn)) return null;
+  return new Set([lid, pn]);
+}
+
+async function checkRole(chat, client, id) {
+  if (!identity(id)) return unavailable;
+  const current = roleFor(chat.participants, new Set([id]));
+  if (current !== null) return current;
+  const ids = await verifiedAliases(client, id);
+  return ids ? (roleFor(chat.participants, ids) ?? unavailable) : unavailable;
 }
 
 // Uses the same refresh primitive that the installed WhatsApp client uses
 // for group operations. No contact scan and no stale allow-list fallback.
-async function refreshedGroup(client, id) {
+async function refreshedGroup(client, id, independent = false) {
   const page = client?.pupPage;
   if (typeof page?.evaluate !== 'function') return null;
   let pending = inFlight.get(client);
@@ -79,7 +84,7 @@ async function refreshedGroup(client, id) {
     pending = new Map();
     inFlight.set(client, pending);
   }
-  if (pending.has(id)) return pending.get(id);
+  if (!independent && pending.has(id)) return pending.get(id);
   const request = bounded(() => page.evaluate(async (requested) => {
     const model = await window.WWebJS.getChat(requested, {getAsModel: false});
     const actual = model?.id?._serialized;
@@ -99,7 +104,7 @@ async function refreshedGroup(client, id) {
     }))};
   }, id), 1700).then(chat => serial(chat?.id) === id &&
       Array.isArray(chat.participants) && chat.participants.length > 0 ? chat : null);
-  pending.set(id, request);
+  if (!independent) pending.set(id, request);
   try { return await request; }
   finally { if (pending.get(id) === request) pending.delete(id); }
 }
@@ -120,22 +125,56 @@ async function inspectGroupAdmin(message, options = {}) {
   let actor = configured ? isAdmin : chat ? await checkRole(chat, message.client, actorId) : unavailable;
   if (actor === inconsistent) return {actor: unavailable, bot: unavailable, chat: null};
   if (actor === notAdmin) return {actor, bot: unavailable, chat};
-  if (!chat || actor === unavailable) {
+  let bot = chat && options.checkBot
+    ? await checkRole(chat, message.client, ownId) : unavailable;
+  // A negação atual ou metadados contraditórios não podem virar autorização
+  // por consulta alternativa. Apenas falta de confirmação permite refresh.
+  if (bot === inconsistent) return {actor, bot: unavailable, chat: null};
+  if (!chat || actor === unavailable || (options.checkBot && bot === unavailable)) {
     const fresh = await refreshedGroup(message.client, id);
-    if (!fresh) return {actor: unavailable, bot: unavailable, chat: null};
+    if (!fresh) return {actor, bot: bot === notAdmin ? notAdmin : unavailable, chat: null};
     actor = configured ? isAdmin : await checkRole(fresh, message.client, actorId);
     if (actor === inconsistent) actor = unavailable;
     if (actor !== isAdmin) return {actor, bot: unavailable, chat};
     // Preserve a real GroupChat instance for moderation methods when requested.
     if (!chat && options.checkBot) chat = await currentGroup(message, id);
     if (options.checkBot && !chat) return {actor, bot: unavailable, chat: null};
-    let bot = options.checkBot ? await checkRole(fresh, message.client, ownId) : unavailable;
+    bot = options.checkBot && bot !== notAdmin ? await checkRole(fresh, message.client, ownId) : bot;
     if (bot === inconsistent) bot = unavailable;
-    return {actor, bot, chat: chat ?? fresh};
+    return {actor, bot, chat: chat ?? fresh, participants: fresh.participants};
   }
-  let bot = options.checkBot ? await checkRole(chat, message.client, ownId) : unavailable;
-  if (bot === inconsistent) bot = unavailable;
-  return {actor, bot, chat};
+  return {actor, bot, chat, participants: chat?.participants};
 }
 
-module.exports = {inspectGroupAdmin, groupId};
+// Resolve only a member from the exact group snapshot used for authorization.
+// Never infer PN/LID equivalence from digits, names or another group.
+async function resolveGroupMember(message, verification, requested) {
+  const target = serial(requested);
+  const gid = serial(message?.fromMe ? message.to : message?.from);
+  if (!identity(target) || verification?.actor !== isAdmin || verification?.bot !== isAdmin
+      || !groupId(gid) || serial(verification.chat?.id) !== gid
+      || !Array.isArray(verification.participants)) return null;
+  const participants = verification.participants;
+  let matches = participants.filter(p => serial(p?.id) === target);
+  if (!matches.length) {
+    const aliases = await verifiedAliases(message.client, target);
+    if (!aliases) return null;
+    matches = participants.filter(p => aliases.has(serial(p?.id)));
+  }
+  return matches.length === 1 ? serial(matches[0].id) : null;
+}
+
+// A API de remoção pode retornar 200 mesmo com zero participantes resolvidos.
+// Só uma nova leitura oficial (mesmo grupo e ambos os aliases) permite anunciar.
+async function confirmGroupRemoval(message, verification, requested, member) {
+  const gid = serial(message?.fromMe ? message.to : message?.from);
+  if (!groupId(gid) || serial(verification?.chat?.id) !== gid
+      || verification.actor !== isAdmin || verification.bot !== isAdmin) return false;
+  const aliases = await verifiedAliases(message.client, serial(requested));
+  if (!aliases || !aliases.has(member)) return false;
+  const fresh = await refreshedGroup(message.client, gid, true);
+  return !!fresh && fresh.participants.every(p => identity(serial(p?.id)))
+      && !fresh.participants.some(p => aliases.has(serial(p?.id)));
+}
+
+module.exports = {inspectGroupAdmin, groupId, serial, resolveGroupMember, confirmGroupRemoval};

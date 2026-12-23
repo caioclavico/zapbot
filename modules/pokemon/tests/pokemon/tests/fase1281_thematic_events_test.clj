@@ -12,7 +12,8 @@
   (:import [java.time Instant]))
 
 (deftest catalogo-sete-eventos-com-missoes-e-doces-familia
-  (is (= 7 (count events/catalog)))
+  (is (= 7 (count (remove :seasonal events/catalog))))
+  (is (= 2 (count (filter :seasonal events/catalog))))
   (doseq [ev events/catalog]
     (is (seq (:missoes ev)) (:id ev))
     (is (seq (:familias-doce ev)) (:id ev))
@@ -26,7 +27,7 @@
   (is (not (events/fossil-family? "pikachu"))))
 
 (deftest recompensas-crescem-por-dificuldade-e-preservam-estado
-  (let [tiers (group-by :dificuldade (mapcat :missoes events/catalog))]
+  (let [tiers (group-by :dificuldade (mapcat :missoes (remove :seasonal events/catalog)))]
     (is (= #{:facil :media :dificil} (set (keys tiers))))
     (doseq [[lower higher] [[:facil :media] [:media :dificil]]
             a (tiers lower)

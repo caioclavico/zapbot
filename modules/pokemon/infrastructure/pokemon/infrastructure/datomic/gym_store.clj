@@ -12,6 +12,25 @@
 
 (declare territorial-followup-tx return-team-tx)
 
+(defn occupied-gym-ids
+  "Ocupações atuais do treinador no grupo, independentemente do slot ativo.
+  Histórico, insígnias e slots NPC sem player-key não são territórios."
+  [db player-key]
+  (mapv first
+        (d/q '[:find ?gym :in $ ?pk
+               :where [?o :gym-occupation/player-key ?pk]
+                      [?o :gym-occupation/gym-id ?gym]]
+             db player-key)))
+
+(defn defense-count-cas
+  "O contador denormalizado é somente um cache/guard de concorrência.
+   O valor novo vem das ocupações no mesmo snapshot + a transição de TX."
+  [db player-key count-after]
+  (let [player (d/pull db [:player/gym-defense-count] [:player/key player-key])]
+    [:db/cas [:player/key player-key] :player/gym-defense-count
+     (:player/gym-defense-count player)
+     (long count-after)]))
+
 (defn statistics-key [chat-id gym-id]
   (str chat-id "|" gym-id))
 
@@ -325,7 +344,7 @@
                                         {:gym-id gym-id
                                          :restante-ms (gym/protecao-restante-ms ocupacao agora)})))
                     (gym/assert-limite-territorial!
-                     (remove #(= gym-id %) (:territorios-atuais request)))
+                     (remove #(= gym-id %) (occupied-gym-ids db pk)))
                     (gym/validar-especializacao! g registros))
                 _ (when (and ocupacao
                              (= (:player-key ocupacao) pk)
@@ -409,15 +428,14 @@
                          :gym-occupation/revision expected-rev (inc expected-rev)]]
                 prev-defense-tx
                 (when (and ocupacao (not= (:player-key ocupacao) pk))
-                  (let [prev (id/parse-player-key (:player-key ocupacao))
-                        n (long (:player/gym-defense-count
-                                 (player-entity db (:chat-id prev) (:player-id prev)) 0))]
-                    [[:db/cas [:player/key (:player-key ocupacao)]
-                      :player/gym-defense-count n (max 0 (dec n))]]))
-                n-chal (long (:player/gym-defense-count
-                              (player-entity db chat-id player-id) 0))
+                  (let [prev-pk (:player-key ocupacao)
+                        remaining (remove #(= gym-id %) (occupied-gym-ids db prev-pk))]
+                    [(defense-count-cas db prev-pk (count remaining))]))
+                ;; Uma ocupação transferida entre saves do mesmo treinador não
+                ;; adiciona um segundo território. Limite é por treinador/grupo.
                 challenger-defense
-                [[:db/cas [:player/key pk] :player/gym-defense-count n-chal (inc n-chal)]]]
+                [(defense-count-cas db pk
+                                    (count (conj (set (occupied-gym-ids db pk)) gym-id)))]]
             {:tx (concat (or return-tx [])
                          (or prev-coins-tx []) occ-tx
                          (or prev-defense-tx []) challenger-defense)
@@ -699,8 +717,7 @@
                    {:player-key pk :nome (:nome ocupacao) :pontos pontos
                     :tipo :permanencia :agora agora :save-id save-id})
                   (:estado loaded))
-        n (long (:player/gym-defense-count
-                 (player-entity db chat-id player-id) 0))
+        remaining (remove #(= gym-id %) (occupied-gym-ids db pk))
         stats (build-statistics-tx
                {:statistics-entity statistics-entity
                 :chat-id chat-id :gym-id gym-id :agora agora
@@ -712,7 +729,7 @@
           (return-team-tx db ocupacao (gym/xp-permanencia ocupacao agora)
                           query-collection pokemon-entity-map)
           (clear-occupation-tx slot (inc (long (:gym-occupation/revision slot 0))))
-          [[:db/cas [:player/key pk] :player/gym-defense-count n (max 0 (dec n))]
+          [(defense-count-cas db pk (count remaining))
            [:db/cas [:save/key sk] :save/revision rev (inc rev)]]
           (or coin-tx [])
           (season-write loaded estado')

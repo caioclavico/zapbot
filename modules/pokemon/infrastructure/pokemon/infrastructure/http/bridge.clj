@@ -664,7 +664,8 @@
                 (= path "/v1/thematic-events/tick")
                 (do (require-method! ex #{"POST"})
                     (let [body (read-body ex)
-                          agora (long-or-nil (g body "agoraMs" "agora"))
+                          agora (when allow-test-rng?
+                                  (long-or-nil (g body "agoraMs" "agora")))
                           chat-id (g body "chatId")
                           draw (long-or-nil (g body "draw"))
                           limit (or (long-or-nil (g body "limit")) 32)]
@@ -1367,7 +1368,8 @@
                           save-id (g body "saveId" "save-id")
                           fence (long-or-nil (g body "fenceGeneration" "fence-generation"))
                           operation-id (g body "operationId" "operation-id")
-                          battle-id (g body "battleId" "battle-id")]
+                          battle-id (g body "battleId" "battle-id")
+                          frambo-item (g body "framboItem" "frambo-item")]
                       (when (or (str/blank? chat-id) (str/blank? player-id)
                                 (str/blank? save-id) (str/blank? operation-id)
                                 (nil? fence))
@@ -1381,7 +1383,8 @@
                                                  :save-id save-id
                                                  :fence-generation fence
                                                  :operation-id operation-id}
-                                          battle-id (assoc :battle-id battle-id)))))))
+                                          battle-id (assoc :battle-id battle-id)
+                                          frambo-item (assoc :frambo-item frambo-item)))))))
 
                 (= path "/v1/battles/start")
                 (do (require-method! ex #{"POST"})
@@ -1678,7 +1681,12 @@
                 (do (require-method! ex #{"GET"})
                     (let [limit (or (long-or-nil (g qs "limit")) 50)
                           half (max 1 (quot (long limit) 2))
-                          auto-events (or (raid-auto/pending-events store {:limit half}) [])
+                          ;; Não deixe ovos bloqueados ocuparem todo o lote da fila.
+                          ;; O Node ainda revalida os bloqueios antes de entregar.
+                          blocks (resolve-blocked-chat-ids platform-store [])
+                          auto-events (or (raid-auto/pending-events
+                                           store {:limit half
+                                                  :blocked-chat-ids (when (:ok blocks) (:ids blocks))}) [])
                           idle-events (or (ports/list-battle-idle-notifications
                                            store {:limit half}) [])
                           ;; Normaliza idle (:text/:texto) e auto (:texto) no mesmo shape.
@@ -1696,6 +1704,8 @@
                                     (assoc :eggId (or (:egg-id e) (:eggId e)))
                                     (or (:hatch-id e) (:hatchId e))
                                     (assoc :hatchId (or (:hatch-id e) (:hatchId e)))
+                                    (or (:save-id e) (:saveId e))
+                                    (assoc :saveId (or (:save-id e) (:saveId e)))
                                     (map? (:media e))
                                     (assoc :media
                                            (cond-> {:nome (get-in e [:media :nome])
@@ -2144,6 +2154,7 @@
                           fence (long-or-nil (g body "fenceGeneration" "fence-generation"))
                           operation-id (g body "operationId")
                           raid-id (g body "raidId" "raid-id")
+                          frambo-item (g body "framboItem" "frambo-item")
                           agora (long-or-nil (g body "agoraMs" "agora"))]
                       (when (or (str/blank? chat-id) (str/blank? player-id)
                                 (str/blank? save-id) (nil? fence)
@@ -2159,6 +2170,7 @@
                                                  :fence-generation fence
                                                  :operation-id operation-id}
                                           raid-id (assoc :raid-id raid-id)
+                                          frambo-item (assoc :frambo-item frambo-item)
                                           (some? agora) (assoc :agora-ms agora)))))))
 
                 (= path "/v1/joy")
@@ -2882,7 +2894,11 @@
                        {:limit 32
                         :blocked-chat-ids (:ids resolved)
                         :blocks-ok? (boolean (:ok resolved))}]
-                      ["joy" ports/joy-return-due! {:limit 32}]]]
+                      ["joy" ports/joy-return-due! {:limit 32}]
+                      ["egg-auto-hatch" ports/reconcile-egg-auto-hatch!
+                       {:limit 32
+                        :blocked-chat-ids (:ids resolved)
+                        :blocks-ok? (boolean (:ok resolved))}]]]
                (try
                  (sweep! store opts)
                  (catch Exception t
