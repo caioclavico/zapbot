@@ -36,8 +36,9 @@
   (let [{:keys [items candy]} (mission-prizes (:dificuldade mission))
         family (:familia-doce mission)]
     (cond-> (assoc (dissoc mission :familia-doce)
-                   :recompensas items :quantidade-doce candy)
-      family (assoc :doces {family candy}))))
+                   :recompensas (or (:recompensas mission) items)
+                   :quantidade-doce (or (:quantidade-doce mission) candy))
+      family (assoc :doces {family (or (:quantidade-doce mission) candy)}))))
 
 (def catalog
   "Definições estáveis. Janelas de ocorrência vivem no schedule/ocorrência (não no catálogo)."
@@ -147,10 +148,57 @@
                 {:id "raid-mistico" :nome "Raids difíceis" :meta 2 :dificuldade :dificil
                  :objetivo "Vencer 2 raids"
                  :acao "raid-win"}]
-      :bias-tipos 12}]))
+      :bias-tipos 12}
+     {:id "natal-em-kanto-2026"
+      :nome "Natal em Kanto" :emoji "🎄" :categoria "especial"
+      :seasonal true :claim-command "natal" :seasonal-window {:start "2026-12-23" :end "2026-12-30"}
+      :tipos-favorecidos #{"ice"} :bias-tipos 20
+      :familias-doce ["snorunt" "spheal"]
+      :missoes [{:id "natal-capturas" :nome "Neve em Kanto"
+                 :objetivo "Capturar 3 Pokémon do tipo Gelo" :acao "captura"
+                 :tipos ["ice"] :meta 3 :dificuldade :media
+                 :recompensas {"pokebola" 4 "grande-bola" 2 "fruta" 2}
+                 :quantidade-doce 0}
+                {:id "natal-ovo" :nome "Presente surpresa"
+                 :objetivo "Chocar 1 ovo (Pokémon entregue)" :acao "egg-hatch"
+                 :meta 1 :dificuldade :media
+                 :recompensas {"ultra-bola" 1 "fruta-dourada" 1}
+                 :familia-doce "snorunt" :quantidade-doce 2}
+                {:id "natal-raid" :nome "Reunião de Natal"
+                 :objetivo "Participar de 1 raid" :acao "raid-join"
+                 :meta 1 :dificuldade :facil
+                 :recompensas {"grande-bola" 2 "fruta-dourada" 1}
+                 :familia-doce "spheal" :quantidade-doce 2}]}
+     {:id "festival-da-virada-2026-2027"
+      :nome "Festival da Virada" :emoji "🎆" :categoria "especial"
+      :seasonal true :claim-command "virada"
+      :seasonal-window {:start "2026-12-30" :end "2027-01-04"}
+      :tipos-favorecidos #{"electric"} :bias-tipos 20
+      :familias-doce ["pikachu" "voltorb"]
+      :missoes [{:id "virada-evolucao" :nome "Nova jornada"
+                 :objetivo "Evoluir 1 Pokémon pelo comando de evolução" :acao "evolucao"
+                 :meta 1 :dificuldade :media
+                 :recompensas {"grande-bola" 2 "pedra-trovao" 1}
+                 :quantidade-doce 0}
+                {:id "virada-tipos" :nome "Novos horizontes"
+                 :objetivo "Capturar 3 tipos diferentes de Pokémon" :acao "captura-tipos"
+                 :meta 3 :dificuldade :media
+                 :recompensas {"pokebola" 4 "grande-bola" 2}
+                 :familia-doce "pikachu" :quantidade-doce 2}
+                {:id "virada-raid" :nome "Festa em equipe"
+                 :objetivo "Participar de 1 raid" :acao "raid-join"
+                 :meta 1 :dificuldade :facil
+                 :recompensas {"ultra-bola" 1}
+                 :familia-doce "voltorb" :quantidade-doce 2}]}]))
+
+(def christmas-id "natal-em-kanto-2026")
+(def new-year-id "festival-da-virada-2026-2027")
 
 (defn by-id [id]
   (some #(when (= id (:id %)) %) catalog))
+
+(defn seasonal? [catalog-id]
+  (true? (:seasonal (by-id catalog-id))))
 
 (defn status-at
   "upcoming|active|ended|inactive — inactive quando sem janela."
@@ -292,7 +340,11 @@
        "⏳ Duração: " duration-label "\n"
        "🎯 Complete missões exclusivas.\n"
        "🍬 Ganhe Doces Pokémon de famílias especiais.\n"
-       "🍓 Consiga Frutas Frambo e itens de captura.\n\n"
+       (cond
+         (= christmas-id (:id event)) "🎁 Até 2 Frambo Douradas por save. Resgate até 24h após o fim.\n"
+         (= new-year-id (:id event)) "🎁 Itens de captura e uma Pedra do Trovão. Resgate até 24h após o fim.\n"
+         :else "🍓 Consiga Frutas Frambo e itens de captura.\n")
+       "\n"
        "📜 Consulte:\n`!pk missoes evento`"))
 
 (def ^:private event-finales
@@ -324,6 +376,14 @@
 (defn announce-end-text
   [event]
   (cond
+    (= christmas-id (:id event))
+    (str "🎄 *NATAL EM KANTO TERMINOU!*\n\n"
+         "A neve deu lugar ao ritmo normal das caçadas. Obrigado por celebrar com Odisseu!\n"
+         "🎁 Resgate missões concluídas em até 24h com `!pk missoes evento resgatar natal`.")
+    (= new-year-id (:id event))
+    (str "🎆 *FESTIVAL DA VIRADA TERMINOU!*\n\n"
+         "Os fogos se despediram, mas a nova jornada continua. Obrigado por celebrar com Odisseu!\n"
+         "🎁 Resgate missões concluídas em até 24h com `!pk missoes evento resgatar virada`.")
     (= "noite-sombras" (:id event))
     (str "🌅 *AS SOMBRAS RECUARAM*\n"
          "_Noite das Sombras · Capítulo final_\n\n"

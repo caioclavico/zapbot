@@ -1623,8 +1623,10 @@
                                            #js {:filename "missao.png"}))]
           (envelope-jvm pedido texto img))
         (if eventos?
-          (let [ativos (filter #(or (= "active" (:status %))
-                                    (true? (:available %)))
+          (let [selector (not-empty (normalizar-missao-token (nth resto 2 nil)))
+                ativos (filter #(if selector
+                                  (and (= selector (or (:claim-command %) (:claimCommand %))) (true? (:claimable %)))
+                                  (or (= "active" (:status %)) (true? (:available %))))
                                (js->clj (or (.-events missoes) #js []) :keywordize-keys true))
                 ;; Preferir ocorrência temática (tem occurrence-id); legado Novo Recomeço não.
                 occ-id (some (fn [ev]
@@ -1632,7 +1634,8 @@
                              ativos)]
             (if-not occ-id
               (envelope-jvm pedido
-                            (str "🎉 Nenhum evento temático ativo para resgatar. "
+                            (str (if selector "🎁 Não há missão do evento selecionado disponível para resgatar. "
+                                           "🎉 Nenhum evento temático ativo para resgatar. ")
                                  "Consulte `" prefix " missoes evento`."))
               (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                       op-id (.stableOperationId jvm-transport (:requestId pedido)
@@ -3304,7 +3307,12 @@
                 (p/let [plano (desempenho/medir! ctx "pokemon_jvm_hunt_plan"
                                  #(.getHuntPlan jvm
                                     #js {:chatId chat-id :playerId player-id}))
-                        resposta (.buildEventCommand jvm-event-card plano (str config/prefix "pk"))]
+                        missoes (if (fn? (.-getMissions jvm))
+                                  (-> (.getMissions jvm #js {:chatId chat-id :playerId player-id})
+                                      (p/catch (fn [_] nil)))
+                                  (p/resolved nil))
+                        resposta (.buildEventCommand jvm-event-card plano (str config/prefix "pk")
+                                                      #js {:missions missoes})]
                   (envelope-jvm pedido (.-text resposta) (.-image resposta)))
 
                 "raid"

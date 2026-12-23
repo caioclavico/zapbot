@@ -176,3 +176,15 @@ test('missões mostram renovação, prontas, opcionais e resgate do período ant
   assert.match(daily, /Objetivo opcional/);
   assert.match(daily, /missoes diarias resgatar anterior/);
 });
+
+test('Natal encerrado mantém resgate explícito e mostra Frambo Dourada', () => {
+  const deadline = new Date(Date.now() + 3600000).toISOString();
+  const event = {id: 'natal-em-kanto-2026', nome: 'Natal em Kanto', status: 'ended',
+    claimable: true, claimCommand: 'natal', claimUntil: deadline, missions: [{nome: 'Presente', estado: 'completed',
+      meta: 1, progresso: 1, recompensas: {'fruta-dourada': 1}, doces: {snorunt: 2}}]};
+  const output = present.formatMissions({events: [event]}, 'evento');
+  assert.match(output, /NATAL EM KANTO/);
+  assert.match(output, /1 Frambo Dourada/);
+  assert.match(output, /missoes evento resgatar natal/);
+  assert.doesNotMatch(output, /Termina em/);
+});

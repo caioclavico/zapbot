@@ -5012,6 +5012,8 @@ function formatMissionRewards(mission) {
   const parts = [];
   const rewards = mission.recompensas || {};
   const qty = (id) => Number(rewards[id] || 0);
+  if (qty('pedra-trovao')) parts.push(qty('pedra-trovao') + ' Pedra do Trovão');
+  if (qty('fruta-dourada')) parts.push(qty('fruta-dourada') + ' Frambo Dourada');
   if (qty('fruta')) parts.push(`${qty('fruta')} Frambo`);
   if (qty('pokebola')) parts.push(`${qty('pokebola')} Poké Bolas`);
   if (qty('grande-bola')) parts.push(`${qty('grande-bola')} Grande Bolas`);
@@ -5030,14 +5032,20 @@ function formatMissionRewards(mission) {
 }
 
 function formatMissionEventList(events, prefix) {
-  const active = (events || []).filter((e) => e && (e.status === 'active' || e.available));
+  const active = (events || []).filter((e) => e && (e.status === 'active' || e.available || e.claimable));
   if (!active.length) return '🎉 Nenhum evento de missões ativo no momento.';
   const lines = [];
   for (const ev of active) {
     const title = `${ev.emoji || '🎉'} *${String(ev.nome || ev.id || '').toUpperCase()}*`;
     lines.push(title);
     const rem = ev.remainingLabel || ev['remaining-label'] || ev.remaining_label;
-    if (rem) lines.push(`⏳ Termina em ${rem}`);
+    if (rem && ev.status === 'active') lines.push(`⏳ Termina em ${rem}`);
+    const claimCommand = ev.claimCommand || ev['claim-command'];
+    if (claimCommand && ev.claimable) {
+      const deadline = Date.parse(ev.claimUntil || ev['claim-until']);
+      const minutes = Math.max(0, Math.ceil((deadline - Date.now()) / 60000));
+      if (Number.isFinite(deadline)) lines.push('🎁 Resgate vence em ' + Math.floor(minutes/60) + 'h ' + minutes%60 + 'min: ' + prefix + ' missoes evento resgatar ' + claimCommand);
+    }
     lines.push('', `${ev.emoji || '🎯'} *MISSÕES DO EVENTO*`, '');
     let i = 1;
     for (const mission of ev.missions || []) {
@@ -5080,6 +5088,8 @@ function formatMissionsSummary(data, prefix = '!pk') {
     `📅 Semanais: ${weeklyDone != null ? weeklyDone : '?'}/${weeklyTotal != null ? weeklyTotal : '?'} concluídas`
   ];
   lines.push(...missionTiming(data.daily, prefix + ' missoes diarias'), ...missionTiming(data.weekly, prefix + ' missoes semanais'));
+  const seasonalClaims = (data.events || []).filter(e => e && e.claimable && (e.claimCommand || e['claim-command']));
+  for (const e of seasonalClaims) lines.push('🎁 ' + (e.nome || 'Evento') + ': ' + prefix + ' missoes evento resgatar ' + (e.claimCommand || e['claim-command']));
   if (activeEvents.length) {
     const labels = activeEvents.map((e) => {
       const rem = e.remainingLabel || e['remaining-label'];
@@ -6029,6 +6039,9 @@ const HELP_TOPICS = {
       `\`${p} missoes\` · \`${p} missoes diaria|semanal|evento\``,
       `\`${p} missoes resgatar\` — quando completo`,
       '',
+      'Alias: ' + p + ' evento.',
+      'Natal: ' + p + ' missoes evento resgatar natal',
+      'Virada: ' + p + ' missoes evento resgatar virada (até 24h após o término).',
       'Surtos aumentam encontros de certas espécies enquanto ativos.',
       'Recompensas de missão vão à mochila / pendências.'
     ].join('\n')

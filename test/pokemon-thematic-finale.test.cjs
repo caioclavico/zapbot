@@ -91,3 +91,24 @@ test('abertura sem imagem local utilizável retorna null para mandar só a legen
     assert.equal(await loadThematicEventArtwork(startKind, startId, { read }), null);
   }
 });
+
+test('banners sazonais aprovados são PNG widescreen, somente na abertura/consulta', async () => {
+  const sharp = require('sharp');
+  const assets = new Map([
+    ['natal-em-kanto-2026','1057e545ec39b8f0bb5525d93c4d056fa812167857cb2691e4f77fd45e1e45be'],
+    ['festival-da-virada-2026-2027','05f1159b5f1baa4e6f01179a749c12526acdd5e8bb164ac17414862ef46c9b51'],
+  ]);
+  for (const [id, digest] of assets) {
+    const oid = 'thematic-start:group@g.us:' + id + ':seasonal';
+    const image = await loadThematicEventArtwork('thematic-event-started', oid);
+    assert.equal(image.mimeType,'image/png');
+    assert.equal(image.filename,id+'-abertura.png');
+    const bytes = Buffer.from(image.base64,'base64');
+    assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'), digest);
+    const meta = await sharp(bytes).metadata();
+    assert.deepEqual([meta.width,meta.height],[1600,900]);
+    assert.equal(await loadThematicEventArtwork('thematic-event-ended',oid.replace('thematic-start','thematic-end')),null);
+    assert.equal(await loadThematicEventArtwork('thematic-event-started',oid.replace(':seasonal',':1234')),null);
+    assert.equal(await loadThematicEventArtwork('thematic-event-started',oid,{read:async()=>Buffer.alloc(100)}),null);
+  }
+});

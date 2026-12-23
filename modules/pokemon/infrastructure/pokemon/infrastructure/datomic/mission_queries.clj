@@ -49,7 +49,7 @@
   (let [save (:save ctx)
         agora (.toEpochMilli instant)
         occs (when (events/thematic-events-enabled?)
-               (thematic/active-occurrences db chat agora))]
+               (thematic/mission-occurrences db chat agora))]
     (merge (catalog/snapshot (state save :save/missoes-diarias-edn)
                              (state save :save/missoes-semanais-edn)
                              (thematic-progress/read-state (:save/missoes-eventos-edn save))
