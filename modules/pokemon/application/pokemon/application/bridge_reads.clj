@@ -574,14 +574,17 @@
                               (capture/chance-base-pos-batalha
                                poke-o (get-in battle [:status :o]) seq-cap)))
             aguardando? (boolean (:aguardando-captura? battle))
-            frambo-prep? (boolean (:frambo-preparada battle))
+            frambo-item (capture/fruta-preparada battle)
+            frambo-prep? (some? frambo-item)
             frambo-qty (long (or (some #(when (= capture/frambo-item-id
                                                  (or (:item-id %) (get % "item-id")))
                                           (or (:qty %) (get % "qty")))
                                        inv)
                                  0))
+            frambo-dourada (long (or (some #(when (= capture/frambo-dourada-item-id (:item-id %))
+                                                (:qty %)) inv) 0))
             chances (when (and aguardando? chance-base)
-                      (capture/chances-painel chance-base frambo-prep?))
+                      (capture/chances-painel chance-base frambo-item))
             resolved (when poke-o (capture/resolver-raridade poke-o))]
         {:chat-id chat-id
          :player-id player-id
@@ -603,6 +606,8 @@
                   :tentativas-captura (long (:tentativas-captura battle 0))
                   :chance-base-captura chance-base
                   :frambo frambo-qty
+                  :frambo-dourada frambo-dourada
+                  :frambo-item frambo-item
                   :frambo-preparada frambo-prep?
                   :chances chances
                   :hp (:hp battle)
@@ -914,18 +919,20 @@
                   (let [chefe (:chefe raid)
                         raridade (or (:raridade chefe) (get chefe "raridade") "raro")
                         base (raid/chance-captura raridade)
-                        frambo? (boolean (:frambo-preparada cap))
+                        frambo-item (capture/fruta-preparada cap)
+                        frambo? (some? frambo-item)
                         chances
                         (into {}
                               (for [bola (keys capture/bolas)]
                                 [bola (capture/chance-com-bola-frambo
-                                       base bola frambo?
+                                       base bola frambo-item
                                        capture/chance-captura-maxima-raid)]))]
                     {:tentativas (long (:tentativas cap 0))
                      :max-tentativas raid/max-tentativas-captura
                      :capturou (boolean (:capturou cap))
                      :liberou (boolean (:liberou cap))
                      :frambo-preparada frambo?
+                     :frambo-item frambo-item
                      :chance-base base
                      :chances chances
                      :captura-expira (:captura-expira raid)}))
@@ -958,6 +965,8 @@
                                    (for [b (keys capture/bolas)]
                                      [b (inv-qty inv b)]))
                       :frambo (inv-qty inv capture/frambo-item-id)
+                      :frambo-dourada (inv-qty inv capture/frambo-dourada-item-id)
+                      :frambo-item (get-in dto [:captura :frambo-item])
                       :frambo-preparada (boolean (get-in dto [:captura :frambo-preparada]))
                       :chances (get-in dto [:captura :chances])
                       ;; Base kebab-free number — Node fallback se camelCase perder chaves.

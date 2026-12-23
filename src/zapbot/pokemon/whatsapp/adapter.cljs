@@ -893,9 +893,11 @@
   [jvm ctx pedido chat-id player-id player-name args-raid]
   (let [;; Poção máxima multi-token (`pocao maxima`, `pmax`, …) antes do 1º token só.
         potion (.resolveRaidPotionTokens jvm-present (clj->js (or args-raid [])))
-        sub (if potion
-              (.-sub potion)
-              (.resolveRaidSubcommand jvm-present (or (first args-raid) "")))
+        dourada-dupla? (and (#{"fruta" "frambo"} (str/lower-case (str (first args-raid))))
+                            (= "dourada" (str/lower-case (str (second args-raid)))))
+        sub (cond potion (.-sub potion)
+                  dourada-dupla? "fruta-dourada"
+                  :else (.resolveRaidSubcommand jvm-present (or (first args-raid) "")))
         ;; Preferir resto do scoped (pokemon_http) quando args-raid já veio sem o token de contexto.
         resto (if potion
                 (vec (drop (max 1 (int (or (.-consumed potion) 1))) args-raid))
@@ -1165,7 +1167,7 @@
                 (resposta))))))
 
       ;; fruta / frambo / fruta frambo — espelha caça selvagem: prepare + UI completa
-      (or (= "frambo" sub) (= "fruta" sub))
+      (contains? #{"frambo" "fruta" "fruta-dourada"} sub)
       (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
                            #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
               raid (.-raid raid-data)
@@ -1182,7 +1184,8 @@
                               :saveId (.-activeSaveId ativo)
                               :fenceGeneration (.-fenceGeneration ativo)
                               :operationId op-id
-                              :raidId (.-raidId raid)}))
+                              :raidId (.-raidId raid)
+                              :framboItem (if (= sub "fruta-dourada") "fruta-dourada" "fruta")}))
               ;; Re-fetch: chances reais + estoque após prepare (formatter compartilhado).
               raid-ui (desempenho/medir! ctx "pokemon_jvm_raid_active"
                          #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))]
@@ -2535,8 +2538,11 @@
                 (executar-liga! jvm ctx pedido chat-id player-id player-name "temporada" resto)
 
                 "ginasio"
-                (let [sub (.resolveGymSubcommand jvm-present (or (first resto) ""))
-                      args-gin (vec (rest resto))
+                (let [dourada-dupla? (and (#{"fruta" "frambo"} (str/lower-case (str (first resto))))
+                                          (= "dourada" (str/lower-case (str (second resto)))))
+                      sub (if dourada-dupla? "fruta-dourada"
+                              (.resolveGymSubcommand jvm-present (or (first resto) "")))
+                      args-gin (vec (drop (if dourada-dupla? 2 1) resto))
                       prefix-pk (str config/prefix "pk")
                       gym-id-de (fn [token]
                                   (let [id (.resolveGymId jvm-present (str (or token "")))]
@@ -2696,11 +2702,11 @@
                             (envelope-ginasio! ctx pedido (.formatGymTeamSaved jvm-present data prefix-pk) "team")))))
 
                     (contains? #{"pocao" "fruta" "fruta-dourada"} sub)
-                    (let [gym-id (str/lower-case (str (or (first args-gin) "")))
+                    (let [gym-id (gym-id-de (first args-gin))
                           n-str (second args-gin)
                           indice (when (and n-str (re-matches #"[1-3]" n-str))
                                    (dec (js/parseInt n-str 10)))]
-                      (when-not (gym-id-de gym-id)
+                      (when-not gym-id
                         (throw (erro-contrato "❓ Ginásio: pedra, agua, eletrico, planta, venenoso, psiquico, fogo ou terrestre.")))
                       (when (nil? indice)
                         (throw (erro-contrato
@@ -2896,7 +2902,7 @@
                                                  :mostrarEntrada true}))]
                             (envelope-turno pedido present img))))))))
 
-                "fruta"
+                ("fruta" "fruta-dourada")
                 (p/let [enc (desempenho/medir! ctx "pokemon_jvm_encounter"
                                #(.getEncounter jvm #js {:chatId chat-id :playerId player-id}))
                         encontro (.-encounter enc)]
@@ -2922,7 +2928,8 @@
                                         :saveId (.-activeSaveId ativo)
                                         :fenceGeneration (.-fenceGeneration ativo)
                                         :operationId op-id
-                                        :battleId (.-battleId encontro)}))
+                                        :battleId (.-battleId encontro)
+                                        :framboItem (if (= cmd "fruta-dourada") "fruta-dourada" "fruta")}))
                             enc2 (desempenho/medir! ctx "pokemon_jvm_encounter"
                                    #(.getEncounter jvm #js {:chatId chat-id :playerId player-id}))
                             texto (.formatCaptureMenu jvm-present enc2

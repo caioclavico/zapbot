@@ -84,7 +84,9 @@
                             [pid {:tentativas (long (:tentativas c 0))
                                   :capturou (boolean (:capturou c))
                                   :liberou (boolean (:liberou c))
-                                  :frambo-preparada (boolean (:frambo-preparada c))}])
+                                  :frambo-preparada (boolean (:frambo-preparada c))
+                                  :frambo-item (:frambo-item c)
+                                  :frambo-tentativa (:frambo-tentativa c)}])
                           capturas))]
       {:raid-id (:raid/id e)
        :chat-id (:raid/chat-id e)
@@ -1216,23 +1218,26 @@
         _ (when-not (raid/captura-pendente? raid player-id agora)
             (throw (err/error :raid_capture_unavailable {:player-id player-id})))
         cap (get-in raid [:capturas player-id])
-        _ (when (:frambo-preparada cap)
+        _ (when (capture/fruta-preparada cap)
             (throw (err/error :frambo_already_prepared {:player-id player-id})))
+        item (capture/validar-fruta (or (:frambo-item request) capture/frambo-item-id))
         sk (id/save-key chat-id player-id save-id)
         ;; Valida qty>=1 sem incluir o débito no TX (consumo só na captura).
-        _ (inventory-adjust-tx db sk capture/frambo-item-id -1)
+        _ (inventory-adjust-tx db sk item -1)
         rev (long (:save/revision save 0))
         cap-key (id/raid-capture-key (:raid-id raid) player-id)
         operation-id (:operation-id request)
         phash (:payload-hash request)
         tentativas (long (:tentativas cap 0))]
     {:tx [[:db/cas [:save/key sk] :save/revision rev (inc rev)]
-          {:raid-capture/key cap-key
-           :raid-capture/raid-id (:raid-id raid)
-           :raid-capture/player-id player-id
-           :raid-capture/tentativas tentativas
-           :raid-capture/capturou (boolean (:capturou cap))
-           :raid-capture/frambo-preparada true}
+          (cond-> {:raid-capture/key cap-key
+                   :raid-capture/raid-id (:raid-id raid)
+                   :raid-capture/player-id player-id
+                   :raid-capture/tentativas tentativas
+                   :raid-capture/capturou (boolean (:capturou cap))
+                   :raid-capture/frambo-preparada (= item capture/frambo-item-id)}
+            (= item capture/frambo-dourada-item-id) (assoc :raid-capture/frambo-item item
+                                                          :raid-capture/frambo-tentativa tentativas))
           {:operation-receipt/id operation-id
            :operation-receipt/kind "raid-frambo-prep"
            :operation-receipt/channel "gameplay"
@@ -1240,10 +1245,11 @@
            :operation-receipt/player-key (id/player-key chat-id player-id)
            :operation-receipt/save-id save-id
            :operation-receipt/summary
-           (pr-str {:raid-id (:raid-id raid) :frambo true})}]
+           (pr-str {:raid-id (:raid-id raid) :frambo true :frambo-item item})}]
      :result {:operation-id operation-id
               :duplicate false
               :frambo-preparada true
+              :frambo-item item
               :tentativas tentativas}}))
 
 (defn build-capture-tx
@@ -1260,11 +1266,11 @@
         bola (:bola request)
         chefe (:chefe raid)
         chance-base (raid/chance-captura (or (:raridade chefe) (get chefe "raridade")))
-        prepared? (boolean (get-in raid [:capturas player-id :frambo-preparada]))
-        ;; `:frambo true` no request permite operação combinada (prepare+uso).
-        frambo? (or prepared? (boolean (:frambo request)))
+        frambo-item (capture/fruta-para-tentativa (get-in raid [:capturas player-id])
+                                                (boolean (:frambo request)))
+        frambo? (some? frambo-item)
         chance (capture/chance-com-bola-frambo
-                chance-base bola frambo? capture/chance-captura-maxima-raid)
+                chance-base bola frambo-item capture/chance-captura-maxima-raid)
         ;; Produção: RNG local. Testes/smoke injetam `:roll` (0–99).
         ;; Bug 12.6: default antigo 100 ⇒ (< roll chance) sempre falso.
         roll (long (or (:roll request) (rand-int 100)))
@@ -1290,7 +1296,7 @@
                                :nivel (:nivel storage)})))
         item-tx (inventory-adjust-tx db sk bola -1)
         frambo-tx (when frambo?
-                    (inventory-adjust-tx db sk capture/frambo-item-id -1))
+                    (inventory-adjust-tx db sk frambo-item -1))
         add-tx (when sucesso?
                  (let [reg (-> chefe
                                (dissoc :id-pokemon)
@@ -1331,8 +1337,12 @@
                    :operation-receipt/save-id save-id
                    :operation-receipt/summary
                    (pr-str {:sucesso? sucesso? :chance chance :roll roll
-                            :frambo? frambo? :pointer-cleared liberar?
+                            :frambo? frambo? :frambo-item frambo-item :pointer-cleared liberar?
                             :tentativas (inc tentativas) :victory-reward victory-reward})}]
+                 (when-let [item (get-in raid [:capturas player-id :frambo-item])]
+                   [[:db/retract [:raid-capture/key cap-key] :raid-capture/frambo-item item]])
+                 (when-let [n (get-in raid [:capturas player-id :frambo-tentativa])]
+                   [[:db/retract [:raid-capture/key cap-key] :raid-capture/frambo-tentativa n]])
                  (or clear-ptr []))
      :result {:operation-id operation-id
               :duplicate false
@@ -1342,6 +1352,7 @@
               :victory-reward victory-reward
               :roll roll
               :frambo? frambo?
+              :frambo-item frambo-item
               :bola bola
               :tentativas (inc tentativas)
               :pointer-cleared (boolean liberar?)}}))
@@ -1387,6 +1398,10 @@
             (pr-str {:liberou? true
                      :pointer-cleared liberar?
                      :chefe-nome (or (:nome chefe) (get chefe "nome"))})}]
+          (when-let [item (get-in raid [:capturas player-id :frambo-item])]
+            [[:db/retract [:raid-capture/key cap-key] :raid-capture/frambo-item item]])
+          (when-let [n (get-in raid [:capturas player-id :frambo-tentativa])]
+            [[:db/retract [:raid-capture/key cap-key] :raid-capture/frambo-tentativa n]])
           (or clear-ptr []))
      :result {:operation-id operation-id
               :duplicate false

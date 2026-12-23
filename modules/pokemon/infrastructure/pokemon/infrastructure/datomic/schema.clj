@@ -49,7 +49,8 @@
    "migrations/pokemon/040-gym-league.edn"
    "migrations/pokemon/041-kanto-league.edn"
    "migrations/pokemon/042-gym-snapshot.edn"
-   trainer-character-migration])
+   trainer-character-migration
+   "migrations/pokemon/044-raid-capture-frambo-item.edn"])
 
 (def schema-meta-attr
   {:db/ident       :odisseu.schema/migration-id
@@ -103,3 +104,22 @@
                      (= :db.type/string (get-in attr [:db/valueType :db/ident]))
                      (= :db.cardinality/one (get-in attr [:db/cardinality :db/ident])))
         (throw (ex-info "trainer_character_schema_unconfirmed" {}))))))
+
+
+(defn ensure-raid-capture-frambo-item!
+  "Instala explicitamente o schema aditivo de fruta preparada antes de retomar."
+  [conn]
+  (let [id "pokemon/044-raid-capture-frambo-item"]
+    (when-not (applied? (d/db conn) id)
+      (when-not (applied? (d/db conn) "pokemon/043-trainer-character")
+        (throw (ex-info "raid_frambo_schema_prerequisite_missing" {})))
+      (install-one! conn "migrations/pokemon/044-raid-capture-frambo-item.edn"))
+    (let [db (d/db conn)]
+      (doseq [[ident tipo] [[:raid-capture/frambo-item :db.type/string]
+                            [:raid-capture/frambo-tentativa :db.type/long]]]
+        (let [attr (d/pull db '[:db/ident {:db/valueType [:db/ident]} {:db/cardinality [:db/ident]}] ident)]
+          (when-not (and (applied? db id)
+                         (= ident (:db/ident attr))
+                         (= tipo (get-in attr [:db/valueType :db/ident]))
+                         (= :db.cardinality/one (get-in attr [:db/cardinality :db/ident])))
+            (throw (ex-info "raid_frambo_schema_unconfirmed" {:attribute ident}))))))))

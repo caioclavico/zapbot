@@ -1045,3 +1045,97 @@
                        (set! http/jvm-configurado? original-config)
                        (reset! http/cliente-jvm original)
                        (done)))))))
+
+(deftest frambo-dourada-ginasio-usa-item-e-id-canônico
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          calls (atom [])
+          respostas (atom [])
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [payload _ opts]
+                                    (swap! respostas conj (if (string? payload) payload (.-caption opts)))
+                                    (p/resolved nil))}
+                      "pk" comando))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 3}))
+                   :healGym (fn [req]
+                              (swap! calls conj (js->clj req :keywordize-keys true))
+                              (p/resolved #js {:gymId (.-gymId req) :indice (.-indice req)
+                                               :antes 18 :depois 100 :item (.-item req)
+                                               :label "Fruta Dourada"}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "dourada-terra" "gym frambo-dourada terra 2")
+                     _ (executar "dourada-pedra" "gin frambo dourada brock 1")]
+               (is (= ["terrestre" "pedra"] (mapv :gymId @calls)))
+               (is (= ["fruta-dourada" "fruta-dourada"] (mapv :item @calls)))
+               (is (= [1 0] (mapv :indice @calls)))
+               (is (every? #(= 3 (:fenceGeneration %)) @calls))
+               (is (= 2 (count (distinct (map :operationId @calls)))))
+               (is (every? #(re-find #"18% → 100%" %) @respostas)))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest frambo-dourada-comandos-caçada-e-raid-usam-tipo-explícito
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          calls (atom [])
+          respostas (atom [])
+          estado (atom #{})
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [payload _ opts]
+                                    (swap! respostas conj (if (string? payload) payload (.-caption opts)))
+                                    (p/resolved nil))}
+                      "pk" comando))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 3}))
+                   :getEncounter (fn [_]
+                                   (p/resolved #js {:encounter #js {:battleId "e1"
+                                                                  :aguardandoCaptura true
+                                                                  :framboItem (when (@estado :wild) "fruta-dourada")
+                                                                  :framboPreparada (boolean (@estado :wild))
+                                                                  :framboDourada 1
+                                                                  :pokemonO #js {:nome "Mew" :raridade "mitico"}
+                                                                  :chanceBaseCaptura 3}}))
+                   :prepareEncounterFrambo (fn [req]
+                                             (swap! calls conj (js->clj req :keywordize-keys true))
+                                             (swap! estado conj :wild)
+                                             (p/resolved #js {:framboItem "fruta-dourada"}))
+                   :getActiveRaid (fn [_]
+                                    (p/resolved #js {:raid #js {:raidId "r1" :capturaPendente true
+                                                               :chefe #js {:nome "Mew"}}
+                                                     :capturaUi #js {:framboItem (when (@estado :raid) "fruta-dourada")
+                                                                     :framboPreparada (boolean (@estado :raid))
+                                                                     :framboDourada 1 :chanceBase 4}}))
+                   :raidFrambo (fn [req]
+                                 (swap! calls conj (js->clj req :keywordize-keys true))
+                                 (swap! estado conj :raid)
+                                 (p/resolved #js {:framboItem "fruta-dourada"}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "gold-wild" "frambo-dourada")
+                     _ (executar "gold-raid" "raid frambo dourada")]
+               (is (= ["fruta-dourada" "fruta-dourada"] (mapv :framboItem @calls)))
+               (is (= "e1" (:battleId (first @calls))))
+               (is (= "r1" (:raidId (second @calls))))
+               (is (every? #(= 3 (:fenceGeneration %)) @calls))
+               (is (= 2 (count (distinct (map :operationId @calls)))))
+               (is (every? #(re-find #"DOURADA PREPARADA" %) @respostas)))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))

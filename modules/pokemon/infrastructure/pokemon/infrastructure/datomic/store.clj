@@ -1104,7 +1104,9 @@
                                :capturou (boolean (:raid-capture/capturou x))
                                :liberou (boolean (:raid-capture/liberou x))
                                :frambo-preparada
-                               (boolean (:raid-capture/frambo-preparada x))}])))]
+                               (boolean (:raid-capture/frambo-preparada x))
+                               :frambo-item (:raid-capture/frambo-item x)
+                               :frambo-tentativa (:raid-capture/frambo-tentativa x)}])))]
         (raid-store/raid->map e parts caps edn-read present?)))))
 
 (defn- ensure-chat-raid-pointer!
@@ -2347,12 +2349,11 @@
                                             :capacidade (:capacidade storage)
                                             :excesso (:excesso storage)
                                             :nivel (:nivel storage)})))
-                     prepared-frambo? (boolean (:frambo-preparada state))
-                     request-frambo? (boolean (:frambo request))
-                     frambo? (or prepared-frambo? request-frambo?)
-                     ;; Consome Frambo na captura (prepare só marca; alinhado à raid).
+                     frambo-item (capture/fruta-para-tentativa state (boolean (:frambo request)))
+                     frambo? (some? frambo-item)
+                     ;; Consome somente a fruta selecionada na captura (prepare só marca).
                      frambo-tx (when frambo?
-                                 (inventory-adjust-ball-tx db sk capture/frambo-item-id -1))
+                                 (inventory-adjust-ball-tx db sk frambo-item -1))
                      ball-tx (into (or frambo-tx []) (inventory-adjust-ball-tx db sk bola -1))
                      tentativas-ant (long (:tentativas-captura state 0))
                      chance-base (or (:chance-base-captura state)
@@ -2366,7 +2367,7 @@
                                :sequencia-capturas (:sequencia-capturas save-m 0)
                                :chance-base chance-base
                                :bola bola
-                               :frambo frambo?
+                               :frambo frambo-item
                                :tentativas-anteriores tentativas-ant
                                :roll (:roll request)
                                :fuga-roll (:fuga-roll request)})
@@ -2382,7 +2383,9 @@
                                                :chance-base-captura chance-base
                                                :turn-index (inc turn-now)
                                                ;; bônus Frambo vale só para a tentativa atual
-                                               :frambo-preparada false)
+                                               :frambo-preparada false
+                                               :frambo-item nil
+                                               :frambo-tentativa nil)
                                   encerrado? (assoc :aguardando-captura? false
                                                     :phase :finished
                                                     :active? false
@@ -2422,10 +2425,12 @@
                                                :fugiu? (:fugiu? attempt)
                                                :bola bola
                                                :frambo? frambo?
+                                               :frambo-item frambo-item
                                                :chance (:chance attempt)
                                                :battle-id battle-id
                                                :tentativa (:tentativa attempt)})}]))
                      frambo-fields {:frambo frambo?
+                                    :frambo-item frambo-item
                                     :chances (:chances attempt)}
                      resultado
                      (cond
@@ -2643,8 +2648,9 @@
 
   (encounter-frambo-prepare! [_ writer-ctx request]
     (let [battle-id0 (:battle-id request)
+          item (capture/validar-fruta (or (:frambo-item request) capture/frambo-item-id))
           payload (ops/encounter-frambo-prep-payload
-                   {:battle-id (or battle-id0 "active")})
+                   {:battle-id (or battle-id0 "active") :frambo-item item})
           phash (ops/payload-hash payload)
           operation-id (:operation-id request)
           existing (receipt-entity (d/db conn) operation-id)]
@@ -2665,6 +2671,11 @@
                      be (battle-entity db battle-id)
                      _ (when-not (present? be)
                          (throw (err/error :encounter_not_found {:battle-id battle-id})))
+                     _ (when-not (and (= pk (:battle/player-key be))
+                                      (= (:save-id writer-ctx) (:battle/save-id be)))
+                         (throw (err/error :battle_save_mismatch
+                                           {:battle (:battle/save-id be)
+                                            :writer (:save-id writer-ctx)})))
                      state (->battle be)
                      _ (when-not (= player-id (:player-id state))
                          (throw (err/error :encounter_owner_mismatch
@@ -2673,11 +2684,11 @@
                      _ (when-not (:aguardando-captura? state)
                          (throw (err/error :encounter_not_ready
                                            {:battle-id battle-id})))
-                     _ (when (:frambo-preparada state)
+                     _ (when (capture/fruta-preparada state)
                          (throw (err/error :frambo_already_prepared
                                            {:battle-id battle-id})))
                      ;; Valida estoque sem debitar — consumo só na captura.
-                     _ (inventory-adjust-tx db sk capture/frambo-item-id -1)
+                     _ (inventory-adjust-tx db sk item -1)
                      save-m (->save save)
                      chance-base (or (:chance-base-captura state)
                                      (capture/chance-base-pos-batalha
@@ -2685,7 +2696,11 @@
                                       (get-in state [:status :o])
                                       (:sequencia-capturas save-m 0)))
                      next-state (assoc state
-                                       :frambo-preparada true
+                                       ;; Rollback legado nunca interpreta dourada como comum.
+                                       :frambo-preparada (= item capture/frambo-item-id)
+                                       :frambo-item (when (= item capture/frambo-dourada-item-id) item)
+                                       :frambo-tentativa (when (= item capture/frambo-dourada-item-id)
+                                                           (long (:tentativas-captura state 0)))
                                        :chance-base-captura chance-base)
                      rev (long (:save/revision save 0))
                      inv-now (query-inventory db sk)
@@ -2694,10 +2709,13 @@
                                                  inv-now)
                                            0))
                      summary {:frambo-preparada true
+                              :frambo-item item
                               :battle-id battle-id
                               :chance-base chance-base
-                              :chances (capture/chances-painel chance-base true)
-                              :frambo frambo-left}]
+                              :chances (capture/chances-painel chance-base item)
+                              :frambo frambo-left
+                              :frambo-dourada (long (or (some #(when (= capture/frambo-dourada-item-id (:item-id %))
+                                                                  (:qty %)) inv-now) 0))}]
                  {:tx [[:db/add [:battle/id battle-id] :battle/state-edn
                         (battle/encode-state-edn next-state)]
                        [:db/cas [:save/key sk] :save/revision rev (inc rev)]
@@ -4798,7 +4816,9 @@
 
 
   (raid-frambo-prepare! [_ writer-ctx request]
-    (let [payload (ops/raid-frambo-prep-payload request)
+    (let [item (capture/validar-fruta (or (:frambo-item request) capture/frambo-item-id))
+          request (assoc request :frambo-item item)
+          payload (ops/raid-frambo-prep-payload request)
           phash (ops/payload-hash payload)
           operation-id (:operation-id request)
           existing (receipt-entity (d/db conn) operation-id)]

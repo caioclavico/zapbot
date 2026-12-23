@@ -59,7 +59,7 @@
    "grande-bola" {:nome "Grande Bola" :emoji "🔵" :nao-venda :missoes :descricao "Bola de captura com chance maior que a da Pokébola comum."}
    "ultra-bola" {:nome "Ultra Bola" :emoji "🟡" :nao-venda :missoes :descricao "Bola de captura com chance maior que a da Grande Bola."}
    "fruta-dourada" {:nome "Fruta Frambo Dourada" :emoji "🌟" :nao-venda :diario
-                    :motivacao 100 :descricao "Dá +100 de motivação a um defensor no ginásio."}
+                    :motivacao 100 :descricao "Multiplica por 2,5 a chance de captura da próxima tentativa em caça ou raid (respeita o teto da bola; não acumula com outra fruta). Também recupera +100 pontos de motivação de um defensor do próprio ginásio, limitado a 100%."}
    "reviver" {:nome "Reviver" :emoji "💎" :nao-venda :missoes :descricao "Revive um Pokémon desmaiado e restaura todo o HP. Consome 1 unidade."}
    "catalisador-evolutivo" {:nome "Catalisador Evolutivo" :emoji "🧬" :nao-venda :missoes :descricao "Evolui Sinistea para Polteageist na opção especial."}
    "revestimento-metalico" {:nome "Revestimento Metálico" :emoji "🧬" :nao-venda :missoes :equipavel? true :descricao "Evolui Onix para Steelix ou Scyther para Scizor quando trocado segurando o item."}

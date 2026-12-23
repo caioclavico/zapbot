@@ -13,10 +13,15 @@
             [pokemon.domain.battle :as battle]
             [pokemon.domain.capture :as capture]
             [pokemon.domain.damage :as damage]
+            [pokemon.domain.errors :as err]
             [pokemon.domain.moves :as moves]
             [pokemon.domain.raid :as raid]
             [pokemon.domain.xp :as xp]
-            [pokemon.infrastructure.datomic.store :as store]))
+            [pokemon.infrastructure.datomic.store :as store]
+            [pokemon.infrastructure.http.bridge :as bridge]
+            [pokemon.infrastructure.http.json :as json])
+  (:import [java.net URI]
+           [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]))
 
 ;; ── helpers Datomic ──────────────────────────────────────────────────────────
 
@@ -336,3 +341,101 @@
               :bola "grande-bola" :chance-base 28 :roll 0 :fuga-roll 99})]
       (is (true? (:capturou? r)))
       (is (= 34 (:chance r)) "28 × 16/13 = 34"))))
+
+
+(deftest dourada-chance-e-tetos
+  (is (= 18 (capture/chance-com-bola-frambo 5 "ultra-bola" "fruta-dourada")))
+  (is (= 10 (capture/chance-com-bola-frambo 3 "ultra-bola" "fruta-dourada")))
+  (is (= 40 (capture/chance-com-bola-frambo 8 "ultra-bola" "fruta-dourada" 95)))
+  (is (= 20 (capture/chance-com-bola-frambo 4 "ultra-bola" "fruta-dourada" 95)))
+  (is (= 90 (capture/chance-com-bola-frambo 65 "pokebola" "fruta-dourada")))
+  (is (= 95 (capture/chance-com-bola-frambo 65 "ultra-bola" "fruta-dourada")))
+  (is (= "fruta" (capture/fruta-preparada {:frambo-preparada true})))
+  (is (nil? (capture/fruta-preparada {:frambo-item "fruta-dourada" :frambo-tentativa 0
+                                      :tentativas 1})))
+  (is (= "fruta" (capture/fruta-preparada {:frambo-preparada true :frambo-item "fruta-dourada"
+                                            :frambo-tentativa 0 :tentativas 1})))
+  (is (= "fruta-dourada" (capture/fruta-preparada {:frambo-item "fruta-dourada"
+                                                     :frambo-tentativa 1 :tentativas 1}))))
+
+(deftest dourada-caca-consumo-replay-e-sem-acumulo
+  (let [s (fresh)
+        chat "chat" player "ash"
+        squirtle {:nome "Squirtle" :hp 100 :ataque 60 :defesa 70 :atq-esp 60 :def-esp 65
+                  :veloc 50 :tipos ["water"] :nivel 10
+                  :golpes [{:nome-exibicao "Jato" :tipo "water" :poder 40 :classe :especial}]}
+        wild {:nome "Magikarp" :raridade "lendario" :hp 5 :ataque 10 :defesa 55
+              :atq-esp 15 :def-esp 20 :veloc 80 :tipos ["water"] :nivel 5
+              :golpes [{:nome-exibicao "Splash" :tipo "normal" :poder 0 :classe :status}]}
+        _ (reward-app/admin-seed-reward!
+           s {:operation-id "seed-balls" :chat-id chat :player-id player :save-id "a"
+              :item {:item-id "pokebola" :qty 5}})
+        _ (reward-app/admin-seed-reward!
+           s {:operation-id "seed-fruta" :chat-id chat :player-id player :save-id "a"
+              :item {:item-id "fruta" :qty 3}})
+        _ (collection/adicionar-pokemon! s chat player squirtle 100 nil)
+        _ (reward-app/admin-seed-reward!
+           s {:operation-id "seed-gold" :chat-id chat :player-id player :save-id "a"
+              :item {:item-id "fruta-dourada" :qty 1}})
+        bid "enc-gold"
+        _ (battle-app/start-wild-battle!
+           s chat player
+           {:operation-id "start-fb" :battle-id bid
+            :pokemon-x squirtle :pokemon-o wild
+            :hp-x 100 :hp-o 5 :collection-index 0})
+        _ (battle-app/confirm-turn!
+           s chat player
+           {:operation-id "win-fb" :battle-id bid
+            :expected-turn-index 0 :action :attack :move-index 0
+            :rng (assoc rng-hit :damage-var 10)})
+        qty (fn [item] (reduce + 0 (map :qty (filter #(= item (:item-id %))
+                                                        (ports/list-inventory s chat player "a")))))
+        common0 (qty "fruta") golden0 (qty "fruta-dourada") ball0 (qty "pokebola")
+        req {:operation-id "gold-prep" :battle-id bid :frambo-item "fruta-dourada"}
+        srv (bridge/start! {:store s :port 0 :token "test-wild-golden"})
+        prep (try
+               (let [http-req (-> (HttpRequest/newBuilder (URI/create (str (:base-url srv) "/v1/encounter/frambo")))
+                                  (.header "Authorization" "Bearer test-wild-golden")
+                                  (.header "Content-Type" "application/json")
+                                  (.POST (HttpRequest$BodyPublishers/ofString
+                                          (json/write-str (merge req {:chat-id chat :player-id player :save-id "a"
+                                                                     :fence-generation (:fence-generation (ports/get-player s chat player))}))))
+                                  (.build))
+                     response (.send (HttpClient/newHttpClient) http-req (HttpResponse$BodyHandlers/ofString))]
+                 (is (= 200 (.statusCode response)) (.body response))
+                 (let [data (get (json/read-str (.body response)) "data")]
+                   (is (= "fruta-dourada" (get data "framboItem")))
+                   (is (false? (get data "duplicate")))
+                   {:frambo-item (get data "framboItem") :chances (get data "chances")
+                    :chance-base (get data "chanceBase")}))
+               (finally (bridge/stop! srv)))
+        fail (fn [f] (try (f) :ok (catch Exception ex (err/error-code ex))))
+        capreq {:operation-id "gold-cap" :battle-id bid :bola "pokebola" :roll 99 :fuga-roll 99}]
+    (is (= "fruta-dourada" (:frambo-item prep)))
+    (is (= golden0 (qty "fruta-dourada")))
+    (is (true? (:duplicate (capture-app/encounter-frambo-prepare! s chat player req))))
+    (is (= :frambo_already_prepared
+           (fail #(capture-app/encounter-frambo-prepare! s chat player
+                    (assoc req :operation-id "gold-stack" :frambo-item "fruta")))))
+    (is (= :receipt_payload_mismatch
+           (fail #(capture-app/encounter-frambo-prepare! s chat player (assoc req :frambo-item "fruta")))))
+    (is (= :frambo_already_prepared
+           (fail #(capture-app/attempt-encounter-capture! s chat player
+                    (assoc capreq :operation-id "gold-inline-stack" :frambo true)))))
+    (is (= golden0 (qty "fruta-dourada")))
+    (is (= ball0 (qty "pokebola")))
+    (let [cap (capture-app/attempt-encounter-capture! s chat player capreq)]
+      (is (= "fruta-dourada" (:frambo-item cap)))
+      (is (= (get-in prep [:chances "pokebola"]) (:chance cap)))
+      (is (false? (:capturou? cap)))
+      (is (= (dec golden0) (qty "fruta-dourada")))
+      (is (= common0 (qty "fruta")))
+      (is (= (dec ball0) (qty "pokebola")))
+      (is (true? (:duplicate (capture-app/attempt-encounter-capture! s chat player capreq))))
+      (is (= (dec golden0) (qty "fruta-dourada")))
+      (is (= (dec ball0) (qty "pokebola")))
+      (let [next (capture-app/attempt-encounter-capture! s chat player
+                    (assoc capreq :operation-id "no-gold-next"))]
+        (is (nil? (:frambo-item next)))
+        (is (= (:chance-base prep) (:chance next)))
+        (is (= (dec golden0) (qty "fruta-dourada")))))))
