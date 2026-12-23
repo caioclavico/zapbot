@@ -46,6 +46,9 @@ DIAGNOSTIC_RECEIPT = "cold-source-diagnostic-receipt.json"
 DIAGNOSTIC_AUTH = "autorizar-diagnostico-frio-unico-a6"
 DIAGNOSTIC_KIND = "odisseu-a6-completed-recovery-diagnostic-once-v1"
 DIAGNOSTIC_ATTEMPT_KIND = "odisseu-a6-cold-diagnostic-only-v1"
+DIAGNOSTIC_V2_ATTEMPT_KIND = "odisseu-a6-cold-diagnostic-only-v2"
+DIAGNOSTIC_V2_KIND = "odisseu-a6-completed-recovery-diagnostic-once-v2"
+DIAGNOSTIC_V2_AUTH = "autorizar-diagnostico-frio-v2-a6"
 FAILED_WINDOW = Path("/home/caioclavico/.odisseu-a6-window/a6-window-checkpoint.json")
 COMPLETED_INTENT = "completed-recovery-maintenance-intent.json"
 COMPLETED_AUTH = "autorizar-manutenir-rollback-recuperacao-concluida-a6"
@@ -514,31 +517,42 @@ def _completed_additional(intent, *, inspect=_inspect, checkpoint=_completed_che
             "sourceFingerprint": source_fingerprint(doc)}
 
 
-def _diagnostic_claim_name(completed_window):
+def _diagnostic_claim_name(completed_window, *, v2=False):
     need(type(completed_window) is str and VALID_WINDOW.fullmatch(completed_window),
          "snapshot_diagnostic_recovery_invalid")
-    return "diagnostic-once-" + completed_window + ".json"
+    return ("diagnostic-once-v2-" if v2 else "diagnostic-once-") + completed_window + ".json"
 
 
-def _diagnostic_claim(verified, attempt):
+def _diagnostic_claim(verified, attempt, *, first_claim=None):
     provenance = verified["state"]["provenance"]
     aborted = verified.get("completedSnapshotAbortedReopen")
     evidence = (aborted or {}).get("evidence") or {}
+    v2 = attempt.get("kind") == DIAGNOSTIC_V2_ATTEMPT_KIND
     need(verified.get("verified") is True and provenance.get("kind") == "canonical-completed-recovery-v1"
          and type(aborted) is dict and set(aborted) == {"snapshotWindow","evidence"}
          and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(aborted["snapshotWindow"]))
          and evidence.get("completedWindow") == provenance["windowId"]
-         and evidence.get("snapshotAuthority") is False and evidence.get("diagnosticReceiptSha256") is None
+         and evidence.get("snapshotAuthority") is False
+         and (HASH.fullmatch(str(evidence.get("diagnosticReceiptSha256"))) if v2 else evidence.get("diagnosticReceiptSha256") is None)
          and verified.get("completedSnapshotReopen") is None
          and attempt["completedRecoveryWindow"] == provenance["windowId"] and attempt["window"] != aborted["snapshotWindow"],
          "snapshot_diagnostic_prior_abort_required")
-    return {"kind":DIAGNOSTIC_KIND,"completedWindow":provenance["windowId"],
+    claim = {"kind":DIAGNOSTIC_V2_KIND if v2 else DIAGNOSTIC_KIND,"completedWindow":provenance["windowId"],
             "priorBaselineSha256":verified["baselineSha256"],"priorAbortedWindow":aborted["snapshotWindow"],
             "priorAbortedEvidenceSha256":digest(evidence),"diagnosticWindow":attempt["window"],
             "attemptSha256":digest(attempt)}
+    if v2:
+        need(type(verified.get("sequence")) is int and verified["sequence"] >= 3 and type(first_claim) is dict
+             and first_claim.get("kind") == DIAGNOSTIC_KIND
+             and first_claim.get("completedWindow") == provenance["windowId"]
+             and first_claim.get("diagnosticWindow") == aborted["snapshotWindow"],
+             "snapshot_diagnostic_v2_prior_claim_unverified")
+        claim.update(priorSequence=verified["sequence"],priorDiagnosticReceiptSha256=evidence["diagnosticReceiptSha256"],
+                     priorDiagnosticClaimSha256=digest(first_claim))
+    return claim
 
 
-def _open_diagnostic_attempt(destination, *, verified, provider, source_disk, original, stable):
+def _open_diagnostic_attempt(destination, *, verified, provider, source_disk, original, stable, v2=False, authorization=""):
     """Reserve the only diagnostic for this completed recovery before any drain.
     This attempt has no snapshot name, nonce, operation/request ID or issuance authority.
     """
@@ -548,12 +562,23 @@ def _open_diagnostic_attempt(destination, *, verified, provider, source_disk, or
     need(os.geteuid() == 0 and stable() is True and not os.path.lexists(destination),
          "snapshot_diagnostic_begin_guard_unavailable")
     origin = _source(provider,source_disk)
-    attempt = {"kind":DIAGNOSTIC_ATTEMPT_KIND,"diagnosticOnly":True,"window":destination.name,
+    attempt = {"kind":DIAGNOSTIC_V2_ATTEMPT_KIND if v2 else DIAGNOSTIC_ATTEMPT_KIND,"diagnosticOnly":True,"window":destination.name,
                "startedAt":datetime.now(timezone.utc).isoformat(),
                "completedRecoveryWindow":verified["state"]["provenance"]["windowId"],
                "project":provider.project,"zone":provider.zone,"original":source_fingerprint(original)}
-    claim = _diagnostic_claim(verified,attempt)
-    claim_name = _diagnostic_claim_name(claim["completedWindow"])
+    first_claim = parent.read(_diagnostic_claim_name(attempt["completedRecoveryWindow"])) if v2 else None
+    claim = _diagnostic_claim(verified,attempt,first_claim=first_claim)
+    claim_name = _diagnostic_claim_name(claim["completedWindow"],v2=v2)
+    if v2:
+        need(authorization == DIAGNOSTIC_V2_AUTH + ":" + str(claim["priorSequence"]) + ":" + claim["priorBaselineSha256"] + ":" + claim["priorDiagnosticReceiptSha256"],
+             "snapshot_diagnostic_v2_authorization_invalid")
+        from a6_operational_baseline import ACTIVE_BASELINE,_private_root_file,_checked_seal
+        active = _checked_seal(_private_root_file(ACTIVE_BASELINE))
+        need(active["baselineSha256"] == claim["priorBaselineSha256"]
+             and active["sequence"] == claim["priorSequence"],"snapshot_diagnostic_v2_prior_baseline_changed")
+        _verify_prior_aborted_evidence(active,claim)
+        need(stable() is True and parent.read(_diagnostic_claim_name(claim["completedWindow"])) == first_claim,
+             "snapshot_diagnostic_v2_prior_claim_changed")
     need(parent.read(claim_name) is None and stable() is True, "snapshot_diagnostic_already_authorized_once")
     # Durable claim is intentionally irreversible; failure later never permits
     # another diagnostic by changing window name or reusing authorization.
@@ -571,17 +596,26 @@ def _open_diagnostic_attempt(destination, *, verified, provider, source_disk, or
 
 def _check_diagnostic_claim(destination, attempt, intent):
     need(set(attempt) == {"kind","diagnosticOnly","window","startedAt","completedRecoveryWindow","project","zone","original"}
-         and attempt["kind"] == DIAGNOSTIC_ATTEMPT_KIND and attempt["diagnosticOnly"] is True
+         and attempt["kind"] in (DIAGNOSTIC_ATTEMPT_KIND,DIAGNOSTIC_V2_ATTEMPT_KIND) and attempt["diagnosticOnly"] is True
          and attempt["window"] == destination.name and attempt["project"] == VM["project"]
          and attempt["zone"] == VM["zone"], "snapshot_diagnostic_attempt_unbound")
-    claim=Book(destination.parent).read(_diagnostic_claim_name(intent["completedWindow"]))
-    need(type(claim) is dict and set(claim) == {"kind","completedWindow","priorBaselineSha256","priorAbortedWindow",
-         "priorAbortedEvidenceSha256","diagnosticWindow","attemptSha256"}
-         and claim["kind"] == DIAGNOSTIC_KIND and claim["completedWindow"] == intent["completedWindow"]
+    v2=attempt["kind"] == DIAGNOSTIC_V2_ATTEMPT_KIND
+    parent=Book(destination.parent)
+    claim=parent.read(_diagnostic_claim_name(intent["completedWindow"],v2=v2))
+    keys={"kind","completedWindow","priorBaselineSha256","priorAbortedWindow","priorAbortedEvidenceSha256","diagnosticWindow","attemptSha256"}
+    if v2: keys |= {"priorSequence","priorDiagnosticReceiptSha256","priorDiagnosticClaimSha256"}
+    need(type(claim) is dict and set(claim) == keys
+         and claim["kind"] == (DIAGNOSTIC_V2_KIND if v2 else DIAGNOSTIC_KIND) and claim["completedWindow"] == intent["completedWindow"]
          and claim["priorBaselineSha256"] == intent["baselineSha256"] and claim["diagnosticWindow"] == attempt["window"]
          and claim["attemptSha256"] == digest(attempt) and HASH.fullmatch(str(claim["priorAbortedEvidenceSha256"]))
          and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(claim["priorAbortedWindow"]))
          and claim["priorAbortedWindow"] != attempt["window"], "snapshot_diagnostic_claim_unverified")
+    if v2:
+        first=parent.read(_diagnostic_claim_name(intent["completedWindow"]))
+        need(type(claim["priorSequence"]) is int and claim["priorSequence"] >= 3 and HASH.fullmatch(str(claim["priorDiagnosticReceiptSha256"]))
+             and type(first) is dict and first.get("kind") == DIAGNOSTIC_KIND
+             and first.get("diagnosticWindow") == claim["priorAbortedWindow"]
+             and digest(first) == claim["priorDiagnosticClaimSha256"],"snapshot_diagnostic_v2_prior_claim_unverified")
     return claim
 
 
@@ -736,7 +770,7 @@ def _aborted_cold_lock_identity(qdir):
     return ((parent.st_dev,parent.st_ino),(lock.st_dev,lock.st_ino))
 
 
-def _verified_prior_aborted_exit(prior_baseline, claim, before):
+def _verify_prior_aborted_evidence(prior_baseline, claim):
     """For a running JVM Docker may retain FinishedAt from the prior stop.
     Accept only the exact previous root-witnessed exit, never a date alone.
     """
@@ -748,7 +782,7 @@ def _verified_prior_aborted_exit(prior_baseline, claim, before):
          and previous["snapshotWindow"] == claim["priorAbortedWindow"]
          and digest(evidence) == claim["priorAbortedEvidenceSha256"]
          and evidence.get("snapshotAuthority") is False
-         and evidence.get("diagnosticReceiptSha256") is None,
+         and (evidence.get("diagnosticReceiptSha256") == claim.get("priorDiagnosticReceiptSha256")),
          "snapshot_aborted_prior_exit_unverified")
     parent_sha = prior_baseline.get("previousBaselineSha256")
     need(type(parent_sha) is str and HASH.fullmatch(parent_sha), "snapshot_aborted_prior_exit_unverified")
@@ -757,8 +791,11 @@ def _verified_prior_aborted_exit(prior_baseline, claim, before):
     parent = _checked_seal(raw_parent)
     need(str(parent_path) == prior_baseline.get("previousBaselinePath")
          and sha256_bytes(raw_parent) == parent_sha and parent["sequence"]+1 == prior_baseline["sequence"]
-         and parent.get("completedSnapshotAbortedReopen") is None
-         and parent.get("completedSnapshotReopen") is None,
+         and parent.get("completedSnapshotReopen") is None
+         and ((claim.get("kind") == DIAGNOSTIC_V2_KIND and prior_baseline["sequence"] == claim["priorSequence"]
+               and type(parent.get("completedSnapshotAbortedReopen")) is dict
+               and parent["completedSnapshotAbortedReopen"]["evidence"].get("diagnosticReceiptSha256") is None)
+              or (claim.get("kind") == DIAGNOSTIC_KIND and parent.get("completedSnapshotAbortedReopen") is None)),
          "snapshot_aborted_prior_exit_unverified")
     _verify_completed_origin(parent,HISTORICAL_ORIGIN)
     _verify_completed_origin(prior_baseline,HISTORICAL_ORIGIN)
@@ -770,8 +807,21 @@ def _verified_prior_aborted_exit(prior_baseline, claim, before):
     raw=_private_read(destination/"quiescence"/JOURNAL,512*1024)
     need(hashlib.sha256(raw).hexdigest() == evidence["reopenJournalSha256"],
          "snapshot_aborted_prior_exit_unverified")
-    exit_state=json.loads(raw)["events"][4]["exit"]
-    old_jvm=parent["state"]["jvm"]
+    if claim.get("kind") == DIAGNOSTIC_V2_KIND:
+        previous_attempt=Book(destination).read(ATTEMPT)
+        previous_receipt=Book(destination).read(DIAGNOSTIC_RECEIPT)
+        need(previous_attempt.get("kind") == DIAGNOSTIC_ATTEMPT_KIND
+             and type(previous_receipt) is dict and digest(previous_receipt) == claim["priorDiagnosticReceiptSha256"],
+             "snapshot_diagnostic_v2_prior_receipt_unverified")
+        summary=_check_diagnostic_summary(previous_receipt["summary"])
+        need(summary["status"] == "BLOCKED" and summary["unclassifiedBlocked"] > 0,
+             "snapshot_diagnostic_v2_prior_receipt_not_unclassified")
+    return json.loads(raw)["events"][4]["exit"],parent["state"]["jvm"]
+
+
+def _verified_prior_aborted_exit(prior_baseline,claim,before):
+    from a6_operational_baseline import _docker_timestamp
+    exit_state,old_jvm=_verify_prior_aborted_evidence(prior_baseline,claim)
     need(exit_state["containerId"] == before["containerId"] == old_jvm["containerId"]
          and exit_state["startedAt"] == old_jvm["startedAt"]
          and exit_state["restartCount"] == before["restartCount"] == old_jvm["restartCount"]
@@ -823,6 +873,8 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
         need(marker == {"attemptSha256":a_sha} and claim["priorAbortedWindow"] == prior_aborted.get("snapshotWindow")
              and claim["priorAbortedEvidenceSha256"] == digest(prior_aborted.get("evidence")),
              "snapshot_aborted_diagnostic_intent_invalid")
+        if claim.get("kind") == DIAGNOSTIC_V2_KIND:
+            _verify_prior_aborted_evidence(prior_baseline,claim)
     else:
         need(marker is None and started is None and receipt is None, "snapshot_aborted_diagnostic_intent_invalid")
     actual_names = {p.name for p in destination.iterdir()}
@@ -1257,13 +1309,13 @@ def main(window_id, *, action="finish", authorization=""):
     hold = github_hold()
     # Existing legacy attempts retain their old lock path. A completed-origin
     # attempt never uses the generic WindowLock which can create a new inode.
-    completed_actions = ("begin-completed", "begin-completed-both", "begin-completed-diagnostic", "park-completed", "return-completed-names")
+    completed_actions = ("begin-completed", "begin-completed-both", "begin-completed-diagnostic", "begin-completed-diagnostic-v2", "park-completed", "return-completed-names")
     completed_lock = action in completed_actions
     existing_intent = None
-    if action not in ("begin", "begin-completed", "begin-completed-both", "begin-completed-diagnostic"):
+    if action not in ("begin", "begin-completed", "begin-completed-both", "begin-completed-diagnostic", "begin-completed-diagnostic-v2"):
         existing_intent = _completed_intent(backup_window(BACKUP_ROOT, window_id))
         completed_lock = completed_lock or existing_intent is not None
-    if action == "begin-completed-diagnostic" or (existing_intent or {}).get("diagnosticOnly") is True:
+    if action in ("begin-completed-diagnostic","begin-completed-diagnostic-v2") or (existing_intent or {}).get("diagnosticOnly") is True:
         from a6_snapshot_archive_link import ComputeRead
         provider = ComputeRead(VM["project"],VM["zone"])
     else:
@@ -1285,7 +1337,7 @@ def main(window_id, *, action="finish", authorization=""):
                     and Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True) == release_path
                     and Book(POLICY_DIR).read("policy.json") == policy)
         need(stable() is True, "snapshot_window_protected_state_unavailable")
-        if action in ("begin", "begin-completed", "begin-completed-both", "begin-completed-diagnostic"):
+        if action in ("begin", "begin-completed", "begin-completed-both", "begin-completed-diagnostic", "begin-completed-diagnostic-v2"):
             need(isinstance(window_id, str) and NAME.fullmatch(window_id) and window_id.startswith("cold-"),
                  "snapshot_window_attempt_name_invalid")
             original = _inspect(ORIGINAL)
@@ -1296,13 +1348,13 @@ def main(window_id, *, action="finish", authorization=""):
                  "snapshot_window_runtime_not_open")
             destination = BACKUP_ROOT / window_id
             completed = None
-            if action in ("begin-completed", "begin-completed-both", "begin-completed-diagnostic"):
-                need(authorization == (DIAGNOSTIC_AUTH if action == "begin-completed-diagnostic" else COMPLETED_BOTH_AUTH if action == "begin-completed-both" else COMPLETED_AUTH),
+            if action in ("begin-completed", "begin-completed-both", "begin-completed-diagnostic", "begin-completed-diagnostic-v2"):
+                need((action == "begin-completed-diagnostic-v2" and authorization.startswith(DIAGNOSTIC_V2_AUTH + ":")) or (action != "begin-completed-diagnostic-v2" and authorization == (DIAGNOSTIC_AUTH if action == "begin-completed-diagnostic" else COMPLETED_BOTH_AUTH if action == "begin-completed-both" else COMPLETED_AUTH)),
                      "snapshot_completed_authorization_invalid")
                 from a6_operational_baseline import verify_active_baseline
                 verified = verify_active_baseline(expected_topology="canonical", need_groups=True)
                 completed = _completed_fields(verified, original)
-                if action in ("begin-completed-both", "begin-completed-diagnostic"):
+                if action in ("begin-completed-both", "begin-completed-diagnostic", "begin-completed-diagnostic-v2"):
                     completed["additional"] = _completed_additional(completed)
                 _completed_holders_preflight(additional_name=(completed.get("additional") or {}).get("name"))
                 _completed_capacity_preflight()
@@ -1310,20 +1362,21 @@ def main(window_id, *, action="finish", authorization=""):
             else:
                 need(authorization == "", "snapshot_completed_authorization_invalid")
                 origin = {"failed_window": _failed_window(original)}
-            if action == "begin-completed-diagnostic":
+            if action in ("begin-completed-diagnostic","begin-completed-diagnostic-v2"):
                 result = _open_diagnostic_attempt(destination,verified=verified,provider=provider,
-                                                  source_disk=policy["sourceDisk"],original=original,stable=stable)
+                                                  source_disk=policy["sourceDisk"],original=original,stable=stable,
+                                                  v2=action == "begin-completed-diagnostic-v2",authorization=authorization)
             else:
                 result = open_attempt(destination, provider=provider, source_disk=policy["sourceDisk"],
                                       original=original, stable=stable, **origin)
             b = Book(destination)
             b.seal(RUNTIME, {"attempt": digest(b.read(ATTEMPT)), "jvm": jvm["Id"], "node": node["Id"]})
             if completed is not None:
-                if action == "begin-completed-diagnostic":
+                if action in ("begin-completed-diagnostic","begin-completed-diagnostic-v2"):
                     completed["diagnosticOnly"] = True
                 b.seal(COMPLETED_INTENT, {**completed, "attemptSha256": digest(b.read(ATTEMPT))})
                 _completed_live_identity(completed)
-                if action == "begin-completed-diagnostic":
+                if action in ("begin-completed-diagnostic","begin-completed-diagnostic-v2"):
                     b.seal(DIAGNOSTIC_INTENT, {"attemptSha256":digest(b.read(ATTEMPT))})
                     need(_completed_intent(destination) == {**completed,"attemptSha256":digest(b.read(ATTEMPT))},
                          "snapshot_diagnostic_claim_unverified")

@@ -2067,7 +2067,8 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         original_provenance = baseline.verify_active_baseline(**verify_args)["state"]["provenance"]
         real_identity = snapshot._completed_live_identity
         fixtures={}
-        for day in (23,24):
+        first_claim=None
+        for day in (23,24,25):
             cold=f"cold-fixture-{day}"
             destination=self.host.window_state / cold
             destination.mkdir()
@@ -2080,17 +2081,18 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                      "project":snapshot.VM["project"],"zone":snapshot.VM["zone"],"snapshot":"odisseu-0231-cold-"+"a"*24,
                      "startedAt":f"2026-12-{day}T07:55:00+00:00"}
             claim=None
-            if day == 24:
+            if day >= 24:
                 del attempt["snapshot"]
-                attempt.update(kind=snapshot.DIAGNOSTIC_ATTEMPT_KIND,diagnosticOnly=True)
-                claim=snapshot._diagnostic_claim(verified,attempt)
+                attempt.update(kind=snapshot.DIAGNOSTIC_V2_ATTEMPT_KIND if day == 25 else snapshot.DIAGNOSTIC_ATTEMPT_KIND,diagnosticOnly=True)
+                claim=snapshot._diagnostic_claim(verified,attempt,first_claim=first_claim)
+                if day == 24:first_claim=claim
             dsha=snapshot.digest(attempt)
             intent["attemptSha256"]=dsha
             jvm=inspect(snapshot.ACTIVE)
             start=jvm["State"]["StartedAt"]
             previous={"containerId":jvm["Id"],"startedAt":start,"finishedAt":"0001-01-01T00:00:00Z",
                       "restartCount":0,"running":True,"pid":123,"exitCode":0}
-            if day == 24:previous["finishedAt"]=fixtures["cold-fixture-23"][1]["events"][4]["exit"]["finishedAt"]
+            if day >= 24:previous["finishedAt"]=fixtures[f"cold-fixture-{day-1}"][1]["events"][4]["exit"]["finishedAt"]
             stopped={**previous,"finishedAt":f"2026-12-{day}T07:59:01.123456789Z","running":False,"pid":0,"exitCode":143}
             events=[
                 {"kind":"snapshot_attempt_opened","attemptSha256":dsha},
@@ -2111,7 +2113,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             source={"id":"123","name":"fixture-disk","selfLink":GCE+f"projects/{attempt['project']}/zones/{attempt['zone']}/disks/fixture-disk"}
             rows={snapshot.ATTEMPT:attempt,snapshot.COMPLETED_INTENT:intent,ORIGIN:{"attempt":dsha,"origin":source,"requestId":"fixture"},
                   snapshot.RUNTIME:{"attempt":dsha,"jvm":jvm["Id"],"node":intent["live"]["node"]["id"]}}
-            if day == 24:
+            if day >= 24:
                 intent["diagnosticOnly"]=True
                 intent["additional"]={"name":"fixture-additional"}
                 rows[ORIGIN]={"attempt":dsha,"origin":source,"diagnosticOnly":True}
@@ -2120,7 +2122,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 started={"attemptSha256":dsha,"journalSha256":snapshot.digest(pre),"exitSha256":snapshot.digest(stopped),
                          "sourceManifestSha256":"a"*64}
                 from a6_post_v3_backup import diagnostic_audit_summary,COUNTS,CHECKS
-                summary=diagnostic_audit_summary({"status":"BLOCKED","blocked":0,"blockedReasons":{},
+                summary=diagnostic_audit_summary({"status":"BLOCKED","blocked":1,"blockedReasons":{"unclassified" if day == 24 else "partialV3Progress":1},
                      **{k:3 for k in COUNTS},**{k:True for k in CHECKS},"pokemonIdentityVerified":False})
                 rows[snapshot.DIAGNOSTIC_STARTED]=started
                 rows[snapshot.DIAGNOSTIC_RECEIPT]={**started,"summary":summary}
@@ -2128,7 +2130,8 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             class FakeBook:
                 def __init__(self,path):self.path=Path(path)
                 def read(self,key):
-                    if key == snapshot._diagnostic_claim_name(window):return claim
+                    if key == snapshot._diagnostic_claim_name(window):return claim if day == 24 else first_claim
+                    if key == snapshot._diagnostic_claim_name(window,v2=True):return claim if day == 25 else None
                     return fixtures.get(self.path.name,({},{}))[0].get(key)
             for name in rows: (destination/name).touch()
             (qdir/snapshot.JOURNAL).touch();(qdir/"a6-window.lock").touch()
@@ -2168,6 +2171,15 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                     with self.assertRaises(baseline.BaselineError):seal()
                     old_event["finishedAt"]=old_exit
                     provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
+                    if day == 25:
+                        prior_claim=first_claim
+                        first_claim={**first_claim,"attemptSha256":"e"*64}
+                        with self.assertRaises(baseline.BaselineError):seal()
+                        first_claim=prior_claim
+                        old_receipt=fixtures["cold-fixture-24"][0][snapshot.DIAGNOSTIC_RECEIPT]
+                        old_receipt["summary"]["unclassifiedBlocked"]=0
+                        with self.assertRaises(baseline.BaselineError):seal()
+                        old_receipt["summary"]["unclassifiedBlocked"]=1
                 # A source seal or unexpected evidence prevents even a read-only reseal.
                 source=destination/snapshot.COLD;source.touch()
                 with self.assertRaises(baseline.BaselineError): seal()
@@ -2178,14 +2190,14 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
                 self.assertTrue(seal()["sealed"])
                 self.assertTrue(seal()["idempotent"])
-                if day == 24:
+                if day >= 24:
                     self.assertTrue(provider.return_value.snapshot.call_count > 0)
                     self.assertTrue(all(call.args == ("odisseu-0231-cold-"+"a"*24,) for call in provider.return_value.snapshot.call_args_list))
             final=baseline.verify_active_baseline(**verify_args)
             self.assertNotIn("completedSnapshotReopen",final)
             self.assertFalse(final["completedSnapshotAbortedReopen"]["evidence"]["snapshotAuthority"])
             self.assertEqual(final["completedSnapshotAbortedReopen"]["evidence"]["diagnosticReceiptSha256"],
-                             snapshot.digest(rows[snapshot.DIAGNOSTIC_RECEIPT]) if day == 24 else None)
+                             snapshot.digest(rows[snapshot.DIAGNOSTIC_RECEIPT]) if day >= 24 else None)
             self.assertEqual(final["state"]["provenance"],original_provenance)
         self.assertEqual(self.host.mutating_commands,[])
 
