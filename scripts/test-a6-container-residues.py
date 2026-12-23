@@ -38,7 +38,11 @@ def container(name, image=HISTORIC_IMAGE, revision="c" * 40, running=False, **ex
 
 class Docker:
     def __init__(self, *containers):
-        self.containers = {c["id"]: c for c in containers}
+        self.containers = {}
+        self.images = {}
+        for item in containers:
+            self.containers[item["id"]] = item
+            self.images.setdefault(item["image"], {"tags": list(item["tags"]), "revision": item["revision"]})
         self.calls = []
         self.fail_rm = False
         self.mutate_after_plan = None
@@ -64,13 +68,16 @@ class Docker:
                 "HostConfig": {"RestartPolicy": {"Name": c["restart"]}},
                 "Config": {"Env": c["env"], "Labels": {}}, "Mounts": c["mounts"]}]))
         if verb == "image" and rest[0] == "inspect":
-            return self._ok(json.dumps([{"Id": rest[-1], "RepoTags": copy.copy(
-                next(c["tags"] for c in self.containers.values() if c["image"] == rest[-1])),
-                "Config": {"Labels": {"org.opencontainers.image.revision": next(
-                    c["revision"] for c in self.containers.values() if c["image"] == rest[-1])}}}]))
+            image = self.images.get(rest[-1])
+            if image is None:
+                return self._fail()
+            return self._ok(json.dumps([{"Id": rest[-1], "RepoTags": list(image["tags"]),
+                "Config": {"Labels": {"org.opencontainers.image.revision": image["revision"]}}}]))
         if verb == "diff":
             return self._ok("".join(line + "\n" for line in self.containers[rest[-1]]["diff"]))
         if verb == "rm":
+            if any(flag in rest for flag in ("-v", "-f", "--volumes", "--force")):
+                return self._fail()
             if self.fail_rm:
                 raise KeyboardInterrupt("processo morto durante rm")
             del self.containers[rest[-1]]
@@ -129,14 +136,19 @@ class ResidueResolutionTests(unittest.TestCase):
 
     def test_never_removes_live_active_rollback_unknown_or_data_bearing_containers(self):
         cases = {
-            "active": container("odisseu-a6-jvm-previous-a", running=True),
-            "rollback-image": container("odisseu-a6-jvm-previous-b", image=OLD_JVM),
-            "rollback-revision": container("odisseu-a6-jvm-previous-c", revision=PLAN["rollbackSha"]),
-            "candidate-revision": container("odisseu-a6-jvm-previous-d", revision=PLAN["imageSha"]),
+            "active": container("odisseu-a6-jvm-failed", running=True, image=NEW_JVM,
+                                revision=PLAN["imageSha"]),
+            "rollback-slot": container("odisseu-a6-jvm-previous", image=OLD_JVM,
+                                      revision=PLAN["rollbackSha"]),
+            "legacy-archive": container(
+                "odisseu-a6-jvm-previous-archived-janela-20261201-0502"),
             "unknown-revision": container("odisseu-a6-jvm-previous-e", revision="desconhecida"),
-            "restart": container("odisseu-a6-jvm-previous-f", restart="always"),
-            "layer-data": container("odisseu-a6-jvm-previous-g", diff=STUBS + ["A /data/datomic-local/db.sqlite"]),
-            "unknown-mount": container("odisseu-a6-jvm-previous-h", mounts=[
+            "restart": container("odisseu-a6-jvm-failed", restart="always", image=NEW_JVM,
+                                 revision=PLAN["imageSha"]),
+            "layer-data": container("odisseu-a6-jvm-failed", image=NEW_JVM, revision=PLAN["imageSha"],
+                                    diff=STUBS + ["A /data/datomic-local/db.sqlite"]),
+            "unknown-mount": container("odisseu-a6-jvm-failed", image=NEW_JVM, revision=PLAN["imageSha"],
+                                       mounts=[
                 {"Type": "volume", "Name": DATOMIC_VOLUME, "Source": "", "Destination": "/data/datomic-local",
                  "RW": True},
                 {"Type": "bind", "Name": "", "Source": "/etc", "Destination": "/etc", "RW": True}]),
@@ -200,6 +212,66 @@ class ResidueResolutionTests(unittest.TestCase):
         with self.assertRaisesRegex(DeployError, "residue_changed_before_removal"):
             residues.resolve(mutate, ["docker"], PLAN, self.evidence, True, residues.AUTHORIZATION)
         self.assertEqual(docker.commands("rm"), [])
+
+    def test_failed_candidate_is_removable_while_its_image_stays(self):
+        failed = container("odisseu-a6-jvm-failed", image=NEW_JVM, revision=PLAN["imageSha"],
+                           tags=["odisseu-jvm:candidate"])
+        docker = Docker(live(), failed)
+        report = self.resolve(docker, execute=False, authorization=None)
+        self.assertEqual(report["wouldRemove"], [failed["id"]])
+        self.assertEqual(report["commands"], [["docker", "rm", failed["id"]]])
+        self.assertNotIn("-v", report["commands"][0])
+        self.assertNotIn("--force", report["commands"][0])
+        self.assertNotIn(DATOMIC_VOLUME, report["commands"][0])
+        selected = report["selection"][0]
+        self.assertEqual(selected["containerId"], failed["id"])
+        self.assertEqual(selected["imageId"], NEW_JVM)
+        self.assertEqual(selected["imageRetention"], "required_for_rollback")
+        self.assertIn("required_for_rollback", selected["discardJustification"])
+        done = self.resolve(docker)
+        self.assertEqual(done["removed"], [failed["id"]])
+        self.assertEqual(docker.commands("rm"), [["docker", "rm", failed["id"]]])
+        self.assertNotIn(failed["id"], docker.containers)
+        self.assertIn(NEW_JVM, docker.images)
+        self.assertIn(live()["id"], docker.containers)
+
+    def test_refuses_active_window_reference_and_keeps_digest_out_of_ids(self):
+        failed = container("odisseu-a6-jvm-failed", image=NEW_JVM, revision=PLAN["imageSha"],
+                           tags=["odisseu-jvm:candidate"])
+        docker = Docker(live(), failed)
+        with self.assertRaisesRegex(DeployError, "residue_active_window"):
+            residues.resolve(docker, ["docker"], PLAN, self.evidence, False, None,
+                             {"activeWindow": True, "containerIds": set()})
+        self.assertEqual(docker.commands("rm"), [])
+        referenced = residues.resolve(
+            docker, ["docker"], PLAN, self.evidence, False, None,
+            {"activeWindow": False, "containerIds": {failed["id"]}})
+        self.assertEqual(referenced["wouldRemove"], [])
+        self.assertEqual(referenced["refused"][0]["reason"], "operational_reference")
+        self.assertEqual(docker.commands("rm"), [])
+        digest_hex = NEW_JVM.split(":", 1)[1]
+        self.assertEqual(residues.referenced_container_ids(
+            [json.dumps({"jvmDigest": NEW_JVM, "note": "sha256:" + digest_hex})]), set())
+        self.assertEqual(residues.referenced_container_ids(
+            [json.dumps({"containerId": failed["id"], "jvmDigest": NEW_JVM})]), {failed["id"]})
+
+    def test_in_use_usage_reads_the_active_journal_and_installed_plans_only(self):
+        root = Path(self.tmp.name)
+        journal_dir = root / "state"
+        plan_root = root / "plans"
+        journal_dir.mkdir()
+        plan_root.mkdir()
+        (plan_root / "janela.json").write_text(json.dumps({"jvmDigest": NEW_JVM}), encoding="utf-8")
+        (journal_dir / "a6-window-old.aborted-after-rollback.json").write_text(
+            json.dumps({"containerId": "ab" * 32}), encoding="utf-8")
+        empty = residues.in_use_usage(journal_dir, plan_root)
+        self.assertFalse(empty["activeWindow"])
+        self.assertEqual(empty["containerIds"], set())
+        (journal_dir / "a6-window-checkpoint.json").write_text(
+            json.dumps({"containerId": "cd" * 32, "jvmDigest": NEW_JVM}), encoding="utf-8")
+        used = residues.in_use_usage(journal_dir, plan_root)
+        self.assertTrue(used["activeWindow"])
+        self.assertEqual(used["containerIds"], {"cd" * 32})
 
     def test_exclusive_holder_guard_blocks_stopped_historical_holders_early(self):
         residues.require_exclusive_holders([("odisseu-a6-jvm", "running")])
