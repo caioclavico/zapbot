@@ -21,6 +21,7 @@ from a6_writer_policy import INVENTORY
 from a6_production_contract import JVM_MOUNTS, NODE_MOUNTS, mounts_match
 from a6_production_deploy import DeployError, _mounts, _token
 from a6_maintenance_ops import command, parse_http
+import a6_post_v3_node_origin as node_origin
 
 PLAN_ROOT = Path("/etc/odisseu-a6/post-v3-windows")
 CODE_ROOT = Path(__file__).resolve().parent
@@ -134,14 +135,15 @@ def validate_audit(audit):
     return audit
 
 
-def plan(window):
+def _read_plan(window, *, allow_mixed):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", window):
         raise ProductionBackupError("window_id_invalid")
     value = _read(PLAN_ROOT / (window + ".json"))
     expected = {"protocol", "windowId", "imageSha", "jvmDigest", "nodeDigest",
                 "rollbackSha", "rollbackJvmDigest", "rollbackNodeDigest",
                 "auditCodeSha256", "system", "database"}
-    if (set(value) != expected or value["protocol"] != "POST_V3_UPGRADE"
+    variants = (expected, expected | node_origin.BINDING) if allow_mixed else (expected,)
+    if (set(value) not in variants or value["protocol"] != "POST_V3_UPGRADE"
             or value["windowId"] != window
             or any(not re.fullmatch(r"[0-9a-f]{40}", str(value[k]))
                    for k in ("imageSha", "rollbackSha"))
@@ -158,6 +160,23 @@ def plan(window):
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     if digest(hashes) != value["auditCodeSha256"]:
         raise ProductionBackupError("post_v3_audit_code_mismatch")
+    return value
+
+
+def legacy_plan(window):
+    return _read_plan(window, allow_mixed=False)
+
+
+def _verify_origin(value):
+    try:
+        node_origin.validate_plan_binding(value, legacy_plan)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ProductionBackupError("post_v3_node_origin_unverified") from exc
+
+
+def plan(window):
+    value = _read_plan(window, allow_mixed=True)
+    _verify_origin(value)
     return value
 
 
@@ -179,6 +198,7 @@ def _run(args, timeout=240):
 
 
 def verify_images(value):
+    _verify_origin(value)
     for service, rollback in (("jvm", False), ("node", False), ("jvm", True), ("node", True)):
         key = ("rollback" + service.capitalize() + "Digest") if rollback else service + "Digest"
         image = value[key]
@@ -187,8 +207,13 @@ def verify_images(value):
             docs = json.loads(raw)
             doc = docs[0]
             revision = doc["Config"]["Labels"]["org.opencontainers.image.revision"]
+            expected = value["rollbackSha" if rollback else "imageSha"]
+            if rollback and service == "node":
+                expected = value.get("rollbackNodeSha", expected)
             if (len(docs) != 1 or doc["Id"] != image or doc["Architecture"] != "amd64"
-                    or revision != value["rollbackSha" if rollback else "imageSha"]):
+                    or revision != expected
+                    or (rollback and service == "node" and "rollbackNodeSha" in value
+                        and doc["Config"]["Labels"].get("io.odisseu.node.base-revision") != value["rollbackSha"])):
                 raise ValueError()
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ProductionBackupError("post_v3_image_mismatch") from exc

@@ -165,6 +165,25 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(self.run_plan()["reused"])
         self.assertEqual(list(self.path.iterdir()), [self.installed])
 
+    def test_registered_mixed_origin_read_only_and_same_plan_after_lost_response(self):
+        overlay = "sha256:" + "8" * 64
+        self.rows = self.rows.replace(OLD_NODE, overlay)
+        doc = {"baseRevision":OLD, "nodeRevision":"7"*40, "jvmDigest":OLD_JVM,
+               **{k: ANCHOR[k] for k in ("system", "database", "auditCodeSha256")}}
+        with patch.object(planner.node_origin, "read_origin", return_value=(doc, "6"*64)):
+            result = self.run_plan(check=True)
+            self.assertFalse(self.installed.exists())
+            self.assertTrue(result["holdProtected"])
+            first = self.run_plan()
+            self.assertEqual(first["planSha256"], result["candidatePlanSha256"])
+            plan = json.loads(self.installed.read_text())
+            self.assertEqual((plan["rollbackSha"],plan["rollbackNodeSha"],plan["rollbackNodeDigest"]),
+                             (OLD,"7"*40,overlay))
+            self.assertEqual(plan["rollbackOriginProof"],"6"*64)
+            self.assertTrue(self.run_plan()["reused"])
+        with self.assertRaisesRegex(DeployError,"baseline_unknown"):
+            self.run_plan(check=True)
+
     def test_read_only_validates_requested_announcement_before_returning(self):
         payload = json.dumps({**json.loads(PAYLOAD), "announcementPreview": "c" * 64})
         runner = lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, self.rows, "")

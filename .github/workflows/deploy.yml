@@ -90,6 +90,7 @@ jobs:
           python3 scripts/test-ci-changes.py
           python3 scripts/test-ci-ssh.py
           python3 scripts/test-production-deploy-hold.py
+          python3 scripts/test-a6-post-v3-node-origin.py
           python3 scripts/test-a6-delivery.py
           python3 scripts/test-a6-datomic-writers.py
           python3 scripts/test-resolve-gce-instance.py
