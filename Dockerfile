@@ -16,6 +16,8 @@ COPY assets/pokemon-silhouettes/index.json ./assets/pokemon-silhouettes/index.js
 COPY scripts/build-pokemon-local-art.cjs scripts/fetch-pokemon-local-art.sh ./scripts/
 COPY scripts/lib/pokemon-local-art.cjs scripts/lib/pokemon-silhouettes.cjs ./scripts/lib/
 RUN sh scripts/fetch-pokemon-local-art.sh /app/assets/pokemon-silhouettes/index.json /app/pokemon-local-art
+COPY CHANGELOG.md ./
+COPY scripts/lib/odisseu-release-info.cjs ./scripts/lib/odisseu-release-info.cjs
 COPY shadow-cljs.edn ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
