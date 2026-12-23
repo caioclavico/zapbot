@@ -79,12 +79,19 @@
      (fn [s mission]
        (let [id (:id mission)
              meta (long (:meta mission 1))
-             cur (long (get-in s ["progresso" id] 0))]
-         (if (or (contains? premiados id)
+             cur (long (get-in s ["progresso" id] 0))
+             participation? (contains? #{"raid-join" "raid-participou"} (str (:acao mission)))
+             raid-id (when (and participation? (#{:raid-joined :raid-won} (:type action)))
+                       (second (:source action)))
+             already? (and raid-id
+                           (or (some #{raid-id} (get-in s ["raid-participations" id]))
+                               (and (= :raid-won (:type action)) (:joined-in-occurrence? action))))]
+         (if (or already? (contains? premiados id)
                  (>= cur meta)
                  (not (action-matches? mission action)))
            s
-           (assoc-in s ["progresso" id] (min meta (inc cur))))))
+           (cond-> (assoc-in s ["progresso" id] (min meta (inc cur)))
+             raid-id (update-in ["raid-participations" id] (fnil conj []) raid-id)))))
      st
      (mission-defs catalog-id))))
 

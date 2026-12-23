@@ -163,3 +163,16 @@ test('cartão de presente já vem no pacote e preserva a confirmação como lege
   assert.equal(result.messages[0].type, 'image');
   assert.equal(result.messages[0].text, caption);
 });
+
+test('missões mostram renovação, prontas, opcionais e resgate do período anterior', () => {
+  const next = new Date(Date.now() + 3600000).toISOString();
+  const m = {daily: {period: '2026-12-29', resetAt: next,
+    missions: [{id: 'ovos', nome: 'Incubador', objetivo: 'Chocar ovos', meta: 1, progresso: 1, estado: 'completed', optional: true}],
+    grace: {period: '2026-12-28', deadline: next, ready: 1}}, weekly: {missions: []}};
+  const all = present.formatMissions(m, 'all');
+  const daily = present.formatMissions(m, 'daily');
+  assert.match(all, /Renova em/);
+  assert.match(all, /1 prontas/);
+  assert.match(daily, /Objetivo opcional/);
+  assert.match(daily, /missoes diarias resgatar anterior/);
+});

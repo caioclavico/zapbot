@@ -1653,10 +1653,13 @@
                 (envelope-jvm pedido texto img))))
           (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
                   weekly? semanais?
-                  period (if weekly? (.-period (.-weekly missoes)) (.-period (.-daily missoes)))
+                  group (if weekly? (.-weekly missoes) (.-daily missoes))
+                  previous? (= "anterior" (normalizar-missao-token (if (or diarias? semanais?) (nth resto 2 nil) (second resto))))
+                  period (if previous? (some-> group .-grace .-period) (.-period group))
                   op-id (.stableOperationId jvm-transport (:requestId pedido)
                                               (str "mission-claim:" (if weekly? "weekly:" "daily:") period))
-                  data (desempenho/medir! ctx "pokemon_jvm_mission_claim"
+                  data (if-not period #js {:empty true}
+                         (desempenho/medir! ctx "pokemon_jvm_mission_claim"
                          #(if weekly?
                             (.claimWeeklyMissions jvm #js {:chatId chat-id :playerId player-id
                                                            :saveId (.-activeSaveId ativo)
@@ -1665,7 +1668,7 @@
                             (.claimDailyMissions jvm #js {:chatId chat-id :playerId player-id
                                                           :saveId (.-activeSaveId ativo)
                                                           :fenceGeneration (.-fenceGeneration ativo)
-                                                          :operationId op-id :period period})))
+                                                          :operationId op-id :period period}))))
                   texto (append-trainer-level-ups
                          (.formatMissionClaim jvm-present data
                                              (if weekly? "weekly" "daily") prefix) data)
