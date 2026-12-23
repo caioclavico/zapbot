@@ -918,7 +918,7 @@
         resto (if potion
                 (vec (drop (max 1 (int (or (.-consumed potion) 1))) args-raid))
                 (if (seq args-raid)
-                  (vec (rest args-raid))
+                  (vec (drop (if dourada-dupla? 2 1) args-raid))
                   []))
         prefix (str config/prefix "pk")]
     (cond

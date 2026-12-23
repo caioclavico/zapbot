@@ -294,7 +294,7 @@
     (let [{s :store :keys [conn]} (fresh)]
       (start! s "owner-battle")
       (collection/adicionar-pokemon! s "chat" "misty" strong 200 nil)
-      (is (= :mission_event_identity_conflict
+      (is (= :encounter_owner_mismatch
              (code #(battle/confirm-turn! s "chat" "misty"
                                           {:operation-id "foreign-win" :battle-id "owner-battle"
                                            :expected-turn-index 0 :action :attack :move-index 0 :rng rng}))))
