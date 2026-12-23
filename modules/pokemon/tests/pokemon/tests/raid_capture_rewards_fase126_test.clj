@@ -13,7 +13,14 @@
             [pokemon.domain.capture :as capture]
             [pokemon.domain.errors :as err]
             [pokemon.domain.raid :as raid]
-            [pokemon.infrastructure.datomic.store :as store]))
+            [pokemon.domain.raid-counter-selection :as counter]
+            [pokemon.infrastructure.datomic.store :as store]
+            [pokemon.infrastructure.datomic.schema :as schema]
+            [pokemon.infrastructure.http.bridge :as bridge]
+            [pokemon.infrastructure.http.json :as json]
+            [datomic.client.api :as d])
+  (:import [java.net URI]
+           [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]))
 
 (def ^:private system "odisseu-raid-cap-126")
 (def ^:private storage-rel ".datomic-local/raid-cap-126")
@@ -434,7 +441,9 @@
     ;; Misty ativo = Onix (idx 1); Ash ativo permanece Snorlax (0).
     (active-app/set-active! s chat "misty" {:operation-id "set-m" :idx 1})
     (open! s chat rid)
-    (let [ja (tx/join-raid!
+    (let [chosen (counter/pick-best-collection-index (raid-app/get-raid s rid)
+                                                      (ports/list-collection s chat "ash" "a"))
+          ja (tx/join-raid!
               s {:chat-id chat :player-id "ash" :save-id "a"
                  :fence-generation (fence s chat "ash")
                  :operation-id "ja-auto" :auto? true :nome "Ash" :agora-ms 2})
@@ -446,19 +455,29 @@
           raid (raid-app/get-raid s rid)]
       (is (= "auto" (:mode ja)))
       (is (= "ativo" (:mode jm)))
-      ;; Auto escolhe Dragonite (melhor score) só para Ash.
-      (is (= "Dragonite" (get-in raid [:participantes "ash" :pokemon :nome])))
+      ;; A escolha depende do counter contra o chefe, não dos stats brutos.
+      ;; Esta fixture testa isolamento; o score tem suíte dedicada.
+      (is (= chosen (get-in raid [:participantes "ash" :collection-index])))
+      (is (= chosen (:collection-index ja)))
       (is (= "Onix" (get-in raid [:participantes "misty" :pokemon :nome])))
       (is (= 1 (:collection-index jm)))
-      ;; Ash reentra no lobby trocando para Snorlax — Misty intacta.
-      (let [ja2 (tx/join-raid!
+      ;; Reentrar no mesmo índice é idempotente; outro índice troca só Ash.
+      (let [same (tx/join-raid! s {:chat-id chat :player-id "ash" :save-id "a"
+                                  :fence-generation (fence s chat "ash")
+                                  :operation-id "ja-same" :collection-index chosen
+                                  :nome "Ash" :agora-ms 4})
+            idx (if (= 0 (get-in raid [:participantes "ash" :collection-index])) 2 0)
+            expected (if (= idx 0) "Snorlax" "Dragonite")
+            ja2 (tx/join-raid!
                  s {:chat-id chat :player-id "ash" :save-id "a"
                     :fence-generation (fence s chat "ash")
-                    :operation-id "ja-swap" :collection-index 0 :nome "Ash"
-                    :agora-ms 4})
+                    :operation-id "ja-swap" :collection-index idx :nome "Ash"
+                    :agora-ms 5})
             raid2 (raid-app/get-raid s rid)]
+        (is (false? (:refreshed same)))
+        (is (= chosen (get-in same [:participant :collection-index])))
         (is (true? (:refreshed ja2)))
-        (is (= "Snorlax" (get-in raid2 [:participantes "ash" :pokemon :nome])))
+        (is (= expected (get-in raid2 [:participantes "ash" :pokemon :nome])))
         (is (= "Onix" (get-in raid2 [:participantes "misty" :pokemon :nome])))))))
 
 (deftest use-active-inapto-nao-faz-fallback-silencioso
@@ -519,3 +538,87 @@
         ;; Recompensas de vitória permanecem.
         (is (= 50 (:coins (ports/get-save s chat "ash" "a"))))
         (is (= 6 (:pe-raids (ports/get-save s chat "ash" "a"))))))))
+
+(deftest dourada-raid-cap-consome-uma-vez-e-nao-acumula
+  (let [s (fresh-store! "r126-dourada")
+        chat "c-gold"
+        rid "raid-gold"
+        player "ash"]
+    (boot! s chat player)
+    (boot! s chat "misty")
+    (win-raid! s chat rid)
+    (let [req {:chat-id chat :player-id player :save-id "a"
+               :fence-generation (fence s chat player) :raid-id rid
+               :operation-id "gold-prep" :frambo-item "fruta-dourada" :agora-ms 50}
+          qty (fn [item] (reduce + 0 (map :qty (filter #(= item (:item-id %))
+                                                        (ports/list-inventory s chat player "a")))))
+          fail (fn [f] (try (f) :ok (catch Exception ex (err/error-code ex))))
+          _ (reward-app/admin-seed-reward! s {:operation-id "seed-gold-raid"
+                                               :chat-id chat :player-id player :save-id "a"
+                                               :item {:item-id "fruta-dourada" :qty 1}})
+          golden0 (qty "fruta-dourada")
+          common0 (qty "fruta")
+          balls0 (qty "pokebola")
+          srv (bridge/start! {:store s :port 0 :token "test-raid-golden"})
+          prep (try
+                 (let [http-req (-> (HttpRequest/newBuilder (URI/create (str (:base-url srv) "/v1/raids/frambo")))
+                                    (.header "Authorization" "Bearer test-raid-golden")
+                                    (.header "Content-Type" "application/json")
+                                    (.POST (HttpRequest$BodyPublishers/ofString (json/write-str req)))
+                                    (.build))
+                       response (.send (HttpClient/newHttpClient) http-req (HttpResponse$BodyHandlers/ofString))]
+                   (is (= 200 (.statusCode response)) (.body response))
+                   (let [data (get (json/read-str (.body response)) "data")]
+                     (is (= "fruta-dourada" (get data "framboItem")))
+                     (is (false? (get data "duplicate")))
+                     {:frambo-item (get data "framboItem")}))
+                 (finally (bridge/stop! srv)))
+          ;; New instance reads persisted type, not a Node cache.
+          s2 (store/make-store (:conn s))
+          dto (reads/active-raid s2 chat player {:agora-ms 52})
+          capture-req (-> req (dissoc :frambo-item)
+                          (assoc :operation-id "gold-capture" :bola "pokebola" :roll 99 :agora-ms 100))]
+      (is (= "fruta-dourada" (:frambo-item prep)))
+      (is (= golden0 (qty "fruta-dourada")))
+      (is (true? (:duplicate (tx/raid-frambo-prepare! s2 req))))
+      (is (= :frambo_already_prepared
+             (fail #(tx/raid-frambo-prepare! s2 (assoc req :operation-id "gold-stack" :frambo-item "fruta")))))
+      (is (= :receipt_payload_mismatch
+             (fail #(tx/raid-frambo-prepare! s2 (assoc req :frambo-item "fruta")))))
+      (is (= "fruta-dourada" (get-in dto [:captura-ui :frambo-item])))
+      (is (= 88 (get-in dto [:captura-ui :chances "pokebola"])))
+      (is (= :frambo_already_prepared
+             (fail #(tx/raid-capture! s2 (assoc capture-req :frambo true :operation-id "gold-inline-stack")))))
+      (is (= golden0 (qty "fruta-dourada")))
+      (is (= balls0 (qty "pokebola")))
+      (let [cap (tx/raid-capture! s2 capture-req)]
+        (is (false? (:capturou cap)))
+        (is (= 88 (:chance cap)))
+        (is (= "fruta-dourada" (:frambo-item cap)))
+        (is (= (dec golden0) (qty "fruta-dourada")))
+        (is (= common0 (qty "fruta")))
+        (is (= (dec balls0) (qty "pokebola")))
+        (is (true? (:duplicate (tx/raid-capture! s2 capture-req))))
+        (is (= (dec golden0) (qty "fruta-dourada")))
+        (is (= (dec balls0) (qty "pokebola"))))
+      (is (nil? (get-in (reads/active-raid s2 chat player {:agora-ms 101})
+                         [:captura-ui :frambo-item])))
+      (is (= 35 (:chance (tx/raid-capture! s2 (assoc capture-req :operation-id "no-gold-next"
+                                                                  :agora-ms 102)))))
+      (is (= (dec golden0) (qty "fruta-dourada"))))))
+
+(deftest dourada-migration-aditiva-no-resume
+  (let [client (persistence/client {:system system :storage-dir storage-rel})
+        db-name "r126-golden-schema"
+        _ (persistence/delete-db! client db-name)
+        conn (persistence/ensure-db! client db-name)
+        id "pokemon/044-raid-capture-frambo-item"]
+    (with-redefs [schema/migration-files (remove #(re-find #"044-raid-capture-frambo-item" %) schema/migration-files)]
+      (schema/install! conn))
+    (is (nil? (:db/ident (d/pull (d/db conn) '[:db/ident] :raid-capture/frambo-item))))
+    (schema/ensure-raid-capture-frambo-item! conn)
+    (schema/ensure-raid-capture-frambo-item! conn)
+    (is (= :raid-capture/frambo-item (:db/ident (d/pull (d/db conn) '[:db/ident] :raid-capture/frambo-item))))
+    (is (= :raid-capture/frambo-tentativa (:db/ident (d/pull (d/db conn) '[:db/ident] :raid-capture/frambo-tentativa))))
+    (is (= id (:odisseu.schema/migration-id (d/pull (d/db conn) '[:odisseu.schema/migration-id]
+                                                    [:odisseu.schema/migration-id id]))))))

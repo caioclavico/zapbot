@@ -120,6 +120,7 @@
                                      (swap! envios conj (if (string? payload) payload (.-caption opts)))
                                      (p/resolved nil))}
           missions #js {:daily #js {:period "2026-10-21" :level 1
+                                    :grace #js {:period "2026-10-20" :ready 1 :deadline "2026-10-22T03:00:00Z"}
                                     :missions #js [#js {:id "capturas" :nome "Colecionador"
                                                         :objetivo "Capturar" :progresso 2 :meta 2
                                                         :xp 3 :pokebolas 4 :estado "completed"}]}
@@ -142,10 +143,14 @@
       (-> (isolado!
            (fn []
              (p/let [_ (http/executar message "missoes" "resgatar")
+                     _ (http/executar message "missoes" "diarias resgatar anterior")
                      _ (http/executar message-gift "presente" "@ignorado")]
                (is (= [[:daily {:chatId "grupo@g.us" :playerId "ash@c.us" :saveId "a"
                                  :fenceGeneration 7 :operationId "msg-missao:mission-claim:daily:2026-10-21"
                                  :period "2026-10-21"}]
+                       [:daily {:chatId "grupo@g.us" :playerId "ash@c.us" :saveId "a"
+                                 :fenceGeneration 7 :operationId "msg-missao:mission-claim:daily:2026-10-20"
+                                 :period "2026-10-20"}]
                        [:gift {:chatId "grupo@g.us" :playerId "ash@c.us" :saveId "a"
                                :fenceGeneration 7 :operationId "msg-presente:gift-send:misty@c.us"
                                :targetPlayerId "misty@c.us"}]] @chamados))
@@ -905,5 +910,273 @@
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally (fn []
                        (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest poller-auto-hatch-continua-apos-evento-adiado
+  (async done
+    (let [acks (atom [])
+          hatches (atom [])
+          sends (atom [])
+          cliente-original @http/cliente-jvm
+          whatsapp-original @http/cliente-whatsapp
+          jvm? http/jvm-configurado?
+          chat? config/chat-autorizado?
+          usuario? config/usuario-autorizado?
+          bloqueado? bloqueio/pokemon-gameplay-bloqueado?
+          render-original (.-renderHatchRevealCard http/jvm-media)
+          evento (fn [id chat save]
+                   #js {:id (str "egg-auto-hatch:" id) :kind "egg-auto-hatch"
+                        :chatId chat :playerId "ash@lid" :eggId id
+                        :saveId save :hatchId (str "hatch:" id)})
+          cliente #js {:pendingEvents (fn [_]
+                                         (p/resolved #js {:events #js [(evento "deferred" "a@g.us" "a")
+                                                                         (evento "blocked" "b@g.us" "a")
+                                                                         (evento "deliver" "c@g.us" "a")]}))
+                       :getActiveSave (fn [req]
+                                        (p/resolved #js {:activeSaveId (if (= "a@g.us" (.-chatId req)) "b" "a")
+                                                         :fenceGeneration 4}))
+                       :getAdventure (fn [req]
+                                       (p/resolved #js {:eggs #js [#js {:eggId (if (= "a@g.us" (.-chatId req)) "deferred" "deliver")
+                                                                       :saveId "a" :state "ready-to-hatch"}]}))
+                       :hatchEgg (fn [req]
+                                   (swap! hatches conj (js->clj req :keywordize-keys true))
+                                   (p/resolved #js {:registro #js {:nome "Bulbasaur" :nivel 1}}))
+                       :ackEvent (fn [id _] (swap! acks conj id) (p/resolved #js {:acked true}))}]
+      (set! http/jvm-configurado? (fn [] true))
+      (set! config/chat-autorizado? (fn ([_] true) ([_ _] true)))
+      (set! config/usuario-autorizado? (fn [& _] true))
+      (set! bloqueio/pokemon-gameplay-bloqueado? (fn [chat] (p/resolved (= chat "b@g.us"))))
+      (set! (.-renderHatchRevealCard http/jvm-media) (fn [& _] (p/resolved nil)))
+      (reset! http/cliente-jvm cliente)
+      (reset! http/cliente-whatsapp #js {:sendMessage (fn [chat text _]
+                                                        (swap! sends conj [chat text])
+                                                        (p/resolved nil))})
+      (-> (http/consultar-eventos-jvm!)
+          (p/then (fn [_]
+                    (is (= ["egg-auto-hatch:deliver"] @acks))
+                    (is (= ["deliver"] (mapv :eggId @hatches)))
+                    (is (= "a" (:saveId (first @hatches))))
+                    (is (= 4 (:fenceGeneration (first @hatches))))
+                    (is (= "c@g.us" (ffirst @sends)))
+                    (is (re-find #"SEU OVO CHOCOU" (second (first @sends))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? jvm?)
+                       (set! config/chat-autorizado? chat?)
+                       (set! config/usuario-autorizado? usuario?)
+                       (set! bloqueio/pokemon-gameplay-bloqueado? bloqueado?)
+                       (set! (.-renderHatchRevealCard http/jvm-media) render-original)
+                       (reset! http/cliente-jvm cliente-original)
+                       (reset! http/cliente-whatsapp whatsapp-original)
+                        (done)))))))
+
+(deftest ginasio-npc-pocoes-e-cura-na-batalha-nao-na-motivacao
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          encontro (atom #js {:kind "gym" :gymId "pedra" :modo "insignia"
+                              :active true :battleId "npc-261" :turnIndex 3
+                              :status #js {:x "envenenado"}
+                              :pokemonX #js {:nome "A" :hp 100 :status nil}
+                              :pokemonO #js {:nome "B" :hp 100}
+                              :hp #js {:x 20 :o 50}})
+          pvp (atom nil)
+          raid (atom nil)
+          calls (atom [])
+          respostas (atom [])
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [payload _ opts]
+                                    (swap! respostas conj (if (string? payload) payload (.-caption opts)))
+                                    (p/resolved nil))}
+                      "pk" comando))
+          record-turn (fn [tag req battle]
+                        (swap! calls conj [tag (select-keys (js->clj req :keywordize-keys true)
+                                                           [:battleId :expectedTurnIndex :action :itemId
+                                                            :playerId :saveId :fenceGeneration])])
+                        (p/resolved #js {:battle battle}))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getEncounter (fn [_] (p/resolved #js {:encounter @encontro}))
+                   :getActivePvp (fn [_] (p/resolved #js {:battle @pvp}))
+                   :getActiveRaid (fn [_] (p/resolved #js {:raid @raid}))
+                   :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 1}))
+                   :confirmBattleTurn (fn [req] (record-turn :npc req @encontro))
+                   :confirmPvpTurn (fn [req] (record-turn :pvp req @pvp))
+                   :healGym (fn [req]
+                              (swap! calls conj [:motivacao (select-keys (js->clj req :keywordize-keys true)
+                                                                       [:gymId :indice :item])])
+                              (p/resolved #js {:gymId "pedra" :antes 20 :depois 60}))
+                   :useItem (fn [_] (swap! calls conj [:fora]) (p/resolved #js {}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "pocao-sem-contexto" "pocao")
+                     _ (is (empty? @calls))
+                     _ (is (re-find #"gym pocao" (last @respostas)))
+                     _ (executar "pocao-gym" "gym pocao")
+                     _ (executar "maxima-gym" "gin poção máxima")
+                     _ (executar "maxima-gym-hifen" "ginasio pocao-maxima")
+                     _ (executar "cura-gym" "gym cura")
+                     _ (executar "cura-top" "cura")
+                     _ (executar "cura-outro-alvo" "gym curar 2")
+                     _ (executar "cura-alvo-incorreto" "gym pocao 2")
+                     _ (executar "cura-contexto-incorreto" "cacar pocao")
+                     _ (executar "motivacao" "gym pocao pedra 1")
+                     _ (reset! encontro nil)
+                     _ (executar "sem-gym" "gym pocao-maxima")
+                     _ (reset! pvp #js {:phase "active" :active true :battleId "pvp-261" :turnIndex 2
+                                        :vez "o" :jogadores #js {:x "outro@lid" :o "ash@lid"}
+                                        :status #js {:o "queimado"}})
+                     _ (executar "cura-pvp" "pvp cura")
+                     _ (reset! raid #js {:fase "combate" :inscrito true :suaVez true})
+                     _ (reset! pvp nil)
+                     _ (executar "cura-raid" "cura")]
+               (is (= (mapv (fn [i] [:npc {:battleId "npc-261" :expectedTurnIndex 3
+                                            :action "item" :itemId i :playerId "ash@lid"
+                                            :saveId "a" :fenceGeneration 1}])
+                            ["pocao" "pocao-maxima" "pocao-maxima" "antidoto" "antidoto"])
+                      (subvec @calls 0 5)))
+               (is (= [:motivacao {:gymId "pedra" :indice 0 :item "pocao"}] (nth @calls 5)))
+               (is (= [:pvp {:battleId "pvp-261" :expectedTurnIndex 2 :action "item"
+                             :itemId "atadura" :playerId "ash@lid" :saveId "a" :fenceGeneration 1}]
+                      (nth @calls 6)))
+               (is (= 7 (count @calls)))
+               (is (re-find #"não permite cura de status" (last @respostas))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest frambo-dourada-ginasio-usa-item-e-id-canônico
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          calls (atom [])
+          respostas (atom [])
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [payload _ opts]
+                                    (swap! respostas conj (if (string? payload) payload (.-caption opts)))
+                                    (p/resolved nil))}
+                      "pk" comando))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 3}))
+                   :healGym (fn [req]
+                              (swap! calls conj (js->clj req :keywordize-keys true))
+                              (p/resolved #js {:gymId (.-gymId req) :indice (.-indice req)
+                                               :antes 18 :depois 100 :item (.-item req)
+                                               :label "Fruta Dourada"}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "dourada-terra" "gym frambo-dourada terra 2")
+                     _ (executar "dourada-pedra" "gin frambo dourada brock 1")]
+               (is (= ["terrestre" "pedra"] (mapv :gymId @calls)))
+               (is (= ["fruta-dourada" "fruta-dourada"] (mapv :item @calls)))
+               (is (= [1 0] (mapv :indice @calls)))
+               (is (every? #(= 3 (:fenceGeneration %)) @calls))
+               (is (= 2 (count (distinct (map :operationId @calls)))))
+               (is (every? #(re-find #"18% → 100%" %) @respostas)))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest frambo-dourada-comandos-caçada-e-raid-usam-tipo-explícito
+  (async done
+    (let [original @http/cliente-jvm
+          original-config http/jvm-configurado?
+          calls (atom [])
+          respostas (atom [])
+          estado (atom #{})
+          executar (fn [id comando]
+                     (http/executar
+                      #js {:id #js {:_serialized id} :from "grupo@g.us"
+                           :author "ash@lid" :mentionedIds #js []
+                           :reply (fn [payload _ opts]
+                                    (swap! respostas conj (if (string? payload) payload (.-caption opts)))
+                                    (p/resolved nil))}
+                      "pk" comando))]
+      (set! http/jvm-configurado? (constantly true))
+      (reset! http/cliente-jvm
+              #js {:getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 3}))
+                   :getEncounter (fn [_]
+                                   (p/resolved #js {:encounter #js {:battleId "e1"
+                                                                  :aguardandoCaptura true
+                                                                  :framboItem (when (@estado :wild) "fruta-dourada")
+                                                                  :framboPreparada (boolean (@estado :wild))
+                                                                  :framboDourada 1
+                                                                  :pokemonO #js {:nome "Mew" :raridade "mitico"}
+                                                                  :chanceBaseCaptura 3}}))
+                   :prepareEncounterFrambo (fn [req]
+                                             (swap! calls conj (js->clj req :keywordize-keys true))
+                                             (swap! estado conj :wild)
+                                             (p/resolved #js {:framboItem "fruta-dourada"}))
+                   :getActiveRaid (fn [_]
+                                    (p/resolved #js {:activeSaveId "a" :fenceGeneration 3
+                                                     :raid #js {:raidId "r1" :fase "vitoria" :capturaPendente true
+                                                               :chefe #js {:nome "Mew"}}
+                                                     :capturaUi #js {:framboItem (when (@estado :raid) "fruta-dourada")
+                                                                     :framboPreparada (boolean (@estado :raid))
+                                                                     :framboDourada 1 :chanceBase 4}}))
+                   :raidFrambo (fn [req]
+                                 (swap! calls conj (js->clj req :keywordize-keys true))
+                                 (swap! estado conj :raid)
+                                 (p/resolved #js {:framboItem "fruta-dourada"}))})
+      (-> (isolado!
+           (fn []
+             (p/let [_ (executar "gold-wild" "frambo-dourada")
+                     _ (executar "gold-raid" "raid frambo dourada")]
+               (is (= ["fruta-dourada" "fruta-dourada"] (mapv :framboItem @calls)))
+               (is (= "e1" (:battleId (first @calls))))
+               (is (= "r1" (:raidId (second @calls))))
+               (is (every? #(= 3 (:fenceGeneration %)) @calls))
+               (is (= 2 (count (distinct (map :operationId @calls)))))
+               (is (every? #(re-find #"DOURADA PREPARADA" %) @respostas)))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? original-config)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest resgate-natal-encerrado-seleciona-ocorrencia-correta
+  (async done
+    (let [original @http/cliente-jvm
+          jvm? http/jvm-configurado?
+          chamados (atom [])
+          message #js {:id #js {:_serialized "msg-natal"}
+                       :from "grupo@g.us" :author "ash@c.us"
+                       :reply (fn [& _] (p/resolved nil))}
+          missions #js {:daily #js {} :weekly #js {}
+                        :events #js [#js {:id "festival-dragoes" :status "active" :occurrenceId "outra"}
+                                     #js {:id "natal-em-kanto-2026" :status "ended" :claimable true :claimCommand "natal"
+                                          :occurrenceId "grupo:g:natal-em-kanto-2026:seasonal"}
+                                     #js {:id "festival-da-virada-2026-2027" :status "active" :claimable true :claimCommand "virada"
+                                          :occurrenceId "grupo:g:festival-da-virada-2026-2027:seasonal"}]}
+          client (clj->js {:getMissions (fn [_] (p/resolved missions))
+                          :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 7}))
+                          :claimEventMissions (fn [body]
+                                                (swap! chamados conj (js->clj body :keywordize-keys true))
+                                                (p/resolved #js {:ids #js ["natal-ovo"] :items #js [] :pending #js []}))})]
+      (set! http/jvm-configurado? (fn [] true))
+      (reset! http/cliente-jvm client)
+      (-> (isolado! (fn []
+                      (p/let [_ (http/executar message "missoes" "evento resgatar natal")
+                              _ (http/executar message "missoes" "evento resgatar virada")
+                              _ (http/executar message "missoes" "evento resgatar incorreto")]
+                        (is (= 2 (count @chamados)))
+                        (is (= "grupo:g:natal-em-kanto-2026:seasonal" (:occurrenceId (first @chamados))))
+                        (is (= "grupo:g:festival-da-virada-2026-2027:seasonal" (:occurrenceId (second @chamados))))
+                        (is (= "a" (:saveId (first @chamados)))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? jvm?)
                        (reset! http/cliente-jvm original)
                        (done)))))))

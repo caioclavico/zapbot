@@ -172,8 +172,9 @@
               :blocks-ok? blocks-ok?}))))
 
 (defn pending-events
-  [store {:keys [limit] :or {limit 20}}]
-  (ports/list-pokemon-outbox store (long limit)))
+  [store {:keys [limit blocked-chat-ids] :or {limit 20}}]
+  (ports/list-pokemon-outbox store {:limit (long limit)
+                                    :blocked-chat-ids blocked-chat-ids}))
 
 (defn ack-event!
   [store event-id agora-ms]

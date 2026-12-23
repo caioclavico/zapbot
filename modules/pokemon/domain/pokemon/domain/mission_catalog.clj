@@ -5,7 +5,7 @@
             [pokemon.domain.event-missions :as event-missions]
             [pokemon.domain.event-schedule :as event-schedule]
             [pokemon.domain.events :as events])
-  (:import [java.time Instant LocalDate]))
+  (:import [java.time Instant LocalDate ZoneId]))
 
 ;; Recompensas diversificadas (Fase 12.8). Campos:
 ;; :pokebolas :grandes :ultras :frutas :presentes-item :catalisadores :xp :moedas
@@ -52,19 +52,127 @@
         date (LocalDate/parse day)]
     {:day day :week (str (.minusDays date (dec (.getValue (.getDayOfWeek date)))))}))
 
-(defn daily-state [stored day level]
-  (if (= day (get stored "dia")) stored
-      {"dia" day "nivel" level "progresso" {} "resgatadas" []}))
-
-(defn weekly-state [stored week]
-  (if (= week (get stored "semana")) stored
-      {"semana" week "ginasios" [] "tipos" [] "pvp" 0 "presentes" 0 "resgatadas" []}))
+;; Effective catalog version for periods starting on/after this date.
+;; Existing stored periods always keep their original definitions.
+(def rotation-start "2026-12-23")
+(defn rotation-enabled? [period]
+  (and period (not (neg? (compare period rotation-start)))))
 
 (defn scaled-daily [level]
   (let [scale (inc (quot (dec (max 1 level)) 5))]
     (mapv #(reduce (fn [m k] (assoc m k (* scale (get m k 0))))
                    % [:meta :xp :pokebolas :grandes :ultras :frutas :presentes-item])
           daily)))
+
+(defn- choose [period slot choices]
+  (nth choices (mod (+ (.toEpochDay (LocalDate/parse period)) slot) (count choices))))
+
+(defn- variant [base [id nome objetivo meta difficulty] scale optional?]
+  (assoc base :id id :nome nome :objetivo objetivo :meta (* meta scale)
+         :dificuldade difficulty :optional optional?))
+
+(defn rotated-daily [period level]
+  (let [scale (min 3 (inc (quot (dec (max 1 level)) 10)))
+        budget (scaled-daily (+ 1 (* 5 (dec scale))))
+        pools [[["selvagens" "Explorador" "Derrotar selvagens" 3 "easy"]
+                ["selvagens" "Explorador" "Derrotar selvagens" 3 "easy"]]
+               [["capturas" "Colecionador" "Capturar Pokémon selvagens" 2 "medium"]
+                ["tipos" "Diversidade" "Capturar tipos diferentes" 2 "medium"]]
+               [["evolucoes" "Evolução" "Evoluir Pokémon" 1 "medium"]
+                ["ovos" "Incubador" "Chocar ovos" 1 "medium"]
+                ["raids-entrada" "Expedição" "Participar de raids diferentes" 1 "medium"]
+                ["raids-vitoria" "Herói da raid" "Vencer raids diferentes" 1 "medium"]]
+               [["vitorias" "Desafiante" "Vencer batalhas PvP" 1 "hard"]
+                ["presentes" "Amigo generoso" "Enviar presentes aos amigos" 2 "easy"]
+                ["ginasios" "Desafiante de ginásio" "Vencer ginásios diferentes" 1 "medium"]]]]
+    (mapv (fn [slot base pool]
+            (variant base (choose period slot pool) scale (>= slot 2)))
+          (range) budget pools)))
+
+(defn rotated-weekly [period]
+  (let [week period
+        ;; epoch week rather than epoch day: adjacent weeks rotate deterministically.
+        pick (fn [slot choices] (nth choices (mod (+ (quot (.toEpochDay (LocalDate/parse week)) 7) slot)
+                                                   (count choices))))
+        pools [[["selvagens" "Exploração" "Derrotar selvagens" 12 "easy"]
+                ["capturas" "Coleção" "Capturar Pokémon selvagens" 8 "medium"]]
+               [["tipos" "Diversidade" "Capturar tipos diferentes" 5 "medium"]
+                ["tipos" "Diversidade" "Capturar tipos diferentes" 5 "medium"]]
+               [["ginasios" "Ginásios" "Vencer ginásios diferentes" 2 "medium"]
+                ["raids-vitoria" "Herói da raid" "Vencer raids diferentes" 3 "hard"]
+                ["evolucoes" "Evolução" "Evoluir Pokémon" 3 "medium"]
+                ["ovos" "Incubador" "Chocar ovos" 3 "medium"]]
+               [["pvp" "Desafiante" "Vencer batalhas PvP" 3 "hard"]
+                ["presentes" "Amigo generoso" "Enviar presentes aos amigos" 10 "easy"]
+                ["raids-entrada" "Expedição" "Participar de raids diferentes" 3 "medium"]]]]
+    (mapv (fn [slot base pool] (variant base (pick slot pool) 1 (>= slot 2)))
+          (range) weekly pools)))
+
+(defn definitions [kind state]
+  (or (get state "catalog")
+      (if (= kind :daily) (scaled-daily (get state "nivel" 1)) weekly)))
+
+(defn progress-value [kind state mission]
+  (let [id (:id mission)]
+    (if (or (= kind :daily) (= 2 (get state "version")))
+      (get-in state ["progresso" id] 0)
+      (if (#{"pvp" "presentes"} id)
+        (get state id 0)
+        (count (distinct (get state id [])))))))
+
+(defn ready? [kind state definition]
+  (and (>= (progress-value kind state definition) (:meta definition))
+       (not (some #{(:id definition)} (get state "resgatadas")))))
+
+(defn reset-instant [kind period timezone]
+  (-> (LocalDate/parse period)
+      (.plusDays (if (= kind :daily) 1 7))
+      (.atStartOfDay (ZoneId/of timezone))
+      (.toInstant)))
+
+(defn grace-deadline [kind period timezone]
+  (.plusSeconds (reset-instant kind period timezone) 86400))
+
+(defn grace-states
+  "Keep all still-valid periods (a 23h DST day can briefly overlap two)."
+  [kind state period instant timezone]
+  (let [period-key (if (= kind :daily) "dia" "semana")
+        candidates (concat (when (get state period-key) [state])
+                           (get state "grace-periods" []))]
+    (->> candidates
+         (filter (fn [old]
+                   (let [prior (get old period-key)]
+                     (and prior (neg? (compare prior period))
+                          (not (.isBefore ^Instant instant (reset-instant kind prior timezone)))
+                          (.isBefore ^Instant instant (grace-deadline kind prior timezone))
+                          (some #(ready? kind old %) (definitions kind old))))))
+         (sort-by #(get % period-key))
+         (mapv #(dissoc % "grace-periods" "distinct")))))
+
+(defn grace-state
+  ([kind state period instant timezone]
+   (first (grace-states kind state period instant timezone)))
+  ([kind state period instant timezone requested]
+   (some #(when (= requested (get % (if (= kind :daily) "dia" "semana"))) %)
+         (grace-states kind state period instant timezone))))
+
+(defn daily-state
+  ([stored day level] (daily-state stored day level nil nil))
+  ([stored day level instant timezone]
+   (if (= day (get stored "dia")) stored
+       (cond-> {"dia" day "nivel" level "progresso" {} "resgatadas" []}
+         (rotation-enabled? day) (assoc "version" 2 "catalog" (rotated-daily day level))
+         (and instant timezone (seq (grace-states :daily stored day instant timezone)))
+         (assoc "grace-periods" (grace-states :daily stored day instant timezone))))))
+
+(defn weekly-state
+  ([stored week] (weekly-state stored week nil nil))
+  ([stored week instant timezone]
+   (if (= week (get stored "semana")) stored
+       (cond-> {"semana" week "ginasios" [] "tipos" [] "pvp" 0 "presentes" 0 "resgatadas" []}
+         (rotation-enabled? week) (assoc "version" 2 "catalog" (rotated-weekly week) "progresso" {})
+         (and instant timezone (seq (grace-states :weekly stored week instant timezone)))
+         (assoc "grace-periods" (grace-states :weekly stored week instant timezone))))))
 
 (defn- mission [definition progress rewarded?]
   (assoc definition :progresso progress
@@ -92,14 +200,21 @@
         (for [occ (or thematic-occurrences [])
               :let [view (events/occurrence->event-view occ)
                     st (event-missions/occurrence-state events-edn (:occurrence-id occ))
-                    rem (event-schedule/remaining-ms occ agora-ms)]
-              :when view]
+                    rem (event-schedule/remaining-ms occ agora-ms)
+                    status (events/status-at view instant)
+                    seasonal? (events/seasonal? (:catalog-id occ))
+                    ready? (seq (event-missions/claim-ready (:catalog-id occ) st))
+                    grace? (and seasonal? ready? (event-schedule/seasonal-claimable? occ agora-ms))]
+              :when (and view (or (not seasonal?) (= "active" status) grace?))]
           (-> view
-              (assoc :status (events/status-at view instant)
-                     :available (= "active" (events/status-at view instant))
+              (assoc :status status
+                     :available (= "active" status)
                      :remaining-ms rem
                      :remaining-label (event-schedule/format-remaining rem)
-                     :missions (event-missions/project-missions (:catalog-id occ) st))))]
+                     :missions (event-missions/project-missions (:catalog-id occ) st))
+              (cond-> seasonal?
+                (assoc :claimable (boolean grace?)
+                       :claim-until (str (Instant/ofEpochMilli (event-schedule/seasonal-resgate-deadline occ)))))))]
     (vec (concat thematic legacy))))
 
 (defn snapshot
@@ -107,20 +222,28 @@
    (snapshot daily-stored weekly-stored events level instant timezone nil))
   ([daily-stored weekly-stored events level instant timezone thematic-occurrences]
    (let [{:keys [day week]} (periods instant timezone)
-         ds (daily-state daily-stored day level)
-         ws (weekly-state weekly-stored week)
+         ds (daily-state daily-stored day level instant timezone)
+         ws (weekly-state weekly-stored week instant timezone)
          base {:timezone timezone :claims-enabled false :progress-integration-enabled false
-               :reward-rules reward-rules
+               :reward-rules (cond-> reward-rules
+                               (= 2 (get ws "version")) (assoc-in [:weekly :scope] "per_period"))
                :daily {:period day :initialized (= day (get daily-stored "dia"))
                        :level (get ds "nivel")
-                       :missions (mapv #(mission % (get-in ds ["progresso" (:id %)] 0)
+                       :missions (mapv #(mission % (progress-value :daily ds %)
                                                  (boolean (some #{(:id %)} (get ds "resgatadas"))))
-                                       (scaled-daily (get ds "nivel")))}
+                                       (definitions :daily ds))}
                :weekly {:period week :initialized (= week (get weekly-stored "semana"))
                         :missions (mapv #(mission %
-                                                 (if (#{"pvp" "presentes"} (:id %))
-                                                   (get ws (:id %) 0)
-                                                   (count (distinct (get ws (:id %) []))))
-                                                 (boolean (some #{(:id %)} (get ws "resgatadas")))) weekly)}
+                                                 (progress-value :weekly ws %)
+                                                 (boolean (some #{(:id %)} (get ws "resgatadas")))) (definitions :weekly ws))}
                :events (thematic-event-views events instant thematic-occurrences)}]
-     (assoc base :summary (suggest/summary-projection base)))))
+     (let [base (reduce (fn [b [kind period state]]
+                          (let [old (grace-state kind state period instant timezone)
+                                p (if (= kind :daily) "dia" "semana")]
+                            (cond-> (assoc-in b [kind :reset-at] (str (reset-instant kind period timezone)))
+                              old (assoc-in [kind :grace]
+                                            {:period (get old p)
+                                             :deadline (str (grace-deadline kind (get old p) timezone))
+                                             :ready (count (filter #(ready? kind old %) (definitions kind old)))}))))
+                        base [[:daily day ds] [:weekly week ws]])]
+       (assoc base :summary (suggest/summary-projection base))))))

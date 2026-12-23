@@ -491,3 +491,31 @@ test('integração mock: timeout após TX — getOperation recupera recibo sem n
     await f.close();
   }
 });
+
+test('ginásio NPC: poções explícitas e orientação sem escopo; motivação continua separada', () => {
+  const gym = { active: true, kind: 'gym', modo: 'insignia', gymId: 'pedra' };
+  const auto = present.resolvePotionDispatch(present.planPotionRoute(['pocao']), { encounter: gym });
+  assert.deepEqual(auto.candidates, ['gym']);
+  assert.equal(auto.mutate, false);
+  assert.match(auto.prompt, /gym pocao/);
+  assert.doesNotMatch(auto.prompt, /cacar pocao/);
+  for (const [tokens, itemId] of [
+    [['gym', 'pocao'], 'pocao'],
+    [['gin', 'poção', 'máxima'], 'pocao-maxima'],
+    [['ginasio', 'pocao-maxima'], 'pocao-maxima'],
+    [['gym', 'pmax'], 'pocao-maxima']
+  ]) {
+    const plan = present.planPotionRoute(tokens);
+    assert.equal(plan.scope, 'gym');
+    assert.equal(plan.itemId, itemId);
+    const dispatch = present.resolvePotionDispatch(plan, { encounter: gym, inventoryQty: 1 });
+    assert.equal(dispatch.method, 'confirmBattleTurn');
+    assert.equal(dispatch.mutate, true);
+  }
+  assert.equal(present.resolvePotionDispatch(present.planPotionRoute(['gym', 'pocao']), {}).mutate, false);
+  assert.equal(present.resolvePotionDispatch(present.planPotionRoute(['cacar', 'pocao']), { encounter: gym }).mutate, false);
+  assert.equal(present.resolveScopedCommand(['gym', 'pocao', 'pedra', '1']).cmd, 'ginasio');
+  assert.equal(present.resolveScopedCommand(['gym', 'cura']).cmd, 'curar');
+  assert.equal(present.resolveScopedCommand(['campeao', 'pocao-maxima']).scope, 'campeao');
+  assert.equal(present.resolveScopedCommand(['elite', 'curar']).scope, 'elite');
+});

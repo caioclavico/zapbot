@@ -51,3 +51,15 @@ test('arte e legenda do surto vêm da mesma lista, na mesma ordem', async () => 
   assert.equal(empty.image, null);
   assert.doesNotMatch(empty.text, /Surto de caça/);
 });
+
+test('Virada ativa continua exibindo o resgate Natal durante a graça', async () => {
+  const event = {id:'festival-da-virada-2026-2027',nome:'Festival da Virada',emoji:'🎆',inicioMs:1000,fimMs:5000000};
+  const result = await buildEventCommand({eventosTematicos:[event]},'!pk',{
+    now:()=>2000, missions:{events:[{id:'natal-em-kanto-2026',nome:'Natal em Kanto',status:'ended',claimable:true}]}
+  });
+  assert.equal(result.image.filename,'festival-da-virada-2026-2027-abertura.png');
+  assert.match(result.text,/Festival da Virada/);
+  assert.match(result.text,/missoes evento resgatar natal/);
+  assert.doesNotMatch(result.text,/resgatar virada/);
+  assert.equal(require('../scripts/lib/pokemon-jvm-present.cjs').resolveCommand(['evento']),'eventos');
+});

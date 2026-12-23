@@ -17,6 +17,7 @@
             [pokemon.domain.capacity :as capacity]
             [pokemon.domain.errors :as err]
             [pokemon.domain.gym :as gym]
+            [pokemon.domain.identities :as ids]
             [pokemon.domain.hunt :as hunt]
             [pokemon.domain.joy :as joy]
             [pokemon.domain.mundo :as mundo]
@@ -573,14 +574,17 @@
                               (capture/chance-base-pos-batalha
                                poke-o (get-in battle [:status :o]) seq-cap)))
             aguardando? (boolean (:aguardando-captura? battle))
-            frambo-prep? (boolean (:frambo-preparada battle))
+            frambo-item (capture/fruta-preparada battle)
+            frambo-prep? (some? frambo-item)
             frambo-qty (long (or (some #(when (= capture/frambo-item-id
                                                  (or (:item-id %) (get % "item-id")))
                                           (or (:qty %) (get % "qty")))
                                        inv)
                                  0))
+            frambo-dourada (long (or (some #(when (= capture/frambo-dourada-item-id (:item-id %))
+                                                (:qty %)) inv) 0))
             chances (when (and aguardando? chance-base)
-                      (capture/chances-painel chance-base frambo-prep?))
+                      (capture/chances-painel chance-base frambo-item))
             resolved (when poke-o (capture/resolver-raridade poke-o))]
         {:chat-id chat-id
          :player-id player-id
@@ -602,6 +606,8 @@
                   :tentativas-captura (long (:tentativas-captura battle 0))
                   :chance-base-captura chance-base
                   :frambo frambo-qty
+                  :frambo-dourada frambo-dourada
+                  :frambo-item frambo-item
                   :frambo-preparada frambo-prep?
                   :chances chances
                   :hp (:hp battle)
@@ -687,10 +693,10 @@
         save (when slot (ports/get-save store chat-id player-id slot))
         insignias (or (:ginasios save) {})
         agora (long (or agora-ms (System/currentTimeMillis)))
-        rows (mapv (fn [g]
-                     (let [ocup (gym-app/get-occupation store chat-id (:id g))]
-                       (gym-catalog-row g insignias ocup agora)))
-                   gym/ginasios)
+        occupations (mapv (fn [g] [g (gym-app/get-occupation store chat-id (:id g))])
+                          gym/ginasios)
+        rows (mapv (fn [[g ocup]] (gym-catalog-row g insignias ocup agora)) occupations)
+        player-key (ids/player-key chat-id player-id)
         progress (vec (or (:elite-progress save) []))
         champion (league/champion store chat-id)]
     {:chat-id chat-id
@@ -700,7 +706,10 @@
      :liga {:elite-completa? (gym/elite-completa? progress)
             :proximo-elite (select-keys (gym/proximo-elite progress) [:nome])
             :campeao (when champion (select-keys champion [:nome]))}
-     :gym-defense-count (:gym-defense-count player 0)
+     ;; Derivar do próprio catálogo renderizado: distingue posse atual de
+     ;; histórico/insígnia e não propaga o contador cacheado após temporada.
+     ;; Limite é por treinador/grupo, incluindo o caso legado de outro save.
+     :gym-defense-count (count (filter #(= player-key (:player-key (second %))) occupations))
      :insignias insignias
      :desafio-habilitado (gym/challenges-enabled?)
      :desafio-bloqueio (when-not (gym/challenges-enabled?)
@@ -910,18 +919,20 @@
                   (let [chefe (:chefe raid)
                         raridade (or (:raridade chefe) (get chefe "raridade") "raro")
                         base (raid/chance-captura raridade)
-                        frambo? (boolean (:frambo-preparada cap))
+                        frambo-item (capture/fruta-preparada cap)
+                        frambo? (some? frambo-item)
                         chances
                         (into {}
                               (for [bola (keys capture/bolas)]
                                 [bola (capture/chance-com-bola-frambo
-                                       base bola frambo?
+                                       base bola frambo-item
                                        capture/chance-captura-maxima-raid)]))]
                     {:tentativas (long (:tentativas cap 0))
                      :max-tentativas raid/max-tentativas-captura
                      :capturou (boolean (:capturou cap))
                      :liberou (boolean (:liberou cap))
                      :frambo-preparada frambo?
+                     :frambo-item frambo-item
                      :chance-base base
                      :chances chances
                      :captura-expira (:captura-expira raid)}))
@@ -936,39 +947,57 @@
          (map #(long (:qty % 0)))
          (reduce + 0))))
 
+(defn- raid-capture-ui
+  [dto inv]
+  (when (and dto (:captura-pendente dto))
+    {:bolas (into {}
+                  (for [b (keys capture/bolas)]
+                    [b (inv-qty inv b)]))
+     :frambo (inv-qty inv capture/frambo-item-id)
+     :frambo-dourada (inv-qty inv capture/frambo-dourada-item-id)
+     :frambo-item (get-in dto [:captura :frambo-item])
+     :frambo-preparada (boolean (get-in dto [:captura :frambo-preparada]))
+     :chances (get-in dto [:captura :chances])
+     :chance-base (or (get-in dto [:captura :chance-base])
+                      (get-in dto [:captura :chanceBase]))
+     :tentativas (get-in dto [:captura :tentativas] 0)
+     :max-tentativas raid/max-tentativas-captura
+     :chefe (get-in dto [:chefe :nome])}))
+
 (defn active-raid
-  "Raid ativa (inscrições/combate) ou captura pendente *deste* jogador.
-   Vitória já resolvida para o viewer não ocupa mais o menu `!pk raid`."
+  "Raid do ponteiro e lista independente de capturas pendentes do escritor atual."
   [store chat-id player-id {:keys [agora-ms]}]
   (let [player (require-player! store chat-id player-id)
         agora (long (or agora-ms (System/currentTimeMillis)))
-        ;; Eager expire materializa cancelada/combate sem timer em memória.
         _ (raid-app/expire-lobby! store chat-id agora)
         raid0 (raid-app/active-raid store chat-id)
-        raid (when (raid/visivel-para? raid0 agora player-id) raid0)
-        inv (when-let [slot (:active-save-id player)]
-              (ports/list-inventory store chat-id player-id slot))
+        slot (:active-save-id player)
+        fence (:fence-generation player 0)
+        eligible? (fn [r]
+                    (let [p (get-in r [:participantes player-id])]
+                      (and (= chat-id (:chat-id r))
+                           (= slot (:save-id p))
+                           (= fence (:fence-generation p))
+                           (raid/captura-pendente? r player-id agora))))
+        raid (when (or (raid/ativa? raid0 agora) (eligible? raid0)) raid0)
+        inv (when slot (ports/list-inventory store chat-id player-id slot))
         dto (raid-dto raid player-id agora)
-        captura-ui (when (and dto (:captura-pendente dto))
-                     {:bolas (into {}
-                                   (for [b (keys capture/bolas)]
-                                     [b (inv-qty inv b)]))
-                      :frambo (inv-qty inv capture/frambo-item-id)
-                      :frambo-preparada (boolean (get-in dto [:captura :frambo-preparada]))
-                      :chances (get-in dto [:captura :chances])
-                      ;; Base kebab-free number — Node fallback se camelCase perder chaves.
-                      :chance-base (or (get-in dto [:captura :chance-base])
-                                       (get-in dto [:captura :chanceBase]))
-                      :tentativas (get-in dto [:captura :tentativas] 0)
-                      :max-tentativas raid/max-tentativas-captura
-                      :chefe (get-in dto [:chefe :nome])})]
+        candidates (when slot
+                     (if (satisfies? ports/PendingRaidCaptureStore store)
+                       (ports/pending-raid-captures store chat-id player-id slot fence agora)
+                       (when (eligible? raid0) [raid0])))
+        pendings (mapv (fn [r]
+                         (let [r-dto (raid-dto r player-id agora)]
+                           {:raid r-dto :captura-ui (raid-capture-ui r-dto inv)}))
+                       (filter eligible? candidates))]
     {:chat-id chat-id
      :player-id player-id
-     :active-save-id (:active-save-id player)
-     :fence-generation (:fence-generation player 0)
+     :active-save-id slot
+     :fence-generation fence
      :agora agora
      :raid dto
-     :captura-ui captura-ui
+     :captura-ui (raid-capture-ui dto inv)
+     :capturas-pendentes pendings
      :inventory (or inv [])}))
 
 (defn raid-eligible-pokemon

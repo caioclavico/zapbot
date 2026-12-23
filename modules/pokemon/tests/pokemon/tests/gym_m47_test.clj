@@ -117,7 +117,34 @@
       (is (= 88 (:antes r)))
       (is (= 100 (:depois r)))
       (is (= "pocao" (:item r)))
-      (is (some? (get-in detail [:gym :ocupacao]))))))
+      (is (some? (get-in detail [:gym :ocupacao]))))
+    (reward-app/admin-seed-reward!
+     s {:operation-id "seed-dourada" :chat-id chat :player-id player :save-id "a"
+        :item {:item-id "fruta-dourada" :qty 2}})
+    (let [req {:chat-id chat :player-id player :save-id "a"
+               :fence-generation (fence s chat player)
+               :operation-id "heal-dourada" :gym-id "pedra" :indice 1
+               :item "fruta-dourada" :agora-ms 3000}
+          qty (fn [] (or (:qty (some #(when (= "fruta-dourada" (:item-id %)) %)
+                                      (ports/list-inventory s chat player "a"))) 0))
+          qty-start (qty)
+          fail (fn [r] (try (tx/heal-gym-motivation! s r) :ok
+                            (catch Exception ex (err/error-code ex))))]
+      (is (>= qty-start 2))
+      (is (= :not_gym_leader (fail (assoc req :player-id "rival"
+                                             :fence-generation (fence s chat "rival")
+                                             :operation-id "not-leader-gold"))))
+      (is (= qty-start (qty)))
+      (let [heal (tx/heal-gym-motivation! s req)]
+        (is (= "fruta-dourada" (:item heal)))
+        (is (= 88 (:antes heal)))
+        (is (= 100 (:depois heal)))
+        (is (= (dec qty-start) (qty))))
+      (is (true? (:duplicate (tx/heal-gym-motivation! s req))))
+      (is (= (dec qty-start) (qty)))
+      (is (= :motivation_full (fail (assoc req :operation-id "heal-gold-full"))))
+      (is (= (dec qty-start) (qty))))))
+
 
 (deftest a-b-bloqueado-com-defesa
   (let [s (fresh-store! "g47-ab")

@@ -39,7 +39,9 @@ procedimento de deploy da produção atual.
 | `!sorteio`                  | Sorteia uma pessoa conhecida do chat/grupo (marca com @)        |
 | `!velha [1-9\|sair]`        | Jogo da velha entre duas pessoas do chat                        |
 | `!adedonha [parar]`         | Sorteia letra e categorias pro grupo jogar STOP (também: `!stop`) |
-| `!musica [genero]`          | Indica uma música com link do Spotify; sem gênero, sorteia um       |
+| `!musica [nome]`            | Busca até 5 músicas pelo nome, com artistas e links do Spotify; sem nome, sorteia uma sugestão |
+| `!musica Holy Diver \| Dio` | Busca pelo título com filtro opcional de artista |
+| `!musica genero rock`        | Recomenda uma música por gênero; a sintaxe antiga `!musica rock` agora busca o título |
 | `!ban`                      | Remove do grupo quem for citado/marcado (apenas admins)         |
 | `!ajuda`                    | Lista os comandos disponíveis                                  |
 
