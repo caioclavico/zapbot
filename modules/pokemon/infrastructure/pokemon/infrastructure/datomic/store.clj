@@ -894,10 +894,12 @@
                                       {:battle-id active-bid
                                        :save-id (:battle/save-id b)
                                        :aguardando-captura? (boolean (:aguardando-captura? state))})))))
-            _ (when (and (pos? (long (:player/gym-defense-count player 0)))
-                         (not= (:player/active-save-id player) save-id))
+            changing-save? (not= (:player/active-save-id player) save-id)
+            ;; A posse de território é a fonte da verdade, não um contador stale.
+            defense-count (when changing-save? (count (gym-store/occupied-gym-ids db pk)))
+            _ (when (and changing-save? (pos? defense-count))
                 (throw (err/error :gym_defense_pending
-                                  {:count (:player/gym-defense-count player)
+                                  {:count defense-count
                                    :active-save (:player/active-save-id player)})))
             decision (model/assert-activate
                       {:active-save-id (:player/active-save-id player)
@@ -911,7 +913,10 @@
                 next-fence (long (:next-fence decision (inc expected-fence)))
                 tx [[:db/cas [:player/key pk] :player/fence-generation
                      expected-fence next-fence]
-                    [:db/add [:player/key pk] :player/active-save-id save-id]]
+                    [:db/add [:player/key pk] :player/active-save-id save-id]
+                    ;; CAS mantém a decisão/contagem ligada ao mesmo snapshot
+                    ;; e corrige cache antigo apenas dentro desta operação normal.
+                    (gym-store/defense-count-cas db pk defense-count)]
                 result (try
                          {:ok true
                           :value (do
@@ -4055,14 +4060,8 @@
                                            {:gym-id gym-id
                                             :restante-ms (gym/protecao-restante-ms ocup agora)})))
                      held-ids (when (= modo :territorio)
-                                (->> (d/q '[:find ?gid
-                                            :in $ ?pk
-                                            :where
-                                            [?g :gym-occupation/player-key ?pk]
-                                            [?g :gym-occupation/gym-id ?gid]]
-                                          db pk)
-                                     (mapv first)
-                                     (remove #(= gym-id %))))
+                                (remove #(= gym-id %)
+                                        (gym-store/occupied-gym-ids db pk)))
                      _ (when (= modo :territorio)
                          (gym/assert-limite-territorial! held-ids))
                      idxs (vec (or (:time-ginasio save-m) []))
@@ -5995,25 +5994,28 @@
                                         premios)
                              libera-tx (mapcat
                                         (fn [slot]
-                                          (let [ocup (gym-store/occupation->map slot edn-read present?)
-                                                prev (id/parse-player-key (:player-key ocup))
-                                                n (long (:player/gym-defense-count
-                                                         (player-entity db (:chat-id prev)
-                                                                        (:player-id prev)) 0))]
+                                          (let [ocup (gym-store/occupation->map slot edn-read present?)]
                                             (concat
                                              (gym-store/return-team-tx
                                               db ocup (gym/xp-permanencia ocup agora)
                                               query-collection pokemon-entity-map)
                                              (gym-store/clear-occupation-tx
-                                              slot (inc (long (:gym-occupation/revision slot 0))))
-                                             [[:db/cas [:player/key (:player-key ocup)]
-                                               :player/gym-defense-count n (max 0 (dec n))]])))
-                                        occs)]
+                                              slot (inc (long (:gym-occupation/revision slot 0)))))))
+                                        occs)
+                             ;; Um único CAS por treinador. Antes emitíamos o
+                             ;; mesmo n→n-1 duas vezes ao liberar dois ginásios.
+                             defense-tx (mapv
+                                         (fn [[pk slots]]
+                                           (let [removed (set (map :gym-occupation/gym-id slots))
+                                                 remaining (remove removed (gym-store/occupied-gym-ids db pk))]
+                                             (gym-store/defense-count-cas db pk (count remaining))))
+                                         (group-by :gym-occupation/player-key occs))]
                          (d/transact
                           conn
                           {:tx-data
                            (concat
                             libera-tx
+                            defense-tx
                             premio-coins
                             titulo-tx
                             [[:db/add [:gym-season/key (:gym-season/key e)]
