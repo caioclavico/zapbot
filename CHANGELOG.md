@@ -1,5 +1,20 @@
 # Versões do Odisseu
 
+## 0.24.0 — candidata, ainda não publicada
+
+- Pokémon: ovos com progresso suficiente voltam a chocar automaticamente, inclusive após interrupções, sem duplicar a entrega.
+- Poção e Poção Máxima funcionam no turno de batalha de ginásio NPC; `!pk cura` usa o item de cura de status apropriado, sem recuperar HP gratuitamente.
+- A abertura dos desafios da Elite e do Campeão envia a imagem do Pokémon na primeira mensagem.
+- A contagem de territórios de ginásio acompanha as posses reais, inclusive depois do reset semanal.
+- Frambo Dourada recupera 100 de motivação no ginásio e multiplica por 2,5 a chance de captura em caçadas e raids, sem acumular com outra fruta. O uso está explicado na ajuda.
+- Capturas pendentes de raids anteriores continuam disponíveis enquanto uma nova raid está aberta. Se houver mais de uma captura, selecione pelo código.
+- Missões diárias e semanais rotativas por faixa de nível, com progresso preservado no período e até 24h para resgatar recompensas concluídas no período anterior.
+- Natal em Kanto (23 a 29/12/2026) e Festival da Virada (30/12/2026 a 03/01/2027): banners, objetivos e recompensas temáticas nos grupos habilitados; resgate por até 24h após o fim, no fuso configurado.
+- Moderação: `!ban` verifica o administrador do grupo e a conclusão da remoção antes de enviar uma mensagem de banimento.
+- Música: `!musica Holy Diver | Dio` busca por título e artista; `!musica genero rock` recomenda por gênero.
+- `!status` mostra a versão instalada e seu changelog, além das informações de saúde já disponíveis.
+- Telemetria: melhora a identificação anonimizada e a deduplicação de usuários ativos; a contagem parcial indica o mínimo confirmado, sem inventar valores.
+
 ## 0.23.1 — candidata, ainda não publicada
 
 - `!bloquear` atualiza a verificação de admin no próprio grupo, sem exigir lista manual no `.env`.
