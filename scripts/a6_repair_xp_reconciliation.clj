@@ -1,8 +1,6 @@
 (ns pokemon.infrastructure.datomic.xp-reconciliation
-  "ONE-SHOT administrative reconciliation. Only callable through the already
-   running JVM bridge's Datomic connection while the gameplay gate is frozen.
-   No second Datomic client. Same TX CAS: level, both XP fields, version, XP
-   total and immutable metadata + unique receipt. Fails closed."
+  "Admin-only read-only historical reconciliation audit. The mutation entrypoint
+   is deliberately absent. No second client, no transact or repair authority."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [datomic.client.api :as d]
@@ -123,66 +121,6 @@
          :receipt-id (op-id pokemon-id)
          :origin fixed-origin
          :scope "only-xp-fields-and-receipt"}))))
-
-(defn reconcile!
-  "The only mutation. Requires snapshot hash returned by preview in the same
-   frozen JVM, and the hardcoded one-shot compensation policy. Do not call
-   this outside the authenticated maintenance route. Do not retry CAS failure."
-  [conn pokemon-id allowed-id expected-snapshot]
-  (ensure-id! pokemon-id allowed-id)
-  (when-not (and (string? expected-snapshot)
-                 (re-matches #"[0-9a-f]{64}" expected-snapshot))
-    (blocked! :reconciliation-missing-fingerprint {}))
-  (let [db (d/db conn)]
-    (if-let [dup (duplicate! db pokemon-id)]
-      dup
-      (let [p (ensure-preconditions! (read-one db pokemon-id))
-            current (sha256 (snapshot p))]
-        (when-not (= current expected-snapshot)
-          (blocked! :reconciliation-fingerprint-mismatch {}))
-        (let [eid (:db/id p)
-              flat-total (growth/flat9-synthetic-total fixed-level fixed-target)
-              ;; No-op CAS on observed immutable scalar values guards against
-              ;; concurrent changes within Datomic itself, not just JVM gate.
-              immutable-cas (for [attr protected-attrs
-                                  :when (and (not= attr :pokemon/level)
-                                             (some? (get p attr))
-                                             (not (coll? (get p attr))))]
-                              [:db/cas eid attr (get p attr) (get p attr)])
-              xp-total-cas [:db/cas eid :pokemon/xp-total
-                            (:pokemon/xp-total p) (long flat-total)]
-              tx (vec (concat immutable-cas
-                              [[:db/cas eid :pokemon/level fixed-level fixed-level]
-                               [:db/cas eid :pokemon/xp fixed-raw fixed-target]
-                               [:db/cas eid :pokemon/xp-desde-nivel fixed-raw fixed-target]
-                               [:db/cas eid :pokemon/xp-progress-version nil
-                                growth/flat9-progress-version]
-                               xp-total-cas
-                               [:db/cas eid :pokemon/xp-legacy-residual nil fixed-raw]
-                               [:db/cas eid :pokemon/xp-legacy-nivel nil fixed-level]
-                               {:operation-receipt/id (op-id pokemon-id)
-                                :operation-receipt/kind "flat9-compensation-v3"
-                                :operation-receipt/channel "maintenance"
-                                :operation-receipt/payload-hash (payload-hash pokemon-id)
-                                :operation-receipt/summary
-                                (pr-str {:policy fixed-origin
-                                         :pokemon-id pokemon-id
-                                         :level-before fixed-level
-                                         :level-after fixed-level
-                                         :raw-xp-before fixed-raw
-                                         :residual-after fixed-target
-                                         :snapshot-sha256 current})}]))]
-          (try
-            (d/transact conn {:tx-data tx})
-            (let [db-after (d/db conn)
-                  result (or (duplicate! db-after pokemon-id)
-                             (blocked! :reconciliation-receipt-not-committed {}))]
-              (assoc result :status :applied))
-            (catch Exception e
-              (if-let [dup (duplicate! (d/db conn) pokemon-id)]
-                dup
-                (blocked! :reconciliation-atomic-cas-failed
-                          {:cause (ex-message e)})))))))))
 
 ;; Read-only audit over the SAME live JVM connection. This does not mutate
 ;; Datomic, starts no client, and must only be exposed by the frozen maintenance

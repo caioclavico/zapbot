@@ -16,6 +16,10 @@ class InspectionTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256((Path(r.__file__).parent/n).read_bytes()).hexdigest(),sha)
         default=Path(r.__file__).parent.parent/"modules/pokemon/infrastructure/pokemon/infrastructure/datomic/xp_reconciliation.clj"
         self.assertNotEqual(hashlib.sha256(default.read_bytes()).hexdigest(),r.CODE["a6_repair_xp_reconciliation.clj"])
+        inspected=(Path(r.__file__).parent/"a6_repair_xp_reconciliation.clj").read_text()
+        self.assertNotIn("(defn reconcile!",inspected)
+        self.assertNotIn("(d/transact",inspected)
+        self.assertNotIn("(d/create-database",inspected)
 
     def test_output_only_static(self):
         self.assertEqual(r._read_commitment(json.dumps(OK)),OK)

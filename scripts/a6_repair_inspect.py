@@ -27,7 +27,7 @@ from a6_post_v3_backup import AUDIT_MAVEN_META_TMPFS
 AUTH = "autorizar-inspecao-historica-isolada-a6"
 IMAGE = "sha256:8ffe2daf211b68d10c3e4d0f0725a81894d369b5310e7191c69d98560ee3c3b8"
 CODE = {
-    "a6_repair_xp_reconciliation.clj": "1d4278fd3737fda0a7446015fab2a75d6e79d04b64cf76bb36be5f6901de3140",
+    "a6_repair_xp_reconciliation.clj": "706a48056fcb17d190f4151aa991b2b3b10a93d82273df99a70aeafc28726056",
     "a6_repair_professor_xp_history.clj": "0b843f549c53aeb853acab5706b66ecb889b14d7bf3266b6a41774c394a98389",
     "a6_repair_inspect.clj": "d552a9165f38351a6fabb78686bd958d0f72270b8e2bcaed493b6e984c2c9a83",
 }
