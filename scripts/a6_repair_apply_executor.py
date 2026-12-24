@@ -30,7 +30,7 @@ import a6_repair_physical as physical
 ROOT = Path("/var/backups/odisseu-a6-repair-apply")
 OLD_ROOT = Path("/var/backups/odisseu-a6-repair")
 OLD_WINDOW = "repair-0241-20261224-01"
-WINDOW = re.compile(r"repair-apply-0241-[a-z0-9-]{1,40}\Z")
+WINDOW = re.compile(r"repair-apply-0241-[a-z0-9][a-z0-9-]{0,44}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 IMAGE = "sha256:8ffe2daf211b68d10c3e4d0f0725a81894d369b5310e7191c69d98560ee3c3b8"
 CODE = {
@@ -95,7 +95,7 @@ def _result(raw, mode, expected=None):
     if mode == "derive":
         _commitment(value)
         return value
-    before = _expected(expected)
+    before = _commitment(expected)
     if mode == "verify-after" and value.get("status") == "NO_WRITE_VERIFIED":
         need(set(value) == set(COMMIT_KEYS) | {"status"}
              and _expected({k: value[k] for k in COMMIT_KEYS}) == before,
@@ -164,7 +164,7 @@ def _assets(generation, code):
             os.fsync(stream.fileno())
 
 
-def _writer_name(window):
+def writer_name(window):
     need(type(window) is str and WINDOW.fullmatch(window) is not None,
          "repair_apply_writer_name_refused")
     return PREFIX + window
@@ -172,7 +172,7 @@ def _writer_name(window):
 
 def writer_absent(window):
     """A named writer or any uncertain incident container is a hard stop."""
-    _writer_name(window)
+    writer_name(window)
     p = _run(["docker", "ps", "-a", "--filter", "name=^/" + PREFIX,
               "--format", "{{.Names}}"])
     return p.returncode == 0 and not p.stdout.strip()
@@ -257,7 +257,7 @@ def _command(name, code, mode, *, expected=None, copy=None, cold=False):
         need(expected is None, "repair_apply_argument_refused")
         arguments = [mode]
     else:
-        values = _expected(expected)
+        values = _commitment(expected)
         arguments = [mode] + [str(values[k]) for k in COMMIT_KEYS]
     expression = ('(load-file "/repair-code/a6_repair_xp_reconciliation.clj") '
                   '(load-file "/repair-code/a6_repair_professor_xp_history.clj") '
@@ -377,24 +377,25 @@ def _binding(book, root, window, expected, binding):
                       "intentSha256":binding["intentSha256"],
                       "physicalReceiptSha256":binding["physicalReceiptSha256"],
                       "originSha256":binding["originSha256"],
-                      "aggregate":{"status":"MIRROR_ONLY_CANDIDATE",**expected},
+                      "aggregate":expected,
                       **NO_AUTHORITY}
          and all(plan.get(k) is False for k in NO_AUTHORITY)
-         and _commitment(plan["aggregate"]) == expected,
+         and _commitment(plan["aggregate"]) == _commitment(expected),
          "repair_apply_binding_refused")
     return intent
 
 
 def _claim(generation, window, expected, binding):
     return {"kind": "a6-repair-apply-write-started-v1", "window": window,
-            "containerName": _writer_name(window), "generation": generation.name,
+            "containerName": writer_name(window), "generation": generation.name,
             "imageDigest": IMAGE, "codeSha256": dict(CODE), "expected": expected,
             "binding": binding, **NO_AUTHORITY}
 
 
 def apply(generation, window, expected, binding, stable, *, prewrite):
     """Authorize at most one Docker writer start, never retry."""
-    expected = _expected(expected)
+    _commitment(expected)
+    expected = dict(expected)
     generation, root, book = _scope(generation, window, stable)
     need(book.read(WRITE_STARTED) is None and writer_absent(window)
          and not any(book.path.glob("executor-work-*"))
@@ -409,7 +410,7 @@ def apply(generation, window, expected, binding, stable, *, prewrite):
     try:
         code = work / "code"
         _assets(generation, code)
-        command = _command(_writer_name(window), code, "apply", expected=expected, cold=True)
+        command = _command(writer_name(window), code, "apply", expected=expected, cold=True)
         _live_cold(window, _binding(book, root, window, expected, binding), stable)
         need(prewrite() is True, "repair_apply_prewrite_refused")
         claim = _claim(generation, window, expected, binding)
@@ -437,7 +438,8 @@ def apply(generation, window, expected, binding, stable, *, prewrite):
 
 def verify_after(generation, window, expected, stable):
     """Only after the attempted writer is absent; never mount live storage."""
-    expected = _expected(expected)
+    _commitment(expected)
+    expected = dict(expected)
     generation, root, book = _scope(generation, window, stable)
     claim = book.read(WRITE_STARTED)
     need(type(claim) is dict and claim == _claim(generation, window, expected, claim["binding"])

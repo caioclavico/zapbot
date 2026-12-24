@@ -45,24 +45,24 @@ class ParserTests(unittest.TestCase):
             ex._result(raw,"derive")
 
     def test_apply_and_verify_result_strictly_match_prestate(self):
-        self.assertEqual(ex._result(encoded(APPLIED),"apply",EXPECTED),APPLIED)
-        self.assertEqual(ex._result(encoded(APPLIED),"verify-after",EXPECTED),APPLIED)
-        self.assertEqual(ex._result(encoded(NO_WRITE),"verify-after",EXPECTED),NO_WRITE)
+        self.assertEqual(ex._result(encoded(APPLIED),"apply",DERIVE),APPLIED)
+        self.assertEqual(ex._result(encoded(APPLIED),"verify-after",DERIVE),APPLIED)
+        self.assertEqual(ex._result(encoded(NO_WRITE),"verify-after",DERIVE),NO_WRITE)
         for field,value in (("originSha256","9"*64),("planSha256","9"*64),
                             ("preBasisTx",43),("beforeCurrentDatomsSha256","9"*64),
                             ("afterCurrentDatomsSha256","3"*64),
                             ("afterHistoryDatomsSha256","4"*64),("userData","not allowed")):
             with self.subTest(field=field):
                 with self.assertRaises(ValueError):
-                    ex._result(encoded({**APPLIED,field:value}),"apply",EXPECTED)
+                    ex._result(encoded({**APPLIED,field:value}),"apply",DERIVE)
         with self.assertRaises(ValueError):
-            ex._result(encoded(NO_WRITE),"apply",EXPECTED)
+            ex._result(encoded(NO_WRITE),"apply",DERIVE)
         with self.assertRaises(ValueError):
             ex._result(" "*65537,"derive")
 
     def test_commands_exact_mount_and_constraints(self):
-        name=ex._writer_name("repair-apply-0241-fixture")
-        cmd=ex._command(name,Path("/fixture-admin/code"),"apply",expected=EXPECTED,cold=True)
+        name=ex.writer_name("repair-apply-0241-fixture")
+        cmd=ex._command(name,Path("/fixture-admin/code"),"apply",expected=DERIVE,cold=True)
         self.assertIn("--mount=type=volume,src="+ex.DATOMIC_VOLUME+
                       ",dst=/data/datomic-local,volume-nocopy",cmd)
         self.assertEqual(len([x for x in cmd if x.startswith("--mount=")]),2)
@@ -80,13 +80,13 @@ class ParserTests(unittest.TestCase):
         self.assertNotIn(ex.DATOMIC_VOLUME," ".join(derive))
         self.assertEqual(derive[-1],"derive")
         after=ex._command(name,Path("/fixture-admin/code"),"verify-after",
-                          copy=Path("/disposable/data"),expected=EXPECTED,cold=True)
+                          copy=Path("/disposable/data"),expected=DERIVE,cold=True)
         self.assertEqual(after[-6:],["verify-after"]+[str(EXPECTED[k]) for k in ex.COMMIT_KEYS])
         self.assertNotIn(ex.DATOMIC_VOLUME," ".join(after))
         with self.assertRaises(ValueError):
-            ex._command(name,Path("/code"),"apply",expected=EXPECTED,copy=Path("/other"),cold=True)
+            ex._command(name,Path("/code"),"apply",expected=DERIVE,copy=Path("/other"),cold=True)
         with self.assertRaises(ValueError):
-            ex._command(name,Path("/code"),"verify-after",expected=EXPECTED,copy=Path("/other"))
+            ex._command(name,Path("/code"),"verify-after",expected=DERIVE,copy=Path("/other"))
 
 
 class Fixtures(unittest.TestCase):
@@ -151,23 +151,23 @@ class Fixtures(unittest.TestCase):
             claim=self.book.read(ex.WRITE_STARTED)
             self.assertIsNotNone(claim)
             self.assertEqual(claim["binding"],self.binding)
-            self.assertEqual(claim["expected"],EXPECTED)
-            self.assertEqual(claim["containerName"],ex._writer_name(self.window))
+            self.assertEqual(claim["expected"],DERIVE)
+            self.assertEqual(claim["containerName"],ex.writer_name(self.window))
             self.assertTrue(all(claim[k] is False for k in ex.NO_AUTHORITY))
             self.assertIn("--mount=type=volume,src="+ex.DATOMIC_VOLUME+
                           ",dst=/data/datomic-local,volume-nocopy",cmd)
             self.assertEqual(timeout,240)
             return SimpleNamespace(returncode=0,stdout=encoded(APPLIED))
         self.run.side_effect=observe_launch
-        self.assertEqual(ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite),APPLIED)
+        self.assertEqual(ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite),APPLIED)
         self.assertFalse(any(self.dest.glob("executor-work-*")))
         with self.assertRaises(ValueError):
-            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
         self.assertEqual(self.run.call_count,1)
 
     def test_mismatched_binding_refuses_before_claim(self):
         with self.assertRaises(ValueError):
-            ex.apply(self.generation,self.window,EXPECTED,
+            ex.apply(self.generation,self.window,DERIVE,
                      {**self.binding,"freshPlanReceiptSha256":"9"*64},self.stable,prewrite=self.prewrite)
         self.assertIsNone(self.book.read(ex.WRITE_STARTED))
         self.run.assert_not_called()
@@ -181,31 +181,31 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(len(calls),3)
             return SimpleNamespace(returncode=0,stdout=encoded(APPLIED))
         self.run.side_effect=writer
-        ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=prewrite)
+        ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=prewrite)
         self.assertEqual(len(calls),3)
 
     def test_changed_preimage_refuses_before_claim(self):
         with self.assertRaises(ValueError):
-            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=lambda:False)
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=lambda:False)
         self.assertIsNone(self.book.read(ex.WRITE_STARTED))
         self.run.assert_not_called()
 
     def test_changed_preimage_after_claim_never_launches_or_retries(self):
         checks=iter((True,True,False))
         with self.assertRaises(ValueError):
-            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=lambda:next(checks))
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=lambda:next(checks))
         self.assertIsNotNone(self.book.read(ex.WRITE_STARTED))
         self.run.assert_not_called()
         with self.assertRaises(ValueError):
-            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=lambda:True)
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=lambda:True)
         self.run.assert_not_called()
 
     def test_unproven_claim_consumed(self):
         self.run.return_value=SimpleNamespace(returncode=0,stdout=encoded({"status":"UNPROVEN"}))
-        self.assertEqual(ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite),
+        self.assertEqual(ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite),
                          {"status":"UNPROVEN"})
         with self.assertRaises(ValueError):
-            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
         self.assertEqual(self.run.call_count,1)
 
     def test_timeout_and_uncertain_writer_preserve_work_and_no_retry(self):
@@ -214,13 +214,13 @@ class Fixtures(unittest.TestCase):
             raise TimeoutError("fixture")
         self.run.side_effect=timeout
         with self.assertRaises(TimeoutError):
-            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
         self.assertIsNotNone(self.book.read(ex.WRITE_STARTED))
         self.assertTrue(any(self.dest.glob("executor-write-*")))
         with self.assertRaises(ValueError):
-            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
         with self.assertRaises(ValueError):
-            ex.verify_after(self.generation,self.window,EXPECTED,self.stable)
+            ex.verify_after(self.generation,self.window,DERIVE,self.stable)
         self.assertEqual(self.run.call_count,1)
         # Suppose the previously uncertain container is later observed
         # absent. Read-only verify-after is possible, preserves the writer
@@ -232,11 +232,11 @@ class Fixtures(unittest.TestCase):
             self.assertNotIn(ex.DATOMIC_VOLUME," ".join(cmd))
             return SimpleNamespace(returncode=0,stdout=encoded(APPLIED))
         self.run.side_effect=verify
-        self.assertEqual(ex.verify_after(self.generation,self.window,EXPECTED,self.stable),APPLIED)
+        self.assertEqual(ex.verify_after(self.generation,self.window,DERIVE,self.stable),APPLIED)
         self.assertEqual(list(self.dest.glob("executor-write-*")),retained)
         self.assertEqual(self.run.call_count,2)
         with self.assertRaises(ValueError):
-            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
         self.assertEqual(self.run.call_count,2)
 
     def test_derive_old_fresh_and_verify_after_only_disposable_copy(self):
@@ -264,18 +264,18 @@ class Fixtures(unittest.TestCase):
         with self.assertRaises(ValueError):
             ex.derive(self.generation,self.window,"fresh",self.stable)
         self.assertIsNone(self.book.read(ex.WRITE_STARTED))
-        self.book.seal(ex.WRITE_STARTED,ex._claim(self.generation,self.window,EXPECTED,self.binding))
-        self.assertEqual(ex.verify_after(self.generation,self.window,EXPECTED,self.stable),NO_WRITE)
+        self.book.seal(ex.WRITE_STARTED,ex._claim(self.generation,self.window,DERIVE,self.binding))
+        self.assertEqual(ex.verify_after(self.generation,self.window,DERIVE,self.stable),NO_WRITE)
         self.assertEqual(self.run.call_count,3)
         self.assertFalse(any(self.dest.glob("executor-work-*")))
         self.assertEqual((self.live/"fixture").read_bytes(),b"synthetic fixture")
 
     def test_verify_after_requires_exact_write_claim(self):
         with self.assertRaises(ValueError):
-            ex.verify_after(self.generation,self.window,EXPECTED,self.stable)
-        self.book.seal(ex.WRITE_STARTED,ex._claim(self.generation,self.window,EXPECTED,self.binding))
+            ex.verify_after(self.generation,self.window,DERIVE,self.stable)
+        self.book.seal(ex.WRITE_STARTED,ex._claim(self.generation,self.window,DERIVE,self.binding))
         with self.assertRaises(ValueError):
-            ex.verify_after(self.generation,self.window,{**EXPECTED,"preBasisTx":43},self.stable)
+            ex.verify_after(self.generation,self.window,{**DERIVE,"preBasisTx":43},self.stable)
         self.run.assert_not_called()
 
 
