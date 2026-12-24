@@ -1612,6 +1612,52 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         _, compat_after = lineage.compatible_runtime_releases(repo, runtime_sha)
         self.assertEqual(compat_after, [runtime_sha])
 
+    def test_05b_compatible_history_is_bounded_to_64_and_verifies_each_revision(self):
+        repo = Path(self.tmp.name) / "long-git-lineage"
+        repo.mkdir(mode=0o755)
+        git_env = {**os.environ, "GIT_AUTHOR_NAME":"Fixture", "GIT_AUTHOR_EMAIL":"fixture@example.test",
+                   "GIT_COMMITTER_NAME":"Fixture", "GIT_COMMITTER_EMAIL":"fixture@example.test"}
+        def git(*args):
+            return subprocess.run(["git",*args],cwd=repo,env=git_env,check=True,
+                                  capture_output=True,text=True).stdout.strip()
+        def commit(path, text):
+            f=repo/path;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(text,encoding="utf-8")
+            git("add",path);git("commit","-m",text)
+            return git("rev-parse","HEAD")
+        git("init","-b","master")
+        obsolete=commit("src/zapbot/core.cljs","runtime A")
+        candidate=commit("src/zapbot/core.cljs","runtime B")
+        git("checkout","-b","unrelated")
+        unrelated=commit("scripts/a6_operational_baseline.py","unrelated admin")
+        git("checkout","master")
+        for i in range(33):
+            head=commit("scripts/a6_operational_baseline.py",f"admin {i}")
+        tree,compat=lineage.compatible_runtime_releases(repo,head)
+        self.assertEqual(tree,lineage.runtime_tree_sha256(repo,candidate))
+        self.assertEqual(len(compat),34);self.assertEqual(compat[0],head)
+        self.assertEqual(compat[-1],candidate)
+        self.assertNotIn(candidate,lineage.compatible_runtime_releases(repo,head,max_commits=32)[1])
+        self.assertNotIn(obsolete,compat);self.assertNotIn(unrelated,compat)
+        with self.assertRaisesRegex(lineage.LineageError,"candidate_not_ancestor"):
+            lineage.verify_runtime_preserved(repo,unrelated,head)
+        for bad in (0,-1,65,True,32.5,"64",None):
+            with self.assertRaisesRegex(lineage.LineageError,"history_bound_invalid"):
+                lineage.compatible_runtime_releases(repo,head,max_commits=bad)
+        # Same unchanged runtime but outside the bounded signed history is
+        # ineligible, even though its standalone ancestry proof remains valid.
+        for i in range(31):
+            head=commit("scripts/a6_operational_baseline.py",f"additional admin {i}")
+        _,compat=lineage.compatible_runtime_releases(repo,head)
+        self.assertEqual(len(compat),64);self.assertEqual(compat[0],head)
+        self.assertNotIn(candidate,compat)
+        self.assertTrue(lineage.verify_runtime_preserved(repo,candidate,head)["valid"])
+        # A non-administrative path changes eligibility even where the runtime
+        # tree hash itself is unchanged, and old compatible SHAs never bypass it.
+        changed=commit("scripts/unknown-entry.py","non-admin path change")
+        _,compat=lineage.compatible_runtime_releases(repo,changed)
+        self.assertEqual(compat,[changed])
+        self.assertEqual(lineage.runtime_tree_sha256(repo,changed),tree)
+
     def test_06_build_admin_bundle_embeds_runtime_tree_and_validates_strictly(self):
         from a6_build_admin_bundle import build
         from a6_validate_admin_bundle import validate
@@ -1628,6 +1674,10 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         self.assertEqual(manifest["revision"], head_sha)
         self.assertEqual(len(manifest["runtimeTreeSha256"]), 64)
         self.assertIn(head_sha, manifest["compatibleRuntimeReleases"])
+        computed_tree, computed_compat = lineage.compatible_runtime_releases(worktree_root,head_sha)
+        self.assertEqual(manifest["runtimeTreeSha256"],computed_tree)
+        self.assertEqual(manifest["compatibleRuntimeReleases"],computed_compat)
+        self.assertLessEqual(len(computed_compat),64)
 
     def test_07_live_findings_chromium_locks_apparmor_and_transient_writes(self):
         # Travas do Chromium vivo: só o formato exato, só na sessão do WhatsApp.
