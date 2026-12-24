@@ -83,17 +83,42 @@ def _book(destination, intent):
     return root, book
 
 
+def _mountinfo():
+    # Linux host only. Missing /proc is not trusted as an empty inventory.
+    with open("/proc/self/mountinfo","r",encoding="utf-8") as stream:
+        raw=stream.read(8*1024*1024+1)
+    _need(0<len(raw)<=8*1024*1024,"repair_physical_mount_inventory_untrusted")
+    return raw
+
+
+def _no_nested_mounts(root, raw):
+    # mountinfo uses octal escapes for space, tab, newline and backslash.
+    # Compare path components, not string prefixes; reject malformed rows.
+    escapes={"040":" ","011":"\t","012":"\n","134":"\\"}
+    for row in raw.splitlines():
+        fields=row.split(" ")
+        _need(len(fields)>=10 and "-" in fields[6:] and fields[0].isdigit()
+              and fields[1].isdigit(),"repair_physical_mount_inventory_untrusted")
+        value=fields[4]
+        _need(value.startswith("/") and not re.search(r"\\(?!040|011|012|134)",value),
+              "repair_physical_mount_inventory_untrusted")
+        path=Path(re.sub(r"\\(040|011|012|134)",lambda m:escapes[m[1]],value))
+        _need(path==root or root not in path.parents,"repair_physical_nested_mount_refused")
+
+
 def _tree(root):
     # Hardened streaming snapshot inventory rejects symlinks, hardlinks and
     # file replacement while reading. Refuse nested filesystems and line
     # breaks in manifest paths before copying.
     _need(root.resolve(strict=True) == root, "repair_physical_tree_invalid")
+    _no_nested_mounts(root,_mountinfo())
     _no_symlinks(root)
     device = root.stat().st_dev
     _need(all(p.lstat().st_dev == device and "\n" not in p.name and "\r" not in p.name
               for p in root.rglob("*")), "repair_physical_tree_invalid")
     data = _data_files(root)
     _need(bool(data), "repair_physical_tree_invalid")
+    _no_nested_mounts(root,_mountinfo())
     return data
 
 

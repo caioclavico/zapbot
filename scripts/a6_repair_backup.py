@@ -233,14 +233,27 @@ class RepairHost:
         # state may settle naturally; the official enter endpoint is idempotent
         # only while draining.
         phase=status(self.runner,JVM_PREFIX)
+        deadline=time.monotonic()+45
         if phase["phase"]=="draining":
-            self._identity()
-            try:
-                enter(self.runner,JVM_PREFIX)
-            except Exception:
+            while phase[active]!=0:
+                self._identity()
+                need(time.monotonic()<deadline,"repair_drain_still_active")
+                time.sleep(1)
                 phase=status(self.runner,JVM_PREFIX)
-                need(phase["phase"]=="quiescent" and phase[active]==0,
+                need(phase["phase"] in ("draining","quiescent")
+                     and (phase["phase"]=="draining" or phase[active]==0),
                      "repair_draining_recovery_unverified")
+            if phase["phase"]=="draining":
+                self._identity()
+                try:
+                    enter(self.runner,JVM_PREFIX)
+                except Exception:
+                    # One idempotent completion request only. A racing
+                    # natural transition may already have completed it.
+                    pass
+                phase=status(self.runner,JVM_PREFIX)
+            need(phase["phase"]=="quiescent" and phase[active]==0,
+                 "repair_draining_recovery_unverified")
         elif phase["phase"] not in ("open","quiescent","frozen"):
             raise ValueError("repair_phase_unknown")
 
@@ -286,12 +299,13 @@ class RepairHost:
         deadline=time.monotonic()+45
         while True:
             try:
-                self._settle_draining(jvm_status,enter_jvm,"activeWrites")
+                jvm_status(self.runner,JVM_PREFIX)
                 break
             except Exception:
                 if time.monotonic()>=deadline:
                     raise
                 time.sleep(2)
+        self._settle_draining(jvm_status,enter_jvm,"activeWrites")
         self._identity()
         resume_jvm(self.runner,JVM_PREFIX)
         self._identity()

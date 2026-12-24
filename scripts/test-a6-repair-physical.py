@@ -75,7 +75,7 @@ class Tests(unittest.TestCase):
             r, ROOT_UID=os.geteuid(), REPAIR_ROOT=self.root, DATOMIC_SOURCE=str(self.src),
             _collect=Mock(side_effect=lambda:(self.collection,dict(VM))),
             _raw_documents=Mock(side_effect=lambda:self.raw),
-            _no_open_handles=Mock(), _quiescence_reason=Mock(wraps=_quiescence_reason),
+            _no_open_handles=Mock(), _mountinfo=Mock(return_value="1 0 0:1 / / rw - ext4 fixture rw\n"), _quiescence_reason=Mock(wraps=_quiescence_reason),
             _active_writer=Mock(wraps=_active_writer), admit=Mock(return_value={"admitted":True})))
 
 
@@ -90,6 +90,11 @@ class Tests(unittest.TestCase):
     def verify(self):
         return r.verify_physical_receipt(self.dest, self.intent,
                                          digest(self.journal.data), digest(self.exit))
+
+    def test_same_device_nested_bind_refused(self):
+        mount="1 0 0:1 / / rw - ext4 fixture rw\n2 1 0:1 /fixture "+str(self.src/"nested")+" rw - ext4 fixture rw\n"
+        with patch.object(r,"_mountinfo",return_value=mount),self.assertRaises(ProductionBackupError):self.execute()
+        self.assertFalse((self.dest/"data").exists())
 
     def test_missing_claim_refused(self):
         (self.root/"repair-seq11-claim.json").unlink()

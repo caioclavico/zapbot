@@ -129,6 +129,21 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(self.host.reopen(),result)
         self.assertEqual(len(commands),1)
 
+    def test_drain_naturally_settles_without_post(self):
+        from unittest.mock import Mock
+        status=Mock(side_effect=[{"phase":"draining","activeWrites":1},{"phase":"quiescent","activeWrites":0}])
+        enter=Mock()
+        with patch.object(repair.time,"sleep"):
+            self.host._settle_draining(status,enter,"activeWrites")
+        enter.assert_not_called()
+
+    def test_drain_one_completion_after_zero(self):
+        from unittest.mock import Mock
+        status=Mock(side_effect=[{"phase":"draining","activeWrites":0},{"phase":"quiescent","activeWrites":0}])
+        enter=Mock(side_effect=TimeoutError("simulated timeout"))
+        self.host._settle_draining(status,enter,"activeWrites")
+        enter.assert_called_once()
+
     def test_guard_changed_between_resumes(self):
         self.resume_jvm.side_effect=lambda *_:setattr(self,"guard",False)
         with self.assertRaises(ValueError):self.host.reopen()
