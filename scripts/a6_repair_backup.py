@@ -38,6 +38,7 @@ from a6_operational_window import github_hold
 from a6_window_journal import JOURNAL, WindowJournal
 
 ROOT = Path("/var/backups/odisseu-a6-repair")
+ROOT_UID = 0
 SEQ = 11
 SEAL = "0eac3b42ea9c8029c66d5e72de30aba4ee30887aa0d380be74fec778c01547c6"
 COMPLETED = "gha-51556629491"
@@ -430,7 +431,7 @@ def _capacity_preflight():
     source=Path(DATOMIC_SOURCE)
     need(source.resolve(strict=True)==source and source.is_dir(),"repair_source_unverified")
     parent=ROOT if ROOT.exists() else ROOT.parent
-    need(parent.resolve(strict=True)==parent and parent.stat().st_uid==0
+    need(parent.resolve(strict=True)==parent and parent.stat().st_uid==ROOT_UID
          and not parent.stat().st_mode&0o022, "repair_root_untrusted")
     if ROOT.exists():Book(ROOT)
     size=_dir_bytes(source)

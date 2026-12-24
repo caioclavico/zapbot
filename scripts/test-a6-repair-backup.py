@@ -62,6 +62,21 @@ class CoordinatorTests(unittest.TestCase):
         self.resume_jvm=stack.enter_context(patch("a6_maintenance_ops.resume_jvm"))
         self.resume_node=stack.enter_context(patch("a6_maintenance_ops.resume_node"))
 
+    def test_capacity_three_copies_and_no_mutation(self):
+        source=self.dest.parent/"synthetic-source";source.mkdir()
+        (source/"fixture").write_bytes(b"x"*100)
+        before=list(self.dest.parent.iterdir())
+        reserve=1024*1024*1024
+        with patch.object(repair,"DATOMIC_SOURCE",str(source)),patch.object(repair,"ROOT_UID",os.geteuid()),\
+             patch.object(repair.shutil,"disk_usage",return_value=SimpleNamespace(free=reserve+300)):
+            result=repair._capacity_preflight()
+            self.assertEqual(result["requiredBytes"],reserve+300)
+            self.assertFalse(result["offHostDisasterBackup"])
+        with patch.object(repair,"DATOMIC_SOURCE",str(source)),patch.object(repair,"ROOT_UID",os.geteuid()),\
+             patch.object(repair.shutil,"disk_usage",return_value=SimpleNamespace(free=reserve+299)):
+            with self.assertRaises(ValueError):repair._capacity_preflight()
+        self.assertEqual(list(self.dest.parent.iterdir()),before)
+
     def test_before_drain_reopen_no_shutdown_no_authority(self):
         # No pause and no backup may be claimed merely by recovery.
         receipt=self.host.reopen()
