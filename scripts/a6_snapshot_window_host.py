@@ -59,6 +59,9 @@ COMPLETED_PARK_BOTH_AUTH = "autorizar-estacionar-dois-holders-recuperacao-conclu
 COMPLETED_KIND = "odisseu-a6-completed-recovery-maintenance-v1"
 COMPLETED_PARK_AUTH = "autorizar-estacionar-predecessor-recuperacao-concluida-a6"
 COMPLETED_RETURN_AUTH = "autorizar-retornar-nomes-recuperacao-concluida-a6"
+POSTSUBMIT_AUTH = "autorizar-provar-snapshot-selado-reaberto-a6"
+POSTSUBMIT_CLAIM = "completed-recovery-postsubmit-claim.json"
+POSTSUBMIT_FINAL = "completed-recovery-postsubmit-proof.json"
 
 
 
@@ -767,8 +770,14 @@ def completed_snapshot_reopen_check(snapshot_window, prior_baseline, observed_st
                                                  completed_window=intent["completedWindow"])
         need(HASH.fullmatch(str(extra.proof(_inspect(intent["additional"]["name"])))),
              "snapshot_completed_additional_reopen_proof_missing")
+    from a6_fresh_snapshot_emission import SEALED
+    sealed=Book(destination).read(SEALED)
+    historical_extra={}
+    if ((sealed or {}).get("historicalClaimSha256") is not None
+        or any(os.path.lexists(destination/key) for key in (POSTSUBMIT_CLAIM,POSTSUBMIT_FINAL))):
+        historical_extra={"postsubmitProofSha256":_verify_postsubmit_final(destination,prior_baseline,observed_state,proof)}
     return {"maintenanceWindow": snapshot_window, "completedWindow": intent["completedWindow"],
-            "attemptSha256": digest(attempt), "snapshotProofSha256": proof,
+            "attemptSha256": digest(attempt), "snapshotProofSha256": proof,**historical_extra,
             "reopenJournalSha256": hashlib.sha256(raw).hexdigest(),
             "priorBaselineSha256": prior_baseline["baselineSha256"],
             "liveContainers": {r: intent["live"][r]["id"] for r in ("node", "jvm")}}
@@ -785,7 +794,7 @@ def _aborted_cold_lock_identity(qdir):
     return ((parent.st_dev,parent.st_ino),(lock.st_dev,lock.st_ino))
 
 
-def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=False, normal_after_source=False):
+def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=False, normal_after_source=False, successor_selection=None):
     """For a running JVM Docker may retain FinishedAt from the prior stop.
     Accept only the exact previous root-witnessed exit, never a date alone.
     """
@@ -819,7 +828,8 @@ def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=Fal
     _verify_completed_origin(prior_baseline,HISTORICAL_ORIGIN)
     # First aborted window is a legacy snapshot-capable attempt, hence still
     # requires authenticated 404, exact intent, root journal, origin and locks.
-    need(completed_aborted_snapshot_reopen_check(previous["snapshotWindow"],parent,prior_baseline["state"]) == evidence,
+    need(_completed_reopen_witness(previous["snapshotWindow"],parent,prior_baseline["state"],
+                                   successor_selection=successor_selection) == evidence,
          "snapshot_aborted_prior_exit_unverified")
     destination=backup_window(BACKUP_ROOT,previous["snapshotWindow"])
     raw=_private_read(destination/"quiescence"/JOURNAL,512*1024)
@@ -865,10 +875,10 @@ def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=Fal
     return json.loads(raw)["events"][4]["exit"],parent["state"]["jvm"]
 
 
-def _verified_prior_aborted_exit(prior_baseline,claim,before, *, normal_after_v2=False, normal_after_source=False):
+def _verified_prior_aborted_exit(prior_baseline,claim,before, *, normal_after_v2=False, normal_after_source=False, successor_selection=None):
     from a6_operational_baseline import _docker_timestamp
     exit_state,old_jvm=_verify_prior_aborted_evidence(prior_baseline,claim,normal_after_v2=normal_after_v2,
-                                                     normal_after_source=normal_after_source)
+                                                     normal_after_source=normal_after_source,successor_selection=successor_selection)
     need(exit_state["containerId"] == before["containerId"] == old_jvm["containerId"]
          and exit_state["startedAt"] == old_jvm["startedAt"]
          and exit_state["restartCount"] == before["restartCount"] == old_jvm["restartCount"]
@@ -879,7 +889,7 @@ def _verified_prior_aborted_exit(prior_baseline,claim,before, *, normal_after_v2
     return True
 
 
-def _verified_normal_abort_lineage(prior_baseline,before):
+def _verified_normal_abort_lineage(prior_baseline,before,*,successor_selection=None):
     """Read-only evidence binding, not a diagnostic claim or snapshot grant."""
     previous=prior_baseline.get("completedSnapshotAbortedReopen")
     evidence=(previous or {}).get("evidence") or {}
@@ -897,14 +907,17 @@ def _verified_normal_abort_lineage(prior_baseline,before):
              "priorAbortedEvidenceSha256":digest(evidence),
              "priorDiagnosticReceiptSha256":evidence["diagnosticReceiptSha256"],
              "priorSequence":prior_baseline["sequence"]}
-    return _verified_prior_aborted_exit(prior_baseline,binding,before,normal_after_v2=not source_only,normal_after_source=source_only)
+    return _verified_prior_aborted_exit(prior_baseline,binding,before,normal_after_v2=not source_only,normal_after_source=source_only,successor_selection=successor_selection)
 
 
-def _aborted_source_evidence(destination,intent,attempt,journal,events,stopped):
+def _aborted_source_evidence(destination,intent,attempt,journal,events,stopped,*,postsubmit=False,successor_selection=None):
     """Read-only historical PASS evidence; never reusable as current COLD."""
     from a6_fresh_snapshot_emission import ADDITIONAL_COLD,_checked_additional_cold,_selection_name
-    need(Book(destination.parent).read(_selection_name(completed_window=intent["completedWindow"])) is None,
-         "snapshot_aborted_source_selection_present")
+    if not postsubmit:
+        selected=Book(destination.parent).read(_selection_name(completed_window=intent["completedWindow"]))
+        need(selected is None or (successor_selection is not None and selected==successor_selection
+             and selected["window"]!=destination.name),
+             "snapshot_aborted_source_selection_present")
     b=Book(destination)
     source=b.read(COLD)
     extra=b.read(ADDITIONAL_COLD)
@@ -928,6 +941,11 @@ def _aborted_source_evidence(destination,intent,attempt,journal,events,stopped):
 
 def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, observed_state):
     """Only a completed-origin cold attempt reopened before any source/submit authority."""
+    return _completed_reopen_witness(snapshot_window,prior_baseline,observed_state)
+
+
+def _completed_reopen_witness(snapshot_window,prior_baseline,observed_state,*,postsubmit=False,successor_selection=None,require_report=True):
+    """Shared strict seven-event witness; postsubmit evidence is separate authority."""
     from a6_operational_baseline import _docker_timestamp
     from a6_snapshot_archive_link import ComputeRead
     from a6_snapshot_window_producer import ORIGIN, _source
@@ -954,6 +972,20 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
     a_sha = digest(attempt)
     origin = b.read(ORIGIN)
     diagnostic_only = intent.get("diagnosticOnly") is True
+    if postsubmit:
+        from a6_fresh_snapshot_emission import _selection_name,SEALED,_checked_seal
+        selected=Book(destination.parent).read(_selection_name(completed_window=intent["completedWindow"]))
+        if selected is not None:
+            claim=b.read(POSTSUBMIT_CLAIM)
+            selected_attempt,sealed=_checked_seal(destination,DATOMIC_VOLUME,completed_window=intent["completedWindow"])
+            need(selected_attempt==attempt and type(claim) is dict and claim.get("kind")=="odisseu-a6-sealed-reopened-recovery-v1"
+                 and claim.get("attemptSha256")==a_sha and claim.get("maintenanceIntentSha256")==digest(intent)
+                 and type(sealed) is dict and sealed.get("attempt")==a_sha
+                 and sealed.get("historicalClaimSha256")==digest(claim)
+                 and HASH.fullmatch(str(sealed.get("proof")))
+                 and selected=={"window":snapshot_window,"attempt":a_sha,"proof":sealed["proof"]},
+                 "snapshot_postsubmit_selection_unverified")
+            successor_selection=selected
     need(type(origin) is dict and set(origin) == ({"attempt","origin","diagnosticOnly"} if diagnostic_only else {"attempt","origin","requestId"})
          and (not diagnostic_only or origin.get("diagnosticOnly") is True) and origin["attempt"] == a_sha
          and b.read(RUNTIME) == {"attempt":a_sha,"jvm":intent["live"]["jvm"]["id"],"node":intent["live"]["node"]["id"]},
@@ -968,11 +1000,27 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
              and claim["priorAbortedEvidenceSha256"] == digest(prior_aborted.get("evidence")),
              "snapshot_aborted_diagnostic_intent_invalid")
         if claim.get("kind") == DIAGNOSTIC_V2_KIND:
-            _verify_prior_aborted_evidence(prior_baseline,claim)
+            _verify_prior_aborted_evidence(prior_baseline,claim,successor_selection=successor_selection)
     else:
         need(marker is None and started is None and receipt is None, "snapshot_aborted_diagnostic_intent_invalid")
     actual_names = {p.name for p in destination.iterdir()}
-    from a6_fresh_snapshot_emission import ADDITIONAL_COLD
+    from a6_fresh_snapshot_emission import ADDITIONAL_COLD, ADDITIONAL_FINAL, SEALED
+    if postsubmit:
+        from a6_snapshot_window_producer import WAIT, INTENT, ACCEPTED, OPERATION
+        from a6_snapshot_archive_link import LINK
+        mandatory = {COLD,ADDITIONAL_COLD,WAIT,INTENT,ACCEPTED,OPERATION}
+        reports={"verifier-audit.json","verifier-audit.sig"}
+        if require_report:
+            mandatory |= reports
+            allowed |= {POSTSUBMIT_CLAIM,POSTSUBMIT_FINAL,SEALED,LINK,"gce-snapshot-attestation.json",ADDITIONAL_FINAL}
+        else:
+            # Policy-only prerequisite: no issuance/selection/claim yet;
+            # reports are not needed and do not confer authority.
+            need(successor_selection is None,"snapshot_postsubmit_selection_unverified")
+        need(not diagnostic_only and "additional" in intent and mandatory <= actual_names,
+             "snapshot_postsubmit_evidence_missing")
+        allowed |= mandatory | reports
+
     source_aborted = COLD in actual_names or ADDITIONAL_COLD in actual_names
     if source_aborted:
         need(not diagnostic_only and {COLD,ADDITIONAL_COLD} <= actual_names and "additional" in intent,
@@ -1022,8 +1070,8 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
          and stopped.get("running") is False and stopped.get("pid") == 0 and stopped.get("exitCode") in (0,143),
          "snapshot_aborted_shutdown_witness_invalid")
     need(before["finishedAt"] == "0001-01-01T00:00:00Z" or
-         (diagnostic_only and _verified_prior_aborted_exit(prior_baseline,claim,before)) or
-         (not diagnostic_only and _verified_normal_abort_lineage(prior_baseline,before)),
+         (diagnostic_only and _verified_prior_aborted_exit(prior_baseline,claim,before,successor_selection=successor_selection)) or
+         (not diagnostic_only and _verified_normal_abort_lineage(prior_baseline,before,successor_selection=successor_selection)),
          "snapshot_aborted_prior_exit_unverified")
     times = [_docker_timestamp(e["at"]) for e in ev]
     need(times == sorted(times) and j.get("updatedAt") == ev[-1]["at"]
@@ -1035,9 +1083,9 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
          "snapshot_aborted_reopen_temporal_order_invalid")
     source_evidence={}
     if source_aborted:
-        need(_verified_normal_abort_lineage(prior_baseline,before),
+        need(_verified_normal_abort_lineage(prior_baseline,before,successor_selection=successor_selection),
              "snapshot_aborted_cold_source_prior_unverified")
-        source_evidence=_aborted_source_evidence(destination,intent,attempt,j,ev,stopped)
+        source_evidence=_aborted_source_evidence(destination,intent,attempt,j,ev,stopped,postsubmit=postsubmit,successor_selection=successor_selection)
     diagnostic_hash = None
     if started is not None:
         pre_reopen = {**j, "events":ev[:5], "updatedAt":ev[4]["at"]}
@@ -1057,7 +1105,7 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
     source = origin["origin"]
     need(type(source) is dict and set(source) == {"id","name","selfLink"}
          and _source(provider,source["name"]) == source, "snapshot_aborted_provider_origin_changed")
-    if not diagnostic_only:
+    if not diagnostic_only and not postsubmit:
         try:
             provider.snapshot(attempt["snapshot"])
         except ProductionBackupError as exc:
@@ -1067,7 +1115,7 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
     need(_private_read(qdir / JOURNAL,512*1024) == raw
          and {p.name for p in destination.iterdir()} == actual_names
          and _aborted_cold_lock_identity(qdir) == lock_identity
-         and (not source_aborted or _aborted_source_evidence(destination,intent,attempt,j,ev,stopped) == source_evidence)
+         and (not source_aborted or _aborted_source_evidence(destination,intent,attempt,j,ev,stopped,postsubmit=postsubmit,successor_selection=successor_selection) == source_evidence)
          and (not diagnostic_only or _check_diagnostic_claim(destination,attempt,intent) == claim)
          and _completed_live_identity(intent), "snapshot_aborted_reopen_evidence_changed")
     return {"maintenanceWindow":snapshot_window,"completedWindow":intent["completedWindow"],
@@ -1075,6 +1123,232 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
             "priorBaselineSha256":prior_baseline["baselineSha256"],
             "liveContainers":{r:intent["live"][r]["id"] for r in ("node","jvm")},
             "diagnosticReceiptSha256":diagnostic_hash,"snapshotAuthority":False,**source_evidence}
+
+
+def _historical_timestamp(value):
+    """RFC3339 offset-aware GCE/WAIT timestamps, preserving nanoseconds."""
+    from datetime import datetime,timezone
+    match=re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})",str(value))
+    need(match is not None,"snapshot_postsubmit_timestamp_invalid")
+    offset="+00:00" if match[3]=="Z" else match[3]
+    try:
+        time=datetime.fromisoformat(match[1]+offset).astimezone(timezone.utc)
+    except ValueError as exc:
+        raise ProductionBackupError("snapshot_postsubmit_timestamp_invalid") from exc
+    return int(time.timestamp()),int((match[2] or "").ljust(9,"0"))
+
+
+def _historical_snapshot_state(destination,prior,observed,provider,source_disk,*,require_report=True):
+    """Resolve only the original, completed operation and cold prefix; no live data read."""
+    from a6_snapshot_window_producer import (ORIGIN,WAIT,INTENT,ACCEPTED,OPERATION,require_sealed,_shape)
+    from a6_fresh_snapshot_emission import _checked_additional_cold
+    from a6_snapshot_backup import _snapshot
+    witness=_completed_reopen_witness(destination.name,prior,observed,postsubmit=True,require_report=require_report)
+    book=Book(destination)
+    intent=_completed_intent(destination)
+    attempt,extra,source=_checked_additional_cold(destination,DATOMIC_VOLUME,intent["completedWindow"])
+    j=json.loads(_private_read(destination/"quiescence"/JOURNAL,512*1024))
+    events=j["events"]
+    historical={**j,"events":events[:5],"updatedAt":events[4]["at"]}
+    exit_doc=events[4]["exit"]
+    cold=extra["coldState"]
+    watch=book.read(WAIT)
+    need(type(watch) is dict and set(watch)=={"attempt","startedAt","deadlineAt","intervalSeconds","limitSeconds"}
+         and watch["attempt"]==digest(attempt) and watch["intervalSeconds"]==5 and watch["limitSeconds"]==720
+         and (_time(watch["deadlineAt"])-_time(watch["startedAt"])).total_seconds()==720
+         and _historical_timestamp(watch["startedAt"])>=_historical_timestamp(exit_doc["finishedAt"]),
+         "snapshot_postsubmit_wait_unverified")
+    a,op= require_sealed(destination,provider=provider,source_disk=source_disk,cold_state=lambda:cold)
+    actual_op=provider.global_operation(op["operation"])
+    snap=_snapshot(provider.snapshot(attempt["snapshot"]),provider.project,book.read(ORIGIN)["origin"]["selfLink"],op["sourceDiskId"])
+    need(a==attempt and cold["journal"]==digest(historical) and cold["exit"]==digest(exit_doc)
+         and _shape(attempt,actual_op)=={k:op[k] for k in ("operation","operationId","snapshotId")}
+         and actual_op["status"]=="DONE" and snap["id"]==op["snapshotId"]
+         and _historical_timestamp(watch["startedAt"])<=_historical_timestamp(actual_op["insertTime"])
+         <=_historical_timestamp(snap["creationTimestamp"])<=_historical_timestamp(actual_op["endTime"])
+         <=_historical_timestamp(watch["deadlineAt"])
+         and _historical_timestamp(actual_op["endTime"])<_historical_timestamp(events[5]["at"]),
+         "snapshot_postsubmit_operation_timing_unverified")
+    return {"witness":witness,"attempt":attempt,"intent":intent,"source":source,"historical":historical,
+            "exit":exit_doc,"snapshot":snap,"operation":op,"providerOperationSha256":digest({k:actual_op[k] for k in ("id","name","targetId","status","insertTime","endTime")}),"recordsSha256":digest({k:book.read(k)
+            for k in (ORIGIN,WAIT,INTENT,ACCEPTED,OPERATION)})}
+
+
+def _postsubmit_auditor_attachment(provider,report,attempt,restore_id,verifier_id):
+    """Require fresh authenticated observations of the exact disk and RO device alias."""
+    from a6_restore_disk_observation import (AUDITOR,VERIFIER,RESTORE_DISK,disk_observation,verified_observation)
+    from a6_snapshot_backup import GCE
+    expected=verified_observation(report,attempt=attempt,provider=provider,
+                                  restore_disk=RESTORE_DISK,restore_zone=provider.zone)
+    need(report["restoreDiskId"]==restore_id and
+         disk_observation(provider.disk(RESTORE_DISK,zone=provider.zone),project=provider.project,zone=provider.zone,
+                snapshot_name=attempt["snapshot"],snapshot_id=report["snapshotId"],restore_id=restore_id)==expected,
+         "snapshot_postsubmit_restore_disk_changed")
+    # Exact verifier read only; no arbitrary caller URL/identity or write verb.
+    instance=provider._get("zones/"+provider.zone+"/instances/"+VERIFIER)
+    zonal=GCE+f"projects/{provider.project}/zones/{provider.zone}/"
+    target=[x for x in instance.get("disks",[]) if x.get("source")==expected["selfLink"] or x.get("deviceName")=="a6-datomic-audit"]
+    need(instance.get("name")==VERIFIER and instance.get("selfLink")==zonal+"instances/"+VERIFIER
+         and instance.get("status")=="RUNNING" and instance.get("id")==verifier_id
+         and [x.get("email") for x in instance.get("serviceAccounts",[])]==[f"{AUDITOR}@{provider.project}.iam.gserviceaccount.com"]
+         and len(target)==1 and target[0].get("source")==expected["selfLink"]
+         and target[0].get("mode")=="READ_ONLY" and target[0].get("deviceName")=="a6-datomic-audit"
+         and target[0].get("boot") is False,
+         "snapshot_postsubmit_restore_alias_unverified")
+    return {"instanceId":str(instance["id"]),"diskId":restore_id,"deviceName":"a6-datomic-audit","mode":"READ_ONLY"}
+
+
+def _postsubmit_claim_value(historical,report_raw,sig,report,attachment,key_hash):
+    return {"kind":"odisseu-a6-sealed-reopened-recovery-v1",
+            "witnessSha256":digest(historical["witness"]),"recordsSha256":historical["recordsSha256"],
+            "attemptSha256":digest(historical["attempt"]),"maintenanceIntentSha256":digest(historical["intent"]),
+            "sourceSha256":digest(historical["source"]),"snapshotId":historical["snapshot"]["id"],
+            "operationSha256":digest(historical["operation"]),"providerOperationSha256":historical["providerOperationSha256"],"reportSha256":hashlib.sha256(report_raw).hexdigest(),
+            "signatureSha256":hashlib.sha256(sig).hexdigest(),"restoreDiskId":report["restoreDiskId"],
+            "attachment":attachment,"auditorPublicSha256":key_hash}
+
+
+def _postsubmit_signed_report(destination,policy):
+    from a6_snapshot_audit_coordinator import _check_report
+    raw=_private_read(destination/"verifier-audit.json",4*1024*1024)
+    sig=_private_read(destination/"verifier-audit.sig",64)
+    key=_private_read(POLICY_DIR/PUBLIC_KEY,4096)
+    report=_check_report(raw,sig,key=key,expected_key=policy["verifierPublicSha256"],expected_auditor=AUDITOR)
+    return raw,sig,report
+
+
+def _verify_postsubmit_final(destination,prior,observed,proof):
+    from a6_fresh_snapshot_emission import SnapshotOperationRead,SEALED,CompletedAdditionalHolderBinding
+    from a6_restore_disk_observation import OBSERVATION_AGE
+    from datetime import datetime,timezone
+    provider=SnapshotOperationRead(VM["project"],VM["zone"])
+    policy=Book(POLICY_DIR).read("policy.json")
+    historical=_historical_snapshot_state(destination,prior,observed,provider,policy["sourceDisk"])
+    book=Book(destination)
+    claim=book.read(POSTSUBMIT_CLAIM);final=book.read(POSTSUBMIT_FINAL);sealed=book.read(SEALED)
+    raw,sig,report=_postsubmit_signed_report(destination,policy)
+    attachment=(claim or {}).get("attachment")
+    need(type(attachment) is dict and set(attachment)=={"instanceId","diskId","deviceName","mode"}
+         and re.fullmatch(r"[0-9]{1,32}",str(attachment["instanceId"]))
+         and attachment["diskId"]==report["restoreDiskId"] and attachment["deviceName"]=="a6-datomic-audit"
+         and attachment["mode"]=="READ_ONLY"
+         and report["snapshotId"]==historical["snapshot"]["id"] and report["nonce"]==historical["attempt"]["nonce"]
+         and digest(report["checksums"])==historical["source"]["sourceManifest"]
+         and report["logicalAudit"]==historical["source"]["audit"],
+         "snapshot_postsubmit_final_claim_unverified")
+    expected=_postsubmit_claim_value(historical,raw,sig,report,attachment,policy["verifierPublicSha256"])
+    need(type(claim) is dict and claim=={**expected,"acceptedAt":claim.get("acceptedAt")}
+         and 0<=(_time(claim["acceptedAt"])-_time(report["observedAt"])).total_seconds()<=OBSERVATION_AGE
+         and _time(claim["acceptedAt"])<=datetime.now(timezone.utc)
+         and sealed.get("historicalClaimSha256")==digest(claim),
+         "snapshot_postsubmit_final_claim_unverified")
+    i=historical["intent"]
+    extra=CompletedAdditionalHolderBinding(destination,DATOMIC_VOLUME,provider=provider,
+            completed_window=i["completedWindow"]).proof(_inspect(i["additional"]["name"]))
+    need(final=={"claimSha256":digest(claim),"snapshotProofSha256":proof,"additionalHolderProofSha256":extra},
+         "snapshot_postsubmit_final_receipt_unverified")
+    return digest(final)
+
+
+def _complete_sealed_reopened(destination,*,authorization,provider,policy,stable):
+    """Complete the existing historical snapshot only; never stop or read live Datomic."""
+    from a6_operational_baseline import (ACTIVE_BASELINE,_private_root_file,_checked_seal,
+          _snapshot_reopened_state,observe_validated_state)
+    from a6_fresh_snapshot_emission import (emit,select_issued,finalize_completed_additional_holder,
+                                            FreshArchiveBinding,fresh_status,SEALED,ADDITIONAL_FINAL,_selection_name)
+    from a6_snapshot_audit_coordinator import _observations
+    from a6_snapshot_archive_link import LINK
+    from a6_restore_disk_observation import RESTORE_DISK
+    need(re.fullmatch(POSTSUBMIT_AUTH+r":[0-9]{1,32}:[0-9]{1,32}",authorization) is not None,
+         "snapshot_postsubmit_authorization_invalid")
+    _,restore_id,verifier_id=authorization.split(":")
+    book=Book(destination);intent=_completed_intent(destination)
+    need(stable() and intent is not None and intent.get("diagnosticOnly") is not True and "additional" in intent
+         and not any(os.path.lexists(destination/key) for key in
+                 (POSTSUBMIT_CLAIM,POSTSUBMIT_FINAL,SEALED,LINK,"gce-snapshot-attestation.json",ADDITIONAL_FINAL))
+         and Book(destination.parent).read(_selection_name(completed_window=intent["completedWindow"])) is None,
+         "snapshot_postsubmit_attempt_already_used")
+    prior_raw=_private_root_file(ACTIVE_BASELINE);prior=_checked_seal(prior_raw)
+    current=observe_validated_state(expected_topology="canonical")
+    _snapshot_reopened_state(prior,current)
+    historical=_historical_snapshot_state(destination,prior,current,provider,policy["sourceDisk"])
+    raw,sig,report=_postsubmit_signed_report(destination,policy)
+    attachment=_postsubmit_auditor_attachment(provider,report,historical["attempt"],restore_id,verifier_id)
+    need(report["snapshotId"]==historical["snapshot"]["id"] and report["nonce"]==historical["attempt"]["nonce"]
+         and digest(report["checksums"])==historical["source"]["sourceManifest"]
+         and report["logicalAudit"]==historical["source"]["audit"],
+         "snapshot_postsubmit_historical_audit_divergent")
+    from datetime import datetime,timezone
+    claim={**_postsubmit_claim_value(historical,raw,sig,report,attachment,policy["verifierPublicSha256"]),
+           "acceptedAt":datetime.now(timezone.utc).isoformat()}
+    # Exact immutable receipt bytes include the report and the original journal.
+    # They are re-read under the same locks on every lower-level guard. Full
+    # authenticated re-observation happens at both issuance boundaries.
+    from a6_snapshot_window_producer import ORIGIN,WAIT,INTENT,ACCEPTED,OPERATION
+    from a6_fresh_snapshot_emission import ADDITIONAL_COLD
+    tracked=(ATTEMPT,COMPLETED_INTENT,ORIGIN,RUNTIME,COLD,ADDITIONAL_COLD,WAIT,INTENT,ACCEPTED,OPERATION)
+    initial={k:book.read(k) for k in tracked}
+    journal_raw=_private_read(destination/"quiescence"/JOURNAL,512*1024)
+    claimed=False
+    def guarded():
+        from a6_maintenance_ops import jvm_health,jvm_status,node_status
+        if not stable() or _private_root_file(ACTIVE_BASELINE)!=prior_raw:
+            return False
+        live_jvm,live_node=_inspect(ACTIVE),_inspect(NODE)
+        return (book.read(POSTSUBMIT_CLAIM)==(claim if claimed else None)
+                and live_jvm["State"]["StartedAt"]==current["jvm"]["startedAt"]
+                and live_node["State"]["StartedAt"]==current["node"]["startedAt"]
+                and live_jvm["RestartCount"]==current["jvm"]["restartCount"]
+                and live_node["RestartCount"]==current["node"]["restartCount"]
+                and live_jvm["State"]["Running"] is True and live_node["State"]["Running"] is True
+                and jvm_status(_run,JVM_PREFIX).get("phase")=="open" and jvm_health(_run,JVM_PREFIX)
+                and node_status(_run,JVM_PREFIX).get("phase")=="open" and _node_explicit_ready(live_node["State"])
+                and all(book.read(k)==v for k,v in initial.items())
+                and _private_read(destination/"quiescence"/JOURNAL,512*1024)==journal_raw
+                and _private_read(destination/"verifier-audit.json",4*1024*1024)==raw
+                and _private_read(destination/"verifier-audit.sig",64)==sig
+                and _postsubmit_auditor_attachment(provider,report,historical["attempt"],restore_id,verifier_id)==attachment)
+    def full_guard():
+        if not guarded():
+            return False
+        live=observe_validated_state(expected_topology="canonical")
+        _snapshot_reopened_state(prior,live)
+        h=_historical_snapshot_state(destination,prior,live,provider,policy["sourceDisk"])
+        r,s,a=_postsubmit_signed_report(destination,policy)
+        return (h==historical and r==raw and s==sig and a==report
+                and _postsubmit_auditor_attachment(provider,a,h["attempt"],restore_id,verifier_id)==attachment)
+    # Historical facts are named explicitly and derived from the immutable
+    # cold prefix plus sourceManifest hash; do not call HostWindow.cold_for_snapshot.
+    journal=WindowJournal(destination/"quiescence",destination.name,{},data=historical["historical"])
+    observation=_observations(report,attempt=historical["attempt"],journal=journal,observed_exit=historical["exit"],
+                 baseline={"source_manifest":report["checksums"],"expected_audit":historical["source"]["audit"],
+                           "old_before":historical["attempt"]["original"],"old_after":source_fingerprint(_inspect(ORIGINAL)),
+                           "volume":DATOMIC_VOLUME},snapshot_id=historical["snapshot"]["id"],restore_id=restore_id)
+    need(observation["old_before"]==observation["old_after"],"snapshot_postsubmit_original_changed")
+    need(full_guard(),"snapshot_postsubmit_guard_changed")
+    book.seal(POSTSUBMIT_CLAIM,claim)
+    claimed=True
+    result=emit(destination,nonce=historical["attempt"]["nonce"],provider=provider,
+                operation=historical["operation"]["operation"],source_disk_name=policy["sourceDisk"],
+                restored_disk_name=RESTORE_DISK,restored_disk_zone=provider.zone,
+                observe=lambda:observation,stable=guarded,historical_claim=digest(claim))
+    proof=result["proofSha256"]
+    select_issued(destination,DATOMIC_VOLUME,nonce=historical["attempt"]["nonce"],proof=proof,
+                 stable=guarded,completed_window=intent["completedWindow"])
+    need(fresh_status(destination,DATOMIC_VOLUME,provider,
+                    completed_window=intent["completedWindow"],_issuing_claim=digest(claim))["proofSha256"]==proof,
+         "snapshot_postsubmit_selection_unverified")
+    extra=finalize_completed_additional_holder(destination,completed_window=intent["completedWindow"],
+                volume=DATOMIC_VOLUME,holder=_inspect(intent["additional"]["name"]),provider=provider,
+                stable=guarded,_issuing_claim=digest(claim))
+    need(full_guard(),"snapshot_postsubmit_guard_changed")
+    final={"claimSha256":digest(claim),"snapshotProofSha256":proof,"additionalHolderProofSha256":extra}
+    book.seal(POSTSUBMIT_FINAL,final)
+    need(guarded() and FreshArchiveBinding(destination,DATOMIC_VOLUME,provider=provider,
+                completed_window=intent["completedWindow"]).proof(_inspect(ORIGINAL))==proof,
+         "snapshot_postsubmit_selection_unverified")
+    return {"historicalSnapshotVerified":True,"snapshotSubmitted":False,"runtimeUnchanged":True,
+            "proofSha256":proof,"additionalHolderProofSha256":extra,"recoveryProofSha256":digest(final)}
 
 
 def _inspect_optional(ref):
@@ -1298,6 +1572,12 @@ def _completed_park_archive(destination, *, stable, authorization, return_names=
          and HASH.fullmatch(str(reseal.get("reopenJournalSha256")))
          and baseline["baselineSha256"] != intent["baselineSha256"],
          "snapshot_completed_park_reseal_required")
+    marker=Book(destination).read(POSTSUBMIT_FINAL)
+    claim=Book(destination).read(POSTSUBMIT_CLAIM)
+    if "postsubmitProofSha256" in reseal or marker is not None or claim is not None:
+        need(type(marker) is dict and type(claim) is dict and digest(marker)==reseal.get("postsubmitProofSha256")
+             and marker.get("claimSha256")==digest(claim) and marker.get("snapshotProofSha256")==reseal["snapshotProofSha256"],
+             "snapshot_postsubmit_park_receipt_unverified")
     raw = _private_read(destination / "quiescence" / JOURNAL, 512 * 1024)
     need(hashlib.sha256(raw).hexdigest() == reseal["reopenJournalSha256"],
          "snapshot_completed_park_reopen_changed")
@@ -1447,7 +1727,7 @@ def _pre_drain_snapshot_origin(host, provider, source_disk):
 def main(window_id, *, action="finish", authorization=""):
     # Stage labels are static; never expose exception strings, paths or raw
     # Docker/GCE/credential responses. Existing entrypoints are unchanged.
-    if action not in ("drain", "drain-preflight"):
+    if action not in ("drain", "drain-preflight","finish-sealed-reopened"):
         return _main(window_id, action=action, authorization=authorization)
     current = "entry"
     def stage(label):
@@ -1470,6 +1750,14 @@ def main(window_id, *, action="finish", authorization=""):
             "snapshot_drain_selection_already_present": "selection_present",
             "snapshot_drain_evidence_already_present": "evidence_present",
             "snapshot_drain_snapshot_already_exists": "resource_present",
+            "snapshot_postsubmit_restore_alias_unverified": "restore_alias_unverified",
+            "snapshot_postsubmit_restore_disk_changed": "restore_disk_changed",
+            "snapshot_postsubmit_historical_audit_divergent": "historical_audit_divergent",
+            "snapshot_postsubmit_operation_timing_unverified": "operation_timing_unverified",
+            "snapshot_postsubmit_attempt_already_used": "attempt_used",
+            "snapshot_postsubmit_evidence_missing": "evidence_missing",
+            "isolated_audit_signature_invalid": "signature_invalid",
+            "isolated_restore_observation_stale": "report_stale",
         }
         category = known.get(str(exc))
         if category is None:
@@ -1507,7 +1795,12 @@ def _main(window_id, *, action="finish", authorization="", stage=lambda _: None)
         need(existing_intent is not None and existing_intent.get("diagnosticOnly") is not True,
              "snapshot_completed_preflight_origin_required")
     stage("provider_client")
-    if action in ("begin-completed-diagnostic","begin-completed-diagnostic-v2") or (existing_intent or {}).get("diagnosticOnly") is True:
+    if action == "finish-sealed-reopened":
+        from a6_fresh_snapshot_emission import SnapshotOperationRead
+        need(existing_intent is not None and existing_intent.get("diagnosticOnly") is not True,
+             "snapshot_postsubmit_origin_required")
+        provider = SnapshotOperationRead(VM["project"],VM["zone"])
+    elif action in ("begin-completed-diagnostic","begin-completed-diagnostic-v2") or (existing_intent or {}).get("diagnosticOnly") is True:
         from a6_snapshot_archive_link import ComputeRead
         provider = ComputeRead(VM["project"],VM["zone"])
     else:
@@ -1635,7 +1928,9 @@ def _main(window_id, *, action="finish", authorization="", stage=lambda _: None)
                 lock_was_absent = True
             else:
                 lock_was_absent = False
-                if action != "drain-preflight":
+                if action == "finish-sealed-reopened":
+                    need(os.path.lexists(lock_path),"snapshot_postsubmit_cold_lock_missing")
+                elif action != "drain-preflight":
                     try:
                         fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                         os.close(fd)
@@ -1673,6 +1968,9 @@ def _main(window_id, *, action="finish", authorization="", stage=lambda _: None)
                     return {"drainPreflight":True,"coldLock":"absent" if lock_was_absent else "existing",
                             "runtimeUnchanged":True,"snapshotSubmitted":False,"maintenanceEntered":False}
                 return host.drain(stable=stable,stage=stage)
+            if action == "finish-sealed-reopened":
+                stage("postsubmit_historical_proof")
+                return _complete_sealed_reopened(destination,authorization=authorization,provider=provider,policy=policy,stable=stable)
             if action == "reopen":
                 return host.reopen(stable=stable)
             if action == "diagnose-source":

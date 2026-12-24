@@ -117,6 +117,18 @@ class Fixture:
 
 class CompletedSlotsTests(unittest.TestCase):
     def test_completed_drain_preflight_real_entrypoint_books_locks_provider_and_no_mutation(self):
+        self._completed_lifecycle(postsubmit=False)
+
+    def test_completed_postsubmit_recovery_same_snapshot_no_live_data_reads(self):
+        self._completed_lifecycle(postsubmit=True)
+
+    def test_postsubmit_partial_issue_refuses_replay_or_selection(self):
+        self._completed_lifecycle(postsubmit=True,partial="after_selection")
+
+    def test_postsubmit_claim_failure_no_replay_or_cold_restart(self):
+        self._completed_lifecycle(postsubmit=True,partial="after_claim")
+
+    def _completed_lifecycle(self,*,postsubmit,partial=None):
         """Same CLI/host entry, actual immutable books, journal and flock on temporary files."""
         import contextlib
         import fcntl
@@ -147,7 +159,10 @@ class CompletedSlotsTests(unittest.TestCase):
             # Owner checking and actual file format/fsync/O_NOFOLLOW are real.
             actual_book=partial(Book,owner=uid)
             book=actual_book(policy)
-            release=Path(host.__file__).resolve().parent
+            releases=root/"admin"/"releases";releases.mkdir(parents=True)
+            release=releases/("1"*64);release.mkdir()
+            current_link=root/"admin"/"current";current_link.symlink_to(release)
+            (release/"a6_snapshot_window_host.py").touch()
             import subprocess
             import hashlib
             import shutil
@@ -162,7 +177,7 @@ class CompletedSlotsTests(unittest.TestCase):
             live_jvm=doc("jvm",NEW,IMAGE);live_jvm["Name"]="/"+host.ACTIVE
             live_node=doc("node",NODE,ALT);live_node["Name"]="/"+host.NODE
             for d in (live_jvm,live_node):
-                d["State"].update(Running=True,Status="running",Pid=123)
+                d["State"].update(Running=True,Status="running",Pid=123,ExitCode=0)
             original=doc("jvm",OLD,ALT); old_node=doc("node","f"*64,"sha256:"+"7"*64)
             additional=doc("jvm","0"*64,IMAGE);additional["Name"]="/odisseu-a6-jvm-rollback-"+"a"*12
             original["Config"]["Image"]="fixture:previous";additional["Config"]["Image"]="fixture:additional"
@@ -171,11 +186,18 @@ class CompletedSlotsTests(unittest.TestCase):
             provenance={"kind":"canonical-completed-recovery-v1","windowId":"gha-123",
                         "checkpointSha256":"2"*64,"gateSha256":"3"*64,"rollbackSha":SHA,
                         "rollbackContainers":{"jvm":OLD,"node":"f"*64},"liveContainers":{"jvm":NEW,"node":NODE}}
-            state_doc={"topology":"canonical","hold":"true","provenance":provenance,
+            from a6_release_announcement import STEPS
+            checkpoint_doc={"windowId":"gha-123","steps":STEPS,"lastCompleted":"validate_game","deployComplete":True,
+                           "holdRestored":True,"pending":None,"blocked":[],"datomicRestored":False,"postV3":{"gateVerified":True}}
+            checkpoint_path=state/"a6-window-checkpoint.json"
+            checkpoint_path.write_text(json.dumps(checkpoint_doc));checkpoint_path.chmod(0o600)
+            provenance["checkpointSha256"]=hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
+            metadata={**host.VM,"instanceId":"123"}
+            state_doc={"topology":"canonical","hold":"true","provenance":provenance,"vm":metadata,"approvedAnnouncement":{"groupCount":10},
                        "jvm":{"containerId":NEW,"imageDigest":IMAGE,"phase":"open","restartCount":0,"startedAt":live_jvm["State"]["StartedAt"]},
                        "node":{"containerId":NODE,"imageDigest":ALT,"phase":"open","restartCount":0,"startedAt":live_node["State"]["StartedAt"]},
                        "persistence":{key:{"path":"/fixture/"+key,"verified":True} for key in ("session","datomic","nodeData")}}
-            sealed={"state":state_doc,"sequence":7}
+            sealed={"kind":baseline.KIND,"state":state_doc,"sequence":7}
             sealed["baselineSha256"]=baseline.sha256_json(sealed)
             active=root/"baseline.json";active.write_text(json.dumps(sealed));active.chmod(0o600)
             verified={**sealed,"verified":True}
@@ -206,7 +228,11 @@ class CompletedSlotsTests(unittest.TestCase):
             def p(module,name,value):
                 patches.enter_context(patch.object(module,name,value))
             for module in (host,producer,fresh):p(module,"Book",actual_book)
-            p(host,"CURRENT_ADMIN",release);p(host,"ROOT_UID",uid);p(host,"BACKUP_ROOT",backups)
+            import a6_window_journal as journal_mod
+            journal_clock=[datetime.now(timezone.utc).isoformat().replace("+00:00","Z")]
+            p(journal_mod,"_now",lambda:journal_clock[0])
+            p(host,"CURRENT_ADMIN",current_link);p(host,"__file__",str(release/"a6_snapshot_window_host.py"))
+            p(host,"ROOT_UID",uid);p(host,"BACKUP_ROOT",backups)
             p(host,"POLICY_DIR",policy);p(host,"GUARD",guard);p(host,"FAILED_WINDOW",state/"checkpoint.json")
             p(host,"SnapshotOperationWrite",lambda *_:provider)
             p(host,"github_hold",lambda:SimpleNamespace(read=lambda:"true"))
@@ -325,12 +351,14 @@ class CompletedSlotsTests(unittest.TestCase):
                     return subprocess.CompletedProcess(argv,0,json.dumps({"containerId":d["Id"],"restartCount":d["RestartCount"],"state":d["State"]}),"")
                 if args[0]=="kill":
                     self.assertEqual(args,["kill","--signal=SIGTERM",NEW]);calls.append("SIGTERM")
-                    live_jvm["State"].update(Running=False,Status="exited",Pid=0,ExitCode=143,FinishedAt=now())
+                    journal_clock[0]=now()
+                    live_jvm["State"].update(Running=False,Status="exited",Pid=0,ExitCode=143,FinishedAt=journal_clock[0])
                     holding[0]=(host.ACTIVE,"exited")
                     return subprocess.CompletedProcess(argv,0,NEW,"")
                 if args[0]=="start":
                     self.assertEqual(args,["start",NEW]);calls.append("start")
-                    live_jvm["State"].update(Running=True,Status="running",Pid=123,StartedAt=now())
+                    journal_clock[0]=now()
+                    live_jvm["State"].update(Running=True,Status="running",Pid=123,StartedAt=journal_clock[0])
                     holding[0]=(host.ACTIVE,"running")
                     return subprocess.CompletedProcess(argv,0,NEW,"")
                 raise AssertionError(args)
@@ -338,6 +366,7 @@ class CompletedSlotsTests(unittest.TestCase):
             p(host,"HostWindow",lambda d:actual_window(d,inspect=inspect,run=run,data_root=data,
                          writer=lambda:None if not live_jvm["State"]["Running"] else NEW))
             def enter(role):
+                journal_clock[0]=now()
                 phases[role]="quiescent";calls.append("enter-"+role)
                 return {"phase":"quiescent","activeOperations":0,"activeWrites":0}
             def resume(role):
@@ -348,6 +377,7 @@ class CompletedSlotsTests(unittest.TestCase):
             p(maint,"resume_node",lambda *_:resume("node"));p(maint,"resume_jvm",lambda *_:resume("jvm"))
             p(maint,"jvm_health",lambda *_:True);p(host,"_node_explicit_ready",lambda _:True)
             p(actual_window,"production_source_audit",lambda *_:{"status":"PASS","logicalSha256":"8"*64})
+            journal_clock[0]=now()
             self.assertTrue(host.main("cold-fixture",action="drain")["voluntaryExitRecorded"])
             self.assertEqual(calls,["enter-node","enter-jvm","SIGTERM"])
             self.assertTrue(host.main("cold-fixture",action="source")["sourceAuditSealed"])
@@ -377,6 +407,7 @@ class CompletedSlotsTests(unittest.TestCase):
             snapshot_doc.update(name=snap,id="222",selfLink=base+"snapshots/"+snap,
                                 status="READY",sourceDisk=source["selfLink"],sourceDiskId=source["id"],
                                 creationTimestamp=now())
+            provider.operation["endTime"]=now()
             self.assertTrue(host.main("cold-fixture",action="seal")["snapshotOperationSealed"])
             # A second submit must not issue a provider create. Operation
             # already sealed means a replay is rejected.
@@ -411,6 +442,116 @@ class CompletedSlotsTests(unittest.TestCase):
                       "status":"READY","users":[zonal+"instances/"+restore.VERIFIER]}
             provider.disk=lambda name,zone=None:dict(restored if name==restore.RESTORE_DISK else source)
             a=actual_book(destination).read(host.ATTEMPT)
+            if postsubmit:
+                with self.assertRaises((OSError,ProductionBackupError)):
+                    host.main("cold-fixture",action="finish")
+                journal_clock[0]=now()
+                self.assertTrue(host.main("cold-fixture",action="reopen")["sameRuntime"])
+                # Live DB advances after reopen: proof must use only historical
+                # COLD digest and restored signed manifest, never live bytes.
+                (data/"fixture.dat").write_bytes(b"live writes after reopen")
+                def live_data_forbidden(*_):
+                    raise AssertionError("postsubmit read of live Datomic")
+                p(host,"_manifest",live_data_forbidden)
+                p(host,"_run",run)
+                p(archive,"ComputeRead",lambda *_:provider)
+                p(fresh,"SnapshotOperationRead",lambda *_:provider)
+                observed=copy.deepcopy(state_doc);observed["jvm"]["startedAt"]=live_jvm["State"]["StartedAt"]
+                p(baseline,"observe_validated_state",lambda **_:copy.deepcopy(observed))
+                # Archived v2/source-abort lineage proof independently executes
+                # in admin-post-recovery-release. Here inject only that prior
+                # root verification boundary (current witness fully validated).
+                p(host,"_verified_normal_abort_lineage",lambda *_,**__:True)
+                def lock_identity(qdir):
+                    a=qdir.lstat();b=(qdir/"a6-window.lock").lstat()
+                    self.assertEqual(a.st_uid,uid);self.assertEqual(b.st_uid,uid)
+                    self.assertEqual(stat.S_IMODE(a.st_mode),0o700)
+                    self.assertEqual(stat.S_IMODE(b.st_mode),0o600)
+                    return ((a.st_dev,a.st_ino),(b.st_dev,b.st_ino))
+                p(host,"_aborted_cold_lock_identity",lock_identity)
+                instance={"name":restore.VERIFIER,"id":"555","selfLink":zonal+"instances/"+restore.VERIFIER,
+                     "zone":zonal.rstrip("/"),"status":"TERMINATED","serviceAccounts":[{"email":f"{restore.AUDITOR}@{provider.project}.iam.gserviceaccount.com"}],
+                     "disks":[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"persistent-disk-1","boot":False}]}
+                prod={"name":host.VM["instance"],"id":"123","selfLink":zonal+"instances/"+host.VM["instance"],
+                    "zone":zonal.rstrip("/"),"status":"RUNNING","serviceAccounts":[{"email":"production-fixture@example.test"}],
+                    "disks":[{"boot":True,"source":source["selfLink"],"mode":"READ_WRITE","type":"PERSISTENT"}]}
+                source["users"]=[prod["selfLink"]]
+                def get_instance(path):
+                    if path=="zones/"+provider.zone+"/instances/"+restore.VERIFIER:return copy.deepcopy(instance)
+                    if path=="zones/"+provider.zone+"/instances/"+host.VM["instance"]:return copy.deepcopy(prod)
+                    raise AssertionError(path)
+                provider._get=get_instance
+                # Simulate installed official new generation before policy
+                # renewal. Main refuses old policy, generic policy verifier
+                # refuses stale StartedAt. Only the typed policy prerequisite
+                # may update the generation, no baseline or claims altered.
+                import a6_snapshot_policy as sp
+                from a6_validate_admin_bundle import EXPECTED
+                new_release=releases/("2"*64);new_release.mkdir()
+                (new_release/"a6_snapshot_window_host.py").touch()
+                current_link.unlink();current_link.symlink_to(new_release)
+                p(host,"__file__",str(new_release/"a6_snapshot_window_host.py"))
+                auth=host.POSTSUBMIT_AUTH+":444:555"
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_policy_refused"):
+                    host.main("cold-fixture",action="finish-sealed-reopened",authorization=auth)
+                p(sp,"POLICY_DIR",policy);p(sp,"CURRENT",current_link);p(sp,"WINDOW_STATE",state);p(sp,"GUARD",guard)
+                p(sp,"ComputeRead",lambda *_:provider)
+                p(sp,"observe_gce",lambda *_:{k:v for k,v in metadata.items() if k!="hostname"})
+                p(sp,"github_master_head",lambda:"a"*40)
+                manifest=json.dumps({"schema":1,"revision":"a"*40,"files":{k:"0"*64 for k in EXPECTED-{"bundle-manifest.json"}}}).encode()
+                (new_release/"bundle-manifest.json").write_bytes(manifest)
+                p(sp,"_verify_installed_bundle",lambda *_:{"resolvedDir":new_release,"revision":"a"*40,
+                    "manifestSha256":hashlib.sha256(manifest).hexdigest()})
+                p(sp,"_read_trusted_file",lambda path,*_,**__:Path(path).read_bytes())
+                panel_dir=root/"panel";panel_dir.mkdir();p(sp,"DEFAULT_RELEASE_DIR",panel_dir/"release")
+                p(sp,"DEFAULT_LINK_JOURNAL_DIR",root/"nonexistent-link")
+                p(sp,"github_hold",lambda:SimpleNamespace(read=lambda:"true"))
+                p(sp,"require_recovery_clear",lambda:None)
+                actual_lock=baseline._completed_existing_lock
+                p(baseline,"_completed_existing_lock",lambda path,owner,**kw:actual_lock(path,uid if owner==0 else owner,**kw))
+                actual_parent=sp._trusted_parent
+                p(sp,"_trusted_parent",lambda path,owner=0,private=False:actual_parent(path,uid,private))
+                actual_private=sp._read_private
+                p(sp,"_read_private",lambda path,owner=0,maximum=512*1024:actual_private(path,uid,maximum))
+                actual_renew=sp._reenroll_locked
+                p(sp,"_reenroll_locked",lambda path,**kw:actual_renew(path,**{**kw,"owner":uid}))
+                actual_key=sp._key_hash
+                p(sp,"_key_hash",lambda path,doc:actual_key(path,doc,owner=uid))
+                p(sp,"verify_active_baseline",lambda **_: (_ for _ in ()).throw(baseline.BaselineError("baseline_live_state_diverged_from_seal")))
+                old_policy=actual_book(policy).read("policy.json")
+                raw_baseline=active.read_bytes()
+                with self.assertRaises(baseline.BaselineError):
+                    sp.reenroll_snapshot_policy(authorization=sp.REENROLL_AUTH)
+                self.assertEqual(actual_book(policy).read("policy.json"),old_policy)
+                typed=sp.REENROLL_POSTSUBMIT_AUTH+":cold-fixture:444:555"
+                # Wrong restore ID refuses before generation change.
+                with self.assertRaises(ProductionBackupError):
+                    sp.reenroll_snapshot_policy(authorization=sp.REENROLL_POSTSUBMIT_AUTH+":cold-fixture:999:555")
+                previous_disk_method=provider.disk
+                def denied_disk(name,zone=None):
+                    if name==restore.RESTORE_DISK:raise ProductionBackupError("snapshot_provider_permission_denied")
+                    return previous_disk_method(name,zone=zone)
+                provider.disk=denied_disk
+                import io
+                with self.assertRaisesRegex(sp.SnapshotPolicyError,"snapshot_policy_postsubmit_restore_get_denied"):
+                    sp.reenroll_snapshot_policy(authorization=typed)
+                log=io.StringIO()
+                with contextlib.redirect_stderr(log):
+                    self.assertEqual(cli.cli(["--snapshot-policy-reenroll",typed]),2)
+                self.assertEqual(log.getvalue(),"backup_admin_blocked snapshot_policy_postsubmit_restore_get_denied\n")
+                provider.disk=previous_disk_method
+                self.assertEqual(actual_book(policy).read("policy.json"),old_policy)
+                self.assertFalse((destination/host.POSTSUBMIT_CLAIM).exists())
+                renewal=sp.reenroll_snapshot_policy(authorization=typed)
+                self.assertTrue(renewal["changed"])
+                self.assertEqual(actual_book(policy).read("policy.json"),{**old_policy,"generation":new_release.name})
+                self.assertEqual(active.read_bytes(),raw_baseline)
+                self.assertFalse((destination/host.POSTSUBMIT_CLAIM).exists())
+                self.assertFalse((destination/"verifier-audit.json").exists())
+                # Separate operator action simulated only in the test:
+                # same exact disk/auditor, correct RO alias, then sign.
+                instance["status"]="RUNNING"
+                instance["disks"][0]["deviceName"]="a6-datomic-audit"
             report=restore.canonical({"protocol":restore.AUDIT_PROTOCOL,"auditor":restore.AUDITOR,"nonce":a["nonce"],
                      "snapshotId":"222","restoreDiskId":"444","restoreReadonly":True,
                      "checksums":{"fixture.dat":hashlib.sha256(b"synthetic").hexdigest()},
@@ -421,14 +562,100 @@ class CompletedSlotsTests(unittest.TestCase):
                      check=True,capture_output=True)
             sig_file.chmod(0o600)
             signature=sig_file.read_bytes()
-            sig_file.write_bytes(b"\x00"*64)
-            with self.assertRaisesRegex(ProductionBackupError,"isolated_audit_signature_invalid"):
-                host.main("cold-fixture",action="finish")
-            sig_file.write_bytes(signature)
-            final=host.main("cold-fixture",action="finish")
-            self.assertTrue(final["restoreIsolated"])
+            if postsubmit:
+                action="finish-sealed-reopened";auth=host.POSTSUBMIT_AUTH+":444:555"
+                def recover():
+                    return host.main("cold-fixture",action=action,authorization=auth)
+                sig_file.write_bytes(b"\x00"*64)
+                with self.assertRaisesRegex(ProductionBackupError,"signature_invalid"):
+                    recover()
+                sig_file.write_bytes(signature)
+                self.assertFalse((destination/host.POSTSUBMIT_CLAIM).exists())
+                instance["disks"][0]["deviceName"]="persistent-disk-1"
+                with self.assertRaisesRegex(ProductionBackupError,"restore_alias_unverified"):
+                    recover()
+                instance["disks"][0]["deviceName"]="a6-datomic-audit"
+                instance["disks"][0]["mode"]="READ_WRITE"
+                with self.assertRaisesRegex(ProductionBackupError,"restore_alias_unverified"):
+                    recover()
+                instance["disks"][0]["mode"]="READ_ONLY"
+                instance["id"]="556"
+                with self.assertRaisesRegex(ProductionBackupError,"restore_alias_unverified"):
+                    recover()
+                instance["id"]="555"
+                self.assertFalse((destination/host.POSTSUBMIT_CLAIM).exists())
+                # Tamper immutable root files in the disposable fixture and
+                # prove rejection before the one-shot claim.
+                for filename,key,value in ((host.COLD,"sourceManifest","0"*64),
+                     (producer.OPERATION,"snapshotId","999"),(producer.WAIT,"limitSeconds",719)):
+                    receipt_path=destination/filename;original_bytes=receipt_path.read_bytes()
+                    altered=json.loads(original_bytes);altered[key]=value
+                    receipt_path.write_bytes((json.dumps(altered,sort_keys=True,separators=(",",":"))+"\n").encode())
+                    with self.assertRaises(ProductionBackupError):recover()
+                    self.assertFalse((destination/host.POSTSUBMIT_CLAIM).exists());receipt_path.write_bytes(original_bytes)
+                old_end=provider.operation["endTime"];provider.operation["endTime"]=now()
+                with self.assertRaisesRegex(ProductionBackupError,"operation_timing_unverified"):recover()
+                provider.operation["endTime"]=old_end
+                old_disk=restored["id"];restored["id"]="999"
+                with self.assertRaises(ProductionBackupError):recover()
+                restored["id"]=old_disk
+                old_start=observed["jvm"]["startedAt"];observed["jvm"]["startedAt"]="2026-12-21T00:00:01Z"
+                with self.assertRaises(ProductionBackupError):recover()
+                observed["jvm"]["startedAt"]=old_start
+                with patch.object(host,"_verified_normal_abort_lineage",return_value=False):
+                    with self.assertRaises(ProductionBackupError):recover()
+                with patch.object(host,"github_hold",return_value=SimpleNamespace(read=lambda:"false")):
+                    with self.assertRaisesRegex(ProductionBackupError,"hold_verify_refused"):recover()
+                with lock.open("rb") as fd:
+                    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    with self.assertRaisesRegex(ProductionBackupError,"cold_lock_lock_busy"):recover()
+                # Signed but stale or wrong nonce/manifest is still refused.
+                for change in ({"nonce":"0"*64},{"checksums":{"fixture.dat":"0"*64}},
+                             {"observedAt":"2026-12-20T00:00:00Z"}):
+                    changed={**json.loads(report),**change}
+                    report_file.write_bytes(restore.canonical(changed))
+                    real_run([str(ssl),"pkeyutl","-sign","-rawin","-inkey",str(private),"-in",str(report_file),"-out",str(sig_file)],check=True,capture_output=True)
+                    with self.assertRaises(ProductionBackupError):recover()
+                    self.assertFalse((destination/host.POSTSUBMIT_CLAIM).exists())
+                    report_file.write_bytes(report);sig_file.write_bytes(signature)
+                if partial:
+                    function="emit" if partial=="after_claim" else "finalize_completed_additional_holder"
+                    with patch.object(fresh,function,side_effect=RuntimeError("fixture crash")):
+                        with self.assertRaises(ProductionBackupError):recover()
+                    self.assertTrue((destination/host.POSTSUBMIT_CLAIM).exists())
+                    self.assertFalse((destination/host.POSTSUBMIT_FINAL).exists())
+                    with self.assertRaisesRegex(ProductionBackupError,"attempt_used"):recover()
+                    with self.assertRaises(ProductionBackupError):
+                        host.completed_snapshot_reopen_check("cold-fixture",sealed,observed)
+                    if partial=="after_selection":
+                        partial_seal=actual_book(destination).read(fresh.SEALED)
+                        with self.assertRaises(ProductionBackupError):
+                            fresh.require_committed_selection(backups,host.DATOMIC_VOLUME,partial_seal["proof"],completed_window=provenance["windowId"])
+                        with self.assertRaises(ProductionBackupError):
+                            fresh.fresh_status(destination,host.DATOMIC_VOLUME,provider,completed_window=provenance["windowId"])
+                    self.assertEqual(calls.count("snapshot"),1)
+                    self.assertTrue(live_jvm["State"]["Running"])
+                    self.assertEqual(calls.count("SIGTERM"),1)
+                    return
+                final=recover()
+                self.assertTrue(final["historicalSnapshotVerified"])
+                with self.assertRaisesRegex(ProductionBackupError,"attempt_used"):
+                    recover()
+                for filename in (host.POSTSUBMIT_CLAIM,host.POSTSUBMIT_FINAL):
+                    path=destination/filename;raw_marker=path.read_bytes();path.unlink()
+                    with self.assertRaises(ProductionBackupError):
+                        host.completed_snapshot_reopen_check("cold-fixture",sealed,observed)
+                    path.write_bytes(raw_marker);path.chmod(0o600)
+            else:
+                sig_file.write_bytes(b"\x00"*64)
+                with self.assertRaisesRegex(ProductionBackupError,"isolated_audit_signature_invalid"):
+                    host.main("cold-fixture",action="finish")
+                sig_file.write_bytes(signature)
+                final=host.main("cold-fixture",action="finish")
+                self.assertTrue(final["restoreIsolated"])
+                journal_clock[0]=now()
+                self.assertTrue(host.main("cold-fixture",action="reopen")["sameRuntime"])
             self.assertNotEqual(final["proofSha256"],final["additionalHolderProofSha256"])
-            self.assertTrue(host.main("cold-fixture",action="reopen")["sameRuntime"])
             self.assertEqual(calls[-3:],["start","resume-jvm","resume-node"])
             self.assertEqual(live_jvm["Id"],NEW)
             self.assertEqual(live_node["Id"],NODE)

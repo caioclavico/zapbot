@@ -2066,7 +2066,10 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
     def test_two_consecutive_source_aborts_bounded_and_cycle_refused(self):
         self._normal_after_v2_chain(success=False,source_abort=True,repeat_abort=True)
 
-    def _normal_after_v2_chain(self, *, success, source_abort=False,repeat_abort=False):
+    def test_postsubmit_historical_witness_uses_real_seq7_archive_lineage(self):
+        self._normal_after_v2_chain(success=False,source_abort=True,repeat_abort=True,postsubmit_witness=True)
+
+    def _normal_after_v2_chain(self, *, success, source_abort=False,repeat_abort=False,postsubmit_witness=False):
         import a6_snapshot_window_host as snapshot
         import a6_snapshot_archive_link as link
         from a6_snapshot_window_producer import ORIGIN
@@ -2220,6 +2223,83 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                     post_park=baseline.verify_active_baseline(**verify_args)
                     self.assertEqual(post_park["baselineSha256"],final["baselineSha256"])
                     self.assertEqual(post_park["completedSnapshotReopen"],final["completedSnapshotReopen"])
+                    self.assertEqual(self.host.mutating_commands,[])
+                    return
+                if day == 27 and postsubmit_witness:
+                    # Real root baseline archive chain built by legacy abort,
+                    # v1 diagnostic BLOCKED, v2 PASS and source-only abort in
+                    # previous iterations. This is the exact predecessor
+                    # binding the new historical recovery must retain.
+                    from a6_snapshot_window_producer import WAIT,INTENT,ACCEPTED,OPERATION
+                    source=rows[ORIGIN]["origin"]
+                    cold_state=rows[ADDITIONAL_COLD]["coldState"]
+                    rows[WAIT]={"attempt":dsha,"startedAt":"2026-12-27T07:59:02.200000001Z",
+                                "deadlineAt":"2026-12-27T08:11:02.200000001Z","intervalSeconds":5,"limitSeconds":720}
+                    rows[INTENT]={"attempt":dsha,"cold":snapshot.digest(cold_state),"requestId":rows[ORIGIN]["requestId"]}
+                    rows[ACCEPTED]={"operation":"operation-fixture","operationId":"333","snapshotId":"222"}
+                    rows[OPERATION]={"attempt":dsha,"cold":snapshot.digest(cold_state),"sourceDiskName":source["name"],
+                        "sourceDiskId":source["id"],"snapshotName":attempt["snapshot"],**rows[ACCEPTED]}
+                    for name in (WAIT,INTENT,ACCEPTED,OPERATION,"verifier-audit.json","verifier-audit.sig"):
+                        (destination/name).touch()
+                    base=GCE+f"projects/{attempt['project']}/global/"
+                    snap={"name":attempt["snapshot"],"id":"222","sourceDisk":source["selfLink"],"sourceDiskId":source["id"],
+                          "status":"READY","creationTimestamp":"2026-12-27T07:59:10.123456789Z",
+                          "selfLink":base+"snapshots/"+attempt["snapshot"]}
+                    operation={"name":"operation-fixture","id":"333","targetId":"222","status":"DONE",
+                        "selfLink":base+"operations/operation-fixture","kind":"compute#operation","operationType":"insert",
+                        "targetLink":snap["selfLink"],"insertTime":"2026-12-27T07:59:05Z","endTime":"2026-12-27T07:59:20Z"}
+                    def snapshot_by_name(name):
+                        if name==attempt["snapshot"]:return snap
+                        raise ProductionBackupError("snapshot_provider_resource_missing")
+                    provider.return_value.snapshot.side_effect=snapshot_by_name
+                    provider.return_value.global_operation.return_value=operation
+                    current=baseline.observe_validated_state(**verify_args)
+                    prior_doc=json.loads(before_raw)
+                    # Same pre-submit abort endpoint must still reject the
+                    # presence of operation/submit authority, no loosening.
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    import a6_snapshot_window_producer as producer
+                    with patch.object(producer,"Book",side_effect=FakeBook):
+                        proof=snapshot._historical_snapshot_state(destination,prior_doc,current,provider.return_value,source["name"])
+                    self.assertEqual(proof["historical"]["events"],events[:5])
+                    self.assertEqual(proof["snapshot"]["id"],"222")
+                    self.assertEqual(proof["witness"]["sourceColdSha256"],snapshot.digest(rows[snapshot.COLD]))
+                    self.assertEqual(proof["witness"]["additionalColdSha256"],snapshot.digest(rows[ADDITIONAL_COLD]))
+                    # Revalidate the predecessor after selecting this new
+                    # historical proof; selection may ONLY be exact current
+                    # typed claim+seal, never an unrelated prior pointer.
+                    from a6_fresh_snapshot_emission import SEALED
+                    claim={"kind":"odisseu-a6-sealed-reopened-recovery-v1","attemptSha256":dsha,
+                           "maintenanceIntentSha256":snapshot.digest(intent)}
+                    rows[snapshot.POSTSUBMIT_CLAIM]=claim
+                    import a6_snapshot_backup as sb
+                    record={"protocol":sb.PROTOCOL,"window":cold,"volume":snapshot.DATOMIC_VOLUME,"snapshot":snap,
+                           "restoreDiskId":"444","manifestSha256":rows[snapshot.COLD]["sourceManifest"],"files":1,
+                           "logicalSha256":rows[snapshot.COLD]["audit"]["logicalSha256"],"previousSha256":attempt["original"],
+                           "journalSha256":cold_state["journal"],"voluntaryExitSha256":cold_state["exit"],"sourcePreserved":True,
+                           "restoreIsolated":True,"historicalClaimSha256":snapshot.digest(claim)}
+                    selected_proof=snapshot.digest(record)
+                    rows[SEALED]={"attempt":dsha,"snapshot":snapshot.digest(snap),"proof":selected_proof,
+                                  "historicalClaimSha256":snapshot.digest(claim)}
+                    rows[link.LINK]=link._link(record,selected_proof,completed_window=window)
+                    for name in (snapshot.POSTSUBMIT_CLAIM,SEALED,link.LINK):(destination/name).touch()
+                    (destination/"gce-snapshot-attestation.json").write_text(json.dumps({**record,"proofSha256":selected_proof}))
+                    global_selection={"window":cold,"attempt":dsha,"proof":selected_proof}
+                    with patch.object(producer,"Book",side_effect=FakeBook),patch.object(link,"Book",side_effect=FakeBook), \
+                         patch.object(sb,"_private",return_value=None):
+                        self.assertEqual(snapshot._historical_snapshot_state(destination,prior_doc,current,provider.return_value,source["name"]),proof)
+                        global_selection={"window":"cold-foreign","attempt":dsha,"proof":selected_proof}
+                        with self.assertRaises(ProductionBackupError):
+                            snapshot._historical_snapshot_state(destination,prior_doc,current,provider.return_value,source["name"])
+                    global_selection={"window":cold,"attempt":dsha,"proof":selected_proof}
+                    # Existing abort path stays blocked.
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    past=fixtures["cold-fixture-26"][1]["events"][4]["exit"]
+                    correct=past["finishedAt"];past["finishedAt"]="2026-12-26T07:59:01.123456788Z"
+                    with self.assertRaises(ProductionBackupError):
+                        snapshot._historical_snapshot_state(destination,prior_doc,current,provider.return_value,source["name"])
+                    past["finishedAt"]=correct
+                    self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
                     self.assertEqual(self.host.mutating_commands,[])
                     return
                 if day == 23:

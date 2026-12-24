@@ -62,7 +62,7 @@ def _completed_target(a, op):
 
 
 def emit(destination, *, nonce, provider, operation, source_disk_name, restored_disk_name,
-         restored_disk_zone, observe, stable):
+         restored_disk_zone, observe, stable, historical_claim=None):
     need(os.geteuid() == 0 and stable() is True, "fresh_snapshot_guard_unavailable")
     b = Book(destination)
     a = b.read(ATTEMPT)
@@ -72,6 +72,11 @@ def emit(destination, *, nonce, provider, operation, source_disk_name, restored_
                      (SEALED, "gce-snapshot-attestation.json", "snapshot-archive-link.json")),
          "fresh_snapshot_attempt_divergent")
     origin = read_origin(a)
+    claim=b.read("completed-recovery-postsubmit-claim.json")
+    need((historical_claim is None and claim is None) or
+         (isinstance(historical_claim,str) and re.fullmatch(r"[a-f0-9]{64}",historical_claim)
+          and "completedRecoveryWindow" in origin and type(claim) is dict and digest(claim)==historical_claim),
+         "fresh_snapshot_historical_claim_unverified")
     op = provider.global_operation(operation)
     need(op.get("name") == operation, "fresh_snapshot_operation_name_divergent")
     target_id = _completed_target(a, op)
@@ -94,12 +99,20 @@ def emit(destination, *, nonce, provider, operation, source_disk_name, restored_
     need(_time(obs["observed_exit"].get("finishedAt")) >= _time(a["startedAt"])
          and obs.get("old_before") == obs.get("old_after") == a["original"]
          and stable() is True, "fresh_snapshot_observation_divergent")
+    if historical_claim is not None:
+        obs={**obs,"historical_claim":historical_claim}
     result = issue_linked(destination, **origin_kwargs(origin), provider=BoundProvider(),
                           source_disk_name=source_disk_name, snapshot_name=a["snapshot"],
                           restored_disk_name=restored_disk_name, restored_disk_zone=restored_disk_zone, **obs)
     record, proof = _bound(destination, obs["volume"], **origin_kwargs(origin))
-    need(record["snapshot"]["id"] == target_id and stable() is True, "fresh_snapshot_seal_divergent")
-    b.seal(SEALED, {"attempt": digest(a), "snapshot": digest(record["snapshot"]), "proof": proof})
+    need(record["snapshot"]["id"] == target_id and record.get("historicalClaimSha256")==historical_claim
+         and stable() is True, "fresh_snapshot_seal_divergent")
+    seal={"attempt":digest(a),"snapshot":digest(record["snapshot"]),"proof":proof}
+    if historical_claim is not None:
+        need(digest(b.read("completed-recovery-postsubmit-claim.json"))==historical_claim,
+             "fresh_snapshot_historical_claim_unverified")
+        seal["historicalClaimSha256"]=historical_claim
+    b.seal(SEALED,seal)
     return result
 
 
@@ -112,12 +125,21 @@ def _checked_seal(destination, volume, failed_window=None, *, completed_window=N
         need(origin == origin_fields(failed_window=failed_window, completed_window=completed_window),
              "fresh_snapshot_archive_attempt_divergent")
     record, proof = _bound(destination, volume, **origin_kwargs(origin))
+    expected_seal={"attempt":digest(a),"snapshot":digest(record["snapshot"]),"proof":proof}
+    claim=b.read("completed-recovery-postsubmit-claim.json")
+    if "historicalClaimSha256" in seal or "historicalClaimSha256" in record:
+        need(type(claim) is dict and "completedRecoveryWindow" in origin
+             and seal.get("historicalClaimSha256")==record.get("historicalClaimSha256")==digest(claim),
+             "fresh_snapshot_historical_claim_unverified")
+        expected_seal["historicalClaimSha256"]=digest(claim)
+    else:
+        need(claim is None,"fresh_snapshot_historical_claim_unverified")
     need(origin == read_origin(b.read(LINK))
          and a.get("window") == Path(destination).name
          and record["snapshot"]["name"] == a.get("snapshot")
          and record["previousSha256"] == a.get("original")
          and _time(record["snapshot"]["creationTimestamp"]) >= _time(a["startedAt"])
-         and seal == {"attempt": digest(a), "snapshot": digest(record["snapshot"]), "proof": proof},
+         and seal == expected_seal,
          "fresh_snapshot_archive_attempt_divergent")
     return a, seal
 
@@ -147,6 +169,25 @@ def _require_selection(destination, a, seal):
                     "proof": seal["proof"]}, "fresh_snapshot_selection_missing_or_divergent")
 
 
+def _require_historical_completion(destination,seal,*,issuing_claim=None):
+    """Never consume a partially issued historical selection outside its issuer."""
+    claim=seal.get("historicalClaimSha256")
+    if claim is None:
+        need(issuing_claim is None,"fresh_snapshot_historical_claim_unverified")
+        return
+    book=Book(destination)
+    final=book.read("completed-recovery-postsubmit-proof.json")
+    if issuing_claim is not None:
+        need(os.geteuid()==0 and issuing_claim==claim and final is None,
+             "fresh_snapshot_historical_claim_unverified")
+        return
+    extra=book.read("completed-recovery-additional-holder-final.json")
+    need(type(final) is dict and type(extra) is dict
+         and final=={"claimSha256":claim,"snapshotProofSha256":seal["proof"],
+                    "additionalHolderProofSha256":digest(extra)},
+         "fresh_snapshot_historical_completion_unverified")
+
+
 def require_committed_selection(backup_root, volume, proof, *, failed_window=None, completed_window=None):
     root = Path(backup_root)
     book = Book(root)
@@ -165,14 +206,16 @@ def require_committed_selection(backup_root, volume, proof, *, failed_window=Non
         origin = read_origin(a)
         need(path.name == _selection_name(**origin_kwargs(origin)), "fresh_snapshot_selection_divergent")
         _require_selection(dest, a, seal)
+        _require_historical_completion(dest,seal)
         need(expected is None or origin == expected, "fresh_snapshot_selection_divergent")
         matches.append(chosen)
     need(len(matches) == 1, "fresh_snapshot_selection_missing_or_divergent")
 
 
-def fresh_status(destination, volume, provider, *, failed_window=None, completed_window=None):
+def fresh_status(destination, volume, provider, *, failed_window=None, completed_window=None, _issuing_claim=None):
     a, seal = _checked_seal(destination, volume, failed_window, completed_window=completed_window)
     _require_selection(destination, a, seal)
+    _require_historical_completion(destination,seal,issuing_claim=_issuing_claim)
     current = require_retained(destination, volume, provider.snapshot)
     need(current["proofSha256"] == seal["proof"], "fresh_snapshot_selection_divergent")
     return current | {"archiveLinked": True}
@@ -182,6 +225,7 @@ class FreshArchiveBinding(ArchiveBinding):
     def proof(self, original):
         a, seal = _checked_seal(self.destination, self.volume, **origin_kwargs(self.origin))
         _require_selection(self.destination, a, seal)
+        _require_historical_completion(self.destination,seal)
         return super().proof(original)
 
 
@@ -325,12 +369,12 @@ def _additional_final_value(destination, volume, completed_window):
             "primaryProofSha256": proof, "holder": cold["holder"]}
 
 
-def finalize_completed_additional_holder(destination, *, completed_window, volume, holder, provider, stable):
+def finalize_completed_additional_holder(destination, *, completed_window, volume, holder, provider, stable, _issuing_claim=None):
     """Only a selected authentic primary cold/restore proof can finalize this sidecar."""
     need(os.geteuid() == 0 and stable() is True, "fresh_snapshot_guard_unavailable")
     final = _additional_final_value(destination, volume, completed_window)
     _check_additional_holder(holder, final["holder"], volume)
-    live = fresh_status(destination, volume, provider, completed_window=completed_window)
+    live = fresh_status(destination, volume, provider, completed_window=completed_window,_issuing_claim=_issuing_claim)
     need(live["proofSha256"] == final["primaryProofSha256"] and stable() is True,
          "fresh_snapshot_additional_retention_unverified")
     need(digest(final) != final["primaryProofSha256"], "fresh_snapshot_additional_proof_not_distinct")

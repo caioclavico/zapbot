@@ -41,6 +41,7 @@ CURRENT = Path("/usr/local/lib/odisseu-a6/current")
 POLICY = "policy.json"
 PUBLIC_KEY = "restore-verifier-public.pem"
 REENROLL_AUTH = "autorizar-reinscrever-politica-snapshot-geracao-a6"
+REENROLL_POSTSUBMIT_AUTH = "autorizar-reinscrever-politica-snapshot-selado-reaberto-a6"
 HISTORY_KIND = "odisseu-a6-snapshot-source-policy-renewal-v1"
 
 
@@ -195,11 +196,14 @@ def _provider_evidence(provider, source_disk, metadata):
             "sourceDiskSelfLink": link, "verifierInstanceId": str(verify["id"]), "verifier": VERIFIER}
 
 
-def _completed_baseline(operator_uid):
+def _completed_baseline(operator_uid,*,historical_baseline=None):
     """Reject any outstanding local window/ticket; require a corroborated baseline."""
-    baseline = verify_active_baseline(expected_topology="canonical", need_groups=True)
+    baseline = (verify_active_baseline(expected_topology="canonical",need_groups=True)
+               if historical_baseline is None else historical_baseline)
     provenance = baseline.get("state", {}).get("provenance") or {}
-    need(baseline.get("verified") is True and provenance.get("kind") == "canonical-completed-recovery-v1"
+    need((baseline.get("verified") is True if historical_baseline is None
+          else baseline.get("historicalPolicyPrerequisiteVerified") is True)
+         and provenance.get("kind") == "canonical-completed-recovery-v1"
          and HASH.fullmatch(str(baseline.get("baselineSha256", ""))), "snapshot_policy_baseline_unverified")
     raw = _read_private(WINDOW_STATE / "a6-window-checkpoint.json", operator_uid)
     value = json.loads(raw)
@@ -223,8 +227,12 @@ def _run(args):
                           env={"PATH": "/usr/bin:/bin"})
 
 
-def _observe(policy, operator_uid):
-    baseline = _completed_baseline(operator_uid)
+def _observe(policy, operator_uid,*,postsubmit=None):
+    historical_baseline=None
+    postsubmit_evidence=None
+    if postsubmit is not None:
+        historical_baseline,postsubmit_evidence=_observe_sealed_reopened_policy(policy,*postsubmit)
+    baseline = _completed_baseline(operator_uid,historical_baseline=historical_baseline)
     metadata = observe_gce(_run) | {"hostname": os.uname().nodename.split(".")[0]}
     need(baseline["state"].get("vm") == metadata, "snapshot_policy_baseline_vm_mismatch")
     revision = github_master_head()
@@ -242,9 +250,60 @@ def _observe(policy, operator_uid):
          and set(manifest["files"]) == EXPECTED - {"bundle-manifest.json"},
          "snapshot_policy_generation_unverified")
     provider = _provider_evidence(ComputeRead(VM["project"], VM["zone"]), policy["sourceDisk"], metadata)
+    if postsubmit_evidence is not None:
+        need(provider["verifierInstanceId"]==postsubmit_evidence["verifierInstanceId"]
+             and provider["sourceDiskId"]==postsubmit_evidence["sourceDiskId"],
+             "snapshot_policy_postsubmit_provider_identity_changed")
     return {"generation": generation, "adminBundleRevision": revision,
             "adminBundleManifestSha256": verified["manifestSha256"], "baselineSha256": baseline["baselineSha256"],
-            "checkpointSha256": baseline["state"]["provenance"]["checkpointSha256"], **provider}
+            "checkpointSha256": baseline["state"]["provenance"]["checkpointSha256"], **provider,
+            **({"sealedReopenedPolicyPrerequisite":postsubmit_evidence} if postsubmit_evidence is not None else {})}
+
+
+def _observe_sealed_reopened_policy(policy,window,restore_id,verifier_id):
+    """Only prerequisite for changing generation, NOT a baseline seal or snapshot proof."""
+    from a6_operational_baseline import (ACTIVE_BASELINE,_private_root_file,_checked_seal,
+                                       _snapshot_reopened_state,observe_validated_state)
+    from a6_snapshot_window_host import BACKUP_ROOT,_historical_snapshot_state
+    from a6_snapshot_archive_link import backup_window
+    from a6_fresh_snapshot_emission import SnapshotOperationRead
+    from a6_restore_disk_observation import RESTORE_DISK,disk_observation
+    prior=_checked_seal(_private_root_file(ACTIVE_BASELINE))
+    current=observe_validated_state(expected_topology="canonical")
+    _snapshot_reopened_state(prior,current)
+    need((current.get("approvedAnnouncement") or {}).get("groupCount",0)>=1,
+         "snapshot_policy_baseline_unverified")
+    destination=backup_window(BACKUP_ROOT,window)
+    provider=SnapshotOperationRead(VM["project"],VM["zone"])
+    h=_historical_snapshot_state(destination,prior,current,provider,policy["sourceDisk"],require_report=False)
+    # IAM read preflight on the *exact existing* resources before the signed
+    # report is generated; identity and snapshot chain cannot be inferred.
+    from a6_production_backup import ProductionBackupError
+    try:
+        restore_row=provider.disk(RESTORE_DISK,zone=VM["zone"])
+    except ProductionBackupError as exc:
+        if str(exc)=="snapshot_provider_permission_denied":
+            raise SnapshotPolicyError("snapshot_policy_postsubmit_restore_get_denied") from None
+        raise
+    disk=disk_observation(restore_row,project=VM["project"],zone=VM["zone"],
+                          snapshot_name=h["snapshot"]["name"],snapshot_id=h["snapshot"]["id"],restore_id=restore_id)
+    try:
+        instance=provider._get("zones/"+VM["zone"]+"/instances/"+VERIFIER)
+    except ProductionBackupError as exc:
+        if str(exc)=="snapshot_provider_permission_denied":
+            raise SnapshotPolicyError("snapshot_policy_postsubmit_verifier_get_denied") from None
+        raise
+    attached=[x for x in instance.get("disks",[]) if x.get("source")==disk["selfLink"]]
+    need(instance.get("id")==verifier_id and instance.get("name")==VERIFIER and len(attached)==1
+         and attached[0].get("mode")=="READ_ONLY" and attached[0].get("boot") is False,
+         "snapshot_policy_postsubmit_restore_identity_unverified")
+    # The alias remains an independent strict check at proof intake. Renewal
+    # may run while auditor is terminated; it does not assert alias validity.
+    evidence={"window":window,"priorBaselineSha256":prior["baselineSha256"],
+              "witnessSha256":sha(wire(h["witness"])),"recordsSha256":h["recordsSha256"],
+              "snapshotId":h["snapshot"]["id"],"sourceDiskId":h["operation"]["sourceDiskId"],
+              "restoreDiskId":restore_id,"verifierInstanceId":verifier_id}
+    return {"historicalPolicyPrerequisiteVerified":True,"baselineSha256":prior["baselineSha256"],"state":current},evidence
 
 
 def _replace_policy(policy_dir, new_data, prior_raw, owner, stable):
@@ -310,7 +369,12 @@ def _reenroll_locked(policy_dir, *, owner, observe, stable, key_hash):
 
 def reenroll_snapshot_policy(*, authorization):
     """Protected root entrypoint; never accepts paths, disk, generation or key."""
-    need(os.geteuid() == 0 and authorization == REENROLL_AUTH, "snapshot_policy_authorization_invalid")
+    postsubmit=None
+    if isinstance(authorization,str) and authorization.startswith(REENROLL_POSTSUBMIT_AUTH+":"):
+        match=re.fullmatch(re.escape(REENROLL_POSTSUBMIT_AUTH)+r":(cold-[A-Za-z0-9_-]{1,58}):([0-9]{1,32}):([0-9]{1,32})",authorization)
+        need(match is not None,"snapshot_policy_authorization_invalid")
+        postsubmit=match.groups()
+    need(os.geteuid() == 0 and (authorization == REENROLL_AUTH or postsubmit is not None), "snapshot_policy_authorization_invalid")
     operator = pwd.getpwnam("caioclavico")
     _trusted_parent(POLICY_DIR.parent)
     _trusted_parent(POLICY_DIR, private=True)
@@ -323,5 +387,14 @@ def reenroll_snapshot_policy(*, authorization):
         def stable():
             require_recovery_clear()
             return window() and announcer() and hold.read() == "true"
-        return _reenroll_locked(POLICY_DIR, owner=0, observe=lambda p: _observe(p, operator.pw_uid),
-                                stable=stable, key_hash=_key_hash)
+        if postsubmit is None:
+            return _reenroll_locked(POLICY_DIR, owner=0, observe=lambda p: _observe(p, operator.pw_uid),
+                                    stable=stable,key_hash=_key_hash)
+        from a6_snapshot_window_host import BACKUP_ROOT,_aborted_cold_lock_identity
+        qdir=BACKUP_ROOT/postsubmit[0]/"quiescence"
+        identity=_aborted_cold_lock_identity(qdir)
+        with _completed_existing_lock(qdir/"a6-window.lock",0) as cold:
+            def historical_stable():
+                return stable() and cold() and _aborted_cold_lock_identity(qdir)==identity
+            return _reenroll_locked(POLICY_DIR,owner=0,observe=lambda p:_observe(p,operator.pw_uid,postsubmit=postsubmit),
+                                    stable=historical_stable,key_hash=_key_hash)
