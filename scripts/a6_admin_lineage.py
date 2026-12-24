@@ -175,7 +175,15 @@ def verify_runtime_preserved(repo_root: Path, candidate_sha: str, head_sha: str)
     }
 
 
-def compatible_runtime_releases(repo_root: Path, head_sha: str, *, max_commits: int = 32) -> tuple[str, list[str]]:
+# The signed lineage producer and panel both admit at most 64 revisions.
+# Use that same bound in the deterministic kit; ancestry, exact runtime tree
+# and administrative-only path checks still run independently for every SHA.
+MAX_COMPATIBLE_HISTORY = 64
+
+
+def compatible_runtime_releases(repo_root: Path, head_sha: str, *, max_commits: int = MAX_COMPATIBLE_HISTORY) -> tuple[str, list[str]]:
+    if type(max_commits) is not int or not 1 <= max_commits <= MAX_COMPATIBLE_HISTORY:
+        raise LineageError("lineage_history_bound_invalid")
     repo_root = Path(repo_root)
     head_tree = runtime_tree_sha256(repo_root, head_sha)
     revs_raw = _git(repo_root, ["rev-list", f"--max-count={int(max_commits)}", head_sha])
