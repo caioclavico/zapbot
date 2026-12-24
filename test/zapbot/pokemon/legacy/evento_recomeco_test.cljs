@@ -60,6 +60,9 @@
 (deftest vitoria-selvagem-atualiza-menu-do-evento
   (with-redefs [loja/contas (atom {})
                 aventuras/evento-recomeco (fn [_] aventuras/novo-recomeco)
+                aventuras/evento-atual (fn [agora] {:nome "Surto de teste"
+                                                    :especies ["Pikachu"]
+                                                    :fim (+ agora (* 300 60000))})
                 armazenamento/salvar! (fn [& _] nil)
                 core/cacadas-selvagens (atom {})
                 core/cabe-pokemon? (fn [& _] true)
@@ -68,7 +71,10 @@
       (is (str/includes? (core/ver-evento mensagem) "Vencer selvagens: 0/3"))
       (core/preparar-captura-pos-batalha "chat" "ash" {:pokemons {:o {:raridade "comum"}}})
       (is (str/includes? (core/ver-evento mensagem) "Vencer selvagens: 1/3"))
-      (is (not (str/includes? (core/ver-evento mensagem) "300"))))))
+      (is (str/includes? (core/ver-evento mensagem) "Troca de evento em 300 minutos"))
+      ;; O contador do surto pode legitimamente conter 300; a proibição é
+      ;; somente do bônus antigo no texto das recompensas do Recomeço.
+      (is (not (str/includes? (loja/texto-evento-recomeco "chat" "ash") "300"))))))
 
 (deftest bolsa-cheia-preserva-xp-e-conta-vitoria-no-evento
   (let [xp (atom nil) cacas (atom {})]
