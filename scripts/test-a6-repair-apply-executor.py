@@ -289,7 +289,16 @@ class Fixtures(unittest.TestCase):
 
 class ColdGate(unittest.TestCase):
     def test_actual_metadata_volume_user_and_intersecting_bind(self):
-        source="/fixture/volumes/live/_data"
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        root = Path(fixture.name).resolve(strict=True)
+        path = root / "volumes/live/_data"
+        path.mkdir(parents=True)
+        source = str(path)
+        alias = root / "alias"
+        alias.symlink_to(path, target_is_directory=True)
+        unrelated = root / "unrelated"
+        unrelated.mkdir()
         vm={"Id":"b"*64,"Name":"/odisseu-a6-jvm","Image":ex.IMAGE,"Config":{"User":""},
             "Mounts":[{"Name":ex.DATOMIC_VOLUME,"Source":source,"Destination":"/data/datomic-local",
                        "Type":"volume","RW":True}],
@@ -318,9 +327,16 @@ class ColdGate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ex._live_cold(window,intent,lambda:True)
             vm["Config"]["User"]="0:0"
-            node["Mounts"]=[{"Type":"bind","Source":"/fixture/volumes","Destination":"/other","RW":False}]
+            node["Mounts"]=[{"Type":"bind","Source":str(path.parent.parent),"Destination":"/other","RW":False}]
             with self.assertRaises(ValueError):
                 ex._live_cold(window,intent,lambda:True)
+            node["Mounts"]=[{"Type":"bind","Source":str(unrelated),"Destination":"/other","RW":False}]
+            ex._live_cold(window,intent,lambda:True)
+            for invalid in (str(alias), str(root / "missing"), str(unrelated) + "/../unrelated"):
+                with self.subTest(invalid=invalid):
+                    node["Mounts"]=[{"Type":"bind","Source":invalid,"Destination":"/other","RW":False}]
+                    with self.assertRaisesRegex(ValueError, "repair_apply_mount_source_refused"):
+                        ex._live_cold(window,intent,lambda:True)
             node["Mounts"]=[{"Type":"tmpfs","Source":"","Destination":"/tmp","RW":True}]
             ex._live_cold(window,intent,lambda:True)
             node["Mounts"]=[{"Type":"unknown","Source":"","Destination":"/tmp"}]

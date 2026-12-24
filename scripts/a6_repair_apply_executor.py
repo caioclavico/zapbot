@@ -194,6 +194,16 @@ def _image():
          "repair_apply_image_user_refused")
 
 
+def _canonical_mount_source(raw):
+    need(type(raw) is str and raw.startswith("/"), "repair_apply_inventory_refused")
+    try:
+        canonical = Path(raw).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("repair_apply_mount_source_refused") from None
+    need(str(canonical) == raw, "repair_apply_mount_source_refused")
+    return canonical
+
+
 def _live_cold(window, intent, stable):
     """Use actual Docker and procfs, not caller-supplied inventory."""
     need(stable() is True and writer_absent(window), "repair_apply_writer_uncertain")
@@ -202,7 +212,7 @@ def _live_cold(window, intent, stable):
     # A bind mount of the live directory, a parent or a child is a
     # holder too, even if it does not mention the Docker volume name.
     # Refuse any running container with such a mount (including RO).
-    source = Path(DATOMIC_SOURCE)
+    source = _canonical_mount_source(DATOMIC_SOURCE)
     for doc in raw:
         state = doc.get("State")
         need(type(state) is dict and type(state.get("Running")) is bool,
@@ -220,7 +230,7 @@ def _live_cold(window, intent, stable):
                 continue
             need(item.get("Type") in ("bind", "volume")
                  and type(loc) is str and loc.startswith("/"), "repair_apply_inventory_refused")
-            loc = Path(loc)
+            loc = _canonical_mount_source(loc)
             need(loc != source and loc not in source.parents and source not in loc.parents,
                  "repair_apply_live_bind_present")
     need(not any(d["Name"].lstrip("/").startswith(PREFIX) for d in raw),
