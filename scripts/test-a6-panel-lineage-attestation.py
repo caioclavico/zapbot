@@ -699,6 +699,67 @@ class PanelLineageAttestationTests(unittest.TestCase):
         with self.assertRaisesRegex(att.LineageAttestationError,"explicit_request_required"):
             att.produce_lineage_attestation(self.cand_sha,direct_retry_v2=True,**self._common_kwargs())
 
+    def test_direct_completion_exact_synthetic_signed_receipt_and_drift(self):
+        import contextlib
+        from a6_supervised_deploy import SUPERVISED_STEPS
+        now=1798105300
+        sc=dict(att.DIRECT_COMPLETE_SCOPE)
+        gate_body={"windowId":"gha-"+str(sc["runId"]),"proofSha256":sc["proofSha256"],"planSha256":"b"*64,
+                   "containers":{"jvm":"c"*64,"node":"d"*64},"verified":True}
+        sc["gateSha256"]=hashlib.sha256(att._direct_complete_canonical(gate_body)).hexdigest()
+        gate={**gate_body,"gateSha256":sc["gateSha256"]}
+        v={**sc,"conclusion":"success","completedAt":1798105230,"windowId":gate_body["windowId"],
+           "planSha256":gate_body["planSha256"],"jvmDigest":"sha256:"+"2"*64,"nodeDigest":"sha256:"+"1"*64,
+           "rollbackJvmDigest":"sha256:"+"4"*64,"rollbackNodeDigest":"sha256:"+"3"*64,
+           "jvmId":"c"*64,"nodeId":"d"*64,"steps":list(SUPERVISED_STEPS),"lastCompleted":"validate_game",
+           "deployComplete":True,"gateVerified":True,"blocked":[],"pending":None,"holdRestored":True,"hold":"true",
+           "rollbackPreserved":True,"jvmHealthy":True,"nodeHealthy":True,"jvmPhase":"open","nodePhase":"open",
+           "whatsapp":"READY","chromium":True,"gate":gate,"baselineSealSha256":"e"*64}
+        held=[True]
+        @contextlib.contextmanager
+        def lock():
+            yield lambda:held[0]
+        kwargs={"operator_config":self.operator_config,"signing_key":self.runner_priv,"window_state":self.window_state,
+                "guard_dir":self.guard_dir,"openssl_bin":self.openssl_wrapper,"trusted_uid":self.uid,"require_root_euid":False,
+                "clock":lambda:now,"nonce_factory":lambda:"b"*48,"evidence_reader":lambda:dict(v),"locks_factory":lock,
+                "hold_reader":lambda:"true"}
+        def produce(**extra):
+            return att.produce_direct_completion_receipt(sc["candidateSha"],expected_workflow_head=sc["workflowHeadSha"],
+                                                        **{**kwargs,**extra})
+        with patch.object(att,"DIRECT_COMPLETE_SCOPE",sc):
+            envelope=produce()
+            payload=att.decode_b64url(envelope["payload"],max_bytes=8192)
+            sig=att.decode_b64url(envelope["sig"],max_bytes=64)
+            body=json.loads(payload)
+            self.assertEqual(set(body),set(v)|{"purpose","owner","runner","nonce","issuedAt","expiresAt"})
+            self.assertEqual(payload,att._direct_complete_canonical(body))
+            self.assertEqual(body["purpose"],att.DIRECT_COMPLETE_PURPOSE)
+            self.assertEqual(body["owner"],OWNER_UUID)
+            self.assertEqual(body["issuedAt"],now)
+            self.assertEqual(body["expiresAt"],now+60)
+            self.assertTrue(att.verify_ed25519_signature(self.runner_pub_der,payload,sig,openssl_bin=self.openssl_wrapper,trusted_uid=self.uid))
+            for change in ({"completedAt":now},{"gateVerified":False},{"deployComplete":False},{"baselineSequence":9},
+                           {"rollbackPreserved":False},{"chromium":False},{"hold":"false"},{"nodeHealthy":False},
+                           {"baselineSealSha256":sc["previousBaselineSealSha256"]},{"gate":{"verified":True}},
+                           {"previousSha":"0"*40},{"unknown":"must not leak"}):
+                with self.subTest(change=change),self.assertRaises(att.LineageAttestationError):
+                    produce(evidence_reader=lambda:{**v,**change})
+            with self.assertRaises(att.LineageAttestationError):produce(hold_reader=lambda:"false")
+            held[0]=False
+            with self.assertRaises(att.LineageAttestationError):produce()
+            held[0]=True
+            checks=iter([dict(v),{**v,"baselineSealSha256":"9"*64}])
+            with self.assertRaisesRegex(att.LineageAttestationError,"evidence_drift"):
+                produce(evidence_reader=lambda:next(checks))
+            holds=iter(["true","true","false"])
+            with self.assertRaisesRegex(att.LineageAttestationError,"hold_changed"):
+                produce(hold_reader=lambda:next(holds))
+            clocks=iter([now,now+60])
+            with self.assertRaisesRegex(att.LineageAttestationError,"proof_expired"):
+                produce(clock=lambda:next(clocks))
+            with self.assertRaises(att.LineageAttestationError):
+                att.produce_direct_completion_receipt("0"*40,expected_workflow_head=sc["workflowHeadSha"],**kwargs)
+
     def test_direct_noop_v3_preserves_original_failure_and_requires_exact_incident(self):
         window="gha-49497555146"
         original_archive=self.window_state/("a6-window-"+window+".aborted-before-cutover.json")
