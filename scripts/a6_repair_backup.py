@@ -319,10 +319,14 @@ class RepairHost:
     def perform(self):
         from a6_repair_physical import physical_backup
         try:
-            self.drain()
-            return physical_backup(self.dest,stable=self.stable,intent=self.intent,
-                                   quiescence=self.quiescence)
+            with _cold_budget():
+                self.drain()
+                return physical_backup(self.dest,stable=self.stable,intent=self.intent,
+                                       quiescence=self.quiescence)
         finally:
+            # The cold-operation timer is removed before recovery. Reopen
+            # has its own bounded official commands; it is never cut short
+            # simply because the copy exceeded its admission budget.
             self.reopen()
 
 
@@ -379,6 +383,19 @@ def repair_reopen_check(window,prior,live):
             "intentSha256":digest(intent),"reopenJournalSha256":digest(journal.data),
             "receiptSha256":digest(receipt),"physicalReceiptSha256":expected["physicalReceiptSha256"],
             "physicalBackupVerified":physical is not None,"jvmShutdown":bool(exits),**NO_AUTHORITY}
+
+
+@contextmanager
+def _cold_budget():
+    need(signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),"repair_timer_already_active")
+    prior=signal.getsignal(signal.SIGALRM)
+    def expired(_sig,_frame):raise TimeoutError("repair_cold_budget_expired")
+    signal.signal(signal.SIGALRM,expired)
+    signal.setitimer(signal.ITIMER_REAL,300)
+    try:yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0)
+        signal.signal(signal.SIGALRM,prior)
 
 
 @contextmanager
