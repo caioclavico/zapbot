@@ -64,6 +64,17 @@ REPAIR_REOPEN_AUTHORIZATION = "autorizar-reconciliar-reparo-fisico-a6"
 REPAIR_REOPEN_FIELD = "completedRepairReopen"
 REPAIR_PREDECESSOR_SHA256 = "0eac3b42ea9c8029c66d5e72de30aba4ee30887aa0d380be74fec778c01547c6"
 REPAIR_WINDOW = re.compile(r"repair-0241-[A-Za-z0-9_-]{1,48}")
+REPAIR_APPLY_AUTHORIZATION = "autorizar-reconciliar-reparo-aplicado-a6"
+REPAIR_APPLIED_FIELD = "completedRepairAppliedReopen"
+REPAIR_APPLY_ABORTED_FIELD = "completedRepairApplyAbortedReopen"
+REPAIR_APPLY_PREDECESSOR_SHA256 = "8eac0e3e7df8bfd2740476447f96e44590d13b8811b132195b3ab6a656947ef6"
+REPAIR_APPLY_INSPECTION_SHA256 = "66e69a2ad0bf73c77bac38b74305e64046bea938cfe5d45d42e87f23175c00d3"
+REPAIR_APPLY_OLD_PHYSICAL_SHA256 = "64bb0a88d6d982085705f2e12f2ea88589cbc588fd7809c3d215e90980985afc"
+REPAIR_APPLY_OLD_PLAN_SHA256 = "0cc415869a24b882e3441b12a87ae14b677da47f1657061e79b44831ab125a88"
+REPAIR_APPLY_PRIOR_WINDOW = "repair-0241-20261224-01"
+REPAIR_APPLY_COMPLETED_WINDOW = "gha-51556629491"
+REPAIR_APPLY_WINDOW = re.compile(r"repair-apply-0241-[a-z0-9-]{1,40}")
+
 NORMAL_SUCCESS_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-deploy-normal-apos-snapshot-comprovado-a6"
 NORMAL_SUCCESS_ABORTED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-deploy-normal-reabertura-abortada-a6"
 COMPLETED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-apos-snapshot-comprovado-a6"
@@ -954,6 +965,9 @@ def _normal_success_prior(prior_path: Path, archive_dir: Path, origin_path: Path
     if REPAIR_REOPEN_FIELD in prior:
         _repair_predecessor(prior,archive_dir,origin_path,depth=depth)
         return prior
+    if REPAIR_APPLIED_FIELD in prior or REPAIR_APPLY_ABORTED_FIELD in prior:
+        _repair_apply_predecessor(prior,archive_dir,origin_path,depth=depth)
+        return prior
     snapshot,aborted=prior.get("completedSnapshotReopen"),prior.get("completedSnapshotAbortedReopen")
     if snapshot is not None or aborted is not None:
         _need((snapshot is None) != (aborted is None) and prior.get("completedDeployAbortedReopen") is None,
@@ -966,6 +980,7 @@ def _normal_success_prior(prior_path: Path, archive_dir: Path, origin_path: Path
         parent=_normal_success_prior(predecessor_path,archive_dir,origin_path,depth=depth+1)
         _need(str(predecessor_path)==prior["previousBaselinePath"] and sha256_bytes(parent_raw)==predecessor_sha
               and parent["sequence"]+1==prior["sequence"] and parent["state"]["provenance"]==provenance
+              and not _repair_blocked(parent)
               and parent.get("completedSnapshotReopen") is None and parent.get("completedSnapshotAbortedReopen") is None
               and type(edge) is dict and set(edge)=={"snapshotWindow","evidence"}
               and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(edge["snapshotWindow"])),
@@ -978,7 +993,7 @@ def _normal_success_prior(prior_path: Path, archive_dir: Path, origin_path: Path
     parent_raw = _private_root_file(parent_path)
     journal_raw = _private_root_file(journal_path,524_288)
     parent = _normal_success_prior(parent_path,archive_dir,origin_path,depth=depth+1)
-    _need(REPAIR_REOPEN_FIELD not in parent,"baseline_repair_only_release_refused")
+    _need(not _repair_blocked(parent) and REPAIR_APPLIED_FIELD not in parent,"baseline_repair_only_release_refused")
     _need(sha256_bytes(parent_raw)==provenance["predecessorSha256"]
           and sha256_bytes(journal_raw)==provenance["checkpointSha256"]
           and prior["previousBaselinePath"]==str(parent_path)
@@ -1033,7 +1048,7 @@ def _verify_normal_success_transition(context, node_doc, jvm_doc, node_rev, jvm_
     prior=_normal_success_prior(prior_path,Path(archive_dir),Path(origin_path))
     journal=json.loads(journal_raw)
     window=context["window"]
-    _need(REPAIR_REOPEN_FIELD not in prior,"baseline_repair_only_release_refused")
+    _need(not _repair_blocked(prior) and REPAIR_APPLIED_FIELD not in prior,"baseline_repair_only_release_refused")
     _need(window!=prior["state"]["provenance"].get("windowId"),"baseline_success_window_replay")
     plan,proof,gate=_root_completed_gate(window)
     binding=_completed_binding(window,journal,prior,{},plan,proof,gate,node_doc,jvm_doc,node_rev,jvm_rev,
@@ -1169,7 +1184,7 @@ def observe_validated_state(
 ) -> dict:
     if Path(active_path).exists():
         active = json.loads(_private_root_file(Path(active_path)))
-        _need(REPAIR_REOPEN_FIELD not in active or allow_repair_only is True,
+        _need(not _repair_blocked(active) or allow_repair_only is True,
               "baseline_repair_only_release_refused")
     try:
         require_recovery_clear(guard_dir)
@@ -1446,7 +1461,7 @@ def reseal_baseline(
         _need(locks_held(), "baseline_announcer_lock_lost")
         if Path(active_path).exists():
             active_doc=json.loads(_private_root_file(Path(active_path)))
-            _need(REPAIR_REOPEN_FIELD not in active_doc,"baseline_repair_only_release_refused")
+            _need(not _repair_blocked(active_doc),"baseline_repair_only_release_refused")
         chain = _load_prior_chain(active_path=active_path, origin_path=origin_path)
         completed_context = None
         if completed_window is not None:
@@ -1670,7 +1685,7 @@ def reseal_completed_after_snapshot(
         active_path, archive_dir = Path(active_path), Path(archive_dir)
         prior_raw = _private_root_file(active_path)
         prior = _checked_seal(prior_raw)
-        _need(REPAIR_REOPEN_FIELD not in prior,"baseline_repair_only_release_refused")
+        _need(not _repair_blocked(prior),"baseline_repair_only_release_refused")
         _need((prior["state"]["provenance"]["kind"]==NORMAL_SUCCESS)==normal_success,
               "baseline_success_snapshot_mode_mismatch")
         def observe():
@@ -1814,6 +1829,7 @@ def _repair_predecessor(record,archive_dir,origin_path,*,depth=0):
     sha=record.get("previousBaselineSha256")
     _need(type(edge) is dict and set(edge)=={"repairWindow","evidence"}
           and type(sha) is str and HEX64.fullmatch(sha)
+          and REPAIR_APPLIED_FIELD not in record and REPAIR_APPLY_ABORTED_FIELD not in record
           and record.get("completedSnapshotReopen") is None
           and record.get("completedSnapshotAbortedReopen") is None
           and record.get("completedDeployAbortedReopen") is None,
@@ -1910,6 +1926,203 @@ def reseal_repair_reopened(*,repair_window,authorization,locks_held,
             "physicalBackupVerified":evidence["physicalBackupVerified"],
             "repairOnly":True,"releaseAuthority":False,"rollbackAuthority":False,
             "snapshotAuthority":False,"repairAuthority":False}
+
+
+def _repair_blocked(doc):
+    return REPAIR_REOPEN_FIELD in doc or REPAIR_APPLY_ABORTED_FIELD in doc
+
+
+def _repair_apply_prior_binding(prior):
+    edge=prior.get(REPAIR_REOPEN_FIELD)
+    state=prior.get("state") or {}
+    e=(edge or {}).get("evidence") or {}
+    _need(prior.get("sequence")==12 and prior.get("baselineSha256")==REPAIR_APPLY_PREDECESSOR_SHA256
+          and state.get("botVersion")=="0.24.0" and state.get("hold")=="true"
+          and (state.get("provenance") or {}).get("kind")==NORMAL_SUCCESS
+          and state["provenance"].get("windowId")==REPAIR_APPLY_COMPLETED_WINDOW
+          and type(edge) is dict and edge.get("repairWindow")==REPAIR_APPLY_PRIOR_WINDOW
+          and e.get("physicalBackupVerified") is True and e.get("jvmShutdown") is True
+          and e.get("physicalReceiptSha256")==REPAIR_APPLY_OLD_PHYSICAL_SHA256
+          and all(e.get(k) is False for k in ("snapshotAuthority","rollbackAuthority","repairAuthority","releaseAuthority"))
+          and REPAIR_APPLIED_FIELD not in prior and REPAIR_APPLY_ABORTED_FIELD not in prior
+          and all(prior.get(k) is None for k in
+                  ("completedSnapshotReopen","completedSnapshotAbortedReopen","completedDeployAbortedReopen")),
+          "baseline_repair_apply_predecessor_invalid")
+
+
+def _check_repair_apply_evidence(window,prior,live,evidence):
+    from a6_window_journal import _contains_secret_material
+    _repair_apply_prior_binding(prior)
+    expected={"maintenanceWindow":window,"completedWindow":REPAIR_APPLY_COMPLETED_WINDOW,
+              "priorBaselineSha256":prior["baselineSha256"],
+              "liveContainers":prior["state"]["provenance"]["liveContainers"],
+              "inspectionReceiptSha256":REPAIR_APPLY_INSPECTION_SHA256,
+              "oldPlanSha256":REPAIR_APPLY_OLD_PLAN_SHA256}
+    authority=("snapshotAuthority","rollbackAuthority","repairAuthority","releaseAuthority")
+    hashes=("intentSha256","reopenJournalSha256","receiptSha256","originSha256")
+    facts=("applied","physicalBackupVerified","strictAuditPass","nonTargetPreserved","singleMirrorCas","jvmShutdown","noWriteVerified")
+    other=("physicalReceiptSha256","applyReceiptSha256","strictAuditSha256")
+    _need(type(window) is str and REPAIR_APPLY_WINDOW.fullmatch(window)
+          and type(evidence) is dict
+          and set(evidence)==set(expected)|set(authority)|set(hashes)|set(facts)|set(other)
+          and not _contains_secret_material(evidence)
+          and all(evidence.get(k)==v for k,v in expected.items())
+          and all(evidence[k] is False for k in authority)
+          and all(type(evidence[k]) is str and HEX64.fullmatch(evidence[k]) for k in hashes)
+          and all(type(evidence[k]) is bool for k in facts)
+          and len(canonical_bytes(evidence))<=8192,"baseline_repair_apply_evidence_unverified")
+    if evidence["applied"]:
+        _need(all(evidence[k] is True for k in facts if k!="noWriteVerified")
+              and evidence["noWriteVerified"] is False
+              and all(type(evidence[k]) is str and HEX64.fullmatch(evidence[k]) for k in other)
+              and evidence["physicalReceiptSha256"]!=REPAIR_APPLY_OLD_PHYSICAL_SHA256,
+              "baseline_repair_apply_evidence_unverified")
+    else:
+        # Absence of a durable write intent, or a separate read-only proof
+        # after an uncertain writer establishing exact unchanged pre-state,
+        # can close an abort. Never treat it as semantic PASS or permission
+        # for another operation. An unknown outcome has no verified receipt.
+        _need(evidence["noWriteVerified"] is True and evidence["strictAuditPass"] is False
+              and evidence["singleMirrorCas"] is False and evidence["strictAuditSha256"] is None
+              and ((evidence["applyReceiptSha256"] is None and evidence["nonTargetPreserved"] is False)
+                   or (type(evidence["applyReceiptSha256"]) is str and HEX64.fullmatch(evidence["applyReceiptSha256"])
+                       and evidence["nonTargetPreserved"] is True and evidence["physicalBackupVerified"] is True
+                       and evidence["jvmShutdown"] is True))
+              and ((evidence["physicalBackupVerified"] is False and evidence["physicalReceiptSha256"] is None)
+                   or (evidence["physicalBackupVerified"] is True and evidence["jvmShutdown"] is True
+                       and type(evidence["physicalReceiptSha256"]) is str and HEX64.fullmatch(evidence["physicalReceiptSha256"])
+                       and evidence["physicalReceiptSha256"]!=REPAIR_APPLY_OLD_PHYSICAL_SHA256)),
+              "baseline_repair_apply_abort_evidence_unverified")
+    if evidence["jvmShutdown"]:
+        _snapshot_reopened_state(prior,live,normal_success=True)
+    else:
+        sealed=prior["state"]
+        _need({k:v for k,v in sealed.items() if k!="persistence"}==
+              {k:v for k,v in live.items() if k!="persistence"}
+              and set(sealed["persistence"])==set(live["persistence"])=={"session","datomic","nodeData"}
+              and all(sealed["persistence"][k]["path"]==live["persistence"][k]["path"]
+                      and live["persistence"][k].get("verified") is True for k in live["persistence"]),
+              "baseline_repair_apply_reopen_identity_drift")
+    _need(live.get("hold")=="true" and live.get("recoveryPending") is False,
+          "baseline_repair_apply_evidence_unverified")
+    return evidence
+
+
+def _repair_apply_evidence(window,prior,live):
+    from a6_production_backup import ProductionBackupError
+    try:
+        from a6_repair_apply import apply_reopen_check
+        evidence=apply_reopen_check(window,prior,live)
+    except (ImportError,ProductionBackupError,DeployError,OSError,ValueError,KeyError,TypeError) as exc:
+        raise BaselineError("baseline_repair_apply_evidence_unverified") from exc
+    return _check_repair_apply_evidence(window,prior,live,evidence)
+
+
+def _repair_apply_predecessor(record,archive_dir,origin_path,*,depth=0):
+    applied=REPAIR_APPLIED_FIELD in record
+    field=REPAIR_APPLIED_FIELD if applied else REPAIR_APPLY_ABORTED_FIELD
+    edge=record.get(field)
+    sha=record.get("previousBaselineSha256")
+    _need(depth<32 and applied != (REPAIR_APPLY_ABORTED_FIELD in record)
+          and REPAIR_REOPEN_FIELD not in record and type(edge) is dict and set(edge)=={"repairWindow","evidence"}
+          and type(sha) is str and HEX64.fullmatch(sha)
+          and all(record.get(k) is None for k in
+                  ("completedSnapshotReopen","completedSnapshotAbortedReopen","completedDeployAbortedReopen")),
+          "baseline_repair_apply_archive_invalid")
+    path=Path(archive_dir)/("repair-apply-predecessor-"+sha+".json")
+    raw=_private_root_file(path)
+    prior=_checked_seal(raw)
+    _repair_apply_prior_binding(prior)
+    _need(sha256_bytes(raw)==sha and str(path)==record.get("previousBaselinePath")
+          and prior["sequence"]+1==record["sequence"]
+          and prior["originBaselineSha256"]==record["originBaselineSha256"],
+          "baseline_repair_apply_archive_invalid")
+    _normal_success_prior(path,Path(archive_dir),Path(origin_path),depth=depth+1)
+    evidence=_repair_apply_evidence(edge["repairWindow"],prior,record["state"])
+    _need(evidence==edge["evidence"] and evidence["applied"] is applied,
+          "baseline_repair_apply_archive_invalid")
+    return prior,raw
+
+
+def reseal_repair_applied_reopened(*,repair_window,authorization,locks_held,
+        active_path=ACTIVE_BASELINE,archive_dir=ARCHIVE_DIR,origin_path=HISTORICAL_ORIGIN,
+        guard_dir=GUARD,clock=time.time,**observe_kwargs):
+    """Close exactly one repair application or verified pre-write abort.
+    Caller holds both existing coordinator locks. This seal grants no publish,
+    rollback, snapshot or repair authority; after a verified repair ordinary
+    admission still requires a separate fresh strict cold audit and snapshot.
+    """
+    _need(os.geteuid()==ROOT_UID and type(repair_window) is str and REPAIR_APPLY_WINDOW.fullmatch(repair_window)
+          and callable(locks_held),"baseline_repair_apply_not_authorized")
+    active_path,archive_dir=Path(active_path),Path(archive_dir)
+    def protected():
+        return locks_held() is True and _hold_protected_now(observe_kwargs.get("hold_reader")) and locks_held() is True
+    _need(protected(),"baseline_repair_apply_guard_changed")
+    active_raw=_private_root_file(active_path)
+    record=_checked_seal(active_raw)
+    old_field=(REPAIR_APPLIED_FIELD if REPAIR_APPLIED_FIELD in record else
+               REPAIR_APPLY_ABORTED_FIELD if REPAIR_APPLY_ABORTED_FIELD in record else None)
+    old_edge=record.get(old_field) if old_field else None
+    if old_field:
+        _need(type(old_edge) is dict and old_edge.get("repairWindow")==repair_window,
+              "baseline_repair_apply_already_resealed")
+        prior,prior_raw=_repair_apply_predecessor(record,archive_dir,origin_path)
+    else:
+        prior,prior_raw=record,active_raw
+        _repair_apply_prior_binding(prior)
+        _normal_success_prior(active_path,archive_dir,Path(origin_path))
+    _need(authorization==REPAIR_APPLY_AUTHORIZATION+":"+repair_window+":"+prior["baselineSha256"],
+          "baseline_repair_apply_not_authorized")
+    def observe():
+        return observe_validated_state(expected_topology="canonical",guard_dir=guard_dir,
+            active_path=active_path,archive_dir=archive_dir,origin_path=origin_path,
+            allow_repair_only=True,**observe_kwargs)
+    before=observe()
+    evidence=_repair_apply_evidence(repair_window,prior,before)
+    field=REPAIR_APPLIED_FIELD if evidence["applied"] else REPAIR_APPLY_ABORTED_FIELD
+    def result(doc,replay=False):
+        return {"sealed":True,"sequence":doc["sequence"],"baselineSha256":doc["baselineSha256"],
+                field:doc[field],"repairApplied":evidence["applied"],"repairOnly":not evidence["applied"],
+                "physicalBackupVerified":evidence["physicalBackupVerified"],
+                "releaseAuthority":False,"snapshotAuthority":False,"rollbackAuthority":False,"repairAuthority":False,
+                **({"idempotent":True} if replay else {})}
+    if old_field:
+        _need(old_field==field and old_edge=={"repairWindow":repair_window,"evidence":evidence}
+              and before["jvm"]==record["state"]["jvm"] and before["node"]==record["state"]["node"]
+              and _private_root_file(active_path)==active_raw and protected(),
+              "baseline_repair_apply_replay_divergent")
+        return result(record,True)
+    chain=_load_prior_chain(active_path=active_path,origin_path=origin_path)
+    _verify_completed_origin(prior,origin_path)
+    prior_sha=sha256_bytes(prior_raw)
+    predecessor_path=archive_dir/("repair-apply-predecessor-"+prior_sha+".json")
+    _need(chain["originBaselineSha256"]==prior["originBaselineSha256"],"baseline_repair_apply_archive_invalid")
+    body={"kind":KIND,**chain,"previousBaselinePath":str(predecessor_path),
+          "sealedAt":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(clock())),
+          "state":before,field:{"repairWindow":repair_window,"evidence":evidence}}
+    record={**body,"baselineSha256":sha256_json(body)}
+    def recheck():
+        _need(protected() and observe()==before
+              and _repair_apply_evidence(repair_window,prior,before)==evidence
+              and _private_root_file(active_path)==active_raw and protected(),
+              "baseline_repair_apply_prewrite_drift")
+    recheck()
+    if os.path.lexists(predecessor_path):
+        _need(_private_root_file(predecessor_path)==prior_raw,"baseline_repair_apply_archive_invalid")
+    else:
+        _write_once_root(predecessor_path,prior_raw,mode=0o600)
+    recheck()
+    archive_file=archive_dir/f"baseline-repair-apply-{record['sequence']:04d}-{repair_window}-{prior_sha[:12]}.json"
+    if os.path.lexists(archive_file):
+        existing=_checked_seal(_private_root_file(archive_file))
+        comparable=lambda value:{k:v for k,v in value.items() if k not in ("sealedAt","baselineSha256")}
+        _need(comparable(existing)==comparable(record),"baseline_repair_apply_archive_invalid")
+        record=existing
+    else:
+        _write_once_root(archive_file,canonical_bytes(record),mode=0o600)
+    recheck()
+    _atomic_replace_root(active_path,canonical_bytes(record))
+    return result(record)
 
 
 _DEPLOY_ABORT_STEPS = ["authorization","preflight","images","node_maintenance","jvm_drain",
@@ -2200,7 +2413,7 @@ def reseal_completed_after_aborted_deploy(*, authorization, deploy_window, activ
         _need(no_window(),"baseline_completed_deploy_abort_checkpoint_not_retired")
         raw=_read_completed_journal(journal,operator_uid)
         active_raw=_private_root_file(active_path);active=_checked_seal(active_raw)
-        _need(REPAIR_REOPEN_FIELD not in active,"baseline_repair_only_release_refused")
+        _need(not _repair_blocked(active) and REPAIR_APPLIED_FIELD not in active,"baseline_repair_only_release_refused")
         record=active.get("completedDeployAbortedReopen")
         prior_raw=active_raw;prior=active
         if record is not None:
@@ -2302,10 +2515,12 @@ def verify_active_baseline(
     body = {k: v for k, v in doc.items() if k != "baselineSha256"}
     _need(isinstance(claimed_sha, str) and HEX64.fullmatch(claimed_sha) is not None
           and sha256_json(body) == claimed_sha, "baseline_active_integrity_mismatch")
-    _need(REPAIR_REOPEN_FIELD not in doc or allow_repair_only is True,
+    _need(not _repair_blocked(doc) or allow_repair_only is True,
           "baseline_repair_only_release_refused")
     if REPAIR_REOPEN_FIELD in doc:
         _repair_predecessor(doc,archive_dir,origin_path)
+    if REPAIR_APPLIED_FIELD in doc or REPAIR_APPLY_ABORTED_FIELD in doc:
+        _repair_apply_predecessor(doc,archive_dir,origin_path)
     if (doc.get("state", {}).get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1":
         _verify_completed_origin(doc, origin_path)
     elif Path(origin_path).exists() and doc.get("originBaselineSha256") is not None:
@@ -2368,6 +2583,12 @@ def verify_active_baseline(
         **({REPAIR_REOPEN_FIELD:doc[REPAIR_REOPEN_FIELD],"repairOnly":True,
              "releaseAuthority":False,"snapshotAuthority":False,"rollbackAuthority":False,"repairAuthority":False}
            if REPAIR_REOPEN_FIELD in doc else {}),
+        **({REPAIR_APPLIED_FIELD:doc[REPAIR_APPLIED_FIELD],"repairApplied":True,
+             "releaseAuthority":False,"snapshotAuthority":False,"rollbackAuthority":False,"repairAuthority":False}
+           if REPAIR_APPLIED_FIELD in doc else {}),
+        **({REPAIR_APPLY_ABORTED_FIELD:doc[REPAIR_APPLY_ABORTED_FIELD],"repairOnly":True,
+             "releaseAuthority":False,"snapshotAuthority":False,"rollbackAuthority":False,"repairAuthority":False}
+           if REPAIR_APPLY_ABORTED_FIELD in doc else {}),
         **({"completedSnapshotReopen": doc["completedSnapshotReopen"]}
            if doc.get("completedSnapshotReopen") is not None else {}),
         **({"completedSnapshotAbortedReopen":doc["completedSnapshotAbortedReopen"]}

@@ -69,6 +69,11 @@ EXPECTED = {
     "a6_repair_backup.py",
     "a6_repair_physical.py",
     "a6_repair_inspect.py",
+    "a6_repair_apply.py",
+    "a6_repair_apply_physical.py",
+    "a6_repair_apply_executor.py",
+    "a6_repair_professor_xp_apply.clj",
+
     "a6_repair_inspect.clj",
     "a6_repair_xp_reconciliation.clj",
     "a6_repair_professor_xp_history.clj",
