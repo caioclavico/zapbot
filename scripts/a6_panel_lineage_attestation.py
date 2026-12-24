@@ -1519,25 +1519,227 @@ def produce_lineage_attestation(
         return envelope
 
 
+# One incident-specific direct-success receipt. This only signs independent
+# root observations; the panel must still verify the exact terminal Actions
+# request and HOLD and record it atomically. No dispatch or HTTP write here.
+DIRECT_COMPLETE_PURPOSE = "odisseu-panel-direct-deploy-complete-v1"
+DIRECT_COMPLETE_SCOPE = {
+    "candidateSha": NOOP_CANDIDATE,
+    "workflowHeadSha": "ed30d3975774acfaaff9fa0c0bce7060bb1e0ff3",
+    "requestId": "8a80646c-dd32-4f71-b40e-b1a8e02d5944",
+    "runId": 51556629491,
+    "previousSha": "125306c26929a8bf8fb918f78955aabba80f7041",
+    "previousVersion": "0.23.1", "version": "0.24.0",
+    "previousBaselineSealSha256": NOOP_BASELINE_SEAL, "baselineSequence": 10,
+    "checkpointSha256": "595a3a1b89af6ccf4efe17438ab28dc9ef936b6bae8cfe67a684c201666c809d",
+    "proofSha256": "0d9df0303bdfb8ccd30d23499ac456c6e610613d599dbe40732ec91fbec8c156",
+    "gateSha256": "ea0674c24a5421a3dd55d7a8d9b7d15064e87707de02bc8b4549c77edf74a38f",
+}
+DIRECT_COMPLETE_TTL = 60
+
+
+def _direct_complete_canonical(value: dict) -> bytes:
+    raw = json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                     separators=(",", ":")).encode("utf-8")
+    _need(0 < len(raw) <= 8192, "direct_completion_payload_size_invalid")
+    return raw
+
+
+@contextlib.contextmanager
+def _direct_completion_locks(window_state, guard_dir):
+    import pwd
+    import a6_operational_baseline as baseline
+    operator = pwd.getpwnam("caioclavico")
+    root = Path(window_state)
+    st = root.lstat()
+    _need(root.is_absolute() and root.resolve(strict=True)==root and stat.S_ISDIR(st.st_mode)
+          and st.st_uid==operator.pw_uid and stat.S_IMODE(st.st_mode)==0o700,
+          "direct_completion_window_directory_untrusted")
+    with baseline._completed_existing_lock(root / "a6-window.lock", operator.pw_uid,
+            window_operator=operator) as win, baseline._completed_existing_lock(
+            Path(guard_dir) / "announcer-resume.lock", 0) as announce:
+        yield lambda: win() and announce()
+
+
+def _default_direct_completion_evidence(*, window_state, guard_dir):
+    """Revalidate live seq10, root predecessor and archive, gate and still-
+    present exact stopped rollback pair. No use of a report supplied by CLI."""
+    import pwd
+    import calendar
+    import a6_operational_baseline as baseline
+    from a6_supervised_deploy import SUPERVISED_STEPS
+    from a6_post_v3_backup import digest
+    scope = DIRECT_COMPLETE_SCOPE
+    window = "gha-" + str(scope["runId"])
+    raw_active = baseline._private_root_file(baseline.ACTIVE_BASELINE)
+    active = baseline._checked_seal(raw_active)
+    state = active["state"]
+    p = state.get("provenance") or {}
+    _need(active["sequence"]==scope["baselineSequence"] and
+          p.get("kind")=="canonical-completed-deploy-v1" and p.get("windowId")==window and
+          state.get("botVersion")==scope["version"] and
+          p.get("imageSha")==scope["candidateSha"] and p.get("rollbackSha")==scope["previousSha"] and
+          p.get("checkpointSha256")==scope["checkpointSha256"] and p.get("proofSha256")==scope["proofSha256"] and
+          p.get("gateSha256")==scope["gateSha256"], "direct_completion_seal_identity_invalid")
+    verified = baseline.verify_active_baseline(expected_topology="canonical",need_groups=True,guard_dir=guard_dir)
+    _need(verified.get("verified") is True and verified.get("baselineSha256")==active["baselineSha256"]
+          and verified.get("sequence")==active["sequence"] and
+          all((verified.get("state") or {}).get(k)==state.get(k) for k in ("vm","hold","recoveryPending","topology",
+              "botVersion","node","jvm","exclusivity","provenance","approvedAnnouncement")),
+          "direct_completion_live_baseline_invalid")
+    parent_path,journal_path = baseline._completed_archive_paths(baseline.ARCHIVE_DIR,p["predecessorSha256"],p["checkpointSha256"])
+    parent_raw = baseline._private_root_file(parent_path)
+    journal_raw = baseline._private_root_file(journal_path,524288)
+    parent = baseline._checked_seal(parent_raw)
+    _need(active["previousBaselinePath"]==str(parent_path) and
+          active["previousBaselineSha256"]==p["predecessorSha256"]==hashlib.sha256(parent_raw).hexdigest() and
+          parent["baselineSha256"]==scope["previousBaselineSealSha256"] and parent["sequence"]+1==active["sequence"] and
+          parent["state"]["botVersion"]==scope["previousVersion"] and
+          hashlib.sha256(journal_raw).hexdigest()==scope["checkpointSha256"], "direct_completion_archive_invalid")
+    # Sign before checkpoint retirement or rollback-slot maintenance. An active
+    # checkpoint is allowed only if it is byte-for-byte this terminal success.
+    operator = pwd.getpwnam("caioclavico")
+    checkpoint = Path(window_state) / JOURNAL
+    _need(baseline._read_completed_journal(checkpoint,operator.pw_uid)==journal_raw,
+          "direct_completion_checkpoint_changed")
+    journal = json.loads(journal_raw)
+    plan, proof, gate = baseline._root_completed_gate(window)
+    runner = baseline._default_runner
+    names=["odisseu-a6-node","odisseu-a6-jvm","odisseu-a6-node-previous","odisseu-a6-jvm-previous"]
+    inspected=runner(["docker","inspect",*names])
+    _need(inspected.returncode==0,"direct_completion_rollback_unverified")
+    docs=json.loads(inspected.stdout)
+    _need(type(docs) is list and len(docs)==4,"direct_completion_rollback_unverified")
+    by_name={x["Name"].lstrip("/"):x for x in docs}
+    _need(set(by_name)==set(names),"direct_completion_rollback_unverified")
+    live={role:by_name["odisseu-a6-"+role] for role in ("node","jvm")}
+    previous={role:by_name["odisseu-a6-"+role+"-previous"] for role in ("node","jvm")}
+    for role in ("node","jvm"):
+        _need(live[role].get("Id")==state[role]["containerId"] and live[role].get("Image")==state[role]["imageDigest"] and
+              (live[role].get("State") or {}).get("StartedAt")==state[role]["startedAt"] and
+              live[role].get("RestartCount")==state[role]["restartCount"],"direct_completion_live_pair_changed")
+    # Reuse the normal-success validator with actual previous docs, rather
+    # than inferring rollback from the historical seal alone.
+    binding=baseline._completed_binding(window,journal,parent,{},plan,proof,gate,live["node"],live["jvm"],
+        state["node"]["revision"],state["jvm"]["revision"],previous_docs=previous,
+        live_vm=state["vm"],runner=runner,normal_success=True)
+    _need(p=={"kind":"canonical-completed-deploy-v1","predecessorSha256":p["predecessorSha256"],
+          "checkpointSha256":p["checkpointSha256"],**binding}, "direct_completion_root_binding_changed")
+    _need(journal.get("steps")==list(SUPERVISED_STEPS) and journal.get("lastCompleted")=="validate_game" and
+          journal.get("deployComplete") is True and journal.get("holdRestored") is True and
+          journal.get("blocked")==[] and journal.get("pending") is None and journal.get("next") is None and
+          (journal.get("postV3") or {}).get("gateVerified") is True and state.get("hold")=="true" and
+          state.get("recoveryPending") is False and state["node"]["whatsapp"]=="READY" and state["node"]["chromium"] is True and
+          state["node"]["health"]==state["jvm"]["health"]=="healthy" and state["node"]["phase"]==state["jvm"]["phase"]=="open" and
+          state["node"]["activeOperations"]==state["jvm"]["activeWrites"]==0,
+          "direct_completion_terminal_state_invalid")
+    completed_at=calendar.timegm(time.strptime(journal["updatedAt"],"%Y-%m-%dT%H:%M:%SZ"))
+    terminal=journal.get("events",[])[-1] if journal.get("events") else {}
+    _need(completed_at==1798105230 and terminal.get("kind")=="step" and
+          terminal.get("op")=="validate_game" and terminal.get("at")==journal["updatedAt"] and digest({k:v for k,v in gate.items() if k!="gateSha256"})==scope["gateSha256"] and
+          baseline._private_root_file(baseline.ACTIVE_BASELINE)==raw_active and
+          baseline._read_completed_journal(checkpoint,operator.pw_uid)==journal_raw,
+          "direct_completion_root_evidence_drift")
+    return {**scope,"conclusion":"success","completedAt":completed_at,"windowId":window,
+        "planSha256":p["planSha256"],"jvmDigest":state["jvm"]["imageDigest"],"nodeDigest":state["node"]["imageDigest"],
+        "rollbackJvmDigest":parent["state"]["jvm"]["imageDigest"],"rollbackNodeDigest":parent["state"]["node"]["imageDigest"],
+        "jvmId":state["jvm"]["containerId"],"nodeId":state["node"]["containerId"],"steps":journal["steps"],
+        "lastCompleted":journal["lastCompleted"],"deployComplete":True,"gateVerified":True,"blocked":[],"pending":None,
+        "holdRestored":True,"hold":"true","rollbackPreserved":True,"jvmHealthy":True,"nodeHealthy":True,
+        "jvmPhase":"open","nodePhase":"open","whatsapp":"READY","chromium":True,"gate":gate,
+        "baselineSealSha256":active["baselineSha256"]}
+
+
+_DIRECT_COMPLETE_EVIDENCE_KEYS=set(DIRECT_COMPLETE_SCOPE)|{"conclusion","completedAt","windowId","planSha256",
+    "jvmDigest","nodeDigest","rollbackJvmDigest","rollbackNodeDigest","jvmId","nodeId","steps","lastCompleted",
+    "deployComplete","gateVerified","blocked","pending","holdRestored","hold","rollbackPreserved","jvmHealthy",
+    "nodeHealthy","jvmPhase","nodePhase","whatsapp","chromium","gate","baselineSealSha256"}
+
+
+def _validate_direct_completion_evidence(v):
+    from a6_supervised_deploy import SUPERVISED_STEPS
+    _need(type(v) is dict and set(v)==_DIRECT_COMPLETE_EVIDENCE_KEYS and
+          all(v.get(k)==x for k,x in DIRECT_COMPLETE_SCOPE.items()) and
+          v["conclusion"]=="success" and v["windowId"]=="gha-"+str(v["runId"]) and
+          type(v["completedAt"]) is int and v["completedAt"]==1798105230 and
+          all(type(v[k]) is str and HEX64_RE.fullmatch(v[k]) for k in ("planSha256","jvmId","nodeId","baselineSealSha256")) and
+          v["baselineSealSha256"]!=v["previousBaselineSealSha256"] and v["jvmId"]!=v["nodeId"] and
+          all(type(v[k]) is str and DIGEST_RE.fullmatch(v[k]) for k in ("jvmDigest","nodeDigest","rollbackJvmDigest","rollbackNodeDigest")) and
+          len({v[k] for k in ("jvmDigest","nodeDigest","rollbackJvmDigest","rollbackNodeDigest")})==4 and
+          v["steps"]==list(SUPERVISED_STEPS) and v["lastCompleted"]=="validate_game" and v["blocked"]==[] and v["pending"] is None and
+          all(v[k] is True for k in ("deployComplete","gateVerified","holdRestored","rollbackPreserved","jvmHealthy","nodeHealthy","chromium")) and
+          v["hold"]=="true" and v["jvmPhase"]==v["nodePhase"]=="open" and v["whatsapp"]=="READY", "direct_completion_evidence_invalid")
+    gate_body={"windowId":v["windowId"],"proofSha256":v["proofSha256"],"planSha256":v["planSha256"],
+               "containers":{"jvm":v["jvmId"],"node":v["nodeId"]},"verified":True}
+    _need(v["gate"]=={**gate_body,"gateSha256":hashlib.sha256(_direct_complete_canonical(gate_body)).hexdigest()}
+          and v["gate"]["gateSha256"]==v["gateSha256"],"direct_completion_gate_invalid")
+
+
+def produce_direct_completion_receipt(candidate_sha, *, expected_workflow_head, operator_config=DEFAULT_OPERATOR_CONFIG,
+        signing_key=DEFAULT_SIGNING_KEY, window_state=DEFAULT_WINDOW_STATE, guard_dir=GUARD,
+        openssl_bin=DEFAULT_OPENSSL, trusted_uid=0, require_root_euid=True, clock=time.time,
+        nonce_factory=lambda:secrets.token_hex(24), evidence_reader=None, locks_factory=None, hold_reader=None):
+    _need(not require_root_euid or os.geteuid()==0,"direct_completion_requires_root")
+    _need(candidate_sha==DIRECT_COMPLETE_SCOPE["candidateSha"] and
+          expected_workflow_head==DIRECT_COMPLETE_SCOPE["workflowHeadSha"],"direct_completion_scope_invalid")
+    owner=_read_registered_owner(operator_config,trusted_uid=trusted_uid)
+    _verify_private_key_metadata(signing_key,trusted_uid=trusted_uid)
+    if hold_reader is None:
+        from a6_operational_window import github_hold
+        hold_reader=github_hold().read
+    def observe():
+        if evidence_reader is not None:
+            return evidence_reader()
+        import a6_operational_baseline as baseline
+        from a6_production_backup import ProductionBackupError
+        from a6_production_deploy import DeployError
+        try:
+            return _default_direct_completion_evidence(window_state=window_state,guard_dir=guard_dir)
+        except (baseline.BaselineError, ProductionBackupError, DeployError, OSError, ValueError, KeyError, TypeError) as exc:
+            raise LineageAttestationError("direct_completion_root_observation_refused") from exc
+    locks=locks_factory or (lambda:_direct_completion_locks(window_state,guard_dir))
+    with locks() as held:
+        require_recovery_clear(guard_dir)
+        _need(held() and hold_reader()=="true","direct_completion_hold_required")
+        before=observe()
+        _validate_direct_completion_evidence(before)
+        _need(observe()==before and held() and hold_reader()=="true","direct_completion_evidence_drift")
+        issued=int(clock()); nonce=nonce_factory()
+        _need(type(nonce) is str and NONCE48_RE.fullmatch(nonce) and type(before.get("completedAt")) is int and
+              0<before["completedAt"]<=issued,"direct_completion_timestamp_invalid")
+        body={**before,"purpose":DIRECT_COMPLETE_PURPOSE,"owner":owner,"runner":RUNNER,"nonce":nonce,
+              "issuedAt":issued,"expiresAt":issued+DIRECT_COMPLETE_TTL}
+        raw=_direct_complete_canonical(body)
+        signature,_=_sign_with_registered_runner_key(signing_key,raw,openssl_bin=openssl_bin,trusted_uid=trusted_uid)
+        _need(issued<=int(clock())<issued+DIRECT_COMPLETE_TTL and held() and hold_reader()=="true",
+              "direct_completion_proof_expired_or_hold_changed")
+        return {"payload":encode_b64url(raw),"sig":encode_b64url(signature)}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate-sha", required=True, help="SHA de 40 hex da candidata de runtime")
-    parser.add_argument("--expected-workflow-head", default="", help="Guarda adicional opcional contra o HEAD da master")
+    parser.add_argument("--expected-workflow-head", default="", help="Guarda contra o HEAD da master; em --direct-completion, HEAD histórico exato do run")
     parser.add_argument("--retry-request-id", default="", help="UUID da tentativa anterior falhada/cancelada no painel")
     modes=parser.add_mutually_exclusive_group()
+    modes.add_argument("--direct-completion",action="store_true",help="Assina somente recibo direto do incidente (baseline sucessor já verificado); sem envio")
     modes.add_argument("--direct-retry-v2",action="store_true",help="Opt-in de retry direto, sem fallback à referência histórica")
     modes.add_argument("--direct-noop-retry-v3",action="store_true",help="Opt-in da continuação exata após no-op protegido comprovado")
     parser.add_argument("--repo", default="", help="Caminho opcional de repositório Git root-owned local")
     args = parser.parse_args(argv)
     try:
-        envelope = produce_lineage_attestation(
-            args.candidate_sha,
-            expected_workflow_head=args.expected_workflow_head,
-            retry_request_id=args.retry_request_id,
-            direct_retry_v2=args.direct_retry_v2,
-            direct_noop_retry_v3=args.direct_noop_retry_v3,
-            repo_root=Path(args.repo) if args.repo else None,
-        )
+        if args.direct_completion:
+            _need(not args.retry_request_id and not args.repo,"direct_completion_mode_invalid")
+            envelope = produce_direct_completion_receipt(args.candidate_sha,expected_workflow_head=args.expected_workflow_head)
+        else:
+            envelope = produce_lineage_attestation(
+                args.candidate_sha,
+                expected_workflow_head=args.expected_workflow_head,
+                retry_request_id=args.retry_request_id,
+                direct_retry_v2=args.direct_retry_v2,
+                direct_noop_retry_v3=args.direct_noop_retry_v3,
+                repo_root=Path(args.repo) if args.repo else None,
+            )
     except (LineageAttestationError, OSError, subprocess.SubprocessError, ValueError) as exc:
         reason = str(exc) if isinstance(exc, LineageAttestationError) else "lineage_attestation_failed"
         safe_reason = reason if re.fullmatch(r"[a-z][a-z0-9_:-]{1,120}", reason) else "lineage_attestation_failed"
