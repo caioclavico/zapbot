@@ -2044,10 +2044,20 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             check=baseline.verify_active_baseline(**verify_args)
             self.assertTrue(check["verified"])
             self.assertFalse(check["completedDeployAbortedReopen"]["evidence"]["snapshotAuthority"])
+            # Integration: the actual new seal/archived journal is consumed by
+            # the independent direct retry producer, never interpreted as success.
+            import a6_panel_lineage_attestation as producer
+            direct_state={"baselineSealSha256":check["baselineSha256"],
+                          "completedDeployAbortedReopen":check["completedDeployAbortedReopen"]}
+            producer._direct_baseline_binding(direct_state,failed,self.host.window_state)
+            with self.assertRaisesRegex(producer.LineageAttestationError,"retry_direct_baseline_binding_invalid"):
+                producer._direct_baseline_binding(direct_state,"gha-999",self.host.window_state)
             self.assertTrue(baseline.reseal_completed_after_aborted_deploy(
                 authorization=token,deploy_window=failed,**args)["idempotent"])
             self.assertEqual(after,self.host.active_baseline.read_bytes())
             raw=retired.read_bytes();retired.write_bytes(raw+b" ")
+            with self.assertRaisesRegex(producer.LineageAttestationError,"retry_direct_previous_archive_mismatch"):
+                producer._direct_baseline_binding(direct_state,failed,self.host.window_state)
             with self.assertRaisesRegex(baseline.BaselineError,"archive_invalid|replay_divergent|evidence_invalid|baseline_path_untrusted"):
                 baseline.reseal_completed_after_aborted_deploy(authorization=token,deploy_window=failed,**args)
             self.assertEqual(after,self.host.active_baseline.read_bytes())
