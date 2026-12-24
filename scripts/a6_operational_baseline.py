@@ -60,6 +60,8 @@ AUTHORIZATION = "autorizar-resselar-baseline-a6"
 COMPLETED_AUTHORIZATION = "autorizar-reconciliar-recuperacao-concluida-a6"
 NORMAL_SUCCESS_AUTHORIZATION = "autorizar-reconciliar-deploy-concluido-a6"
 NORMAL_SUCCESS = "canonical-completed-deploy-v1"
+NORMAL_SUCCESS_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-deploy-normal-apos-snapshot-comprovado-a6"
+NORMAL_SUCCESS_ABORTED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-deploy-normal-reabertura-abortada-a6"
 COMPLETED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-apos-snapshot-comprovado-a6"
 COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-reabertura-snapshot-abortado-a6"
 COMPLETED_ABORTED_DEPLOY_AUTHORIZATION = "autorizar-resselar-deploy-abortado-a6"
@@ -945,6 +947,25 @@ def _normal_success_prior(prior_path: Path, archive_dir: Path, origin_path: Path
         _historical_success_root_binding(provenance,state)
         return prior
     _need(provenance.get("kind") == NORMAL_SUCCESS, "baseline_success_predecessor_kind_invalid")
+    snapshot,aborted=prior.get("completedSnapshotReopen"),prior.get("completedSnapshotAbortedReopen")
+    if snapshot is not None or aborted is not None:
+        _need((snapshot is None) != (aborted is None) and prior.get("completedDeployAbortedReopen") is None,
+              "baseline_success_snapshot_archive_invalid")
+        edge=snapshot if snapshot is not None else aborted
+        predecessor_sha=prior.get("previousBaselineSha256")
+        _need(HEX64.fullmatch(str(predecessor_sha)) is not None,"baseline_success_snapshot_archive_invalid")
+        predecessor_path=Path(archive_dir)/("snapshot-predecessor-"+predecessor_sha+".json")
+        parent_raw=_private_root_file(predecessor_path)
+        parent=_normal_success_prior(predecessor_path,archive_dir,origin_path,depth=depth+1)
+        _need(str(predecessor_path)==prior["previousBaselinePath"] and sha256_bytes(parent_raw)==predecessor_sha
+              and parent["sequence"]+1==prior["sequence"] and parent["state"]["provenance"]==provenance
+              and parent.get("completedSnapshotReopen") is None and parent.get("completedSnapshotAbortedReopen") is None
+              and type(edge) is dict and set(edge)=={"snapshotWindow","evidence"}
+              and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(edge["snapshotWindow"])),
+              "baseline_success_snapshot_archive_invalid")
+        _snapshot_reopened_state(parent,state,normal_success=True)
+        _check_snapshot_reopen_evidence(edge["snapshotWindow"],parent,edge["evidence"],aborted=aborted is not None)
+        return prior
     parent_path,journal_path = _completed_archive_paths(archive_dir,provenance["predecessorSha256"],
                                                         provenance["checkpointSha256"])
     parent_raw = _private_root_file(parent_path)
@@ -1540,9 +1561,9 @@ def reseal_baseline(
         }
 
 
-def _snapshot_reopened_state(prior: dict, live: dict) -> None:
+def _snapshot_reopened_state(prior: dict, live: dict, *, normal_success=False) -> None:
     sealed = prior.get("state") or {}
-    _need((sealed.get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1"
+    _need((sealed.get("provenance") or {}).get("kind") == (NORMAL_SUCCESS if normal_success else "canonical-completed-recovery-v1")
           and sealed.get("provenance") == live.get("provenance")
           and all(sealed.get(k) == live.get(k) for k in
                   ("vm", "hold", "recoveryPending", "topology", "botVersion", "node",
@@ -1577,7 +1598,8 @@ def _check_snapshot_reopen_evidence(snapshot_window: str, prior: dict, evidence:
     if aborted and type(evidence) is dict and ("sourceColdSha256" in evidence or "additionalColdSha256" in evidence):
         _need(evidence.get("diagnosticReceiptSha256") is None,
               "baseline_completed_snapshot_proof_unverified")
-        hashes |= {"sourceColdSha256","additionalColdSha256"}
+        hashes |= ({"sourceColdSha256"} if provenance.get("kind")==NORMAL_SUCCESS else
+                   {"sourceColdSha256","additionalColdSha256"})
     _need(type(evidence) is dict and not _contains_secret_material(evidence)
           and set(evidence) == set(expected) | hashes | other
           and all(evidence.get(k) == v for k,v in expected.items())
@@ -1608,13 +1630,14 @@ def reseal_completed_after_snapshot(
     *, authorization: str, snapshot_window: str, active_path: Path = ACTIVE_BASELINE,
     archive_dir: Path = ARCHIVE_DIR, origin_path: Path = HISTORICAL_ORIGIN,
     window_state: Path = WINDOW_STATE, guard_dir: Path = GUARD, clock=time.time,
-    aborted=False, **observe_kwargs,
+    aborted=False, normal_success=False, **observe_kwargs,
 ) -> dict:
     """Re-seal an already recovered baseline only after a verified cold reopen.
     This operation never opens, stops, starts, renames or removes a container.
     """
     import pwd
-    _need(os.geteuid() == ROOT_UID and authorization == (COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION if aborted else COMPLETED_SNAPSHOT_AUTHORIZATION),
+    _need(os.geteuid() == ROOT_UID and authorization == ((NORMAL_SUCCESS_ABORTED_SNAPSHOT_AUTHORIZATION if aborted else NORMAL_SUCCESS_SNAPSHOT_AUTHORIZATION)
+          if normal_success else COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION if aborted else COMPLETED_SNAPSHOT_AUTHORIZATION),
           "baseline_completed_snapshot_not_authorized")
     _need(re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}", snapshot_window) is not None,
           "baseline_completed_snapshot_window_invalid")
@@ -1630,6 +1653,8 @@ def reseal_completed_after_snapshot(
         active_path, archive_dir = Path(active_path), Path(archive_dir)
         prior_raw = _private_root_file(active_path)
         prior = _checked_seal(prior_raw)
+        _need((prior["state"]["provenance"]["kind"]==NORMAL_SUCCESS)==normal_success,
+              "baseline_success_snapshot_mode_mismatch")
         def observe():
             return observe_validated_state(expected_topology="canonical", guard_dir=guard_dir,
                 active_path=active_path, archive_dir=archive_dir, origin_path=origin_path, **observe_kwargs)
@@ -1646,7 +1671,7 @@ def reseal_completed_after_snapshot(
                   and str(predecessor_path) == prior.get("previousBaselinePath"),
                   "baseline_completed_snapshot_archive_invalid")
             source = _checked_seal(raw)
-            _snapshot_reopened_state(source, before)
+            _snapshot_reopened_state(source, before,normal_success=normal_success)
             evidence = _snapshot_reopen_evidence(snapshot_window, source, before, aborted=aborted)
             _need(old_snapshot == {"snapshotWindow": snapshot_window, "evidence": evidence}
                   and before["jvm"] == prior["state"]["jvm"] and before["node"] == prior["state"]["node"]
@@ -1654,7 +1679,10 @@ def reseal_completed_after_snapshot(
             return {"sealed": True, "idempotent": True, "baselineSha256": prior["baselineSha256"],
                     "sequence": prior["sequence"], "topology": before["topology"], "botVersion": before["botVersion"]}
         _need(old_snapshot is None or aborted, "baseline_completed_snapshot_already_resealed")
-        _snapshot_reopened_state(prior, before)
+        if normal_success:
+            _need(prior.get("completedSnapshotReopen") is None and prior.get("completedSnapshotAbortedReopen") is None,
+                  "baseline_success_snapshot_already_attempted")
+        _snapshot_reopened_state(prior, before,normal_success=normal_success)
         evidence = _snapshot_reopen_evidence(snapshot_window, prior, before, aborted=aborted)
         chain = _load_prior_chain(active_path=active_path, origin_path=origin_path)
         _verify_completed_origin(prior, origin_path)
@@ -2157,6 +2185,8 @@ def main(argv=None) -> int:
     group.add_argument("--reseal", action="store_true", help="Gerar novo baseline selado encadeado")
     group.add_argument("--reconcile-normal-success", metavar="GHA_WINDOW", help="Ressela deploy normal concluído por provas root; não toca containers")
     group.add_argument("--reconcile-completed", metavar="GHA_WINDOW", help="Ressela uma recuperação concluída e comprovada por root; não toca containers")
+    group.add_argument("--reconcile-normal-success-after-snapshot",metavar="COLD_WINDOW")
+    group.add_argument("--reconcile-normal-success-after-aborted-snapshot",metavar="COLD_WINDOW")
     group.add_argument("--reconcile-completed-after-snapshot", metavar="COLD_WINDOW", help="Ressela apenas após snapshot frio e reabertura comprovados; não toca containers")
     group.add_argument("--reconcile-completed-after-aborted-snapshot", metavar="COLD_WINDOW", help="Ressela reabertura comprovada antes de qualquer snapshot; não autoriza park")
     group.add_argument("--reconcile-completed-after-aborted-deploy", metavar="GHA_WINDOW", help="Ressela após abort oficial já arquivado, sem autoridade de deploy")
@@ -2176,6 +2206,12 @@ def main(argv=None) -> int:
             out = verify_active_baseline(expected_topology=args.topology)
         elif args.reconcile_completed_after_aborted_deploy:
             out = reseal_completed_after_aborted_deploy(authorization=args.authorization, deploy_window=args.reconcile_completed_after_aborted_deploy)
+        elif args.reconcile_normal_success_after_aborted_snapshot:
+            out = reseal_completed_after_snapshot(authorization=args.authorization,snapshot_window=args.reconcile_normal_success_after_aborted_snapshot,
+                                                  aborted=True,normal_success=True)
+        elif args.reconcile_normal_success_after_snapshot:
+            out = reseal_completed_after_snapshot(authorization=args.authorization,snapshot_window=args.reconcile_normal_success_after_snapshot,
+                                                  normal_success=True)
         elif args.reconcile_completed_after_aborted_snapshot:
             out = reseal_completed_after_snapshot(authorization=args.authorization, snapshot_window=args.reconcile_completed_after_aborted_snapshot, aborted=True)
         elif args.reconcile_completed_after_snapshot:

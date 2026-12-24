@@ -128,7 +128,19 @@ class CompletedSlotsTests(unittest.TestCase):
     def test_postsubmit_claim_failure_no_replay_or_cold_restart(self):
         self._completed_lifecycle(postsubmit=True,partial="after_claim")
 
-    def _completed_lifecycle(self,*,postsubmit,partial=None):
+    def test_normal_success_single_holder_full_window(self):
+        self._completed_lifecycle(postsubmit=False,normal=True)
+
+    def test_normal_success_single_holder_postsubmit_recovery(self):
+        self._completed_lifecycle(postsubmit=True,normal=True)
+
+    def test_normal_success_postsubmit_partial_selection_is_not_consumable(self):
+        self._completed_lifecycle(postsubmit=True,normal=True,partial="after_selection")
+
+    def test_normal_success_source_pass_abort_reopens_without_snapshot_authority(self):
+        self._completed_lifecycle(postsubmit=False,normal=True,aborted=True)
+
+    def _completed_lifecycle(self,*,postsubmit,partial=None,normal=False,aborted=False):
         """Same CLI/host entry, actual immutable books, journal and flock on temporary files."""
         import contextlib
         import fcntl
@@ -178,12 +190,15 @@ class CompletedSlotsTests(unittest.TestCase):
             live_node=doc("node",NODE,ALT);live_node["Name"]="/"+host.NODE
             for d in (live_jvm,live_node):
                 d["State"].update(Running=True,Status="running",Pid=123,ExitCode=0)
+                if normal:
+                    d["State"]["FinishedAt"]="0001-01-01T00:00:00Z"
             original=doc("jvm",OLD,ALT); old_node=doc("node","f"*64,"sha256:"+"7"*64)
             additional=doc("jvm","0"*64,IMAGE);additional["Name"]="/odisseu-a6-jvm-rollback-"+"a"*12
             original["Config"]["Image"]="fixture:previous";additional["Config"]["Image"]="fixture:additional"
-            docs={d["Name"][1:]:d for d in (live_jvm,live_node,original,old_node,additional)}
+            docs={d["Name"][1:]:d for d in ((live_jvm,live_node,original,old_node) if normal else
+                  (live_jvm,live_node,original,old_node,additional))}
             inspect=lambda name:copy.deepcopy(docs[name])
-            provenance={"kind":"canonical-completed-recovery-v1","windowId":"gha-123",
+            provenance={"kind":"canonical-completed-deploy-v1" if normal else "canonical-completed-recovery-v1","windowId":"gha-123",
                         "checkpointSha256":"2"*64,"gateSha256":"3"*64,"rollbackSha":SHA,
                         "rollbackContainers":{"jvm":OLD,"node":"f"*64},"liveContainers":{"jvm":NEW,"node":NODE}}
             from a6_release_announcement import STEPS
@@ -206,12 +221,24 @@ class CompletedSlotsTests(unittest.TestCase):
                       "previousCandidateId":additional["Id"],"newJvmId":NEW,"rollbackPredecessorId":OLD,
                       "jvmDigest":IMAGE,"t0AuditMatched":True,"hold":"true"}},
                       "binding":{"imageSha":SHA}},provenance["checkpointSha256"])
+            import a6_restore_disk_observation as restore
+            normal_name=restore.restore_disk_name(normal_completed_window="gha-123",normal_cold_window="cold-fixture") if normal else restore.RESTORE_DISK
+            zonal=GCE+f"projects/{host.VM['project']}/zones/{host.VM['zone']}/"
+            old_restore={"id":"111","name":restore.RESTORE_DISK,"selfLink":zonal+"disks/"+restore.RESTORE_DISK,
+                "sourceSnapshot":GCE+f"projects/{host.VM['project']}/global/snapshots/prior-fixture","sourceSnapshotId":"101","status":"READY","sizeGb":"144","users":[]}
+            instance={"name":restore.VERIFIER,"id":"555","selfLink":zonal+"instances/"+restore.VERIFIER,
+                "status":"TERMINATED","serviceAccounts":[{"email":f"{restore.AUDITOR}@{host.VM['project']}.iam.gserviceaccount.com"}],"disks":[]}
             class Provider:
                 project=host.VM["project"];zone=host.VM["zone"]
                 mode="missing"
-                def disk(self,name):
-                    return {"name":name,"status":"READY","id":"123",
+                def disk(self,name,zone=None):
+                    if normal and name==restore.RESTORE_DISK:return copy.deepcopy(old_restore)
+                    if normal and name==normal_name:raise ProductionBackupError("snapshot_provider_resource_missing")
+                    return {"name":name,"status":"READY","id":"123","sizeGb":"144",
                             "selfLink":GCE+f"projects/{self.project}/zones/{self.zone}/disks/{name}"}
+                def _get(self,path):
+                    if path=="zones/"+self.zone+"/instances/"+restore.VERIFIER:return copy.deepcopy(instance)
+                    raise AssertionError(path)
                 def snapshot(self,name):
                     if self.mode=="missing":raise ProductionBackupError("snapshot_provider_resource_missing")
                     if self.mode=="denied":raise ProductionBackupError("snapshot_provider_permission_denied")
@@ -224,7 +251,7 @@ class CompletedSlotsTests(unittest.TestCase):
             actual_identity=host._completed_live_identity
             actual_holders=host._completed_holders_preflight
             actual_window=host.HostWindow
-            holding=[(host.ACTIVE,"running"),(host.ORIGINAL,"exited"),(additional["Name"][1:],"exited")]
+            holding=[(host.ACTIVE,"running"),(host.ORIGINAL,"exited")]+([] if normal else [(additional["Name"][1:],"exited")])
             def p(module,name,value):
                 patches.enter_context(patch.object(module,name,value))
             for module in (host,producer,fresh):p(module,"Book",actual_book)
@@ -238,7 +265,7 @@ class CompletedSlotsTests(unittest.TestCase):
             p(host,"github_hold",lambda:SimpleNamespace(read=lambda:"true"))
             p(host,"_inspect",inspect)
             p(host,"_docker",lambda *args: json.dumps([inspect(args[-1])]) if args[:2]==("inspect","--type=container") else (_ for _ in ()).throw(AssertionError(args)))
-            p(host,"_completed_fields",lambda v,o:actual_fields(v,o,inspect=inspect,checkpoint_sha=lambda _:provenance["checkpointSha256"]))
+            p(host,"_completed_fields",lambda v,o,**kw:actual_fields(v,o,inspect=inspect,checkpoint_sha=lambda _:provenance["checkpointSha256"],**kw))
             p(host,"_completed_additional",lambda i:actual_additional(i,inspect=inspect,checkpoint=checkpoint))
             p(host,"_completed_live_identity",lambda i:actual_identity(i,inspect=inspect,checkpoint_sha=lambda _:provenance["checkpointSha256"]))
             p(host,"_completed_capacity_preflight",lambda:{"ready":True})
@@ -257,12 +284,43 @@ class CompletedSlotsTests(unittest.TestCase):
             p(grp,"getgrgid",lambda _:group);p(grp,"getgrall",lambda:[group]);p(os,"getgrouplist",lambda *_:[gid])
             import a6_maintenance_ops as maint
             p(maint,"node_status",lambda *_:{"phase":"open"});p(maint,"jvm_status",lambda *_:{"phase":"open"})
-            begin=host.main("cold-fixture",action="begin-completed-both",authorization=host.COMPLETED_BOTH_AUTH)
+            if normal:
+                with self.assertRaises(ProductionBackupError):
+                    host.main("cold-fixture",action="begin-completed",authorization=host.COMPLETED_AUTH)
+                self.assertFalse((backups/"cold-fixture").exists())
+            if normal:
+                # All restore prerequisites are metadata-only and checked before
+                # any root intent, drain or GCE snapshot submission exists.
+                def refuse_begin():
+                    with self.assertRaises(ProductionBackupError):
+                        host.main("cold-fixture",action="begin-normal-success",authorization=host.NORMAL_COMPLETED_AUTH)
+                    self.assertFalse((backups/"cold-fixture").exists())
+                old_restore["users"]=[zonal+"instances/"+restore.VERIFIER];refuse_begin();old_restore["users"]=[]
+                instance["disks"]=[{"deviceName":"a6-datomic-audit","source":old_restore["selfLink"]}];refuse_begin();instance["disks"]=[]
+                saved_disk=provider.disk
+                def present_disk(name,zone=None):
+                    if name==normal_name:return {"name":name,"id":"999"}
+                    return saved_disk(name,zone=zone)
+                provider.disk=present_disk;refuse_begin()
+                def denied_disk(name,zone=None):
+                    if name==normal_name:raise ProductionBackupError("snapshot_provider_permission_denied")
+                    return saved_disk(name,zone=zone)
+                provider.disk=denied_disk;refuse_begin();provider.disk=saved_disk
+                self.assertNotEqual(normal_name,restore.RESTORE_DISK)
+                self.assertNotEqual(normal_name,restore.restore_disk_name(normal_completed_window="gha-123",normal_cold_window="cold-another"))
+                self.assertEqual(restore.restore_disk_name(),restore.RESTORE_DISK)
+            begin=host.main("cold-fixture",action="begin-normal-success" if normal else "begin-completed-both",
+                 authorization=host.NORMAL_COMPLETED_AUTH if normal else host.COMPLETED_BOTH_AUTH)
             self.assertTrue(begin["attemptOpened"])
             destination=backups/"cold-fixture";qdir=destination/"quiescence";lock=qdir/"a6-window.lock"
             journal=qdir/JOURNAL
             initial={str(f.relative_to(destination)):f.read_bytes() for f in destination.rglob("*") if f.is_file()}
             self.assertFalse(lock.exists())
+            if normal:
+                old_restore["id"]="999"
+                with self.assertRaises(ProductionBackupError):host.main("cold-fixture",action="drain-preflight")
+                old_restore["id"]="111"
+                self.assertEqual(initial,{str(f.relative_to(destination)):f.read_bytes() for f in destination.rglob("*") if f.is_file()})
             result=host.main("cold-fixture",action="drain-preflight")
             self.assertEqual(result,{"drainPreflight":True,"coldLock":"absent","runtimeUnchanged":True,
                                     "snapshotSubmitted":False,"maintenanceEntered":False})
@@ -383,8 +441,37 @@ class CompletedSlotsTests(unittest.TestCase):
             self.assertTrue(host.main("cold-fixture",action="source")["sourceAuditSealed"])
             cold=actual_book(destination).read(host.COLD)
             add=actual_book(destination).read(fresh.ADDITIONAL_COLD)
-            self.assertEqual(add["primaryColdSha256"],digest(cold))
+            if normal:
+                self.assertIsNone(add)
+            else:
+                self.assertEqual(add["primaryColdSha256"],digest(cold))
             self.assertEqual(cold["journal"],digest(json.loads(journal.read_text())))
+            if aborted:
+                journal_clock[0]=now()
+                self.assertTrue(host.main("cold-fixture",action="reopen")["sameRuntime"])
+                observed=copy.deepcopy(state_doc)
+                observed["jvm"]["startedAt"]=live_jvm["State"]["StartedAt"]
+                p(host,"_aborted_cold_lock_identity",lambda q:((q.stat().st_dev,q.stat().st_ino),
+                    ((q/"a6-window.lock").stat().st_dev,(q/"a6-window.lock").stat().st_ino)))
+                import a6_snapshot_archive_link as archive
+                p(archive,"ComputeRead",lambda *_:provider)
+                result=host.completed_aborted_snapshot_reopen_check("cold-fixture",sealed,observed)
+                self.assertEqual(result["sourceColdSha256"],digest(cold))
+                self.assertFalse(result["snapshotAuthority"])
+                self.assertNotIn("additionalColdSha256",result)
+                baseline._check_snapshot_reopen_evidence("cold-fixture",sealed,result,aborted=True)
+                self.assertEqual(calls[-3:],["start","resume-jvm","resume-node"])
+                self.assertFalse(selected.exists())
+                self.assertFalse((destination/producer.WAIT).exists())
+                for f in (producer.INTENT,producer.ACCEPTED,producer.OPERATION):
+                    self.assertFalse((destination/f).exists())
+                # A later resource appearing must not be misclassified as a
+                # pre-submit abort. No new provider operations are performed.
+                provider.mode="present"
+                with self.assertRaises(ProductionBackupError):
+                    host.completed_aborted_snapshot_reopen_check("cold-fixture",sealed,observed)
+                self.assertTrue(live_jvm["State"]["Running"])
+                return
             # Exercise actual submit/WAIT/ACK and exact read seal, not a
             # mocked tuple. No GCE request leaves the test.
             from a6_snapshot_backup import GCE
@@ -437,10 +524,13 @@ class CompletedSlotsTests(unittest.TestCase):
                 return real_run([str(ssl),*argv[1:]],**kwargs)
             p(coord.subprocess,"run",openssl_run)
             zonal=GCE+f"projects/{provider.project}/zones/{provider.zone}/"
-            restored={"id":"444","name":restore.RESTORE_DISK,"selfLink":zonal+"disks/"+restore.RESTORE_DISK,
+            restored={"id":"444","name":normal_name,"selfLink":zonal+"disks/"+normal_name,
                       "sourceSnapshot":snapshot_doc["selfLink"],"sourceSnapshotId":snapshot_doc["id"],
                       "status":"READY","users":[zonal+"instances/"+restore.VERIFIER]}
-            provider.disk=lambda name,zone=None:dict(restored if name==restore.RESTORE_DISK else source)
+            provider.disk=lambda name,zone=None:copy.deepcopy({**restored,"sizeGb":"144"} if name==normal_name else old_restore if normal and name==restore.RESTORE_DISK else source)
+            if normal:
+                instance["status"]="RUNNING"
+                instance["disks"]=[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"a6-datomic-audit","boot":False,"autoDelete":False}]
             a=actual_book(destination).read(host.ATTEMPT)
             if postsubmit:
                 with self.assertRaises((OSError,ProductionBackupError)):
@@ -471,7 +561,7 @@ class CompletedSlotsTests(unittest.TestCase):
                 p(host,"_aborted_cold_lock_identity",lock_identity)
                 instance={"name":restore.VERIFIER,"id":"555","selfLink":zonal+"instances/"+restore.VERIFIER,
                      "zone":zonal.rstrip("/"),"status":"TERMINATED","serviceAccounts":[{"email":f"{restore.AUDITOR}@{provider.project}.iam.gserviceaccount.com"}],
-                     "disks":[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"persistent-disk-1","boot":False}]}
+                     "disks":[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"persistent-disk-1","boot":False,"autoDelete":False}]}
                 prod={"name":host.VM["instance"],"id":"123","selfLink":zonal+"instances/"+host.VM["instance"],
                     "zone":zonal.rstrip("/"),"status":"RUNNING","serviceAccounts":[{"email":"production-fixture@example.test"}],
                     "disks":[{"boot":True,"source":source["selfLink"],"mode":"READ_WRITE","type":"PERSISTENT"}]}
@@ -491,9 +581,9 @@ class CompletedSlotsTests(unittest.TestCase):
                 (new_release/"a6_snapshot_window_host.py").touch()
                 current_link.unlink();current_link.symlink_to(new_release)
                 p(host,"__file__",str(new_release/"a6_snapshot_window_host.py"))
-                auth=host.POSTSUBMIT_AUTH+":444:555"
+                auth=(host.NORMAL_POSTSUBMIT_AUTH if normal else host.POSTSUBMIT_AUTH)+":444:555"
                 with self.assertRaisesRegex(ProductionBackupError,"snapshot_policy_refused"):
-                    host.main("cold-fixture",action="finish-sealed-reopened",authorization=auth)
+                    host.main("cold-fixture",action="finish-normal-sealed-reopened" if normal else "finish-sealed-reopened",authorization=auth)
                 p(sp,"POLICY_DIR",policy);p(sp,"CURRENT",current_link);p(sp,"WINDOW_STATE",state);p(sp,"GUARD",guard)
                 p(sp,"ComputeRead",lambda *_:provider)
                 p(sp,"observe_gce",lambda *_:{k:v for k,v in metadata.items() if k!="hostname"})
@@ -523,13 +613,14 @@ class CompletedSlotsTests(unittest.TestCase):
                 with self.assertRaises(baseline.BaselineError):
                     sp.reenroll_snapshot_policy(authorization=sp.REENROLL_AUTH)
                 self.assertEqual(actual_book(policy).read("policy.json"),old_policy)
-                typed=sp.REENROLL_POSTSUBMIT_AUTH+":cold-fixture:444:555"
+                typed_prefix=sp.REENROLL_NORMAL_POSTSUBMIT_AUTH if normal else sp.REENROLL_POSTSUBMIT_AUTH
+                typed=typed_prefix+":cold-fixture:444:555"
                 # Wrong restore ID refuses before generation change.
                 with self.assertRaises(ProductionBackupError):
-                    sp.reenroll_snapshot_policy(authorization=sp.REENROLL_POSTSUBMIT_AUTH+":cold-fixture:999:555")
+                    sp.reenroll_snapshot_policy(authorization=typed_prefix+":cold-fixture:999:555")
                 previous_disk_method=provider.disk
                 def denied_disk(name,zone=None):
-                    if name==restore.RESTORE_DISK:raise ProductionBackupError("snapshot_provider_permission_denied")
+                    if name==normal_name:raise ProductionBackupError("snapshot_provider_permission_denied")
                     return previous_disk_method(name,zone=zone)
                 provider.disk=denied_disk
                 import io
@@ -552,6 +643,31 @@ class CompletedSlotsTests(unittest.TestCase):
                 # same exact disk/auditor, correct RO alias, then sign.
                 instance["status"]="RUNNING"
                 instance["disks"][0]["deviceName"]="a6-datomic-audit"
+            if normal:
+                args={"project":provider.project,"zone":provider.zone,"snapshot_name":snap,"snapshot_id":"222","restore_id":"444",
+                      "normal_completed_window":"gha-123","normal_cold_window":"cold-fixture"}
+                self.assertEqual(restore.disk_observation(restored,**args),restored)
+                with self.assertRaises(ProductionBackupError):
+                    restore.disk_observation({**restored,"name":restore.RESTORE_DISK,"selfLink":old_restore["selfLink"]},**args)
+                with self.assertRaises(ProductionBackupError):
+                    restore.disk_observation({**restored,"sourceSnapshotId":"999"},**args)
+                with self.assertRaises(ProductionBackupError):restore.restore_disk_name(normal_completed_window="gha-123")
+                self.assertEqual(old_restore["id"],"111")
+                self.assertEqual(old_restore["users"],[])
+                self.assertEqual(restore._normal_readonly_alias(instance,restored)["diskId"],"444")
+                instance["disks"][0]["autoDelete"]=True
+                with self.assertRaises(ProductionBackupError):restore._normal_readonly_alias(instance,restored)
+                instance["disks"][0]["autoDelete"]=False
+                intent=actual_book(destination).read(host.COMPLETED_INTENT)
+                before_disk=provider.disk
+                def too_small(name,zone=None):
+                    row=before_disk(name,zone=zone)
+                    if name==normal_name:row["sizeGb"]="143"
+                    return row
+                provider.disk=too_small
+                with self.assertRaises(ProductionBackupError):
+                    restore.normal_restore_attachment(provider,restored,intent=intent,cold_window="cold-fixture")
+                provider.disk=before_disk
             report=restore.canonical({"protocol":restore.AUDIT_PROTOCOL,"auditor":restore.AUDITOR,"nonce":a["nonce"],
                      "snapshotId":"222","restoreDiskId":"444","restoreReadonly":True,
                      "checksums":{"fixture.dat":hashlib.sha256(b"synthetic").hexdigest()},
@@ -563,7 +679,11 @@ class CompletedSlotsTests(unittest.TestCase):
             sig_file.chmod(0o600)
             signature=sig_file.read_bytes()
             if postsubmit:
-                action="finish-sealed-reopened";auth=host.POSTSUBMIT_AUTH+":444:555"
+                action="finish-normal-sealed-reopened" if normal else "finish-sealed-reopened"
+                auth=(host.NORMAL_POSTSUBMIT_AUTH if normal else host.POSTSUBMIT_AUTH)+":444:555"
+                if normal:
+                    with self.assertRaises(ProductionBackupError):
+                        host.main("cold-fixture",action="finish-sealed-reopened",authorization=host.POSTSUBMIT_AUTH+":444:555")
                 def recover():
                     return host.main("cold-fixture",action=action,authorization=auth)
                 sig_file.write_bytes(b"\x00"*64)
@@ -602,8 +722,9 @@ class CompletedSlotsTests(unittest.TestCase):
                 old_start=observed["jvm"]["startedAt"];observed["jvm"]["startedAt"]="2026-12-21T00:00:01Z"
                 with self.assertRaises(ProductionBackupError):recover()
                 observed["jvm"]["startedAt"]=old_start
-                with patch.object(host,"_verified_normal_abort_lineage",return_value=False):
-                    with self.assertRaises(ProductionBackupError):recover()
+                if not normal:
+                    with patch.object(host,"_verified_normal_abort_lineage",return_value=False):
+                        with self.assertRaises(ProductionBackupError):recover()
                 with patch.object(host,"github_hold",return_value=SimpleNamespace(read=lambda:"false")):
                     with self.assertRaisesRegex(ProductionBackupError,"hold_verify_refused"):recover()
                 with lock.open("rb") as fd:
@@ -619,7 +740,7 @@ class CompletedSlotsTests(unittest.TestCase):
                     self.assertFalse((destination/host.POSTSUBMIT_CLAIM).exists())
                     report_file.write_bytes(report);sig_file.write_bytes(signature)
                 if partial:
-                    function="emit" if partial=="after_claim" else "finalize_completed_additional_holder"
+                    function="emit" if partial=="after_claim" else "fresh_status" if normal else "finalize_completed_additional_holder"
                     with patch.object(fresh,function,side_effect=RuntimeError("fixture crash")):
                         with self.assertRaises(ProductionBackupError):recover()
                     self.assertTrue((destination/host.POSTSUBMIT_CLAIM).exists())
@@ -655,7 +776,10 @@ class CompletedSlotsTests(unittest.TestCase):
                 self.assertTrue(final["restoreIsolated"])
                 journal_clock[0]=now()
                 self.assertTrue(host.main("cold-fixture",action="reopen")["sameRuntime"])
-            self.assertNotEqual(final["proofSha256"],final["additionalHolderProofSha256"])
+            if normal:
+                self.assertNotIn("additionalHolderProofSha256",final)
+            else:
+                self.assertNotEqual(final["proofSha256"],final["additionalHolderProofSha256"])
             self.assertEqual(calls[-3:],["start","resume-jvm","resume-node"])
             self.assertEqual(live_jvm["Id"],NEW)
             self.assertEqual(live_node["Id"],NODE)
@@ -667,11 +791,16 @@ class CompletedSlotsTests(unittest.TestCase):
             observed=copy.deepcopy(state_doc)
             observed["jvm"]["startedAt"]=live_jvm["State"]["StartedAt"]
             evidence=host.completed_snapshot_reopen_check("cold-fixture",sealed,observed)
-            baseline._snapshot_reopened_state(sealed,observed)
+            baseline._snapshot_reopened_state(sealed,observed,normal_success=normal)
             baseline._check_snapshot_reopen_evidence("cold-fixture",sealed,evidence)
             self.assertEqual(evidence["snapshotProofSha256"],final["proofSha256"])
             verified.update(state=observed,baselineSha256="9"*64,sequence=8,
                             completedSnapshotReopen={"snapshotWindow":"cold-fixture","evidence":evidence})
+            if normal:
+                body={k:v for k,v in verified.items() if k not in ("baselineSha256","verified")}
+                body["baselineSha256"]=baseline.sha256_json(body)
+                active.write_text(json.dumps(body))
+                verified["baselineSha256"]=body["baselineSha256"]
             # Both actual parking state machines consume the same signed
             # selection and a simulated strict engine that accepts only
             # exact stopped-container changes.
@@ -681,6 +810,11 @@ class CompletedSlotsTests(unittest.TestCase):
             actual_ops=host.CompletedParkingOperations
             p(retained,"transition",lambda **kw:actual_transition(**{**kw,"owner":uid}))
             p(retained,"attest_selection",lambda path,_owner,volume:actual_attest(path,uid,volume,backup_root=backups))
+            if normal:
+                p(retained,"NORMAL_ROOT",root/"normal-retained")
+                publish=retained.publish_normal_retention;read_normal=retained.read_normal_retention
+                p(retained,"publish_normal_retention",lambda source,b,stable:publish(source,b,stable,owner=uid,backup_root=backups))
+                p(retained,"read_normal_retention",lambda b:read_normal(b,owner=uid,backup_root=backups))
             p(host,"_completed_checkpoint_sha",lambda _:provenance["checkpointSha256"])
             def optional(ref):
                 return next((copy.deepcopy(d) for name,d in docs.items() if ref in (name,d["Id"])),None)
@@ -709,6 +843,8 @@ class CompletedSlotsTests(unittest.TestCase):
                         next(d["Image"] for d in (original,additional) if d["Config"]["Image"]==target)}]))
                 if args[:2]==["volume","inspect"]:
                     return subprocess.CompletedProcess(argv,1,"","Error: no such volume")
+                if args[0]=="inspect":
+                    return ok(json.dumps([optional(ref) for ref in args[1:]]))
                 if args[0]=="rm":
                     target=args[1];self.assertIn(target,(OLD,additional["Id"]))
                     d=optional(target);self.assertFalse(d["State"]["Running"])
@@ -723,16 +859,33 @@ class CompletedSlotsTests(unittest.TestCase):
                 raise AssertionError(args)
             p(host,"CompletedParkingOperations",lambda i,b,l,**kw:actual_ops(i,b,l,inspect=optional,run=park_run,engine_create=engine_create,**kw))
             p(host,"_run",park_run)
-            parked=host.main("cold-fixture",action="park-completed",authorization=host.COMPLETED_PARK_BOTH_AUTH)
-            self.assertEqual(parked["stoppedSelectedContainersParked"],2)
+            if normal:
+                with self.assertRaises(ProductionBackupError):
+                    host.main("cold-fixture",action="park-completed",authorization=host.COMPLETED_PARK_AUTH)
+            parked=host.main("cold-fixture",action="park-normal-success" if normal else "park-completed",
+                authorization=host.NORMAL_COMPLETED_PARK_AUTH if normal else host.COMPLETED_PARK_BOTH_AUTH)
+            self.assertEqual(parked["stoppedSelectedContainersParked"],1 if normal else 2)
             self.assertEqual(holding,[(host.ACTIVE,"running")])
-            self.assertEqual(calls.count("park-rm"),2)
+            self.assertEqual(calls.count("park-rm"),1 if normal else 2)
             self.assertTrue(optional(NEW)["State"]["Running"])
             self.assertTrue(optional(NODE)["State"]["Running"])
             self.assertNotIn(host.ORIGINAL,docs)
             self.assertNotIn(host.NODE+"-previous",docs)
             # Actual candidate slot admission guard, same simulated inventory.
             residues.require_new_window_slots(park_run,host.JVM_PREFIX)
+            if normal:
+                from a6_production_deploy import DeployError
+                file=(retained.NORMAL_ROOT/provenance["windowId"]/retained.NORMAL_BINDING)
+                raw=file.read_bytes();file.unlink()
+                with self.assertRaisesRegex(DeployError,"retained_normal_pair_unverified"):
+                    residues.require_new_window_slots(park_run,host.JVM_PREFIX)
+                file.write_bytes(raw);file.chmod(0o644)
+                residues.require_new_window_slots(park_run,host.JVM_PREFIX)
+                parked_doc=docs[retained.archived("jvm",SHA)]
+                parked_doc["Mounts"][0]["RW"]=True
+                with self.assertRaisesRegex(DeployError,"retained_normal_pair_unverified"):
+                    residues.require_new_window_slots(park_run,host.JVM_PREFIX)
+                parked_doc["Mounts"][0]["RW"]=False
 
     def test_park_preserves_original_image_and_only_removes_stopped_exact_original(self):
         f = Fixture(); claim = f.execute()

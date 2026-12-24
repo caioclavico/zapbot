@@ -141,6 +141,29 @@ def observed_retained_archive(runner, prefix):
         raise DeployError("retained_archive_receipt_unreadable") from exc
 
 
+def require_normal_retention(runner,prefix):
+    """Normal-success paths require the exact verified latest retained pair."""
+    from a6_operational_baseline import ACTIVE_BASELINE,_private_root_file,_checked_seal,BaselineError
+    from a6_retained_rollback import ArchiveError,read_normal_retention,witnessed_mount_exclusions
+    if not os.path.lexists(ACTIVE_BASELINE):
+        return
+    try:
+        raw=_private_root_file(ACTIVE_BASELINE)
+        observed=json.loads(raw)
+        if not isinstance(observed,dict):
+            raise ArchiveError("retained_normal_baseline_invalid")
+        if (observed.get("state") or {}).get("provenance",{}).get("kind")!="canonical-completed-deploy-v1":
+            return
+        baseline=_checked_seal(raw)
+        receipt=read_normal_retention(baseline)
+        ids=[receipt["roles"][role]["id"] for role in ("node","jvm")]
+        docs=json.loads(_read(runner,prefix+["inspect",*ids]))
+        if not isinstance(docs,list) or len(docs)!=2 or witnessed_mount_exclusions(docs,receipt,DATOMIC_VOLUME):
+            raise ArchiveError("retained_normal_pair_unverified")
+    except (ArchiveError,BaselineError,OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
+        raise DeployError("retained_normal_pair_unverified") from exc
+
+
 def require_new_window_slots(runner, prefix):
     """Check before issuing a receipt as well as before the real cutover."""
     names = _read(runner, prefix + ["ps", "-a", "--filter", "name=odisseu-a6-", "--format", "{{.Names}}"]).splitlines()
@@ -154,6 +177,7 @@ def require_new_window_slots(runner, prefix):
         raise DeployError("retained_live_datomic_writer_not_unique")
     retained = observed_retained_archive(runner, prefix)
     require_exclusive_holders(holders, observed_archive=retained)
+    require_normal_retention(runner,prefix)
     return retained is not None
 
 

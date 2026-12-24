@@ -202,6 +202,15 @@ class PlannerTests(unittest.TestCase):
             with patch.object(baseline,"verify_active_baseline",return_value=observed) as verify:
                 self.assertEqual(planner._rollback_from_registry("bootstrap",runner)[:3],(OLD,OLD_JVM,OLD_NODE))
                 verify.assert_called_once()
+            # Normal successor is equally protected by the baseline CAS;
+            # registry ancestry is not authorization if its live seal is stale.
+            document["state"]["provenance"]["kind"]="canonical-completed-deploy-v1"
+            with patch.object(baseline,"verify_active_baseline",side_effect=baseline.BaselineError("baseline_live_state_diverged_from_seal")):
+                with self.assertRaisesRegex(DeployError,"post_v3_auto_baseline_unverified"):
+                    planner._rollback_from_registry("bootstrap",runner)
+            with patch.object(baseline,"verify_active_baseline",return_value=observed) as verify:
+                self.assertEqual(planner._rollback_from_registry("bootstrap",runner)[:3],(OLD,OLD_JVM,OLD_NODE))
+                verify.assert_called_once()
             document["state"]["jvm"]["revision"]="e"*40
             with patch.object(baseline,"verify_active_baseline",return_value=observed):
                 with self.assertRaisesRegex(DeployError,"post_v3_auto_baseline_unverified"):

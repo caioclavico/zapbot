@@ -269,7 +269,8 @@ def _rollback_from_registry(bootstrap, runner):
             base_raw = _private_root_file(baseline_file)
             base_doc = _checked_seal(base_raw)
             base_state = base_doc["state"]
-            completed = base_state.get("provenance",{}).get("kind") == "canonical-completed-recovery-v1"
+            completed = base_state.get("provenance",{}).get("kind") in (
+                "canonical-completed-recovery-v1","canonical-completed-deploy-v1")
             if completed or not revisions:
                 def baseline_runner(args):
                     return runner(args,capture_output=True,text=True,check=False,timeout=30)

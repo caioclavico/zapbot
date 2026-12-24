@@ -17,6 +17,9 @@ if __name__ == "__main__" or __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path("/etc/odisseu-a6/retained-rollback-v1")
+NORMAL_ROOT = Path("/etc/odisseu-a6/retained-normal-deploy-v1")
+NORMAL_BINDING = "normal-baseline-binding.json"
+NORMAL_KIND = "odisseu-a6-retained-normal-deploy-v1"
 KIND = "odisseu-a6-retained-rollback-v1"
 ATTESTATION = "selection-attestation.json"
 ATTESTATION_KIND = "odisseu-a6-retained-selection-attestation-v1"
@@ -250,6 +253,84 @@ def attest_selection(root=ROOT, owner=0, volume=VOLUME, backup_root=Path("/var/b
     else:
         _need(existing == expected, "retained_attestation_divergent")
     return expected
+
+
+def _normal_expected(baseline, intent):
+    """Bind the newly archived stopped pair to a verified normal reopen seal."""
+    state=baseline.get("state") or {}
+    provenance=state.get("provenance") or {}
+    edge=baseline.get("completedSnapshotReopen") or {}
+    evidence=edge.get("evidence") or {}
+    window=provenance.get("windowId")
+    _need(provenance.get("kind")=="canonical-completed-deploy-v1"
+          and HEX.fullmatch(str(baseline.get("baselineSha256")))
+          and re.fullmatch(r"gha-[1-9][0-9]{0,19}",str(window))
+          and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(edge.get("snapshotWindow")))
+          and evidence.get("completedWindow")==window
+          and evidence.get("liveContainers")==provenance["liveContainers"]
+          and intent.get("completedRecoveryWindow")==window
+          and intent.get("revision")==provenance["rollbackSha"]
+          and intent.get("replacement",{}).get("snapshotProofSha256")==evidence.get("snapshotProofSha256")
+          and HEX.fullmatch(str(evidence.get("snapshotProofSha256")))
+          and intent["roles"]["node"]["id"]==provenance["rollbackContainers"]["node"]
+          and intent["roles"]["jvm"]["id"]!=provenance["rollbackContainers"]["jvm"],
+          "retained_normal_baseline_unverified")
+    return {"kind":NORMAL_KIND,"completedWindow":window,"coldWindow":edge["snapshotWindow"],
+            "baselineSha256":baseline["baselineSha256"],"snapshotProofSha256":evidence["snapshotProofSha256"],
+            "intentSha256":_digest(intent),"originalContainers":provenance["rollbackContainers"]}
+
+
+def publish_normal_retention(source,baseline,stable,*,root=None,owner=0,backup_root=Path("/var/backups/odisseu-a6")):
+    """Read original private root transaction; publish an immutable public attestation last."""
+    _need(os.geteuid()==0 and stable() is True,"retained_normal_authority_invalid")
+    root=Path(root or NORMAL_ROOT);source=Path(source)
+    intent=load_committed(source,owner,VOLUME,backup_root=backup_root)
+    _need(intent is not None,"retained_normal_archive_missing")
+    binding=_normal_expected(baseline,intent)
+    # Root-owned non-writable path with no symlinks; never rewrite prior records.
+    _dir(root.parent,owner)
+    if not os.path.lexists(root):
+        root.mkdir(mode=0o755)
+        _dir(root,owner)
+        root.chmod(0o755)
+    _dir(root,owner)
+    _need(stat.S_IMODE(root.stat().st_mode)==0o755,"retained_normal_registry_mode_invalid")
+    target=root/binding["completedWindow"]
+    if not os.path.lexists(target):
+        target.mkdir(mode=0o755)
+        _dir(target,owner)
+        target.chmod(0o755)
+    _dir(target,owner)
+    _need(stat.S_IMODE(target.stat().st_mode)==0o755,"retained_normal_registry_mode_invalid")
+    rows={name:_read(source,name,owner) for name in ("intent.json","receipt.json",ATTESTATION)}
+    _need(rows["intent.json"]==intent and rows[ATTESTATION]==_attestation(intent,VOLUME),
+          "retained_normal_archive_unverified")
+    def once(name,row):
+        _need(stable() is True,"retained_normal_guard_changed")
+        old=_read(target,name,owner)
+        if old is None:
+            _publish(target,name,row)
+        else:
+            _need(old==row,"retained_normal_registry_conflict")
+    for name,row in rows.items():
+        once(name,row)
+    _need(load_committed(target,owner,VOLUME,backup_root=backup_root)==intent
+          and all(_read(source,k,owner)==v for k,v in rows.items()),"retained_normal_registry_unverified")
+    once(NORMAL_BINDING,binding)
+    _need(stable() and _read(target,NORMAL_BINDING,owner)==binding,"retained_normal_registry_unverified")
+    return binding
+
+
+def read_normal_retention(baseline,*,root=None,owner=0,backup_root=Path("/var/backups/odisseu-a6")):
+    root=Path(root or NORMAL_ROOT)
+    _dir(root,owner)
+    window=(baseline.get("state") or {}).get("provenance",{}).get("windowId")
+    _need(re.fullmatch(r"gha-[1-9][0-9]{0,19}",str(window)),"retained_normal_window_invalid")
+    target=root/window
+    intent=load_committed(target,owner,VOLUME,backup_root=backup_root)
+    _need(intent is not None and _read(target,NORMAL_BINDING,owner)==_normal_expected(baseline,intent),
+          "retained_normal_registry_unverified")
+    return intent
 
 
 def witnessed_mount_exclusions(documents, receipt, volume=VOLUME, replacement=None):
