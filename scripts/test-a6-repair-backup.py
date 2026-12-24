@@ -101,6 +101,40 @@ class CoordinatorTests(unittest.TestCase):
         self.resume_jvm.assert_not_called()
         self.assertIsNone(self.book.read(repair.REOPEN))
 
+    def test_witnessed_shutdown_reopen_same_id_once(self):
+        self.journal.note("repair_node_maintenance_requested")
+        self.journal.note("repair_node_quiescent")
+        old=self.prior["state"]["jvm"]
+        stopped={"containerId":old["containerId"],"startedAt":old["startedAt"],
+                 "finishedAt":"2026-01-02T00:00:10Z","restartCount":0,
+                 "running":False,"pid":0,"exitCode":143}
+        self.journal.intent(repair.OP,shutdown=True,service="jvm",
+                            before={"containerId":old["containerId"],"startedAt":old["startedAt"],"restartCount":0},
+                            signal="SIGTERM",phase="quiescent",active=0)
+        self.journal.done(repair.OP,service="jvm",voluntaryExit=True,exit=stopped)
+        self.jv["State"]["Running"]=False
+        commands=[]
+        def start(argv):
+            commands.append(argv)
+            self.assertEqual(argv,repair.JVM_PREFIX+["start",old["containerId"]])
+            self.jv["State"].update(Running=True,StartedAt="2026-01-02T00:00:10.100Z")
+            return SimpleNamespace(returncode=0)
+        self.host.runner=start
+        with patch.object(repair,"shutdown_state",return_value=stopped):
+            result=self.host.reopen()
+        live={**self.prior["state"],"jvm":{**old,"startedAt":self.jv["State"]["StartedAt"]}}
+        checked=repair.repair_reopen_check(self.window,self.prior,live)
+        self.assertTrue(checked["jvmShutdown"])
+        self.assertFalse(checked["physicalBackupVerified"])
+        self.assertEqual(self.host.reopen(),result)
+        self.assertEqual(len(commands),1)
+
+    def test_guard_changed_between_resumes(self):
+        self.resume_jvm.side_effect=lambda *_:setattr(self,"guard",False)
+        with self.assertRaises(ValueError):self.host.reopen()
+        self.resume_node.assert_not_called()
+        self.assertIsNone(self.book.read(repair.REOPEN))
+
     def test_copy_failure_finally_reopen(self):
         # Only the repair primitive is mocked, no production I/O.
         with patch.object(self.host,"drain"),patch("a6_repair_physical.physical_backup",side_effect=OSError("fixture")):
