@@ -33,6 +33,8 @@ from a6_window_journal import JOURNAL, WindowJournal, WindowLock
 
 BACKUP_ROOT = Path("/var/backups/odisseu-a6")
 POLICY_DIR = Path("/etc/odisseu-a6/snapshot-proof-source-v1")
+CURRENT_ADMIN = Path("/usr/local/lib/odisseu-a6/current")
+ROOT_UID = 0
 ORIGINAL = "odisseu-a6-jvm-previous"
 ACTIVE = "odisseu-a6-jvm"
 NODE = "odisseu-a6-node"
@@ -312,19 +314,31 @@ class HostWindow:
              "snapshot_window_runtime_identity_divergent")
         return jvm, node, a
 
-    def drain(self, *, stable):
-        from a6_maintenance_ops import enter_jvm, enter_node, jvm_status, node_status
+    def drain_preflight(self, *, stable, stage=lambda _: None):
+        """Exactly the non-mutating prefix of drain, never entering maintenance."""
+        from a6_maintenance_ops import jvm_status, node_status
+        stage("drain_bound_runtime")
         need(stable() is True, "snapshot_window_protected_state_unavailable")
         jvm, node, a = self._bound_runtime()
+        stage("drain_journal")
         raw = json.loads(_private_read(self.journal_dir / JOURNAL, 512 * 1024))
         need(raw.get("windowId") == a["window"] and raw.get("pending") is None and
              raw.get("events") and [x.get("kind") for x in raw["events"]] == ["snapshot_attempt_opened"]
              and jvm["State"]["Running"] is True and node["State"]["Running"] is True,
              "snapshot_window_drain_reused_or_unknown")
+        stage("drain_node_phase")
         node_phase = node_status(self.run, JVM_PREFIX)
+        need(node_phase.get("phase") == "open", "snapshot_window_runtime_not_open")
+        stage("drain_jvm_phase")
         jvm_phase = jvm_status(self.run, JVM_PREFIX)
-        need(node_phase.get("phase") == "open" and jvm_phase.get("phase") == "open" and stable() is True,
+        need(jvm_phase.get("phase") == "open" and stable() is True,
              "snapshot_window_runtime_not_open")
+        return a, raw
+
+    def drain(self, *, stable, stage=lambda _: None):
+        from a6_maintenance_ops import enter_jvm, enter_node
+        a,raw = self.drain_preflight(stable=stable,stage=stage)
+        stage("drain_maintenance")
         j = WindowJournal(self.journal_dir, a["window"], {}, data=raw)
         j.note("snapshot_node_maintenance_requested")
         report = enter_node(self.run, JVM_PREFIX)
@@ -1375,18 +1389,27 @@ def _completed_park_archive(destination, *, stable, authorization, return_names=
             "runtimeUnchanged": True, "rollbackPreserved": True}
 
 
-def _completed_cold_stable(intent, parent_stable, *, destination=None):
+def _completed_cold_stable(intent, parent_stable, *, destination=None, stage=lambda _: None):
     from a6_operational_baseline import ACTIVE_BASELINE, _private_root_file, sha256_json
     if not parent_stable():
         return False
+    previous = stage("completed_claim")
     if intent.get("diagnosticOnly") is True:
         need(destination is not None and _completed_intent(destination) == intent,
              "snapshot_diagnostic_claim_unverified")
+    stage("completed_baseline")
     active = json.loads(_private_root_file(ACTIVE_BASELINE))
     body = {k: v for k, v in active.items() if k != "baselineSha256"}
-    return (active.get("baselineSha256") == intent["baselineSha256"]
-            and sha256_json(body) == intent["baselineSha256"] and _completed_live_identity(intent)
-            and _completed_holders_preflight(additional_name=(intent.get("additional") or {}).get("name"), allow_cold=True))
+    if active.get("baselineSha256") != intent["baselineSha256"] or sha256_json(body) != intent["baselineSha256"]:
+        return False
+    stage("completed_identity")
+    if not _completed_live_identity(intent):
+        return False
+    stage("completed_holders")
+    if not _completed_holders_preflight(additional_name=(intent.get("additional") or {}).get("name"),allow_cold=True):
+        return False
+    stage(previous)
+    return True
 
 
 def _check_completed_additional_before_snapshot(action,destination,completed,host,stable, *, inspect=_inspect):
@@ -1399,16 +1422,75 @@ def _check_completed_additional_before_snapshot(action,destination,completed,hos
          "snapshot_completed_additional_cold_changed")
 
 
+def _pre_drain_snapshot_origin(host, provider, source_disk):
+    """Check exact reserved name and source before downtime; no cloud writes."""
+    from a6_snapshot_window_producer import _bound_origin, WAIT, INTENT, ACCEPTED, OPERATION
+    from a6_fresh_snapshot_emission import SEALED, ADDITIONAL_COLD, ADDITIONAL_FINAL
+    from a6_snapshot_archive_link import LINK
+    a,_ = _bound_origin(host.book,provider=provider,source_disk=source_disk)
+    need(not os.path.lexists(host.destination.parent / ("snapshot-completed-recovery-selected-" +
+                    a["completedRecoveryWindow"] + ".json")),
+         "snapshot_drain_selection_already_present")
+    need(not any(os.path.lexists(host.destination / name) for name in
+                 (COLD,ADDITIONAL_COLD,ADDITIONAL_FINAL,WAIT,INTENT,ACCEPTED,OPERATION,
+                  SEALED,LINK,"gce-snapshot-attestation.json")),
+         "snapshot_drain_evidence_already_present")
+    try:
+        provider.snapshot(a["snapshot"])
+    except ProductionBackupError as exc:
+        if str(exc) != "snapshot_provider_resource_missing":
+            raise
+    else:
+        raise ProductionBackupError("snapshot_drain_snapshot_already_exists")
+
+
 def main(window_id, *, action="finish", authorization=""):
+    # Stage labels are static; never expose exception strings, paths or raw
+    # Docker/GCE/credential responses. Existing entrypoints are unchanged.
+    if action not in ("drain", "drain-preflight"):
+        return _main(window_id, action=action, authorization=authorization)
+    current = "entry"
+    def stage(label):
+        nonlocal current
+        previous = current
+        current = label
+        return previous
+    try:
+        return _main(window_id, action=action, authorization=authorization, stage=stage)
+    except (ProductionBackupError, DeployError, OSError, KeyError, TypeError, ValueError, AttributeError, IndexError, subprocess.SubprocessError) as exc:
+        known = {
+            "baseline_completed_lock_busy_or_unavailable": "lock_busy",
+            "snapshot_window_lock_busy": "lock_busy",
+            "baseline_completed_window_lock_identity_untrusted": "lock_identity",
+            "baseline_completed_lock_untrusted": "lock_identity",
+            "snapshot_provider_permission_denied": "provider_permission",
+            "snapshot_provider_unavailable": "provider_unavailable",
+            "snapshot_drain_selection_already_present": "selection_present",
+            "snapshot_drain_evidence_already_present": "evidence_present",
+            "snapshot_drain_snapshot_already_exists": "resource_present",
+        }
+        category = known.get(str(exc))
+        if category is None:
+            category = ("timeout" if isinstance(exc,subprocess.TimeoutExpired) else
+                        "os_error" if isinstance(exc,(OSError,subprocess.SubprocessError)) else "contract_error"
+                        if isinstance(exc,(KeyError,TypeError,AttributeError,IndexError)) else "refused")
+        raise ProductionBackupError(f"snapshot_{current}_{category}") from None
+
+
+def _main(window_id, *, action="finish", authorization="", stage=lambda _: None):
+    stage("host_authority")
     need(os.geteuid() == 0 and os.uname().nodename.split(".")[0] == VM["hostname"],
          "snapshot_window_host_not_authorized")
-    release_path = Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True)
+    stage("generation")
+    release_path = CURRENT_ADMIN.resolve(strict=True)
     need(Path(__file__).resolve(strict=True).parent == release_path,
          "snapshot_window_generation_not_current")
+    stage("policy")
     policy = Book(POLICY_DIR).read("policy.json")
     need(isinstance(policy, dict) and set(policy) == {"sourceDisk", "verifierPublicSha256", "generation"}
          and policy["generation"] == release_path.name and NAME.fullmatch(str(policy["sourceDisk"]))
          and HASH.fullmatch(str(policy["verifierPublicSha256"])), "snapshot_window_policy_unbound")
+    stage("hold_client")
     hold = github_hold()
     # Existing legacy attempts retain their old lock path. A completed-origin
     # attempt never uses the generic WindowLock which can create a new inode.
@@ -1416,8 +1498,13 @@ def main(window_id, *, action="finish", authorization=""):
     completed_lock = action in completed_actions
     existing_intent = None
     if action not in ("begin", "begin-completed", "begin-completed-both", "begin-completed-diagnostic", "begin-completed-diagnostic-v2"):
+        stage("completed_intent")
         existing_intent = _completed_intent(backup_window(BACKUP_ROOT, window_id))
         completed_lock = completed_lock or existing_intent is not None
+    if action == "drain-preflight":
+        need(existing_intent is not None and existing_intent.get("diagnosticOnly") is not True,
+             "snapshot_completed_preflight_origin_required")
+    stage("provider_client")
     if action in ("begin-completed-diagnostic","begin-completed-diagnostic-v2") or (existing_intent or {}).get("diagnosticOnly") is True:
         from a6_snapshot_archive_link import ComputeRead
         provider = ComputeRead(VM["project"],VM["zone"])
@@ -1428,17 +1515,38 @@ def main(window_id, *, action="finish", authorization=""):
         operator = pwd.getpwnam("caioclavico")
         window_guard = _completed_existing_lock(FAILED_WINDOW.parent / "a6-window.lock",
                                                 operator.pw_uid, window_operator=operator)
-        announcer_guard = _completed_existing_lock(GUARD / "announcer-resume.lock", 0)
+        announcer_guard = _completed_existing_lock(GUARD / "announcer-resume.lock", ROOT_UID)
     else:
         window_guard = WindowLock(FAILED_WINDOW.parent)
         announcer_guard = _exclusive_existing_lock(GUARD / "announcer-resume.lock", owner=0)
-    with window_guard as win_lock, announcer_guard as held:
+    with contextlib.ExitStack() as lock_stack:
+        stage("window_lock")
+        win_lock = lock_stack.enter_context(window_guard)
+        stage("announcer_lock")
+        held = lock_stack.enter_context(announcer_guard)
         def stable():
+            previous = stage("window_lock_verify")
             locked = win_lock() if completed_lock else win_lock.fd is not None
-            return (locked and held() and hold.read() == "true"
-                    and not os.path.lexists(GUARD / "recovery-pending")
-                    and Path("/usr/local/lib/odisseu-a6/current").resolve(strict=True) == release_path
-                    and Book(POLICY_DIR).read("policy.json") == policy)
+            if not locked:
+                return False
+            stage("announcer_lock_verify")
+            if not held():
+                return False
+            stage("hold_verify")
+            if hold.read() != "true":
+                return False
+            stage("recovery_guard")
+            if os.path.lexists(GUARD / "recovery-pending"):
+                return False
+            stage("generation_verify")
+            if CURRENT_ADMIN.resolve(strict=True) != release_path:
+                return False
+            stage("policy_verify")
+            if Book(POLICY_DIR).read("policy.json") != policy:
+                return False
+            stage(previous)
+            return True
+        stage("parent_guard")
         need(stable() is True, "snapshot_window_protected_state_unavailable")
         if action in ("begin", "begin-completed", "begin-completed-both", "begin-completed-diagnostic", "begin-completed-diagnostic-v2"):
             need(isinstance(window_id, str) and NAME.fullmatch(window_id) and window_id.startswith("cold-"),
@@ -1485,6 +1593,7 @@ def main(window_id, *, action="finish", authorization=""):
                          "snapshot_diagnostic_claim_unverified")
             need(stable() is True, "snapshot_window_protected_state_unavailable")
             return result
+        stage("action_intent")
         destination = backup_window(BACKUP_ROOT, window_id)
         completed_for_action = _completed_intent(destination)
         diagnostic = Book(destination).read(DIAGNOSTIC_INTENT)
@@ -1496,26 +1605,41 @@ def main(window_id, *, action="finish", authorization=""):
         if action in ("park-completed", "return-completed-names"):
             return _completed_park_archive(destination, stable=stable, authorization=authorization,
                                            return_names=action == "return-completed-names")
+        stage("window_book")
         host = HostWindow(destination)
+        stage("window_intent")
         completed = _completed_intent(destination)
         if completed is not None:
             need(completed_lock, "snapshot_completed_lock_required")
             old_stable = stable
             def stable():
-                return _completed_cold_stable(completed, old_stable, destination=destination)
+                return _completed_cold_stable(completed, old_stable, destination=destination,stage=stage)
+            stage("completed_guard")
             need(stable() is True, "snapshot_completed_guard_changed")
         if completed is not None:
             from a6_operational_baseline import _completed_existing_lock
             lock_path = host.journal_dir / "a6-window.lock"
+            stage("cold_lock_parent")
             parent = host.journal_dir.lstat()
-            need(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0
+            need(stat.S_ISDIR(parent.st_mode) and parent.st_uid == ROOT_UID
                  and stat.S_IMODE(parent.st_mode) == 0o700, "snapshot_completed_cold_lock_parent_untrusted")
-            try:
-                fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                os.close(fd)
-            except FileExistsError:
-                pass
-            cold_guard = _completed_existing_lock(lock_path, 0)
+            stage("cold_lock")
+            if action == "drain-preflight" and not os.path.lexists(lock_path):
+                # Missing lock is legitimate after begin; do not create it in
+                # preflight. Recheck absence/parent, then drain creates it.
+                def absent():
+                    return not os.path.lexists(lock_path)
+                cold_guard = contextlib.nullcontext(absent)
+                lock_was_absent = True
+            else:
+                lock_was_absent = False
+                if action != "drain-preflight":
+                    try:
+                        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                        os.close(fd)
+                    except FileExistsError:
+                        pass
+                cold_guard = _completed_existing_lock(lock_path, ROOT_UID)
         else:
             cold_guard = WindowLock(host.journal_dir)
         with cold_guard as cold_lock:
@@ -1524,15 +1648,29 @@ def main(window_id, *, action="finish", authorization=""):
                 def stable():
                     parent_now = host.journal_dir.lstat()
                     return (parent_now.st_dev == parent.st_dev and parent_now.st_ino == parent.st_ino
-                            and stat.S_ISDIR(parent_now.st_mode) and parent_now.st_uid == 0
+                            and stat.S_ISDIR(parent_now.st_mode) and parent_now.st_uid == ROOT_UID
                             and stat.S_IMODE(parent_now.st_mode) == 0o700 and cold_lock()
                             and prior_stable())
+                stage("cold_lock_guard")
                 need(stable() is True, "snapshot_completed_cold_lock_changed")
-            if action == "drain":
+            if action in ("drain","drain-preflight"):
                 if completed is not None:
+                    stage("holders")
                     _completed_holders_preflight(additional_name=(completed.get("additional") or {}).get("name"))
+                    stage("capacity")
                     _completed_capacity_preflight()
-                return host.drain(stable=stable)
+                if completed is not None and completed.get("diagnosticOnly") is not True:
+                    stage("snapshot_source_binding")
+                    _pre_drain_snapshot_origin(host,provider,policy["sourceDisk"])
+                    stage("drain_final_guard")
+                    need(stable() is True, "snapshot_window_protected_state_unavailable")
+                if action == "drain-preflight":
+                    host.drain_preflight(stable=stable,stage=stage)
+                    stage("drain_final_guard")
+                    need(stable() is True, "snapshot_window_protected_state_unavailable")
+                    return {"drainPreflight":True,"coldLock":"absent" if lock_was_absent else "existing",
+                            "runtimeUnchanged":True,"snapshotSubmitted":False,"maintenanceEntered":False}
+                return host.drain(stable=stable,stage=stage)
             if action == "reopen":
                 return host.reopen(stable=stable)
             if action == "diagnose-source":

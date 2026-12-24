@@ -341,6 +341,7 @@ def cli(argv=None):
         '--snapshot-proof-seal': 'seal',
         '--snapshot-proof-finish': 'finish',
         '--snapshot-proof-drain': 'drain',
+        '--snapshot-proof-drain-preflight': 'drain-preflight',
         '--snapshot-proof-reopen': 'reopen',
     }
     if len(args) == 2 and args[0] == '--snapshot-policy-reenroll':

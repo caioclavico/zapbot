@@ -116,6 +116,385 @@ class Fixture:
 
 
 class CompletedSlotsTests(unittest.TestCase):
+    def test_completed_drain_preflight_real_entrypoint_books_locks_provider_and_no_mutation(self):
+        """Same CLI/host entry, actual immutable books, journal and flock on temporary files."""
+        import contextlib
+        import fcntl
+        import tempfile
+        import os
+        import stat
+        from functools import partial
+        from datetime import datetime,timezone
+        from a6_rollback_replacement import Book
+        import a6_snapshot_window_producer as producer
+        import a6_fresh_snapshot_emission as fresh
+        import a6_operational_baseline as baseline
+        import a6_root_backup as cli
+        from a6_snapshot_backup import GCE
+        from a6_window_journal import JOURNAL, WindowJournal
+
+        uid,gid=os.geteuid(),os.getegid()
+        operator=SimpleNamespace(pw_name="caioclavico",pw_uid=uid,pw_gid=gid)
+        group=SimpleNamespace(gr_name="caioclavico",gr_gid=gid,gr_mem=[])
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as patches:
+            root=Path(tmp).resolve(); backups=root/"backups";backups.mkdir(mode=0o700)
+            guard=root/"guard";guard.mkdir(mode=0o700)
+            state=root/"state";state.mkdir(mode=0o700)
+            policy=root/"policy";policy.mkdir(mode=0o700)
+            operator.pw_gid=group.gr_gid=gid=state.stat().st_gid
+            for path in (guard/"announcer-resume.lock",state/"a6-window.lock"):
+                path.touch(mode=0o600)
+            # Owner checking and actual file format/fsync/O_NOFOLLOW are real.
+            actual_book=partial(Book,owner=uid)
+            book=actual_book(policy)
+            release=Path(host.__file__).resolve().parent
+            import subprocess
+            import hashlib
+            import shutil
+            ssl=Path("/opt/homebrew/opt/openssl@3/bin/openssl")
+            if not ssl.is_file():ssl=Path(shutil.which("openssl") or "/usr/bin/openssl")
+            private=root/"fixture-key";public=policy/host.PUBLIC_KEY
+            real_run=subprocess.run
+            real_run([str(ssl),"genpkey","-algorithm","ED25519","-out",str(private)],check=True,capture_output=True)
+            real_run([str(ssl),"pkey","-in",str(private),"-pubout","-out",str(public)],check=True,capture_output=True)
+            public.chmod(0o600)
+            book.seal("policy.json",{"sourceDisk":"fixture-disk","verifierPublicSha256":hashlib.sha256(public.read_bytes()).hexdigest(),"generation":release.name})
+            live_jvm=doc("jvm",NEW,IMAGE);live_jvm["Name"]="/"+host.ACTIVE
+            live_node=doc("node",NODE,ALT);live_node["Name"]="/"+host.NODE
+            for d in (live_jvm,live_node):
+                d["State"].update(Running=True,Status="running",Pid=123)
+            original=doc("jvm",OLD,ALT); old_node=doc("node","f"*64,"sha256:"+"7"*64)
+            additional=doc("jvm","0"*64,IMAGE);additional["Name"]="/odisseu-a6-jvm-rollback-"+"a"*12
+            original["Config"]["Image"]="fixture:previous";additional["Config"]["Image"]="fixture:additional"
+            docs={d["Name"][1:]:d for d in (live_jvm,live_node,original,old_node,additional)}
+            inspect=lambda name:copy.deepcopy(docs[name])
+            provenance={"kind":"canonical-completed-recovery-v1","windowId":"gha-123",
+                        "checkpointSha256":"2"*64,"gateSha256":"3"*64,"rollbackSha":SHA,
+                        "rollbackContainers":{"jvm":OLD,"node":"f"*64},"liveContainers":{"jvm":NEW,"node":NODE}}
+            state_doc={"topology":"canonical","hold":"true","provenance":provenance,
+                       "jvm":{"containerId":NEW,"imageDigest":IMAGE,"phase":"open","restartCount":0,"startedAt":live_jvm["State"]["StartedAt"]},
+                       "node":{"containerId":NODE,"imageDigest":ALT,"phase":"open","restartCount":0,"startedAt":live_node["State"]["StartedAt"]},
+                       "persistence":{key:{"path":"/fixture/"+key,"verified":True} for key in ("session","datomic","nodeData")}}
+            sealed={"state":state_doc,"sequence":7}
+            sealed["baselineSha256"]=baseline.sha256_json(sealed)
+            active=root/"baseline.json";active.write_text(json.dumps(sealed));active.chmod(0o600)
+            verified={**sealed,"verified":True}
+            def checkpoint(_):
+                return ({"postV3":{"jvmMemoryRecovery":{"preservedCandidateName":additional["Name"][1:],
+                      "previousCandidateId":additional["Id"],"newJvmId":NEW,"rollbackPredecessorId":OLD,
+                      "jvmDigest":IMAGE,"t0AuditMatched":True,"hold":"true"}},
+                      "binding":{"imageSha":SHA}},provenance["checkpointSha256"])
+            class Provider:
+                project=host.VM["project"];zone=host.VM["zone"]
+                mode="missing"
+                def disk(self,name):
+                    return {"name":name,"status":"READY","id":"123",
+                            "selfLink":GCE+f"projects/{self.project}/zones/{self.zone}/disks/{name}"}
+                def snapshot(self,name):
+                    if self.mode=="missing":raise ProductionBackupError("snapshot_provider_resource_missing")
+                    if self.mode=="denied":raise ProductionBackupError("snapshot_provider_permission_denied")
+                    return {"name":name}
+                def create_snapshot(self,*a):
+                    raise AssertionError("preflight cannot write cloud")
+            provider=Provider()
+            actual_fields=host._completed_fields
+            actual_additional=host._completed_additional
+            actual_identity=host._completed_live_identity
+            actual_holders=host._completed_holders_preflight
+            actual_window=host.HostWindow
+            holding=[(host.ACTIVE,"running"),(host.ORIGINAL,"exited"),(additional["Name"][1:],"exited")]
+            def p(module,name,value):
+                patches.enter_context(patch.object(module,name,value))
+            for module in (host,producer,fresh):p(module,"Book",actual_book)
+            p(host,"CURRENT_ADMIN",release);p(host,"ROOT_UID",uid);p(host,"BACKUP_ROOT",backups)
+            p(host,"POLICY_DIR",policy);p(host,"GUARD",guard);p(host,"FAILED_WINDOW",state/"checkpoint.json")
+            p(host,"SnapshotOperationWrite",lambda *_:provider)
+            p(host,"github_hold",lambda:SimpleNamespace(read=lambda:"true"))
+            p(host,"_inspect",inspect)
+            p(host,"_docker",lambda *args: json.dumps([inspect(args[-1])]) if args[:2]==("inspect","--type=container") else (_ for _ in ()).throw(AssertionError(args)))
+            p(host,"_completed_fields",lambda v,o:actual_fields(v,o,inspect=inspect,checkpoint_sha=lambda _:provenance["checkpointSha256"]))
+            p(host,"_completed_additional",lambda i:actual_additional(i,inspect=inspect,checkpoint=checkpoint))
+            p(host,"_completed_live_identity",lambda i:actual_identity(i,inspect=inspect,checkpoint_sha=lambda _:provenance["checkpointSha256"]))
+            p(host,"_completed_capacity_preflight",lambda:{"ready":True})
+            import a6_supervised_deploy as supervised
+            import a6_container_residues as residues
+            p(supervised,"_volume_holders",lambda *_:list(holding))
+            p(residues,"observed_retained_archive",lambda *_:None)
+            p(baseline,"verify_active_baseline",lambda **_:verified)
+            p(baseline,"ACTIVE_BASELINE",active)
+            p(baseline,"_private_root_file",lambda x:Path(x).read_bytes())
+            p(host,"_private_read",lambda x,_:Path(x).read_bytes())
+            p(host,"HostWindow",lambda d:actual_window(d,inspect=inspect,run=lambda *_: (_ for _ in ()).throw(AssertionError("unexpected direct operation"))))
+            p(os,"geteuid",lambda:0);p(os,"uname",lambda:SimpleNamespace(nodename=host.VM["hostname"]))
+            import pwd,grp
+            p(pwd,"getpwnam",lambda _:operator);p(pwd,"getpwall",lambda:[operator])
+            p(grp,"getgrgid",lambda _:group);p(grp,"getgrall",lambda:[group]);p(os,"getgrouplist",lambda *_:[gid])
+            import a6_maintenance_ops as maint
+            p(maint,"node_status",lambda *_:{"phase":"open"});p(maint,"jvm_status",lambda *_:{"phase":"open"})
+            begin=host.main("cold-fixture",action="begin-completed-both",authorization=host.COMPLETED_BOTH_AUTH)
+            self.assertTrue(begin["attemptOpened"])
+            destination=backups/"cold-fixture";qdir=destination/"quiescence";lock=qdir/"a6-window.lock"
+            journal=qdir/JOURNAL
+            initial={str(f.relative_to(destination)):f.read_bytes() for f in destination.rglob("*") if f.is_file()}
+            self.assertFalse(lock.exists())
+            result=host.main("cold-fixture",action="drain-preflight")
+            self.assertEqual(result,{"drainPreflight":True,"coldLock":"absent","runtimeUnchanged":True,
+                                    "snapshotSubmitted":False,"maintenanceEntered":False})
+            self.assertEqual(initial,{str(f.relative_to(destination)):f.read_bytes() for f in destination.rglob("*") if f.is_file()})
+            self.assertFalse(lock.exists())
+            with patch.object(host,"_completed_capacity_preflight",side_effect=ValueError("secret raw diagnostic")):
+                import io
+                log=io.StringIO()
+                with contextlib.redirect_stderr(log):
+                    self.assertEqual(cli.cli(["--snapshot-proof-drain-preflight","cold-fixture"]),2)
+                self.assertEqual(log.getvalue(),"backup_admin_blocked snapshot_capacity_refused\n")
+            # More exact preflight refusals, not new writes.
+            with (state/"a6-window.lock").open("rb") as fd:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_window_lock_lock_busy"):
+                    host.main("cold-fixture",action="drain-preflight")
+            with (guard/"announcer-resume.lock").open("rb") as fd:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_announcer_lock_lock_busy"):
+                    host.main("cold-fixture",action="drain-preflight")
+            selected=backups/("snapshot-completed-recovery-selected-"+provenance["windowId"]+".json")
+            selected.touch(mode=0o600)
+            with self.assertRaisesRegex(ProductionBackupError,"snapshot_snapshot_source_binding_selection_present"):
+                host.main("cold-fixture",action="drain-preflight")
+            selected.unlink()
+            active.write_text(json.dumps({**sealed,"sequence":9}))
+            with self.assertRaisesRegex(ProductionBackupError,"snapshot_completed_baseline_refused"):
+                host.main("cold-fixture",action="drain-preflight")
+            active.write_text(json.dumps(sealed))
+            for name in (producer.WAIT,producer.INTENT,producer.ACCEPTED,producer.OPERATION):
+                file=destination/name;file.touch(mode=0o600)
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_snapshot_source_binding_evidence_present"):
+                    host.main("cold-fixture",action="drain-preflight")
+                file.unlink()
+            lock.symlink_to(state/"a6-window.lock")
+            with self.assertRaisesRegex(ProductionBackupError,"snapshot_cold_lock_os_error"):
+                host.main("cold-fixture",action="drain-preflight")
+            lock.unlink()
+            self.assertEqual(initial,{str(f.relative_to(destination)):f.read_bytes() for f in destination.rglob("*") if f.is_file()})
+            provider.mode="denied"
+            with self.assertRaisesRegex(ProductionBackupError,"snapshot_snapshot_source_binding_provider_permission"):
+                host.main("cold-fixture",action="drain-preflight")
+            provider.mode="present"
+            with self.assertRaisesRegex(ProductionBackupError,"snapshot_snapshot_source_binding_resource_present"):
+                host.main("cold-fixture",action="drain")
+            # Actual drain gate rejected before entering maintenance; lock
+            # creation is the only permitted difference from preflight.
+            self.assertEqual(journal.read_bytes(),initial["quiescence/"+JOURNAL])
+            self.assertTrue(lock.exists())
+            provider.mode="missing"
+            self.assertEqual(host.main("cold-fixture",action="drain-preflight")["coldLock"],"existing")
+            with lock.open("rb") as fd:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_cold_lock_lock_busy"):
+                    host.main("cold-fixture",action="drain-preflight")
+            with patch.object(maint,"node_status",return_value={"phase":"quiescent"}):
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_drain_node_phase_refused"):
+                    host.main("cold-fixture",action="drain-preflight")
+            with patch.object(host,"github_hold",return_value=SimpleNamespace(read=lambda:"false")):
+                with self.assertRaisesRegex(ProductionBackupError,"snapshot_hold_verify_refused"):
+                    host.main("cold-fixture",action="drain-preflight")
+            self.assertEqual(journal.read_bytes(),initial["quiescence/"+JOURNAL])
+            # Continue the same attempt via actual drain and cold record
+            # producers. Simulate only external process/maintenance adapter.
+            import subprocess
+            phases={"node":"open","jvm":"open"};calls=[]
+            def now():
+                return datetime.now(timezone.utc).isoformat().replace("+00:00","Z")
+            def run(argv):
+                args=argv[len(host.JVM_PREFIX):]
+                if args[:2]==["inspect","--type=container"]:
+                    target=args[-1]
+                    d=next(d for name,d in docs.items() if target in (name,d["Id"]))
+                    return subprocess.CompletedProcess(argv,0,json.dumps({"containerId":d["Id"],"restartCount":d["RestartCount"],"state":d["State"]}),"")
+                if args[0]=="kill":
+                    self.assertEqual(args,["kill","--signal=SIGTERM",NEW]);calls.append("SIGTERM")
+                    live_jvm["State"].update(Running=False,Status="exited",Pid=0,ExitCode=143,FinishedAt=now())
+                    holding[0]=(host.ACTIVE,"exited")
+                    return subprocess.CompletedProcess(argv,0,NEW,"")
+                if args[0]=="start":
+                    self.assertEqual(args,["start",NEW]);calls.append("start")
+                    live_jvm["State"].update(Running=True,Status="running",Pid=123,StartedAt=now())
+                    holding[0]=(host.ACTIVE,"running")
+                    return subprocess.CompletedProcess(argv,0,NEW,"")
+                raise AssertionError(args)
+            data=root/"synthetic-data";data.mkdir();(data/"fixture.dat").write_bytes(b"synthetic")
+            p(host,"HostWindow",lambda d:actual_window(d,inspect=inspect,run=run,data_root=data,
+                         writer=lambda:None if not live_jvm["State"]["Running"] else NEW))
+            def enter(role):
+                phases[role]="quiescent";calls.append("enter-"+role)
+                return {"phase":"quiescent","activeOperations":0,"activeWrites":0}
+            def resume(role):
+                phases[role]="open";calls.append("resume-"+role)
+            p(maint,"node_status",lambda *_:{"phase":phases["node"]})
+            p(maint,"jvm_status",lambda *_:{"phase":phases["jvm"]})
+            p(maint,"enter_node",lambda *_:enter("node"));p(maint,"enter_jvm",lambda *_:enter("jvm"))
+            p(maint,"resume_node",lambda *_:resume("node"));p(maint,"resume_jvm",lambda *_:resume("jvm"))
+            p(maint,"jvm_health",lambda *_:True);p(host,"_node_explicit_ready",lambda _:True)
+            p(actual_window,"production_source_audit",lambda *_:{"status":"PASS","logicalSha256":"8"*64})
+            self.assertTrue(host.main("cold-fixture",action="drain")["voluntaryExitRecorded"])
+            self.assertEqual(calls,["enter-node","enter-jvm","SIGTERM"])
+            self.assertTrue(host.main("cold-fixture",action="source")["sourceAuditSealed"])
+            cold=actual_book(destination).read(host.COLD)
+            add=actual_book(destination).read(fresh.ADDITIONAL_COLD)
+            self.assertEqual(add["primaryColdSha256"],digest(cold))
+            self.assertEqual(cold["journal"],digest(json.loads(journal.read_text())))
+            # Exercise actual submit/WAIT/ACK and exact read seal, not a
+            # mocked tuple. No GCE request leaves the test.
+            from a6_snapshot_backup import GCE
+            operation="operation-fixture";snap=begin["snapshot"]
+            base=GCE+f"projects/{provider.project}/global/"
+            source=provider.disk("fixture-disk")
+            provider.mode="present"
+            def create(a,o,request):
+                self.assertEqual(a["snapshot"],snap);self.assertEqual(o["id"],source["id"])
+                calls.append("snapshot")
+                provider.operation={"name":operation,"kind":"compute#operation","operationType":"insert",
+                    "selfLink":base+"operations/"+operation,"targetLink":base+"snapshots/"+snap,
+                    "targetId":"222","id":"333","status":"DONE","insertTime":now()}
+                return dict(provider.operation)
+            provider.create_snapshot=create
+            provider.global_operation=lambda _:dict(provider.operation)
+            snapshot_doc={}
+            provider.snapshot=lambda _:dict(snapshot_doc)
+            self.assertTrue(host.main("cold-fixture",action="submit")["snapshotCreationAcknowledged"])
+            snapshot_doc.update(name=snap,id="222",selfLink=base+"snapshots/"+snap,
+                                status="READY",sourceDisk=source["selfLink"],sourceDiskId=source["id"],
+                                creationTimestamp=now())
+            self.assertTrue(host.main("cold-fixture",action="seal")["snapshotOperationSealed"])
+            # A second submit must not issue a provider create. Operation
+            # already sealed means a replay is rejected.
+            with self.assertRaises(ProductionBackupError):
+                host.main("cold-fixture",action="submit")
+            self.assertEqual(calls.count("snapshot"),1)
+            # Real signature and report validation, exact provider ID and
+            # source/restore manifests. Linux root ownership is mapped only
+            # in fixture file readers, never in shipped code.
+            import a6_snapshot_audit_coordinator as coord
+            import a6_snapshot_backup as snap_backup
+            import a6_snapshot_archive_link as archive
+            import a6_restore_disk_observation as restore
+            def read_owned(path,limit):
+                path=Path(path);info=path.lstat()
+                self.assertTrue(stat.S_ISREG(info.st_mode) and info.st_uid==uid and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600)
+                raw=path.read_bytes();self.assertLessEqual(len(raw),limit);return raw
+            p(coord,"_private_read",read_owned);p(coord,"Book",actual_book);p(archive,"Book",actual_book)
+            def private_owned(path,directory=False):
+                info=path.lstat()
+                self.assertTrue(path.resolve()==path and info.st_uid==uid)
+                self.assertEqual(stat.S_IMODE(info.st_mode),0o700 if directory else 0o600)
+                self.assertTrue(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink==1)
+            p(snap_backup,"_private",private_owned)
+            def openssl_run(argv,**kwargs):
+                self.assertEqual(argv[0],"/usr/bin/openssl")
+                return real_run([str(ssl),*argv[1:]],**kwargs)
+            p(coord.subprocess,"run",openssl_run)
+            zonal=GCE+f"projects/{provider.project}/zones/{provider.zone}/"
+            restored={"id":"444","name":restore.RESTORE_DISK,"selfLink":zonal+"disks/"+restore.RESTORE_DISK,
+                      "sourceSnapshot":snapshot_doc["selfLink"],"sourceSnapshotId":snapshot_doc["id"],
+                      "status":"READY","users":[zonal+"instances/"+restore.VERIFIER]}
+            provider.disk=lambda name,zone=None:dict(restored if name==restore.RESTORE_DISK else source)
+            a=actual_book(destination).read(host.ATTEMPT)
+            report=restore.canonical({"protocol":restore.AUDIT_PROTOCOL,"auditor":restore.AUDITOR,"nonce":a["nonce"],
+                     "snapshotId":"222","restoreDiskId":"444","restoreReadonly":True,
+                     "checksums":{"fixture.dat":hashlib.sha256(b"synthetic").hexdigest()},
+                     "logicalAudit":cold["audit"],"restoreDisk":restored,"observedAt":now()})
+            report_file=destination/"verifier-audit.json";report_file.write_bytes(report);report_file.chmod(0o600)
+            sig_file=destination/"verifier-audit.sig"
+            real_run([str(ssl),"pkeyutl","-sign","-rawin","-inkey",str(private),"-in",str(report_file),"-out",str(sig_file)],
+                     check=True,capture_output=True)
+            sig_file.chmod(0o600)
+            signature=sig_file.read_bytes()
+            sig_file.write_bytes(b"\x00"*64)
+            with self.assertRaisesRegex(ProductionBackupError,"isolated_audit_signature_invalid"):
+                host.main("cold-fixture",action="finish")
+            sig_file.write_bytes(signature)
+            final=host.main("cold-fixture",action="finish")
+            self.assertTrue(final["restoreIsolated"])
+            self.assertNotEqual(final["proofSha256"],final["additionalHolderProofSha256"])
+            self.assertTrue(host.main("cold-fixture",action="reopen")["sameRuntime"])
+            self.assertEqual(calls[-3:],["start","resume-jvm","resume-node"])
+            self.assertEqual(live_jvm["Id"],NEW)
+            self.assertEqual(live_node["Id"],NODE)
+            # Real completed-reopen proof links the same attempt and provider
+            # selection. Baseline chain sealing itself is independently
+            # covered in admin-post-recovery-release; here adapt the already
+            # verified fixture seal with the exact real coordinator output.
+            p(archive,"ComputeRead",lambda *_:provider)
+            observed=copy.deepcopy(state_doc)
+            observed["jvm"]["startedAt"]=live_jvm["State"]["StartedAt"]
+            evidence=host.completed_snapshot_reopen_check("cold-fixture",sealed,observed)
+            baseline._snapshot_reopened_state(sealed,observed)
+            baseline._check_snapshot_reopen_evidence("cold-fixture",sealed,evidence)
+            self.assertEqual(evidence["snapshotProofSha256"],final["proofSha256"])
+            verified.update(state=observed,baselineSha256="9"*64,sequence=8,
+                            completedSnapshotReopen={"snapshotWindow":"cold-fixture","evidence":evidence})
+            # Both actual parking state machines consume the same signed
+            # selection and a simulated strict engine that accepts only
+            # exact stopped-container changes.
+            import a6_retained_rollback as retained
+            actual_transition=retained.transition
+            actual_attest=retained.attest_selection
+            actual_ops=host.CompletedParkingOperations
+            p(retained,"transition",lambda **kw:actual_transition(**{**kw,"owner":uid}))
+            p(retained,"attest_selection",lambda path,_owner,volume:actual_attest(path,uid,volume,backup_root=backups))
+            p(host,"_completed_checkpoint_sha",lambda _:provenance["checkpointSha256"])
+            def optional(ref):
+                return next((copy.deepcopy(d) for name,d in docs.items() if ref in (name,d["Id"])),None)
+            p(host,"_inspect_optional",optional)
+            images={IMAGE,ALT};created=[]
+            def engine_create(name,body):
+                old=additional if name.startswith(additional["Name"][1:]+"-parked") else original
+                self.assertIn(old["Id"],(OLD,additional["Id"]))
+                claim=copy.deepcopy(old)
+                claim["Id"]=str(len(created)+1)*64
+                claim["Name"]="/"+name;claim["HostConfig"]=copy.deepcopy(body["HostConfig"])
+                mount=parked_mount(old)
+                claim["Mounts"]=[{"Type":"volume","Destination":mount["Target"],
+                   "Source":"/var/lib/docker/volumes/"+mount["Source"]+"/_data","Name":mount["Source"],"RW":False},
+                   *copy.deepcopy(old["Mounts"][1:])]
+                claim["State"].update(Status="created",ExitCode=0,StartedAt="0001-01-01T00:00:00Z",FinishedAt="0001-01-01T00:00:00Z")
+                docs[name]=claim;created.append(name);calls.append("park-create")
+                return claim["Id"]
+            def park_run(argv):
+                args=argv[len(host.JVM_PREFIX):]
+                def ok(data=""):return subprocess.CompletedProcess(argv,0,data,"")
+                if args[:2]==["info","--format"]:return ok("[]")
+                if args[:2]==["image","inspect"]:
+                    target=args[-1]
+                    return ok(json.dumps([{"Id":target if target in images else
+                        next(d["Image"] for d in (original,additional) if d["Config"]["Image"]==target)}]))
+                if args[:2]==["volume","inspect"]:
+                    return subprocess.CompletedProcess(argv,1,"","Error: no such volume")
+                if args[0]=="rm":
+                    target=args[1];self.assertIn(target,(OLD,additional["Id"]))
+                    d=optional(target);self.assertFalse(d["State"]["Running"])
+                    name=d["Name"][1:];docs.pop(name);holding.remove((name,"exited"));calls.append("park-rm")
+                    return ok()
+                if args[0]=="rename":
+                    target,name=args[1:];d=optional(target);self.assertFalse(d["State"]["Running"])
+                    docs.pop(d["Name"][1:]);d["Name"]="/"+name;docs[name]=d;calls.append("park-rename")
+                    return ok()
+                if args[0]=="ps":
+                    return ok("\n".join(docs)+"\n")
+                raise AssertionError(args)
+            p(host,"CompletedParkingOperations",lambda i,b,l,**kw:actual_ops(i,b,l,inspect=optional,run=park_run,engine_create=engine_create,**kw))
+            p(host,"_run",park_run)
+            parked=host.main("cold-fixture",action="park-completed",authorization=host.COMPLETED_PARK_BOTH_AUTH)
+            self.assertEqual(parked["stoppedSelectedContainersParked"],2)
+            self.assertEqual(holding,[(host.ACTIVE,"running")])
+            self.assertEqual(calls.count("park-rm"),2)
+            self.assertTrue(optional(NEW)["State"]["Running"])
+            self.assertTrue(optional(NODE)["State"]["Running"])
+            self.assertNotIn(host.ORIGINAL,docs)
+            self.assertNotIn(host.NODE+"-previous",docs)
+            # Actual candidate slot admission guard, same simulated inventory.
+            residues.require_new_window_slots(park_run,host.JVM_PREFIX)
+
     def test_park_preserves_original_image_and_only_removes_stopped_exact_original(self):
         f = Fixture(); claim = f.execute()
         self.assertEqual(claim.identifier, NEW)
