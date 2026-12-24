@@ -713,4 +713,3 @@ def main(window,authorization,*,action):
     except Exception as exc:
         # Fixed stage only. Never export row values, host outputs or exception strings.
         raise ApplyGateError("repair_apply_refused_"+stage) from None
-
