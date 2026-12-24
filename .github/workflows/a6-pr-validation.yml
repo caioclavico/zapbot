@@ -149,6 +149,7 @@ jobs:
           python3 scripts/test-a6-repair-baseline.py
           python3 scripts/test-a6-repair-backup.py
           python3 scripts/test-a6-repair-physical.py
+          python3 scripts/test-a6-repair-inspect.py
           python3 scripts/test-a6-completed-additional-holder.py
           python3 scripts/test-a6-snapshot-policy.py
           python3 scripts/test-a6-container-residues.py

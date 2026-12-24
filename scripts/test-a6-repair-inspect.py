@@ -1,0 +1,118 @@
+"""Synthetic path/guard/command tests. Never run Docker or a live adapter."""
+from pathlib import Path
+import hashlib
+import json
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import a6_repair_inspect as r
+
+OK={"status":"MIRROR_ONLY_CANDIDATE","blocked":1,"reason":"partial-v3-progress","planSha256":"a"*64}
+
+class InspectionTests(unittest.TestCase):
+    def test_reviewed_assets(self):
+        for n,sha in r.CODE.items():
+            self.assertEqual(hashlib.sha256((Path(r.__file__).parent/n).read_bytes()).hexdigest(),sha)
+        default=Path(r.__file__).parent.parent/"modules/pokemon/infrastructure/pokemon/infrastructure/datomic/xp_reconciliation.clj"
+        self.assertNotEqual(hashlib.sha256(default.read_bytes()).hexdigest(),r.CODE["a6_repair_xp_reconciliation.clj"])
+
+    def test_output_only_static(self):
+        self.assertEqual(r._read_commitment(json.dumps(OK)),OK)
+        self.assertEqual(r._read_commitment('{"status":"UNPROVEN"}'),{"status":"UNPROVEN"})
+        for bad in ({**OK,"pokemonId":"private"}, {**OK,"blocked":True}, {**OK,"blocked":2},
+                    {**OK,"reason":"other"},{**OK,"planSha256":"x"}, {"status":"PASS"},
+                    {"status":"UNPROVEN","detail":"private"}):
+            with self.assertRaises(ValueError): r._read_commitment(json.dumps(bad))
+
+    def test_copy_isolated_and_no_runtime_commands(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve();source=root/"retained";source.mkdir()
+            cmds=[]
+            def run(cmd,timeout=30):
+                cmds.append(cmd)
+                return SimpleNamespace(returncode=0,stdout=r.IMAGE if cmd[1:3]==["image","inspect"] else "" if cmd[1]=="ps" else json.dumps(OK))
+            with patch.object(r,"Book"),patch.object(r.physical,"_tree",return_value={"one":"abc"}), \
+                 patch.object(r.physical,"_copy") as copied,patch.object(r,"_assets"),patch.object(r,"_capacity"), \
+                 patch.object(r,"_run",side_effect=run),patch.object(r,"_absent",return_value=True), \
+                 patch.object(r.physical,"_mountinfo",return_value="synthetic"),patch.object(r.physical,"_no_nested_mounts"):
+                self.assertEqual(r._inspect_copy(root,root,source,lambda:True),OK)
+            self.assertEqual(len(cmds),3)
+            cmd=cmds[-1]
+            self.assertEqual(cmd[:2],["docker","run"])
+            self.assertTrue(all(x in cmd for x in ["--rm","--pull=never","--network=none","--read-only",
+                "--cap-drop=ALL","--security-opt=no-new-privileges","--memory=2g","--memory-swap=2g","--pids-limit=256","--log-driver=none",r.IMAGE]))
+            self.assertNotIn(str(source),str(cmd))
+            self.assertNotIn("/var/lib/docker/volumes",str(cmd))
+            self.assertEqual(copied.call_args.args[0],source)
+            self.assertTrue(copied.call_args.args[1].parent.name.startswith("inspect-"))
+            self.assertEqual(list(root.iterdir()),[source])
+
+    def test_timeout_preserves_uncertain_bind(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve();source=root/"retained";source.mkdir()
+            with patch.object(r,"Book"),patch.object(r.physical,"_tree",return_value={"one":"abc"}), \
+                 patch.object(r.physical,"_copy"),patch.object(r,"_assets"),patch.object(r,"_capacity"), \
+                 patch.object(r,"_run",side_effect=[SimpleNamespace(returncode=0,stdout=""),SimpleNamespace(returncode=0,stdout=r.IMAGE),TimeoutError()]), \
+                 patch.object(r,"_absent",side_effect=[True,False]),patch.object(r.shutil,"rmtree") as remove:
+                with self.assertRaises(TimeoutError):r._inspect_copy(root,root,source,lambda:True)
+            remove.assert_not_called()
+            self.assertEqual(len(list(root.glob("inspect-*"))),1)
+
+    def test_guard_blocks_before_copy(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve();source=root/"retained";source.mkdir()
+            with patch.object(r,"Book"),patch.object(r.physical,"_tree",return_value={"one":"abc"}), \
+                 patch.object(r,"_capacity"),patch.object(r,"_run",return_value=SimpleNamespace(returncode=0,stdout="")),patch.object(r.physical,"_copy") as copy:
+                with self.assertRaises(ValueError):r._inspect_copy(root,root,source,lambda:False)
+            copy.assert_not_called()
+
+    def test_no_physical_proof_blocks_before_live_verify(self):
+        doc={"sequence":12,"state":{"botVersion":"0.24.0"},
+             r.baseline.REPAIR_REOPEN_FIELD:{"repairWindow":"repair-0241-test","evidence":{"physicalBackupVerified":False}}}
+        with patch.object(r.baseline,"_private_root_file",return_value=b"fixture"), \
+             patch.object(r.baseline,"_checked_seal",return_value=doc), \
+             patch.object(r.baseline,"verify_active_baseline") as verify:
+            with self.assertRaises(ValueError):r._observe("repair-0241-test",lambda:True)
+            verify.assert_not_called()
+
+    def test_exact_physical_receipt_and_root_plan(self):
+        from a6_snapshot_backup import digest
+        receipt={"physicalManifestVerified":True,"restoreIsolated":True,"sourcePreserved":True,**r.backup.NO_AUTHORITY}
+        evidence={"physicalBackupVerified":True,"jvmShutdown":True,"physicalReceiptSha256":digest(receipt),**r.backup.NO_AUTHORITY}
+        doc={"sequence":12,"baselineSha256":"b"*64,"state":{"botVersion":"0.24.0"},
+             r.baseline.REPAIR_REOPEN_FIELD:{"repairWindow":"repair-0241-test","evidence":evidence}}
+        prior={"state":{"provenance":{}}}
+        checked={"verified":True,"baselineSha256":"b"*64,"currentJvm":r.IMAGE,"state":{"hold":"true"}}
+        plan={"jvmDigest":r.IMAGE,"system":"odisseu-m90-core","database":"core"}
+        with patch.object(r.baseline,"_private_root_file",return_value=b"fixture"), \
+             patch.object(r.baseline,"_checked_seal",return_value=doc), \
+             patch.object(r.baseline,"verify_active_baseline",return_value=checked), \
+             patch.object(r.baseline,"_repair_predecessor",return_value=(prior,b"prior")), \
+             patch.object(r.baseline,"_historical_success_root_binding",return_value=(plan,{},{})), \
+             patch.object(r,"Book") as book,patch.object(r.physical,"verify_physical_receipt",return_value=receipt):
+            book.return_value.read.side_effect=[{"kind":"intent"},{"journal":{},"exit":{}}]*2
+            self.assertEqual(r._observe("repair-0241-test",lambda:True),("b"*64,digest(receipt),r.backup.ROOT/"repair-0241-test"/"restore-isolated"))
+            evidence["physicalReceiptSha256"]="c"*64
+            with self.assertRaises(ValueError):r._observe("repair-0241-test",lambda:True)
+    def test_prior_uncertain_blocks_before_copy(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve()
+            (root/"inspect-leftover").mkdir()
+            with patch.object(r,"Book"),patch.object(r,"_run",return_value=SimpleNamespace(returncode=0,stdout="")), \
+                 patch.object(r.physical,"_tree") as tree:
+                with self.assertRaises(ValueError):r._inspect_copy(root,root,root/"source",lambda:True)
+            tree.assert_not_called()
+
+    def test_bounded_stdout(self):
+        import sys
+        self.assertEqual(r._run([sys.executable,"-c","print('ok')"]).stdout,"ok\n")
+        with self.assertRaises(ValueError):
+            r._run([sys.executable,"-c","print('x'*70000)"])
+
+    def test_nonroot_blocks_before_host(self):
+        with patch.object(r.os,"geteuid",return_value=1000),patch.object(r.os,"uname") as uname:
+            with self.assertRaises(ValueError):r.main("repair-0241-test",r.AUTH)
+            uname.assert_not_called()
+
+if __name__=="__main__":unittest.main()
