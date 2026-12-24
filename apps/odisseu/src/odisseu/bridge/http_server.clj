@@ -192,7 +192,8 @@
                              :maintenance-dir maintenance-dir
                              :maintenance-token maintenance-token
                              :before-resume! #(do (pokemon-schema/ensure-trainer-character! conn)
-                                                   (pokemon-schema/ensure-raid-capture-frambo-item! conn))
+                                                   (pokemon-schema/ensure-raid-capture-frambo-item! conn)
+                                                   (pokemon-schema/ensure-raid-capture-reference! conn))
                              ;; Audit read-only through the already-open writer connection.
                              ;; The route is maintenance-token protected and never creates a client.
                              :gym-audit! #(gym-audit/summarize (d/db conn)

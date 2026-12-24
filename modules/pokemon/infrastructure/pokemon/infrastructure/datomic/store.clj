@@ -41,6 +41,7 @@
             [pokemon.infrastructure.datomic.mission-queries :as mission-reads]
             [pokemon.infrastructure.datomic.mission-events :as mission-events]
             [pokemon.infrastructure.datomic.competitive-pvp :as competitive-events]
+            [pokemon.infrastructure.datomic.raid-capture-reference :as raid-ref]
             [pokemon.domain.competitive-pvp :as competitive-pvp]
             [pokemon.infrastructure.datomic.outbreak-captures :as outbreak-captures]
             [pokemon.infrastructure.datomic.mission-economy :as mission-economy]
@@ -1940,10 +1941,8 @@
           {:acao :skip-admin-block :chat-id chat-id :duplicate true}
           (throw ex))))))
 
-(defrecord DatomicTrainerStore [conn]
-  ports/PendingRaidCaptureStore
-  (pending-raid-captures [_ chat-id player-id save-id fence-generation agora]
-    (let [db (d/db conn)]
+(defn- pending-raid-captures-db
+  [db chat-id player-id save-id fence-generation agora]
       (->> (d/q '[:find ?rid
                   :in $ ?chat ?pk ?slot ?fence ?now
                   :where
@@ -1963,7 +1962,15 @@
            (map (comp #(load-raid db %) first))
            (filter #(raid-domain/captura-pendente? % player-id agora))
            (sort-by (juxt :captura-expira :raid-id))
-           vec)))
+           vec))
+
+(defrecord DatomicTrainerStore [conn]
+  ports/PendingRaidCaptureStore
+  (pending-raid-captures [_ chat-id player-id save-id fence-generation agora]
+    (let [db (d/db conn)]
+      (mapv (fn [r] (assoc r :capture-ordinal
+                             (raid-ref/ordinal db chat-id player-id save-id fence-generation (:raid-id r))))
+            (pending-raid-captures-db db chat-id player-id save-id fence-generation agora))))
   hunt-app/OutbreakCaptures
   (outbreak-capture-counts [_ window-start-ms]
     (outbreak-captures/counts-for-window conn window-start-ms))
@@ -4755,6 +4762,7 @@
                    :save-entity save-entity
                    :query-collection query-collection
                    :query-party-hp query-party-hp
+                   :pending-db pending-raid-captures-db
                    :pokemon-hp-status-tx pokemon-hp-status-tx}))))
             (catch Exception ex
               (let [dup (receipt-entity (d/db conn) operation-id)]

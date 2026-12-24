@@ -295,6 +295,10 @@
             (throw (erro-contrato "Mensagem sem identificador estável; comando não encaminhado.")))
         [subcomando acao] (str/split (str/trim (str/lower-case argumentos)) #"\s+")
         pokemon? (contains? #{"pk" "pokemon"} comando)
+        raid-capture? (and pokemon? (contains? #{"raid" "raide" "raids"} subcomando)
+                           (contains? #{"capturar" "fruta" "frambo" "fruta-dourada" "liberar" "soltar"}
+                                      (.resolveRaidSubcommand jvm-present (or acao ""))))
+        raid-quote? (and raid-capture? (true? (.-hasQuotedMsg message)))
         bug? (and pokemon? (= "bug" subcomando) (nil? acao))
         consulta-bug? (and pokemon? (or (= "bugs" subcomando)
                                         (and (= "bug" subcomando) (contains? #{"ver" "resolver" "res"} acao))))
@@ -310,6 +314,16 @@
             citada (when (and cita? (or bug? (empty? mencionados)))
                      (desempenho/medir! ctx "pokemon_citacao_whatsapp"
                        #(com-limite (fn [] (.getQuotedMessage message)) 2000 nil)))
+            raid-citada (when (and raid-quote? (fn? (.-getQuotedMessage message)))
+                          (desempenho/medir! ctx "pokemon_raid_citacao_whatsapp"
+                            #(com-limite (fn [] (.getQuotedMessage message)) 2000 nil)))
+            raid-refs (when (and raid-citada (true? (.-fromMe raid-citada))
+                                 (serializar-id (.-id raid-citada))
+                                 (= (chat-id message) (chat-id raid-citada)))
+                        (some-> (.resolvePanel raid-pending (chat-id message)
+                                              (or (.-author message) (.-from message))
+                                              (serializar-id (.-id raid-citada)))
+                                (js->clj :keywordize-keys true)))
             admin? (when consulta-bug?
                      (desempenho/medir! ctx "pokemon_admin_whatsapp"
                        #(bloqueio/autorizado? message)))]
@@ -320,6 +334,7 @@
                        (some-> contato .-number) "Alguém")
        :command (str comando (when-not (str/blank? argumentos) (str " " argumentos)))
        :context {:mentionedIds mencionados
+                 :raidCaptureQuote (when raid-quote? (assoc raid-refs :present true))
                  :quotedPlayerId (when citada (or (.-author citada) (.-from citada)))
                  :isAdmin (true? admin?)
                  :botVersion versao-bot
@@ -464,9 +479,21 @@
 
 (defn- entregar-envelope-jvm! [message ctx pedido envelope]
   (let [resposta (assoc (js->clj envelope :keywordize-keys true)
-                        :requestId (:requestId pedido))]
-    (entregar! nil (fn [conteudo opcoes] (.reply message conteudo nil opcoes))
-               ctx (str "jvm:" (:requestId pedido)) resposta)))
+                        :requestId (:requestId pedido))
+        panel (.panelForEnvelope raid-pending envelope)
+        enviar (fn [conteudo opcoes]
+                 (p/then (.reply message conteudo nil opcoes)
+                   (fn [sent]
+                     ;; Register only the actual successful outgoing message of
+                     ;; a typed capture envelope, never quoted/echoed text.
+                     (when (and panel sent (true? (.-fromMe sent))
+                                (= (:chatId pedido) (chat-id sent))
+                                (serializar-id (.-id sent))
+                                (= (.-text panel)
+                                   (if (string? conteudo) conteudo (.-caption opcoes))))
+                       (.rememberPanel raid-pending (serializar-id (.-id sent)) panel))
+                     sent)))]
+    (entregar! nil enviar ctx (str "jvm:" (:requestId pedido)) resposta)))
 
 (defn- envelope-jvm
   "Texto obrigatório; imagem e mentions opcionais. Efeitos vazios (não são TX Datomic)."
@@ -890,11 +917,22 @@
     #(.getActiveSave jvm #js {:chatId chat-id :playerId player-id :view "writer"})))
 
 (defn- escolher-captura-raid!
-  [data tokens prefix]
-  (let [choice (.select raid-pending data (clj->js (vec tokens)) prefix)]
+  [data tokens prefix pedido]
+  (let [choice (.select raid-pending data (clj->js (vec tokens)) prefix
+                        (clj->js (get-in pedido [:context :raidCaptureQuote])))]
     (when-let [erro (.-error choice)]
       (throw (erro-contrato erro)))
     choice))
+
+(defn- envelope-captura-raid
+  "Metadata privada para registrar a mensagem de captura após envio real."
+  ([pedido texto data refs] (envelope-captura-raid pedido texto data refs nil nil))
+  ([pedido texto data refs imagem] (envelope-captura-raid pedido texto data refs imagem nil))
+  ([pedido texto data refs imagem mentions]
+   (let [envelope (envelope-jvm pedido texto imagem mentions)
+         panel (.panelMetadata raid-pending (:chatId pedido) (:playerId pedido)
+                               (some-> data .-activeSaveId) (some-> data .-fenceGeneration) refs texto)]
+     (.attachPanel raid-pending envelope panel))))
 
 (defn- validar-captura-writer!
   "Se o save ativo mudou entre a leitura e o writer, nunca redirecionar."
@@ -929,15 +967,17 @@
               matching (some #(when (= (some-> data .-raid .-raidId)
                                          (some-> % .-raid .-raidId)) %) pendings)
               raw (.formatRaidStatus jvm-present data prefix)
-              texto (str (if matching (.scopeCommands raid-pending raw prefix matching) raw)
-                         (when (seq pendings)
-                           (str "\n\n" (.formatList raid-pending data prefix))))
+              texto (cond
+                      (and matching (> (count pendings) 1)) (.formatList raid-pending data prefix)
+                      matching (.scopeCommands raid-pending raw prefix matching)
+                      :else (str raw (when (seq pendings)
+                                      (str "\n\n" (.formatList raid-pending data prefix)))))
               present (.withRaidTurnMention jvm-present texto (.-raid data))]
-        (envelope-jvm pedido (.-text present) nil (js->clj (.-mentions present))))
+        (envelope-captura-raid pedido (.-text present) data (.refsForList raid-pending data) nil (js->clj (.-mentions present))))
 
       (contains? #{"capturas" "pendentes"} sub)
       (p/let [data (.getActiveRaid jvm #js {:chatId chat-id :playerId player-id})]
-        (envelope-jvm pedido (.formatList raid-pending data prefix)))
+        (envelope-captura-raid pedido (.formatList raid-pending data prefix) data (.refsForList raid-pending data)))
 
       (= "abrir" sub)
       (let [token (str/trim (str/join " " resto))]
@@ -1188,8 +1228,8 @@
                                                            prefix (.-raid data))})))
                             (.-raid data))]
             (let [midia (or egg-img img)
-                  resposta #(envelope-jvm pedido (append-trainer-level-ups (.-text present) data)
-                                          midia (js->clj (or (.-mentions present) #js [])))]
+                  resposta #(envelope-captura-raid pedido (append-trainer-level-ups (.-text present) data)
+                                          ativo (.refsForRaid raid-pending (.-raid data)) midia (js->clj (or (.-mentions present) #js [])))]
               (if autorizado?
                 (desempenho/medir! ctx
                   (cond texto? "pokemon_jvm_raid_ab_texto"
@@ -1202,7 +1242,7 @@
       (contains? #{"frambo" "fruta" "fruta-dourada"} sub)
       (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
                            #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              choice (escolher-captura-raid! raid-data resto prefix)
+              choice (escolher-captura-raid! raid-data resto prefix pedido)
               entry (.-entry choice)
               raid (.-raid entry)
               _ (when-not (every? #{"frambo" "framb" "razz"} (array-seq (.-tokens choice)))
@@ -1225,28 +1265,31 @@
               raid-ui (desempenho/medir! ctx "pokemon_jvm_raid_active"
                          #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
               selected (.select raid-pending raid-ui #js [(.-code entry)] prefix)]
-        (envelope-jvm pedido
-                      (if-let [next-entry (.-entry selected)]
-                        (.scopeCommands raid-pending
-                          (.formatRaidCaptureUi jvm-present
-                            (.scoped raid-pending raid-ui next-entry) prefix
-                            #js {:afterFrambo true}) prefix next-entry)
-                        (str "🍓 Frambo preparada. Consulte novamente as capturas."
-                             "\n" (.formatList raid-pending raid-ui prefix)))))
+        (let [next-entry (.-entry selected)]
+          (envelope-captura-raid pedido
+                        (if next-entry
+                          (.scopeCommands raid-pending
+                            (.formatRaidCaptureUi jvm-present
+                              (.scoped raid-pending raid-ui next-entry) prefix
+                              #js {:afterFrambo true}) prefix next-entry)
+                          (str "🍓 Frambo preparada. Consulte novamente as capturas."
+                               "\n" (.formatList raid-pending raid-ui prefix)))
+                        raid-ui (if next-entry (.refsForEntry raid-pending next-entry)
+                                    (.refsForList raid-pending raid-ui)))))
 
       (= "capturar" sub)
       (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
                            #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              choice (escolher-captura-raid! raid-data resto prefix)
+              choice (escolher-captura-raid! raid-data resto prefix pedido)
               entry (.-entry choice)
               raid (.-raid entry)
               tokens (vec (array-seq (.-tokens choice)))]
         (if (empty? tokens)
-          (envelope-jvm pedido
+          (envelope-captura-raid pedido
                         (.scopeCommands raid-pending
                           (.formatRaidCaptureUi jvm-present
                             (.scoped raid-pending raid-data entry) prefix)
-                          prefix entry))
+                          prefix entry) raid-data (.refsForEntry raid-pending entry))
           (let [tokens (->> tokens (map str) (remove str/blank?) vec)
                 frambo? (boolean (some #(contains? #{"frambo" "framb" "razz"}
                                                    (str/lower-case %))
@@ -1284,17 +1327,17 @@
                                    :capturou (boolean (.-capturou data))
                                    :fugiu false
                                    :pokemon (.-chefe data)}))]
-              (envelope-jvm pedido
+              (envelope-captura-raid pedido
                             (.scopeCommands raid-pending
                               (append-trainer-level-ups
                                (.formatRaidCapture jvm-present data prefix) data)
-                              prefix entry) img)))))
+                              prefix entry) raid-data (.refsForEntry raid-pending entry) img)))))
 
       
       (or (= "liberar" sub) (= "libera" sub) (= "soltar" sub))
       (p/let [raid-data (desempenho/medir! ctx "pokemon_jvm_raid_active"
                            #(.getActiveRaid jvm #js {:chatId chat-id :playerId player-id}))
-              choice (escolher-captura-raid! raid-data resto prefix)
+              choice (escolher-captura-raid! raid-data resto prefix pedido)
               entry (.-entry choice)
               raid (.-raid entry)
               _ (when (seq (array-seq (.-tokens choice)))
@@ -4259,7 +4302,7 @@
          (-> (p/let [pedido (contexto-pedido message comando argumentos)
                      http (cliente!)
                      resposta (desempenho/medir! ctx "pokemon_http"
-                                #(.command http (clj->js pedido)))
+                                #(.command http (clj->js (update pedido :context dissoc :raidCaptureQuote))))
                      resposta (js->clj resposta :keywordize-keys true)
                      _ (when-not (= (:requestId pedido) (:requestId resposta))
                          (throw (erro-contrato "requestId Pokémon divergente.")))

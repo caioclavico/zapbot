@@ -16,7 +16,8 @@
             [pokemon.domain.raid-auto :as raid-auto]
             [pokemon.domain.battle-idle :as battle-idle]
             [pokemon.infrastructure.datomic.battle-idle-store :as battle-idle-store]
-            [pokemon.infrastructure.datomic.economy-store :as economy-store]))
+            [pokemon.infrastructure.datomic.economy-store :as economy-store]
+            [pokemon.infrastructure.datomic.raid-capture-reference :as raid-ref]))
 (defn- renorm-poke
   "Reaplica slim/normalização ao carregar snapshot (golpes string-key → UI válida)."
   [p]
@@ -968,7 +969,7 @@
 (defn build-attack-tx
   [{:keys [db save writer-ctx request raid
            apply-pokemon-xp-tx save-entity query-collection
-           query-party-hp pokemon-hp-status-tx]}]
+           query-party-hp pokemon-hp-status-tx pending-db]}]
   (let [player-id (:player-id writer-ctx)
         part (get-in raid [:participantes player-id])
         _ (raid/assert-participant-fence! part writer-ctx)
@@ -1071,7 +1072,9 @@
                  (or hp-sync [])
                  (or clear-ptr [])
                  (or turn-retract []))]
-    {:tx (into (vec raid-tx) (mapcat :tx reward-bundles))
+    {:tx (into (into (vec raid-tx) (mapcat :tx reward-bundles))
+               (when (and pay-rewards? (= reward-outcome :vitoria))
+                 (raid-ref/victory-txs db raid' agora pending-db)))
      :result {:operation-id operation-id
               :duplicate false
               :dano (:dano outcome)

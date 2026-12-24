@@ -12,7 +12,11 @@
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.errors :as err]
             [pokemon.domain.raid :as raid]
-            [pokemon.infrastructure.datomic.store :as store]))
+            [pokemon.infrastructure.datomic.store :as store]
+            [pokemon.infrastructure.datomic.schema :as schema]
+            [pokemon.infrastructure.datomic.raid-capture-reference :as raid-ref]
+            [pokemon.infrastructure.http.bridge :as bridge]
+            [pokemon.tests.missions-a431-test :as fixture]))
 
 (defn- fresh!
   []
@@ -198,3 +202,93 @@
     (is (= (dec gold) (qty s chat "ash" "fruta-dourada")))
     (is (= fruta (qty s chat "ash" "fruta")))
     (is (= "nova-gold" (:raid-id (raid-app/active-raid s chat))))))
+
+(deftest ordinais-permanecem-na-coorte-ate-ultima-captura
+  (let [[s conn] (fresh!) chat "ordinal-chat" t0 1000
+        read-pending #(mapv (juxt (comp :raid-id :raid) :capture-ordinal)
+                            (:capturas-pendentes (reads/active-raid s chat "ash" {:agora-ms %})))
+        win (fn [rid now] (open! s chat rid now) (win! s conn chat rid now))
+        release (fn [rid now] (tx/raid-release! s (merge (writer s chat "ash" (str rid "-release") now)
+                                                  {:raid-id rid})))]
+    (boot! s chat "ash")
+    (win "first" t0)
+    (win "second" (+ t0 10))
+    (win "third" (+ t0 20))
+    (is (= [["first" 1] ["second" 2] ["third" 3]] (read-pending (+ t0 24))))
+    (let [server (bridge/start! {:store s :port 0 :token "test-ordinal"})]
+      (try
+        (let [[status body] (fixture/http (:base-url server)
+                                           "/v1/raids/active?chatId=ordinal-chat&playerId=ash&agoraMs=1024"
+                                           "GET" nil "test-ordinal")]
+          (is (= 200 status))
+          (is (= [1 2 3] (mapv #(get % "captureOrdinal")
+                                (get-in body ["data" "capturasPendentes"]))))
+          (is (every? #(nil? (get % "cohort")) (get-in body ["data" "capturasPendentes"]))))
+        (finally (bridge/stop! server))))
+    (release "first" (+ t0 25))
+    (is (= [["second" 2] ["third" 3]] (read-pending (+ t0 26))))
+    (release "third" (+ t0 27))
+    (win "fourth" (+ t0 30))
+    (is (= [["second" 2] ["fourth" 4]] (read-pending (+ t0 34))))
+    (release "fourth" (+ t0 35))
+    (release "second" (+ t0 36))
+    (win "new-cohort" (+ t0 40))
+    (is (= [["new-cohort" 1]] (read-pending (+ t0 44))))
+    (is (= 5 (ffirst (d/q '[:find (count ?e) :where [?e :raid-capture-ref/key _]] (d/db conn)))))))
+
+(deftest atualizacao-com-capturas-legadas-nao-inventa-numeros
+  (let [[s conn] (with-redefs [schema/migration-files
+                               (remove #(re-find #"045-raid-capture-reference" %) schema/migration-files)]
+                   (fresh!))
+        chat "legacy-ordinal" t0 1000
+        pending #(mapv (juxt (comp :raid-id :raid) :capture-ordinal)
+                       (:capturas-pendentes (reads/active-raid s chat "ash" {:agora-ms %})))
+        win (fn [rid now] (open! s chat rid now) (win! s conn chat rid now))
+        release (fn [rid now] (tx/raid-release! s (merge (writer s chat "ash" (str rid "-release") now)
+                                                  {:raid-id rid})))]
+    (boot! s chat "ash")
+    (is (false? (raid-ref/installed? (d/db conn))))
+    (win "pre-migration" t0)
+    (is (= [["pre-migration" nil]] (pending (+ t0 4))))
+    (schema/ensure-raid-capture-reference! conn)
+    (let [db-t (:t (d/db conn))]
+      (schema/ensure-raid-capture-reference! conn)
+      (is (= db-t (:t (d/db conn)))))
+    (is (= [["pre-migration" nil]] (pending (+ t0 4))))
+    (win "during-legacy" (+ t0 10))
+    (is (= [["pre-migration" nil] ["during-legacy" nil]] (pending (+ t0 14))))
+    (release "pre-migration" (+ t0 15))
+    (release "during-legacy" (+ t0 16))
+    (win "first-modern" (+ t0 20))
+    (is (= [["first-modern" 1]] (pending (+ t0 24))))))
+
+(deftest fechamento-concorrente-com-vitoria-nao-reutiliza-coorte
+  (let [[s conn] (fresh!) chat "race-ordinal" t0 1000]
+    (boot! s chat "ash")
+    (open! s chat "first-race" t0)
+    (win! s conn chat "first-race" t0)
+    (let [t1 (+ t0 10) rid "second-race" now (+ t1 3)]
+      (open! s chat rid t1)
+      (tx/join-raid! s (merge (writer s chat "ash" "race-join" (+ t1 1))
+                              {:raid-id rid :collection-index 0}))
+      (tx/start-raid! s (merge (writer s chat "ash" "race-start" (+ t1 2)) {:raid-id rid}))
+      (d/transact conn {:tx-data [[:db/add [:raid/id rid] :raid/hp-chefe 1]]})
+      (let [gate (promise)
+            attack-request (merge (writer s chat "ash" "race-win" now)
+                                  {:raid-id rid :expected-turn-index 0 :move-index 0
+                                   :rng {:accuracy 0 :raid-damage-var 15}})
+            release-request (merge (writer s chat "ash" "race-release" now)
+                                   {:raid-id "first-race"})
+            a (future @gate (tx/raid-attack! s attack-request))
+            b (future @gate (tx/raid-release! s release-request))]
+        (deliver gate true)
+        (is (:venceu (deref a 15000 {})))
+        (is (:liberou (deref b 15000 {})))
+        (is (:duplicate (tx/raid-attack! s attack-request)))
+        (is (:duplicate (tx/raid-release! s release-request)))
+        (let [pending (:capturas-pendentes (reads/active-raid s chat "ash" {:agora-ms (inc now)}))]
+          (is (= [rid] (mapv (comp :raid-id :raid) pending)))
+          ;; Exactly one serialized order is legitimate: close-before-win
+          ;; starts a new cohort, win-before-close preserves ordinal #2.
+          (is (contains? #{1 2} (:capture-ordinal (first pending)))))
+        (is (= 2 (ffirst (d/q '[:find (count ?e) :where [?e :raid-capture-ref/key _]] (d/db conn)))))))))

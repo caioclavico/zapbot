@@ -17,11 +17,11 @@
           render-orig (.-renderCaptureBall http/jvm-media)
           calls (atom [])
           replies (atom [])
-          old #js {:raid #js {:raidId "id-antiga" :fase "vitoria"
+          old #js {:captureOrdinal 1 :raid #js {:raidId "id-antiga" :fase "vitoria"
                               :capturaPendente true :capturaExpira 60000
                               :chefe #js {:nome "Onix"}}
                    :capturaUi #js {:bolas #js {"ultra-bola" 2} :tentativas 0}}
-          old2 #js {:raid #js {:raidId "id-segunda" :fase "vitoria"
+          old2 #js {:captureOrdinal 2 :raid #js {:raidId "id-segunda" :fase "vitoria"
                                :capturaPendente true :capturaExpira 80000
                                :chefe #js {:nome "Lapras"}}
                     :capturaUi #js {:bolas #js {"ultra-bola" 2} :tentativas 1}}
@@ -33,14 +33,23 @@
                             :activeSaveId "a" :fenceGeneration 4 :agora 1000})
           entry (aget (.entries pending (data)) 0)
           code (.-code entry)
-          do-cmd (fn [id args]
+          sent-ids (atom {})
+          quoted (fn [body from-me? chat & [override-id]] #js {:fromMe from-me? :to chat
+                                                  :id #js {:_serialized (or override-id (get @sent-ids body))}
+                                                  :body body})
+          do-cmd (fn [id args & [quote player]]
                    (http/executar
-                    #js {:id #js {:_serialized id} :from "g@g.us" :author "ash@lid"
+                    #js {:id #js {:_serialized id} :from "g@g.us" :author (or player "ash@lid")
+                         :hasQuotedMsg (boolean quote)
+                         :getQuotedMessage (fn [] (p/resolved quote))
                          :mentionedIds #js []
                          :reply (fn [payload _ opts]
-                                  (swap! replies conj
-                                         (if (string? payload) payload (.-caption opts)))
-                                  (p/resolved nil))}
+                                  (let [body (if (string? payload) payload (.-caption opts))
+                                        sent-id (str "bot-" id "-" (count @replies))]
+                                    (swap! replies conj body)
+                                    (swap! sent-ids assoc body sent-id)
+                                    (p/resolved #js {:id #js {:_serialized sent-id}
+                                                     :fromMe true :to "g@g.us"})))}
                     "pk" args))]
       (reset! http/entregas {})
       (set! http/jvm-configurado? (constantly true))
@@ -60,28 +69,54 @@
       (-> (p/let [_ (do-cmd "status" "raid")
                   _ (is (re-find #"Pikachu" (last @replies)))
                   _ (is (re-find #"Capturas de raids pendentes" (last @replies)))
-                  _ (do-cmd "ambiguous" "raid capturar 3")
+                  panel (last @replies)
+                  _ (is (re-find #"Lapras #2" panel))
+                  _ (is (re-find #"Onix" panel))
+                  _ (do-cmd "untrusted-short" "raid capturar 3 #2")
                   _ (is (empty? @calls))
                   _ (is (re-find #"Lapras" (last @replies)))
+                  _ (do-cmd "foreign-quote" "raid fruta #2" (quoted panel true "other@g.us"))
+                  _ (do-cmd "nonbot-quote" "raid liberar #2" (quoted panel false "g@g.us"))
+                  _ (do-cmd "forged-echo" "raid fruta #2" (quoted panel true "g@g.us" "unregistered-echo"))
+                  _ (do-cmd "wrong-player" "raid fruta #2" (quoted panel true "g@g.us") "misty@lid")
+                  _ (is (empty? @calls))
+                  _ (do-cmd "short" "raid capturar 3 #2" (quoted panel true "g@g.us"))
+                  _ (is (= [:cap "id-segunda" "3" "short:raid-cap:selected:3"] (last @calls)))
                   _ (do-cmd "select" (str "raid capturar " code))
-                  _ (is (.includes (last @replies) (str "raid capturar 3 " code)))
-                  _ (do-cmd "cap" (str "raid capturar 3 " code))
+                  _ (is (.includes (last @replies) "raid capturar 3"))
+                  _ (do-cmd "cap" "raid capturar 3")
                   _ (is (= [:cap "id-antiga" "3" "cap:raid-cap:selected:3"] (last @calls)))
-                  _ (is (.includes (last @replies) (str "raid capturar 1|2|3 " code)))
+                  _ (is (.includes (last @replies) "raid capturar 1|2|3"))
                   _ (do-cmd "prepare" (str "raid fruta " code))
                   _ (is (= [:frambo "id-antiga" "fruta"] (last @calls)))
-                  _ (is (.includes (last @replies) (str "raid capturar 3 " code)))
+                  _ (is (.includes (last @replies) "raid capturar 3"))
                   _ (do-cmd "prepare-gold" (str "raid fruta-dourada " code))
                   _ (is (= [:frambo "id-antiga" "fruta-dourada"] (last @calls)))
                   _ (do-cmd "release" (str "raid liberar " code))
                   _ (is (= [:release "id-antiga"] (last @calls)))
                   _ (reset! list* [old2])
-                  _ (do-cmd "default" "raid capturar 1")
-                  _ (is (= [:cap "id-segunda" "1" "default:raid-cap:selected:1"] (last @calls)))
+                  _ (do-cmd "default-rejected" "raid capturar 1")
+                  _ (is (= 5 (count @calls)))
+                  _ (do-cmd "old-first" "raid capturar 1" (quoted panel true "g@g.us"))
+                  _ (is (= 5 (count @calls)))
+                  _ (do-cmd "second" "raid capturar 1 #2" (quoted panel true "g@g.us"))
+                  _ (is (= [:cap "id-segunda" "1" "second:raid-cap:selected:1"] (last @calls)))
                   _ (reset! rev 5)
-                  _ (do-cmd "stale" "raid capturar 1")]
-            (is (= 5 (count @calls)))
-            (is (re-find #"save ativo mudou" (last @replies))))
+                  _ (do-cmd "stale" "raid capturar 1 #2" (quoted panel true "g@g.us"))
+                  _ (is (= 6 (count @calls)))
+                  _ (is (re-find #"save ativo mudou" (last @replies)))
+                  _ (reset! rev 4)
+                  _ (reset! list* [#js {:captureOrdinal 1
+                                        :raid #js {:raidId "coorte-nova" :fase "vitoria" :capturaPendente true}}
+                                   #js {:captureOrdinal 2
+                                        :raid #js {:raidId "coorte-nova-segunda" :fase "vitoria" :capturaPendente true}}])
+                  _ (do-cmd "old-cohort" "raid fruta-dourada #2" (quoted panel true "g@g.us"))
+                  _ (is (= 6 (count @calls)))
+                  _ (do-cmd "status-new" "raid capturas")
+                  new-panel (last @replies)
+                  _ (do-cmd "new-cohort" "raid fruta-dourada #2" (quoted new-panel true "g@g.us"))]
+            (is (= 7 (count @calls)))
+            (is (= [:frambo "coorte-nova-segunda" "fruta-dourada"] (last @calls))))
           (p/catch (fn [e] (is false (str e))))
           (p/finally (fn []
                        (set! http/jvm-configurado? config-orig)

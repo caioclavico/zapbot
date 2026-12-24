@@ -988,7 +988,8 @@
                        (when (eligible? raid0) [raid0])))
         pendings (mapv (fn [r]
                          (let [r-dto (raid-dto r player-id agora)]
-                           {:raid r-dto :captura-ui (raid-capture-ui r-dto inv)}))
+                           (cond-> {:raid r-dto :captura-ui (raid-capture-ui r-dto inv)}
+                             (:capture-ordinal r) (assoc :capture-ordinal (:capture-ordinal r)))))
                        (filter eligible? candidates))]
     {:chat-id chat-id
      :player-id player-id
