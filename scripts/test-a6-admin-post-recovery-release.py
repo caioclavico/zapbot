@@ -2006,6 +2006,26 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             self.assertTrue(baseline.verify_active_baseline(**verify_args)["verified"])
             self.assertTrue(baseline.reseal_baseline(**auth)["idempotent"])
             self.assertEqual(host.active_baseline.read_bytes(),active)
+            # Same current pair after a verified normal-success maintenance,
+            # with the original completed deploy provenance still intact.
+            host.containers["8"*64]["State"]["StartedAt"]="2026-12-23T10:00:00Z"
+            before_snapshot=json.loads(active)
+            source_evidence={"maintenanceWindow":"cold-normal-fixture","completedWindow":w,
+                "priorBaselineSha256":before_snapshot["baselineSha256"],
+                "liveContainers":{"node":"7"*64,"jvm":"8"*64},"attemptSha256":"d"*64,
+                "reopenJournalSha256":"e"*64,"snapshotProofSha256":"f"*64}
+            import a6_snapshot_window_host as snapshot_host
+            with patch.object(snapshot_host,"completed_snapshot_reopen_check",return_value=source_evidence):
+                with self.assertRaises(baseline.BaselineError):
+                    baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_SNAPSHOT_AUTHORIZATION,
+                        snapshot_window="cold-normal-fixture",**{k:v for k,v in common.items() if k!="expected_topology"})
+                snapshot_result=baseline.reseal_completed_after_snapshot(
+                    authorization=baseline.NORMAL_SUCCESS_SNAPSHOT_AUTHORIZATION,normal_success=True,
+                    snapshot_window="cold-normal-fixture",**{k:v for k,v in common.items() if k!="expected_topology"})
+                self.assertTrue(snapshot_result["sealed"])
+                self.assertTrue(baseline.verify_active_baseline(**verify_args)["verified"])
+                active=host.active_baseline.read_bytes()
+                self.assertEqual(json.loads(active)["completedSnapshotReopen"]["evidence"],source_evidence)
             # The next deployment may succeed through the same typed route;
             # historical proof verification cannot call old LIVE checks.
             w2="gha-34567"

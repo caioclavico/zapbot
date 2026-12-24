@@ -182,10 +182,21 @@ def _require_historical_completion(destination,seal,*,issuing_claim=None):
              "fresh_snapshot_historical_claim_unverified")
         return
     extra=book.read("completed-recovery-additional-holder-final.json")
-    need(type(final) is dict and type(extra) is dict
-         and final=={"claimSha256":claim,"snapshotProofSha256":seal["proof"],
-                    "additionalHolderProofSha256":digest(extra)},
-         "fresh_snapshot_historical_completion_unverified")
+    claim_record=book.read("completed-recovery-postsubmit-claim.json")
+    intent=book.read("completed-recovery-maintenance-intent.json")
+    normal=(type(claim_record) is dict and claim_record.get("kind")=="odisseu-a6-sealed-reopened-normal-deploy-v1")
+    if normal:
+        need(type(intent) is dict and intent.get("kind")=="odisseu-a6-completed-deploy-maintenance-v1"
+             and "additional" not in intent and extra is None
+             and final=={"claimSha256":claim,"snapshotProofSha256":seal["proof"]},
+             "fresh_snapshot_historical_completion_unverified")
+    else:
+        need(type(claim_record) is dict and claim_record.get("kind")=="odisseu-a6-sealed-reopened-recovery-v1"
+             and type(intent) is dict and intent.get("kind")=="odisseu-a6-completed-recovery-maintenance-v1"
+             and type(final) is dict and type(extra) is dict
+             and final=={"claimSha256":claim,"snapshotProofSha256":seal["proof"],
+                        "additionalHolderProofSha256":digest(extra)},
+             "fresh_snapshot_historical_completion_unverified")
 
 
 def require_committed_selection(backup_root, volume, proof, *, failed_window=None, completed_window=None):

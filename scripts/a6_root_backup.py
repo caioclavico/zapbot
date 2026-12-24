@@ -358,6 +358,10 @@ def cli(argv=None):
         print(json.dumps(result))
         return 0
     completed_actions = {
+        '--snapshot-proof-begin-normal-success': 'begin-normal-success',
+        '--snapshot-proof-park-normal-success': 'park-normal-success',
+        '--snapshot-proof-return-normal-success-names': 'return-normal-success-names',
+        '--snapshot-proof-finish-normal-sealed-reopened': 'finish-normal-sealed-reopened',
         '--snapshot-proof-begin-completed': 'begin-completed',
         '--snapshot-proof-begin-completed-both': 'begin-completed-both',
         '--snapshot-proof-begin-completed-diagnostic': 'begin-completed-diagnostic',
@@ -372,7 +376,7 @@ def cli(argv=None):
             # Explicit root-only maintenance authorization; no deploy dispatch.
             result = snapshot_host_main(args[1], action=completed_actions[args[0]], authorization=args[2])
         except (ProductionBackupError, DeployError, OSError, KeyError, TypeError, ValueError) as exc:
-            reason = str(exc) if args[0] == '--snapshot-proof-finish-sealed-reopened' else ''
+            reason = str(exc) if args[0] in ('--snapshot-proof-finish-sealed-reopened','--snapshot-proof-finish-normal-sealed-reopened') else ''
             if not re.fullmatch(r'snapshot_[a-z0-9_]{2,90}',reason):
                 reason = 'snapshot_completed_begin_refused'
             print('backup_admin_blocked '+reason, file=sys.stderr)

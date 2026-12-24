@@ -42,6 +42,7 @@ POLICY = "policy.json"
 PUBLIC_KEY = "restore-verifier-public.pem"
 REENROLL_AUTH = "autorizar-reinscrever-politica-snapshot-geracao-a6"
 REENROLL_POSTSUBMIT_AUTH = "autorizar-reinscrever-politica-snapshot-selado-reaberto-a6"
+REENROLL_NORMAL_POSTSUBMIT_AUTH = "autorizar-reinscrever-politica-snapshot-deploy-normal-reaberto-a6"
 HISTORY_KIND = "odisseu-a6-snapshot-source-policy-renewal-v1"
 
 
@@ -203,7 +204,9 @@ def _completed_baseline(operator_uid,*,historical_baseline=None):
     provenance = baseline.get("state", {}).get("provenance") or {}
     need((baseline.get("verified") is True if historical_baseline is None
           else baseline.get("historicalPolicyPrerequisiteVerified") is True)
-         and provenance.get("kind") == "canonical-completed-recovery-v1"
+         and (provenance.get("kind") == "canonical-completed-recovery-v1" or
+              provenance.get("kind") == "canonical-completed-deploy-v1" and
+              (historical_baseline is None or historical_baseline.get("normalSuccessPolicyPrerequisite") is True))
          and HASH.fullmatch(str(baseline.get("baselineSha256", ""))), "snapshot_policy_baseline_unverified")
     raw = _read_private(WINDOW_STATE / "a6-window-checkpoint.json", operator_uid)
     value = json.loads(raw)
@@ -260,7 +263,7 @@ def _observe(policy, operator_uid,*,postsubmit=None):
             **({"sealedReopenedPolicyPrerequisite":postsubmit_evidence} if postsubmit_evidence is not None else {})}
 
 
-def _observe_sealed_reopened_policy(policy,window,restore_id,verifier_id):
+def _observe_sealed_reopened_policy(policy,window,restore_id,verifier_id,normal_success=False):
     """Only prerequisite for changing generation, NOT a baseline seal or snapshot proof."""
     from a6_operational_baseline import (ACTIVE_BASELINE,_private_root_file,_checked_seal,
                                        _snapshot_reopened_state,observe_validated_state)
@@ -270,12 +273,14 @@ def _observe_sealed_reopened_policy(policy,window,restore_id,verifier_id):
     from a6_restore_disk_observation import RESTORE_DISK,disk_observation
     prior=_checked_seal(_private_root_file(ACTIVE_BASELINE))
     current=observe_validated_state(expected_topology="canonical")
-    _snapshot_reopened_state(prior,current)
+    _snapshot_reopened_state(prior,current,normal_success=normal_success)
     need((current.get("approvedAnnouncement") or {}).get("groupCount",0)>=1,
          "snapshot_policy_baseline_unverified")
     destination=backup_window(BACKUP_ROOT,window)
     provider=SnapshotOperationRead(VM["project"],VM["zone"])
     h=_historical_snapshot_state(destination,prior,current,provider,policy["sourceDisk"],require_report=False)
+    need((h["intent"].get("kind")=="odisseu-a6-completed-deploy-maintenance-v1")==normal_success,
+         "snapshot_policy_postsubmit_origin_mismatch")
     # IAM read preflight on the *exact existing* resources before the signed
     # report is generated; identity and snapshot chain cannot be inferred.
     from a6_production_backup import ProductionBackupError
@@ -303,7 +308,8 @@ def _observe_sealed_reopened_policy(policy,window,restore_id,verifier_id):
               "witnessSha256":sha(wire(h["witness"])),"recordsSha256":h["recordsSha256"],
               "snapshotId":h["snapshot"]["id"],"sourceDiskId":h["operation"]["sourceDiskId"],
               "restoreDiskId":restore_id,"verifierInstanceId":verifier_id}
-    return {"historicalPolicyPrerequisiteVerified":True,"baselineSha256":prior["baselineSha256"],"state":current},evidence
+    return {"historicalPolicyPrerequisiteVerified":True,"baselineSha256":prior["baselineSha256"],"state":current,
+            **({"normalSuccessPolicyPrerequisite":True} if normal_success else {})},evidence
 
 
 def _replace_policy(policy_dir, new_data, prior_raw, owner, stable):
@@ -370,10 +376,13 @@ def _reenroll_locked(policy_dir, *, owner, observe, stable, key_hash):
 def reenroll_snapshot_policy(*, authorization):
     """Protected root entrypoint; never accepts paths, disk, generation or key."""
     postsubmit=None
-    if isinstance(authorization,str) and authorization.startswith(REENROLL_POSTSUBMIT_AUTH+":"):
-        match=re.fullmatch(re.escape(REENROLL_POSTSUBMIT_AUTH)+r":(cold-[A-Za-z0-9_-]{1,58}):([0-9]{1,32}):([0-9]{1,32})",authorization)
-        need(match is not None,"snapshot_policy_authorization_invalid")
-        postsubmit=match.groups()
+    if isinstance(authorization,str):
+        for prefix in (REENROLL_POSTSUBMIT_AUTH,REENROLL_NORMAL_POSTSUBMIT_AUTH):
+            if authorization.startswith(prefix+":"):
+                match=re.fullmatch(re.escape(prefix)+r":(cold-[A-Za-z0-9_-]{1,58}):([0-9]{1,32}):([0-9]{1,32})",authorization)
+                need(match is not None,"snapshot_policy_authorization_invalid")
+                postsubmit=(*match.groups(),prefix==REENROLL_NORMAL_POSTSUBMIT_AUTH)
+                break
     need(os.geteuid() == 0 and (authorization == REENROLL_AUTH or postsubmit is not None), "snapshot_policy_authorization_invalid")
     operator = pwd.getpwnam("caioclavico")
     _trusted_parent(POLICY_DIR.parent)
