@@ -1,6 +1,11 @@
 # Versões do Odisseu
 
-## 0.24.0 — candidata, ainda não publicada
+## 0.24.1 — candidata, ainda não publicada
+
+- Moderação: `!ban` reconhece os identificadores PN e LID da sessão do próprio Odisseu, inclusive quando o grupo utiliza LID; preserva a verificação de administrador e a confirmação da remoção.
+- Pokémon: as missões dos eventos temáticos exibem o objetivo abaixo do nome, quando são diferentes, e mantêm progresso, recompensas e comandos de resgate.
+
+## 0.24.0 — publicada
 
 - Pokémon: ovos com progresso suficiente voltam a chocar automaticamente, inclusive após interrupções, sem duplicar a entrega.
 - Poção e Poção Máxima funcionam no turno de batalha de ginásio NPC; `!pk cura` usa o item de cura de status apropriado, sem recuperar HP gratuitamente.
