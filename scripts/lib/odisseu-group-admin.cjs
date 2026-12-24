@@ -74,6 +74,43 @@ async function checkRole(chat, client, id) {
   return ids ? (roleFor(chat.participants, ids) ?? unavailable) : unavailable;
 }
 
+// ClientInfo.wid deliberately picks PN before LID, but WhatsApp groups
+// may address this very session by LID. A contact lookup for one's own
+// account can be absent. Read both identities from the current authenticated
+// page (the same accessor used by the pinned client's sendMessage).
+async function currentSelfIds(client, cached) {
+  const page = client?.pupPage;
+  if (typeof page?.evaluate !== 'function') return null;
+  const self = await bounded(() => page.evaluate(() => {
+    const me = window.require('WAWebUserPrefsMeUser');
+    const asWid = wid => wid == null ? null : {
+      _serialized: wid._serialized, user: wid.user, server: wid.server,
+    };
+    return {pn: asWid(me.getMaybeMePnUser()), lid: asWid(me.getMaybeMeLidUser())};
+  }), 900);
+  if (!self || !Object.hasOwn(self, 'pn') || !Object.hasOwn(self, 'lid')) return null;
+  const pn = serial(self.pn), lid = serial(self.lid);
+  if ((self.pn != null && (!identity(pn) || !pn.endsWith('@c.us')))
+      || (self.lid != null && (!identity(lid) || !lid.endsWith('@lid')))) return inconsistent;
+  const ids = new Set([pn, lid].filter(identity));
+  if (!ids.size) return null;
+  // Do not turn a cached ID for a different session into a permission.
+  if (identity(cached) && !ids.has(cached)) return inconsistent;
+  return ids;
+}
+
+async function checkBotRole(chat, client, ownId) {
+  const direct = identity(ownId) ? roleFor(chat.participants, new Set([ownId])) : null;
+  // A current denial or contradiction is final; never reopen via aliases.
+  if (direct === notAdmin || direct === inconsistent) return direct;
+  const ids = await currentSelfIds(client, ownId);
+  if (ids === inconsistent) return inconsistent;
+  if (ids) return roleFor(chat.participants, ids) ?? unavailable;
+  // Retain the existing exact ID/official contact-map behavior when the
+  // page accessor is unavailable, rather than guessing any equivalence.
+  return checkRole(chat, client, ownId);
+}
+
 // Uses the same refresh primitive that the installed WhatsApp client uses
 // for group operations. No contact scan and no stale allow-list fallback.
 async function refreshedGroup(client, id, independent = false) {
@@ -126,7 +163,7 @@ async function inspectGroupAdmin(message, options = {}) {
   if (actor === inconsistent) return {actor: unavailable, bot: unavailable, chat: null};
   if (actor === notAdmin) return {actor, bot: unavailable, chat};
   let bot = chat && options.checkBot
-    ? await checkRole(chat, message.client, ownId) : unavailable;
+    ? await checkBotRole(chat, message.client, ownId) : unavailable;
   // A negação atual ou metadados contraditórios não podem virar autorização
   // por consulta alternativa. Apenas falta de confirmação permite refresh.
   if (bot === inconsistent) return {actor, bot: unavailable, chat: null};
@@ -139,7 +176,7 @@ async function inspectGroupAdmin(message, options = {}) {
     // Preserve a real GroupChat instance for moderation methods when requested.
     if (!chat && options.checkBot) chat = await currentGroup(message, id);
     if (options.checkBot && !chat) return {actor, bot: unavailable, chat: null};
-    bot = options.checkBot && bot !== notAdmin ? await checkRole(fresh, message.client, ownId) : bot;
+    bot = options.checkBot && bot !== notAdmin ? await checkBotRole(fresh, message.client, ownId) : bot;
     if (bot === inconsistent) bot = unavailable;
     return {actor, bot, chat: chat ?? fresh, participants: fresh.participants};
   }
