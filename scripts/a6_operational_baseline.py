@@ -1334,6 +1334,10 @@ def _check_snapshot_reopen_evidence(snapshot_window: str, prior: dict, evidence:
     other = {"diagnosticReceiptSha256","snapshotAuthority"} if aborted else {"snapshotProofSha256"}
     if not aborted:
         hashes.add("snapshotProofSha256")
+    if aborted and type(evidence) is dict and ("sourceColdSha256" in evidence or "additionalColdSha256" in evidence):
+        _need(evidence.get("diagnosticReceiptSha256") is None,
+              "baseline_completed_snapshot_proof_unverified")
+        hashes |= {"sourceColdSha256","additionalColdSha256"}
     _need(type(evidence) is dict and not _contains_secret_material(evidence)
           and set(evidence) == set(expected) | hashes | other
           and all(evidence.get(k) == v for k,v in expected.items())
