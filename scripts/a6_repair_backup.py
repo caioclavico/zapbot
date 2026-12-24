@@ -44,6 +44,7 @@ COMPLETED = "gha-51556629491"
 PRIOR = "cold-0241-20261224-01"
 AUTH = "autorizar-backup-fisico-reparacao-a6"
 RECOVER_AUTH = "autorizar-reabrir-backup-fisico-reparacao-a6"
+PREFLIGHT_AUTH = "verificar-preflight-reparacao-a6"
 INTENT = "repair-intent.json"
 RESULT = "repair-physical-result.json"
 REOPEN = "repair-reopen.json"
@@ -423,10 +424,28 @@ def _interruptible():
     finally:signal.signal(signal.SIGTERM,prior)
 
 
-def main(window,authorization,*,reopen_only=False):
+def _capacity_preflight():
+    # Two private retained copies and the later isolated working copy.
+    # None is off-host disaster recovery. Reserve 1 GiB beyond all three.
+    source=Path(DATOMIC_SOURCE)
+    need(source.resolve(strict=True)==source and source.is_dir(),"repair_source_unverified")
+    parent=ROOT if ROOT.exists() else ROOT.parent
+    need(parent.resolve(strict=True)==parent and parent.stat().st_uid==0
+         and not parent.stat().st_mode&0o022, "repair_root_untrusted")
+    if ROOT.exists():Book(ROOT)
+    size=_dir_bytes(source)
+    free=shutil.disk_usage(parent).free
+    required=3*size+max(MARGIN,1024*1024*1024)
+    need(size>0 and free>=required,"repair_space_insufficient")
+    return {"sourceBytes":size,"freeBytes":free,"requiredBytes":required,
+            "retainedCopies":2,"workingCopies":1,"offHostDisasterBackup":False}
+
+
+def main(window,authorization,*,reopen_only=False,preflight_only=False):
     from a6_operational_baseline import reseal_repair_reopened, REPAIR_REOPEN_AUTHORIZATION
     need(os.geteuid()==0 and os.uname().nodename.split(".")[0]==VM["hostname"]
-         and WINDOW.fullmatch(window) and authorization==(RECOVER_AUTH if reopen_only else AUTH),
+         and WINDOW.fullmatch(window) and not (reopen_only and preflight_only)
+         and authorization==(PREFLIGHT_AUTH if preflight_only else RECOVER_AUTH if reopen_only else AUTH),
          "repair_host_or_authorization_invalid")
     generation=CURRENT_ADMIN.resolve(strict=True)
     need(Path(__file__).resolve(strict=True).parent==generation
@@ -473,6 +492,15 @@ def main(window,authorization,*,reopen_only=False):
                  "repair_prior_unverified")
             _runtime_health(_inspect,_run)
             _completed_holders_preflight()
+            _previous_jvm(prior,_inspect(ORIGINAL))
+            capacity=_capacity_preflight()
+            need(not os.path.lexists(ROOT/window) and
+                 (not ROOT.exists() or Book(ROOT).read(CLAIM) is None),
+                 "repair_attempt_consumed")
+            need(stable() is True,"repair_protection_changed")
+            if preflight_only:
+                return {"admitted":True,"readOnly":True,"baselineSequence":SEQ,
+                        "baselineSha256":SEAL,"hold":"true",**capacity,**NO_AUTHORITY}
             # Root-private dedicated destination cannot be used as a normal
             # deployment backup or snapshot book. No provider client.
             if not ROOT.exists():
@@ -482,8 +510,7 @@ def main(window,authorization,*,reopen_only=False):
             root_book=Book(ROOT)
             need(root_book.read(CLAIM) is None and not os.path.lexists(ROOT/window),
                  "repair_attempt_consumed")
-            need(shutil.disk_usage(ROOT).free>=2*_dir_bytes(Path(DATOMIC_SOURCE))+MARGIN,
-                 "repair_space_insufficient")
+            _capacity_preflight()
             intent=_intent(window,prior,generation.name,time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),_previous_jvm(prior,_inspect(ORIGINAL)))
             dest=ROOT/window;dest.mkdir(mode=0o700);book=Book(dest)
             book.seal(INTENT,intent)
@@ -508,9 +535,10 @@ if __name__=="__main__":
     parser.add_argument("window")
     parser.add_argument("--authorization",required=True)
     parser.add_argument("--reopen-only",action="store_true")
+    parser.add_argument("--preflight-only",action="store_true")
     args=parser.parse_args()
     try:
-        result=main(args.window,args.authorization,reopen_only=args.reopen_only)
+        result=main(args.window,args.authorization,reopen_only=args.reopen_only,preflight_only=args.preflight_only)
         print(json.dumps(result,sort_keys=True))
     except Exception:
         # Never print root data or arbitrary exception detail.

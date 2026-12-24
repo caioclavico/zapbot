@@ -357,13 +357,14 @@ def cli(argv=None):
             return 2
         print(json.dumps(result))
         return 0
-    if len(args) == 3 and args[0] in ("--repair-physical-backup","--repair-physical-reopen"):
+    if len(args) == 3 and args[0] in ("--repair-physical-backup","--repair-physical-reopen","--repair-physical-preflight"):
         # Deliberately root-only: the existing unprivileged deployment
         # installer sudoers allowlist is not broadened by this interface.
         from a6_repair_backup import main as repair_main
         old = os.umask(0o077)
         try:
-            result = repair_main(args[1], args[2], reopen_only=args[0]=="--repair-physical-reopen")
+            result = repair_main(args[1], args[2], reopen_only=args[0]=="--repair-physical-reopen",
+                                 preflight_only=args[0]=="--repair-physical-preflight")
         except Exception:
             print("backup_admin_blocked repair_refused_or_recovery_required", file=sys.stderr)
             return 2
