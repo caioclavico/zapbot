@@ -1,0 +1,453 @@
+"""Incident-scoped executor for the separately authorized repair coordinator.
+
+No CLI, arbitrary volume, arbitrary image, or production default execution.
+Only the apply mode can mount the live named volume, and only after a durable
+write-start claim and independent cold exclusivity checks. A failed/uncertain
+writer is never repeated; verify-after is read-only on a disposable copy.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tempfile
+import uuid
+
+from a6_production_contract import DATOMIC_SOURCE, DATOMIC_VOLUME, VM
+from a6_production_backup import _active_writer
+from a6_rollback_replacement import Book, clean_stopped, original_mount, need
+from a6_root_backup import _no_open_handles
+from a6_snapshot_backup import digest
+from a6_snapshot_window_host import CURRENT_ADMIN
+from a6_post_v3_backup import AUDIT_MAVEN_META_TMPFS
+from a6_repair_inspect import _run, _capacity
+import a6_repair_physical as physical
+
+ROOT = Path("/var/backups/odisseu-a6-repair-apply")
+OLD_ROOT = Path("/var/backups/odisseu-a6-repair")
+OLD_WINDOW = "repair-0241-20261224-01"
+WINDOW = re.compile(r"repair-apply-0241-[a-z0-9-]{1,40}\Z")
+HEX = re.compile(r"[0-9a-f]{64}\Z")
+IMAGE = "sha256:8ffe2daf211b68d10c3e4d0f0725a81894d369b5310e7191c69d98560ee3c3b8"
+CODE = {
+    "a6_repair_xp_reconciliation.clj": "706a48056fcb17d190f4151aa991b2b3b10a93d82273df99a70aeafc28726056",
+    "a6_repair_professor_xp_history.clj": "0b843f549c53aeb853acab5706b66ecb889b14d7bf3266b6a41774c394a98389",
+    "a6_repair_professor_xp_apply.clj": "23e2f42f288361539de62bd1bc53c7fa7ab9436db1225a08ea2ed0d7c1542506",
+}
+NO_AUTHORITY = dict(snapshotAuthority=False, rollbackAuthority=False,
+                    repairAuthority=False, releaseAuthority=False)
+INTENT = "repair-apply-intent.json"
+SINGLETON = "repair-seq12-claim.json"
+PHYSICAL = "repair-apply-physical-result.json"
+FRESH_PLAN = "repair-apply-fresh-plan.json"
+WRITE_STARTED = "repair-apply-write-started.json"
+PREFIX = "odisseu-a6-repair-apply-"
+COPY_PREFIX = "odisseu-a6-repair-apply-copy-"
+COMMIT_KEYS = ("originSha256", "planSha256", "currentDatomsSha256",
+               "historyDatomsSha256", "preBasisTx")
+BINDING_KEYS = {"intentSha256", "physicalReceiptSha256",
+                "freshPlanReceiptSha256", "originSha256"}
+
+
+def _hash(value):
+    return type(value) is str and HEX.fullmatch(value) is not None
+
+
+def _expected(value):
+    need(type(value) is dict and set(value) == set(COMMIT_KEYS)
+         and all(_hash(value[k]) for k in COMMIT_KEYS[:-1])
+         and type(value["preBasisTx"]) is int and 0 < value["preBasisTx"] <= 9007199254740991,
+         "repair_apply_commitment_refused")
+    return {k: value[k] for k in COMMIT_KEYS}
+
+
+def _commitment(aggregate):
+    need(type(aggregate) is dict and set(aggregate) == set(COMMIT_KEYS) | {"status"}
+         and aggregate["status"] == "MIRROR_ONLY_CANDIDATE",
+         "repair_apply_candidate_refused")
+    return _expected({k: aggregate[k] for k in COMMIT_KEYS})
+
+
+def _result(raw, mode, expected=None):
+    need(type(raw) is str and 0 < len(raw) <= 64 * 1024,
+         "repair_apply_output_refused")
+
+    def unique(pairs):
+        value = {}
+        for k, v in pairs:
+            need(k not in value, "repair_apply_output_refused")
+            value[k] = v
+        return value
+
+    try:
+        value = json.loads(raw.splitlines()[-1], object_pairs_hook=unique)
+    except (ValueError, IndexError):
+        raise ValueError("repair_apply_output_refused") from None
+    need(type(value) is dict, "repair_apply_output_refused")
+    if value == {"status": "UNPROVEN"}:
+        # No caller can convert an unproven writer outcome into permission
+        # for another write. The one-shot claim stays consumed.
+        return value
+    if mode == "derive":
+        _commitment(value)
+        return value
+    before = _expected(expected)
+    if mode == "verify-after" and value.get("status") == "NO_WRITE_VERIFIED":
+        need(set(value) == set(COMMIT_KEYS) | {"status"}
+             and _expected({k: value[k] for k in COMMIT_KEYS}) == before,
+             "repair_apply_verification_refused")
+        return value
+    fields = {"status", "originSha256", "planSha256", "preBasisTx",
+              "beforeCurrentDatomsSha256", "beforeHistoryDatomsSha256",
+              "afterCurrentDatomsSha256", "afterHistoryDatomsSha256",
+              "auditSha256", "txProofSha256"}
+    need(mode in ("apply", "verify-after") and set(value) == fields
+         and value["status"] == "APPLIED_VERIFIED"
+         and _hash(value["originSha256"]) and value["originSha256"] == before["originSha256"]
+         and _hash(value["planSha256"]) and value["planSha256"] == before["planSha256"]
+         and type(value["preBasisTx"]) is int and value["preBasisTx"] == before["preBasisTx"]
+         and value["beforeCurrentDatomsSha256"] == before["currentDatomsSha256"]
+         and value["beforeHistoryDatomsSha256"] == before["historyDatomsSha256"]
+         and all(_hash(value[k]) for k in fields
+                 if k not in ("status", "preBasisTx"))
+         and value["afterCurrentDatomsSha256"] != value["beforeCurrentDatomsSha256"]
+         and value["afterHistoryDatomsSha256"] != value["beforeHistoryDatomsSha256"],
+         "repair_apply_verification_refused")
+    return value
+
+
+def _scope(generation, window, stable):
+    need(os.geteuid() == 0 and os.uname().nodename.split(".")[0] == VM["hostname"]
+         and type(window) is str and WINDOW.fullmatch(window) is not None
+         and stable() is True, "repair_apply_executor_scope_refused")
+    generation = Path(generation)
+    need(generation.resolve(strict=True) == generation
+         and generation == CURRENT_ADMIN.resolve(strict=True)
+         and Path(__file__).resolve(strict=True).parent == generation
+         and _hash(generation.name),
+         "repair_apply_executor_generation_refused")
+    root = Book(ROOT)
+    dest = ROOT / window
+    book = Book(dest)
+    return generation, root, book
+
+
+def _verified_assets(generation):
+    assets = {}
+    for name, expected in CODE.items():
+        need(_hash(expected), "repair_apply_asset_unpinned")
+        fd = os.open(Path(generation) / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            need(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                 and info.st_gid == 0 and info.st_nlink == 1
+                 and not info.st_mode & 0o022 and 0 < info.st_size <= 2 * 1024 * 1024,
+                 "repair_apply_asset_untrusted")
+            raw = stream.read(2 * 1024 * 1024 + 1)
+        need(len(raw) == info.st_size and hashlib.sha256(raw).hexdigest() == expected,
+             "repair_apply_asset_changed")
+        assets[name] = raw
+    return assets
+
+
+def _assets(generation, code):
+    code.mkdir(mode=0o700)
+    for name, raw in _verified_assets(generation).items():
+        with os.fdopen(os.open(code / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                              0o400), "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
+def _writer_name(window):
+    need(type(window) is str and WINDOW.fullmatch(window) is not None,
+         "repair_apply_writer_name_refused")
+    return PREFIX + window
+
+
+def writer_absent(window):
+    """A named writer or any uncertain incident container is a hard stop."""
+    _writer_name(window)
+    p = _run(["docker", "ps", "-a", "--filter", "name=^/" + PREFIX,
+              "--format", "{{.Names}}"])
+    return p.returncode == 0 and not p.stdout.strip()
+
+
+def _image():
+    p = _run(["docker", "image", "inspect", "--format",
+              "{{json .Id}}", IMAGE])
+    need(p.returncode == 0 and json.loads(p.stdout) == IMAGE,
+         "repair_apply_image_refused")
+    user = _run(["docker", "image", "inspect", "--format",
+                 "{{json .Config.User}}", IMAGE])
+    need(user.returncode == 0 and json.loads(user.stdout) in ("", "0:0", "0", "root", "root:root"),
+         "repair_apply_image_user_refused")
+
+
+def _live_cold(window, intent, stable):
+    """Use actual Docker and procfs, not caller-supplied inventory."""
+    need(stable() is True and writer_absent(window), "repair_apply_writer_uncertain")
+    raw = physical._raw_documents()
+    need(_active_writer(raw, DATOMIC_VOLUME) is None, "repair_apply_live_writer_present")
+    # A bind mount of the live directory, a parent or a child is a
+    # holder too, even if it does not mention the Docker volume name.
+    # Refuse any running container with such a mount (including RO).
+    source = Path(DATOMIC_SOURCE)
+    for doc in raw:
+        state = doc.get("State")
+        need(type(state) is dict and type(state.get("Running")) is bool,
+             "repair_apply_inventory_refused")
+        if not state["Running"]:
+            continue
+        for item in doc.get("Mounts") or []:
+            loc = item.get("Source")
+            need(type(loc) is str and loc.startswith("/"), "repair_apply_inventory_refused")
+            loc = Path(loc)
+            need(loc != source and loc not in source.parents and source not in loc.parents,
+                 "repair_apply_live_bind_present")
+    by_name = {d["Name"]: d for d in raw}
+    jvm = by_name.get("/odisseu-a6-jvm")
+    node = by_name.get("/odisseu-a6-node")
+    need(type(jvm) is dict and type(node) is dict
+         and jvm["Id"] == intent["liveContainers"]["jvm"] and node["Id"] == intent["liveContainers"]["node"]
+         and jvm["Image"] == IMAGE
+         and jvm.get("Config", {}).get("User") in ("", "0:0", "0", "root", "root:root")
+         and node["State"]["Running"] is True,
+         "repair_apply_live_identity_refused")
+    clean_stopped(jvm, "exited")
+    original_mount(jvm, DATOMIC_VOLUME)
+    mount = [m for m in jvm["Mounts"] if m.get("Destination") == "/data/datomic-local"]
+    need(len(mount) == 1 and mount[0]["Source"] == DATOMIC_SOURCE,
+         "repair_apply_live_mount_refused")
+    p = _run(["docker", "volume", "inspect", DATOMIC_VOLUME])
+    need(p.returncode == 0, "repair_apply_volume_refused")
+    volume = json.loads(p.stdout)
+    need(type(volume) is list and len(volume) == 1
+         and type(volume[0]) is dict and volume[0]["Name"] == DATOMIC_VOLUME
+         and volume[0]["Driver"] == "local" and volume[0]["Scope"] == "local"
+         and volume[0]["Mountpoint"] == DATOMIC_SOURCE
+         and volume[0].get("Options") in (None, {}),
+         "repair_apply_volume_refused")
+    source = Path(DATOMIC_SOURCE)
+    physical._no_nested_mounts(source, physical._mountinfo())
+    physical._no_symlinks(source)
+    _no_open_handles(source)
+    need(stable() is True, "repair_apply_cold_guard_changed")
+
+
+def _command(name, code, mode, *, expected=None, copy=None, cold=False):
+    need(mode in ("derive", "apply", "verify-after"), "repair_apply_mode_refused")
+    need(type(name) is str and re.fullmatch(r"odisseu-a6-repair-apply-[a-z0-9-]+", name) is not None,
+         "repair_apply_writer_name_refused")
+    if mode == "apply":
+        need(copy is None and cold is True, "repair_apply_mount_refused")
+        mount = ("--mount=type=volume,src=" + DATOMIC_VOLUME +
+                 ",dst=/data/datomic-local,volume-nocopy")
+    else:
+        need(copy is not None and (mode == "derive" or cold is True), "repair_apply_mount_refused")
+        # The only path here was generated by _copy_run below under a private
+        # root. No caller-supplied filesystem source is accepted by a CLI.
+        mount = "--mount=type=bind,src=" + str(copy) + ",dst=/data/datomic-local"
+    if mode == "derive":
+        need(expected is None, "repair_apply_argument_refused")
+        arguments = [mode]
+    else:
+        values = _expected(expected)
+        arguments = [mode] + [str(values[k]) for k in COMMIT_KEYS]
+    expression = ('(load-file "/repair-code/a6_repair_xp_reconciliation.clj") '
+                  '(load-file "/repair-code/a6_repair_professor_xp_history.clj") '
+                  '(load-file "/repair-code/a6_repair_professor_xp_apply.clj") '
+                  '(apply a6.repair-professor-xp-apply/-main *command-line-args*) '
+                  '(System/exit 0)')
+    return [
+        "docker", "run", "--name", name, "--rm", "--pull=never", "--network=none",
+        "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--user=0:0", "--memory=2g", "--memory-swap=2g",
+        "--cpus=2.0" if cold else "--cpus=1.0", "--pids-limit=256",
+        "--log-driver=none", "--no-healthcheck",
+        "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777", AUDIT_MAVEN_META_TMPFS,
+        "--workdir=/tmp", "--env=POKEMON_PROGRESSIVE_XP_V3=true",
+        "--env=CLJ_JVM_OPTS=-Daether.syncContext.named.factory=rwlock-local",
+        mount, "--mount=type=bind,src=" + str(code) + ",dst=/repair-code,readonly",
+        "--entrypoint=sh", IMAGE, "-c", 'cp /app/deps.edn ./deps.edn && exec clojure "$@"',
+        "repair-apply", "-Srepro", "-Sdeps",
+        '{:paths ["/app/apps/odisseu/src" "/app/shared/persistence/src" '
+        '"/app/modules/pokemon/domain" "/app/modules/pokemon/infrastructure"]}',
+        "-M", "-e", expression, "--", *arguments,
+    ]
+
+
+def _copy_run(generation, window, stable, *, source, mode, expected=None, cold=False):
+    # Source can only be one of the fixed paths chosen in derive/verify_after.
+    # Copy the bytes into our own root-private directory; never mount backup
+    # retention, old/fresh restore-isolated, or the live volume in these modes.
+    generation, _, book = _scope(generation, window, stable)
+    # A previous writer's retained private code directory may survive an
+    # uncertain transport. Once the writer is *observed absent* and the
+    # cold guard is re-proven, verify-after can create a fresh copy without
+    # removing or reusing that retained evidence. Any earlier copy remains
+    # a blocker; neither derive nor apply can proceed past retained work.
+    retained_writes = list(book.path.glob("executor-write-*"))
+    need(writer_absent(window) and not any(book.path.glob("executor-work-*"))
+         and (not retained_writes or (mode == "verify-after" and len(retained_writes) == 1)),
+         "repair_apply_prior_uncertain")
+    for retained in retained_writes:
+        Book(retained)
+    files = physical._tree(source)
+    _capacity(book.path, source)
+    need(stable() is True and writer_absent(window), "repair_apply_guard_changed")
+    work = Path(tempfile.mkdtemp(prefix="executor-work-", dir=book.path))
+    name = COPY_PREFIX + uuid.uuid4().hex
+    launched = False
+    try:
+        code = work / "code"
+        data = work / "data"
+        _assets(generation, code)
+        physical._copy(source, data, files)
+        need(physical._tree(source) == files and physical._tree(data) == files
+             and stable() is True and writer_absent(window),
+             "repair_apply_copy_changed")
+        _image()
+        command = _command(name, code, mode, expected=expected, copy=data, cold=cold)
+        need(stable() is True and writer_absent(window), "repair_apply_guard_changed")
+        launched = True
+        p = _run(command, timeout=240)
+        need(p.returncode == 0 and writer_absent(window) and stable() is True
+             and physical._tree(source) == files,
+             "repair_apply_copy_process_refused")
+        _verified_assets(generation)
+        return _result(p.stdout, mode, expected)
+    finally:
+        # No cleanup of potentially mounted bind or uncertain process.
+        if not launched or writer_absent(window):
+            physical._no_nested_mounts(work, physical._mountinfo())
+            shutil.rmtree(work)
+
+
+def derive(generation, window, source_kind, stable, *, cold=False):
+    _scope(generation, window, stable)
+    if source_kind == "old":
+        need(cold is False, "repair_apply_derive_scope_refused")
+        Book(OLD_ROOT)
+        Book(OLD_ROOT / OLD_WINDOW)
+        source = OLD_ROOT / OLD_WINDOW / "restore-isolated"
+    elif source_kind == "fresh":
+        need(cold is True, "repair_apply_derive_scope_refused")
+        source = ROOT / window / "restore-isolated"
+    else:
+        raise ValueError("repair_apply_derive_scope_refused")
+    need(source.resolve(strict=True) == source and source.is_dir(),
+         "repair_apply_derive_scope_refused")
+    return _copy_run(generation, window, stable, source=source, mode="derive", cold=cold)
+
+
+def _binding(book, root, window, expected, binding):
+    need(type(binding) is dict and set(binding) == BINDING_KEYS
+         and all(_hash(binding[k]) for k in BINDING_KEYS)
+         and binding["originSha256"] == expected["originSha256"],
+         "repair_apply_binding_refused")
+    intent = book.read(INTENT)
+    proof = book.read(PHYSICAL)
+    plan = book.read(FRESH_PLAN)
+    need(type(intent) is dict and type(proof) is dict and type(plan) is dict
+         and digest(intent) == binding["intentSha256"]
+         and intent.get("kind") == "a6-repair-apply-only-v1"
+         and intent.get("window") == window
+         and intent.get("baselineSequence") == 12
+         and intent.get("baselineSha256") == "8eac0e3e7df8bfd2740476447f96e44590d13b8811b132195b3ab6a656947ef6"
+         and intent.get("originSha256") == binding["originSha256"]
+         and root.read(SINGLETON) == {"window": window, "intentSha256": digest(intent)}
+         and digest(proof) == binding["physicalReceiptSha256"]
+         and proof.get("kind") == "a6-repair-apply-physical-result-v1"
+         and proof.get("window") == window
+         and proof.get("intentSha256") == binding["intentSha256"]
+         and proof.get("originSha256") == binding["originSha256"]
+         and proof.get("physicalManifestVerified") is True
+         and proof.get("sourcePreserved") is True
+         and proof.get("restoreIsolated") is True
+         and digest(plan) == binding["freshPlanReceiptSha256"]
+         and all(proof.get(k) is False for k in NO_AUTHORITY)
+         and all(intent.get(k) is False for k in NO_AUTHORITY)
+         and plan == {"kind":"a6-repair-apply-fresh-plan-v1","window":window,
+                      "intentSha256":binding["intentSha256"],
+                      "physicalReceiptSha256":binding["physicalReceiptSha256"],
+                      "originSha256":binding["originSha256"],
+                      "aggregate":{"status":"MIRROR_ONLY_CANDIDATE",**expected},
+                      **NO_AUTHORITY}
+         and all(plan.get(k) is False for k in NO_AUTHORITY)
+         and _commitment(plan["aggregate"]) == expected,
+         "repair_apply_binding_refused")
+    return intent
+
+
+def _claim(generation, window, expected, binding):
+    return {"kind": "a6-repair-apply-write-started-v1", "window": window,
+            "containerName": _writer_name(window), "generation": generation.name,
+            "imageDigest": IMAGE, "codeSha256": dict(CODE), "expected": expected,
+            "binding": binding, **NO_AUTHORITY}
+
+
+def apply(generation, window, expected, binding, stable, *, prewrite):
+    """Authorize at most one Docker writer start, never retry."""
+    expected = _expected(expected)
+    generation, root, book = _scope(generation, window, stable)
+    need(book.read(WRITE_STARTED) is None and writer_absent(window)
+         and not any(book.path.glob("executor-work-*"))
+         and not any(book.path.glob("executor-write-*")),
+         "repair_apply_attempt_consumed")
+    intent = _binding(book, root, window, expected, binding)
+    _live_cold(window, intent, stable)
+    need(prewrite() is True, "repair_apply_prewrite_refused")
+    _image()
+    work = Path(tempfile.mkdtemp(prefix="executor-write-", dir=book.path))
+    launched = False
+    try:
+        code = work / "code"
+        _assets(generation, code)
+        command = _command(_writer_name(window), code, "apply", expected=expected, cold=True)
+        _live_cold(window, _binding(book, root, window, expected, binding), stable)
+        need(prewrite() is True, "repair_apply_prewrite_refused")
+        claim = _claim(generation, window, expected, binding)
+        need(book.read(WRITE_STARTED) is None, "repair_apply_attempt_consumed")
+        # Root immutable write-start marker BEFORE the only Docker run. From
+        # here onward an exception/timeout/unproven result is NOT permission
+        # to rerun; coordinator must use verification on an isolated copy.
+        book.seal(WRITE_STARTED, claim)
+        need(book.read(WRITE_STARTED) == claim, "repair_apply_claim_refused")
+        _live_cold(window, _binding(book, root, window, expected, binding), stable)
+        need(prewrite() is True and stable() is True, "repair_apply_prewrite_refused")
+        launched = True
+        p = _run(command, timeout=240)
+        need(p.returncode == 0 and writer_absent(window), "repair_apply_writer_outcome_unverified")
+        _live_cold(window, _binding(book, root, window, expected, binding), stable)
+        _verified_assets(generation)
+        need(book.read(WRITE_STARTED) == claim, "repair_apply_claim_changed")
+        return _result(p.stdout, "apply", expected)
+    finally:
+        # A Docker CLI killed by timeout is not proof the named writer died.
+        if not launched or writer_absent(window):
+            physical._no_nested_mounts(work, physical._mountinfo())
+            shutil.rmtree(work)
+
+
+def verify_after(generation, window, expected, stable):
+    """Only after the attempted writer is absent; never mount live storage."""
+    expected = _expected(expected)
+    generation, root, book = _scope(generation, window, stable)
+    claim = book.read(WRITE_STARTED)
+    need(type(claim) is dict and claim == _claim(generation, window, expected, claim["binding"])
+         and writer_absent(window), "repair_apply_verification_claim_refused")
+    intent = _binding(book, root, window, expected, claim["binding"])
+
+    def cold_guard():
+        _live_cold(window, intent, stable)
+        return True
+
+    cold_guard()
+    return _copy_run(generation, window, cold_guard, source=Path(DATOMIC_SOURCE),
+                     mode="verify-after", expected=expected, cold=True)

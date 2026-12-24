@@ -1,0 +1,331 @@
+"""Synthetic tests only: no Docker, production path, or actual database."""
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from contextlib import ExitStack
+from functools import partial
+
+import a6_repair_apply_executor as ex
+from a6_rollback_replacement import Book
+from a6_snapshot_backup import digest
+
+EXPECTED = {"originSha256":"1"*64,"planSha256":"2"*64,"currentDatomsSha256":"3"*64,
+            "historyDatomsSha256":"4"*64,"preBasisTx":42}
+DERIVE = {"status":"MIRROR_ONLY_CANDIDATE",**EXPECTED}
+APPLIED = {
+    "status":"APPLIED_VERIFIED","originSha256":"1"*64,"planSha256":"2"*64,"preBasisTx":42,
+    "beforeCurrentDatomsSha256":"3"*64,"beforeHistoryDatomsSha256":"4"*64,
+    "afterCurrentDatomsSha256":"5"*64,"afterHistoryDatomsSha256":"6"*64,
+    "auditSha256":"7"*64,"txProofSha256":"8"*64,
+}
+NO_WRITE = {"status":"NO_WRITE_VERIFIED",**EXPECTED}
+
+
+def encoded(value):
+    return "startup fixture notice\n" + json.dumps(value,separators=(",",":")) + "\n"
+
+
+class ParserTests(unittest.TestCase):
+    def test_derive_commitments_exact(self):
+        self.assertEqual(ex._result(encoded(DERIVE),"derive"),DERIVE)
+        self.assertEqual(ex._result(encoded({"status":"UNPROVEN"}),"derive"),{"status":"UNPROVEN"})
+        for field,value in (("extra","sensitive"),("preBasisTx",True),("preBasisTx",0),
+                            ("preBasisTx",9007199254740992),("originSha256","not-a-hash")):
+            with self.subTest(field=field,value=value):
+                with self.assertRaises(ValueError):
+                    ex._result(encoded({**DERIVE,field:value}),"derive")
+
+    def test_duplicate_keys_refused(self):
+        raw=json.dumps(DERIVE).replace('"status":','"status":"UNPROVEN","status":',1)
+        with self.assertRaises(ValueError):
+            ex._result(raw,"derive")
+
+    def test_apply_and_verify_result_strictly_match_prestate(self):
+        self.assertEqual(ex._result(encoded(APPLIED),"apply",EXPECTED),APPLIED)
+        self.assertEqual(ex._result(encoded(APPLIED),"verify-after",EXPECTED),APPLIED)
+        self.assertEqual(ex._result(encoded(NO_WRITE),"verify-after",EXPECTED),NO_WRITE)
+        for field,value in (("originSha256","9"*64),("planSha256","9"*64),
+                            ("preBasisTx",43),("beforeCurrentDatomsSha256","9"*64),
+                            ("afterCurrentDatomsSha256","3"*64),
+                            ("afterHistoryDatomsSha256","4"*64),("userData","not allowed")):
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError):
+                    ex._result(encoded({**APPLIED,field:value}),"apply",EXPECTED)
+        with self.assertRaises(ValueError):
+            ex._result(encoded(NO_WRITE),"apply",EXPECTED)
+        with self.assertRaises(ValueError):
+            ex._result(" "*65537,"derive")
+
+    def test_commands_exact_mount_and_constraints(self):
+        name=ex._writer_name("repair-apply-0241-fixture")
+        cmd=ex._command(name,Path("/fixture-admin/code"),"apply",expected=EXPECTED,cold=True)
+        self.assertIn("--mount=type=volume,src="+ex.DATOMIC_VOLUME+
+                      ",dst=/data/datomic-local,volume-nocopy",cmd)
+        self.assertEqual(len([x for x in cmd if x.startswith("--mount=")]),2)
+        self.assertIn("--mount=type=bind,src=/fixture-admin/code,dst=/repair-code,readonly",cmd)
+        for flag in ("--network=none","--pull=never","--read-only","--cap-drop=ALL",
+                     "--security-opt=no-new-privileges","--user=0:0","--memory=2g",
+                     "--memory-swap=2g","--cpus=2.0","--pids-limit=256","--log-driver=none",
+                     "--no-healthcheck","--rm"):
+            self.assertIn(flag,cmd)
+        self.assertEqual(cmd[-6:],["apply"]+[str(EXPECTED[k]) for k in ex.COMMIT_KEYS])
+        derive=ex._command(name,Path("/fixture-admin/code"),"derive",
+                           copy=Path("/disposable/data"),cold=False)
+        self.assertIn("--cpus=1.0",derive)
+        self.assertIn("--mount=type=bind,src=/disposable/data,dst=/data/datomic-local",derive)
+        self.assertNotIn(ex.DATOMIC_VOLUME," ".join(derive))
+        self.assertEqual(derive[-1],"derive")
+        after=ex._command(name,Path("/fixture-admin/code"),"verify-after",
+                          copy=Path("/disposable/data"),expected=EXPECTED,cold=True)
+        self.assertEqual(after[-6:],["verify-after"]+[str(EXPECTED[k]) for k in ex.COMMIT_KEYS])
+        self.assertNotIn(ex.DATOMIC_VOLUME," ".join(after))
+        with self.assertRaises(ValueError):
+            ex._command(name,Path("/code"),"apply",expected=EXPECTED,copy=Path("/other"),cold=True)
+        with self.assertRaises(ValueError):
+            ex._command(name,Path("/code"),"verify-after",expected=EXPECTED,copy=Path("/other"))
+
+
+class Fixtures(unittest.TestCase):
+    def setUp(self):
+        self.stack=ExitStack()
+        self.addCleanup(self.stack.close)
+        temp=Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.root=temp/"apply"
+        self.root.mkdir(mode=0o700)
+        self.window="repair-apply-0241-fixture"
+        self.dest=self.root/self.window
+        self.dest.mkdir(mode=0o700)
+        self.old=temp/"old"
+        self.old.mkdir(mode=0o700)
+        self.old_window=self.old/ex.OLD_WINDOW
+        self.old_window.mkdir(mode=0o700)
+        self.generation=temp/("a"*64)
+        self.generation.mkdir(mode=0o700)
+        self.live=temp/"live-source"
+        for source in (self.live,self.old_window/"restore-isolated",self.dest/"restore-isolated"):
+            source.mkdir(mode=0o700)
+            (source/"fixture").write_bytes(b"synthetic fixture")
+        self.stack.enter_context(patch.object(ex,"ROOT",self.root))
+        self.stack.enter_context(patch.object(ex,"OLD_ROOT",self.old))
+        self.stack.enter_context(patch.object(ex,"DATOMIC_SOURCE",str(self.live)))
+        self.stack.enter_context(patch.object(ex,"Book",partial(Book,owner=os.geteuid())))
+        self.book=ex.Book(self.dest)
+        self.root_book=ex.Book(self.root)
+        self.intent={"kind":"a6-repair-apply-only-v1","window":self.window,
+                     "originSha256":EXPECTED["originSha256"],
+                     "baselineSequence":12,"baselineSha256":"8eac0e3e7df8bfd2740476447f96e44590d13b8811b132195b3ab6a656947ef6",
+                     "liveContainers":{"node":"a"*64,"jvm":"b"*64},**ex.NO_AUTHORITY}
+        self.proof={"kind":"a6-repair-apply-physical-result-v1","window":self.window,
+                    "intentSha256":digest(self.intent),"originSha256":EXPECTED["originSha256"],
+                    "physicalManifestVerified":True,"sourcePreserved":True,"restoreIsolated":True,
+                    **ex.NO_AUTHORITY}
+        self.book.seal(ex.INTENT,self.intent)
+        self.root_book.seal(ex.SINGLETON,{"window":self.window,"intentSha256":digest(self.intent)})
+        self.book.seal(ex.PHYSICAL,self.proof)
+        self.plan={"kind":"a6-repair-apply-fresh-plan-v1","window":self.window,
+                   "intentSha256":digest(self.intent),"physicalReceiptSha256":digest(self.proof),
+                   "originSha256":EXPECTED["originSha256"],"aggregate":DERIVE,
+                   **ex.NO_AUTHORITY}
+        self.book.seal(ex.FRESH_PLAN,self.plan)
+        self.binding={"intentSha256":digest(self.intent),"physicalReceiptSha256":digest(self.proof),
+                      "freshPlanReceiptSha256":digest(self.plan),"originSha256":EXPECTED["originSha256"]}
+        self.scope=self.stack.enter_context(patch.object(ex,"_scope",return_value=(self.generation,self.root_book,self.book)))
+        self.absent=self.stack.enter_context(patch.object(ex,"writer_absent",return_value=True))
+        self.cold=self.stack.enter_context(patch.object(ex,"_live_cold"))
+        self.image=self.stack.enter_context(patch.object(ex,"_image"))
+        self.assets=self.stack.enter_context(patch.object(ex,"_assets",side_effect=lambda gen,code: code.mkdir(mode=0o700)))
+        self.stack.enter_context(patch.object(ex,"_verified_assets",return_value={}))
+        self.stack.enter_context(patch.object(ex,"_capacity"))
+        self.stack.enter_context(patch.object(ex.physical,"_mountinfo",return_value="fixture"))
+        self.stack.enter_context(patch.object(ex.physical,"_no_nested_mounts"))
+        self.run=self.stack.enter_context(patch.object(ex,"_run"))
+        self.stable=lambda:True
+        self.prewrite=lambda:True
+
+    def test_apply_claim_before_single_start_and_no_repeat(self):
+        def observe_launch(cmd,timeout):
+            claim=self.book.read(ex.WRITE_STARTED)
+            self.assertIsNotNone(claim)
+            self.assertEqual(claim["binding"],self.binding)
+            self.assertEqual(claim["expected"],EXPECTED)
+            self.assertEqual(claim["containerName"],ex._writer_name(self.window))
+            self.assertTrue(all(claim[k] is False for k in ex.NO_AUTHORITY))
+            self.assertIn("--mount=type=volume,src="+ex.DATOMIC_VOLUME+
+                          ",dst=/data/datomic-local,volume-nocopy",cmd)
+            self.assertEqual(timeout,240)
+            return SimpleNamespace(returncode=0,stdout=encoded(APPLIED))
+        self.run.side_effect=observe_launch
+        self.assertEqual(ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite),APPLIED)
+        self.assertFalse(any(self.dest.glob("executor-work-*")))
+        with self.assertRaises(ValueError):
+            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(self.run.call_count,1)
+
+    def test_mismatched_binding_refuses_before_claim(self):
+        with self.assertRaises(ValueError):
+            ex.apply(self.generation,self.window,EXPECTED,
+                     {**self.binding,"freshPlanReceiptSha256":"9"*64},self.stable,prewrite=self.prewrite)
+        self.assertIsNone(self.book.read(ex.WRITE_STARTED))
+        self.run.assert_not_called()
+
+    def test_prewrite_checks_before_claim_and_before_launch_not_after_actual_write(self):
+        calls=[]
+        def prewrite():
+            calls.append(True)
+            return True
+        def writer(cmd,timeout):
+            self.assertEqual(len(calls),3)
+            return SimpleNamespace(returncode=0,stdout=encoded(APPLIED))
+        self.run.side_effect=writer
+        ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=prewrite)
+        self.assertEqual(len(calls),3)
+
+    def test_changed_preimage_refuses_before_claim(self):
+        with self.assertRaises(ValueError):
+            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=lambda:False)
+        self.assertIsNone(self.book.read(ex.WRITE_STARTED))
+        self.run.assert_not_called()
+
+    def test_changed_preimage_after_claim_never_launches_or_retries(self):
+        checks=iter((True,True,False))
+        with self.assertRaises(ValueError):
+            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=lambda:next(checks))
+        self.assertIsNotNone(self.book.read(ex.WRITE_STARTED))
+        self.run.assert_not_called()
+        with self.assertRaises(ValueError):
+            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=lambda:True)
+        self.run.assert_not_called()
+
+    def test_unproven_claim_consumed(self):
+        self.run.return_value=SimpleNamespace(returncode=0,stdout=encoded({"status":"UNPROVEN"}))
+        self.assertEqual(ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite),
+                         {"status":"UNPROVEN"})
+        with self.assertRaises(ValueError):
+            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(self.run.call_count,1)
+
+    def test_timeout_and_uncertain_writer_preserve_work_and_no_retry(self):
+        def timeout(*args,**kw):
+            self.absent.return_value=False
+            raise TimeoutError("fixture")
+        self.run.side_effect=timeout
+        with self.assertRaises(TimeoutError):
+            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertIsNotNone(self.book.read(ex.WRITE_STARTED))
+        self.assertTrue(any(self.dest.glob("executor-write-*")))
+        with self.assertRaises(ValueError):
+            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+        with self.assertRaises(ValueError):
+            ex.verify_after(self.generation,self.window,EXPECTED,self.stable)
+        self.assertEqual(self.run.call_count,1)
+        # Suppose the previously uncertain container is later observed
+        # absent. Read-only verify-after is possible, preserves the writer
+        # evidence, and does NOT launch another write.
+        retained=list(self.dest.glob("executor-write-*"))
+        self.absent.return_value=True
+        def verify(cmd,timeout):
+            self.assertEqual(cmd[-6],"verify-after")
+            self.assertNotIn(ex.DATOMIC_VOLUME," ".join(cmd))
+            return SimpleNamespace(returncode=0,stdout=encoded(APPLIED))
+        self.run.side_effect=verify
+        self.assertEqual(ex.verify_after(self.generation,self.window,EXPECTED,self.stable),APPLIED)
+        self.assertEqual(list(self.dest.glob("executor-write-*")),retained)
+        self.assertEqual(self.run.call_count,2)
+        with self.assertRaises(ValueError):
+            ex.apply(self.generation,self.window,EXPECTED,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(self.run.call_count,2)
+
+    def test_derive_old_fresh_and_verify_after_only_disposable_copy(self):
+        def observe_copy(cmd,timeout):
+            mounts=[x for x in cmd if x.startswith("--mount=")]
+            self.assertEqual(len(mounts),2)
+            bind=next(x for x in mounts if x.endswith(",dst=/data/datomic-local"))
+            copied=Path(bind.split("src=",1)[1].split(",dst=",1)[0])
+            self.assertEqual(copied.parent.parent,self.dest)
+            self.assertTrue(copied.parent.name.startswith("executor-work-"))
+            self.assertEqual((copied/"fixture").read_bytes(),b"synthetic fixture")
+            self.assertNotEqual(copied,self.live)
+            self.assertNotEqual(copied,self.old_window/"restore-isolated")
+            self.assertNotEqual(copied,self.dest/"restore-isolated")
+            self.assertNotIn(ex.DATOMIC_VOLUME," ".join(cmd))
+            if cmd[-1]=="derive":
+                return SimpleNamespace(returncode=0,stdout=encoded(DERIVE))
+            self.assertEqual(cmd[-6],"verify-after")
+            return SimpleNamespace(returncode=0,stdout=encoded(NO_WRITE))
+        self.run.side_effect=observe_copy
+        self.assertEqual(ex.derive(self.generation,self.window,"old",self.stable),DERIVE)
+        self.assertEqual(ex.derive(self.generation,self.window,"fresh",self.stable,cold=True),DERIVE)
+        with self.assertRaises(ValueError):
+            ex.derive(self.generation,self.window,str(self.live),self.stable)
+        with self.assertRaises(ValueError):
+            ex.derive(self.generation,self.window,"fresh",self.stable)
+        self.assertIsNone(self.book.read(ex.WRITE_STARTED))
+        self.book.seal(ex.WRITE_STARTED,ex._claim(self.generation,self.window,EXPECTED,self.binding))
+        self.assertEqual(ex.verify_after(self.generation,self.window,EXPECTED,self.stable),NO_WRITE)
+        self.assertEqual(self.run.call_count,3)
+        self.assertFalse(any(self.dest.glob("executor-work-*")))
+        self.assertEqual((self.live/"fixture").read_bytes(),b"synthetic fixture")
+
+    def test_verify_after_requires_exact_write_claim(self):
+        with self.assertRaises(ValueError):
+            ex.verify_after(self.generation,self.window,EXPECTED,self.stable)
+        self.book.seal(ex.WRITE_STARTED,ex._claim(self.generation,self.window,EXPECTED,self.binding))
+        with self.assertRaises(ValueError):
+            ex.verify_after(self.generation,self.window,{**EXPECTED,"preBasisTx":43},self.stable)
+        self.run.assert_not_called()
+
+
+class ColdGate(unittest.TestCase):
+    def test_actual_metadata_volume_user_and_intersecting_bind(self):
+        source="/fixture/volumes/live/_data"
+        vm={"Id":"b"*64,"Name":"/odisseu-a6-jvm","Image":ex.IMAGE,"Config":{"User":""},
+            "Mounts":[{"Name":ex.DATOMIC_VOLUME,"Source":source,"Destination":"/data/datomic-local",
+                       "Type":"volume","RW":True}],
+            "HostConfig":{"Mounts":[{"Type":"volume","Source":ex.DATOMIC_VOLUME,
+                                     "Target":"/data/datomic-local","ReadOnly":False}],
+                          "RestartPolicy":{"Name":"no"},"Privileged":False,"AutoRemove":False},
+            "State":{"Status":"exited","Running":False,"Pid":0,"Restarting":False,
+                     "Dead":False,"OOMKilled":False,"Paused":False,"Error":"","ExitCode":0,
+                     "StartedAt":"2026-12-24T20:22:03Z","FinishedAt":"2026-12-24T21:00:00Z"}}
+        node={"Id":"a"*64,"Name":"/odisseu-a6-node","State":{"Running":True,"Status":"running"},"Mounts":[]}
+        volume={"Name":ex.DATOMIC_VOLUME,"Driver":"local","Scope":"local","Mountpoint":source,"Options":None}
+        intent={"liveContainers":{"jvm":vm["Id"],"node":node["Id"]}}
+        window="repair-apply-0241-fixture"
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(ex,"DATOMIC_SOURCE",source))
+            stack.enter_context(patch.object(ex,"writer_absent",return_value=True))
+            raw=stack.enter_context(patch.object(ex.physical,"_raw_documents",return_value=[vm,node]))
+            run=stack.enter_context(patch.object(ex,"_run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps([volume]))))
+            stack.enter_context(patch.object(ex.physical,"_mountinfo",return_value="fixture"))
+            stack.enter_context(patch.object(ex.physical,"_no_nested_mounts"))
+            stack.enter_context(patch.object(ex.physical,"_no_symlinks"))
+            handles=stack.enter_context(patch.object(ex,"_no_open_handles"))
+            ex._live_cold(window,intent,lambda:True)
+            handles.assert_called_once_with(Path(source))
+            vm["Config"]["User"]="1000:1000"
+            with self.assertRaises(ValueError):
+                ex._live_cold(window,intent,lambda:True)
+            vm["Config"]["User"]="0:0"
+            node["Mounts"]=[{"Type":"bind","Source":"/fixture/volumes","Destination":"/other","RW":False}]
+            with self.assertRaises(ValueError):
+                ex._live_cold(window,intent,lambda:True)
+            node["Mounts"]=[]
+            volume["Mountpoint"]="/other"
+            run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([volume]))
+            with self.assertRaises(ValueError):
+                ex._live_cold(window,intent,lambda:True)
+
+    def test_writer_absence_broad_prefix(self):
+        with patch.object(ex,"_run",return_value=SimpleNamespace(returncode=0,stdout="")) as run:
+            self.assertTrue(ex.writer_absent("repair-apply-0241-fixture"))
+            self.assertIn("name=^/"+ex.PREFIX,run.call_args.args[0])
+            run.return_value=SimpleNamespace(returncode=0,stdout="odisseu-a6-repair-apply-unknown\n")
+            self.assertFalse(ex.writer_absent("repair-apply-0241-fixture"))
+
+
+if __name__ == "__main__":
+    unittest.main()
