@@ -79,7 +79,7 @@ def _receipt_path(destination):
 
 def issue(destination, *, project, zone, source, snapshot, restored_disk, journal, observed_exit,
           source_manifest, restore_manifest, expected_audit, observed_audit, restore_readonly,
-          old_before, old_after, volume):
+          old_before, old_after, volume, historical_claim=None):
     """Seal facts observed by the trusted coordinator while shutdown still holds."""
     path = _receipt_path(destination)
     _need(os.geteuid() == 0, "backup_root_required")
@@ -115,6 +115,10 @@ def issue(destination, *, project, zone, source, snapshot, restored_disk, journa
               "logicalSha256": observed_audit["logicalSha256"], "previousSha256": old_before,
               "journalSha256": digest(journal.data), "voluntaryExitSha256": digest(observed_exit),
               "sourcePreserved": True, "restoreIsolated": True}
+    if historical_claim is not None:
+        _need(isinstance(historical_claim,str) and HASH.fullmatch(historical_claim),
+              "snapshot_historical_claim_invalid")
+        record["historicalClaimSha256"]=historical_claim
     data = (json.dumps(record | {"proofSha256": digest(record)}, sort_keys=True) + "\n").encode()
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as out:
@@ -136,7 +140,8 @@ def _load(destination, volume):
         _need(path.stat().st_size <= 16384, "snapshot_receipt_invalid")
         data = json.loads(path.read_text())
         proof = data.pop("proofSha256")
-        _need(proof == digest(data) and data.get("protocol") == PROTOCOL and
+        _need(("historicalClaimSha256" not in data or HASH.fullmatch(str(data["historicalClaimSha256"])))
+              and proof == digest(data) and data.get("protocol") == PROTOCOL and
               data.get("window") == path.parent.name and data.get("volume") == volume and
               set(data.get("snapshot", {})) == SNAPSHOT_FIELDS and data["snapshot"]["status"] == "READY"
               and bool(ID.fullmatch(str(data["snapshot"]["id"])) and NAME.fullmatch(str(data["snapshot"]["name"])))

@@ -1334,6 +1334,8 @@ def _check_snapshot_reopen_evidence(snapshot_window: str, prior: dict, evidence:
     other = {"diagnosticReceiptSha256","snapshotAuthority"} if aborted else {"snapshotProofSha256"}
     if not aborted:
         hashes.add("snapshotProofSha256")
+        if type(evidence) is dict and "postsubmitProofSha256" in evidence:
+            hashes.add("postsubmitProofSha256")
     if aborted and type(evidence) is dict and ("sourceColdSha256" in evidence or "additionalColdSha256" in evidence):
         _need(evidence.get("diagnosticReceiptSha256") is None,
               "baseline_completed_snapshot_proof_unverified")
