@@ -73,6 +73,9 @@ class Tests(unittest.TestCase):
         result = self.execute()
         self.assertEqual(self.verify(), result)
         self.assertEqual(result["files"], 1)
+        started=Book(self.dest,owner=os.geteuid()).read(r.STARTED)
+        self.assertEqual(started["journal"], self.journal.data)
+        self.assertEqual(started["exit"], self.exit)
         self.assertFalse(any(result[k] for k in r.AUTHORITY))
         self.assertNotIn("status", result)
         self.assertEqual((self.dest/"restore-isolated/synthetic.datomic").read_bytes(), b"synthetic only")
@@ -159,6 +162,16 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ProductionBackupError):
             r.verify_physical_receipt(self.dest, self.intent, "d"*64, digest(self.exit))
         (self.dest/"restore-isolated/synthetic.datomic").write_bytes(b"changed")
+        with self.assertRaises(ProductionBackupError):
+            self.verify()
+
+    def test_started_witness_tamper(self):
+        self.execute()
+        book=Book(self.dest, owner=os.geteuid())
+        original=book.read(r.STARTED)
+        path=self.dest/r.STARTED
+        path.unlink()
+        book.seal(r.STARTED, {**original,"journal": {**original["journal"],"updatedAt":"tampered"}})
         with self.assertRaises(ProductionBackupError):
             self.verify()
 

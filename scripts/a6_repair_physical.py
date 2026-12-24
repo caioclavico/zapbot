@@ -7,12 +7,14 @@ caller-selected source and no deployment backup attestation format.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+from types import SimpleNamespace
 
 from a6_production_backup import (
     ProductionBackupError, _active_writer, _dir_bytes, _quiescence_reason, admit,
@@ -23,6 +25,7 @@ from a6_rollback_replacement import Book
 from a6_root_backup import _collect, _no_open_handles, _no_symlinks, _signature
 from a6_snapshot_backup import digest, _time
 from a6_snapshot_window_host import _data_files
+from a6_window_journal import _contains_secret_material
 
 ROOT_UID = 0
 REPAIR_ROOT = Path("/var/backups/odisseu-a6-repair")
@@ -72,6 +75,7 @@ def _tree(root):
     # Hardened streaming snapshot inventory rejects symlinks, hardlinks and
     # file replacement while reading. Refuse nested filesystems and line
     # breaks in manifest paths before copying.
+    _need(root.resolve(strict=True) == root, "repair_physical_tree_invalid")
     _no_symlinks(root)
     device = root.stat().st_dev
     _need(all(p.lstat().st_dev == device and "\n" not in p.name and "\r" not in p.name
@@ -153,7 +157,16 @@ def _check_quiescence(intent, quiescence):
           and _time(stopped["finishedAt"]) >= _time(intent["startedAt"])
           and shutdown_witness(journal, stopped, "jvm"),
           "repair_physical_quiescence_unverified")
-    return digest(journal.data), digest(stopped)
+    _need(type(journal.data) is dict and type(stopped) is dict
+          and set(stopped) == {"containerId", "startedAt", "finishedAt", "restartCount", "running", "pid", "exitCode"}
+          and stopped["running"] is False and type(stopped["pid"]) is int and stopped["pid"] == 0
+          and type(stopped["restartCount"]) is int and stopped["restartCount"] >= 0
+          and type(stopped["exitCode"]) is int and stopped["exitCode"] in (0, 143)
+          and _time(stopped["finishedAt"]) > _time(stopped["startedAt"])
+          and not _contains_secret_material(journal.data)
+          and not _contains_secret_material(stopped),
+          "repair_physical_quiescence_unverified")
+    return deepcopy(journal.data), deepcopy(stopped)
 
 
 def _observed(intent, source):
@@ -210,8 +223,10 @@ def physical_backup(destination, *, stable, intent, quiescence):
               "repair_physical_guard_changed")
 
     gate()
-    claim = _claim(intent, *witness)
-    book.seal(STARTED, claim)
+    claim = _claim(intent, *(digest(x) for x in witness))
+    # Preserve immutable exact pre-reopen journal bytes by canonical value,
+    # including its actual updatedAt (not inferred from the last event).
+    book.seal(STARTED, {**claim, "journal": witness[0], "exit": witness[1]})
     _copy(source, destination / "data", files)
     gate()
     raw = _manifest_bytes(files)
@@ -239,7 +254,14 @@ def verify_physical_receipt(destination, intent, journal_digest, exit_digest):
     _need(all(isinstance(x, str) and HEX.fullmatch(x) for x in (journal_digest, exit_digest)),
           "repair_physical_receipt_unbound")
     claim = _claim(intent, journal_digest, exit_digest)
-    _need(book.read(STARTED) == claim, "repair_physical_receipt_unbound")
+    started = book.read(STARTED)
+    _need(type(started) is dict and set(started) == set(claim) | {"journal", "exit"}
+          and all(started[k] == v for k,v in claim.items())
+          and type(started["journal"]) is dict and type(started["exit"]) is dict,
+          "repair_physical_receipt_unbound")
+    witness = _check_quiescence(intent, lambda:(SimpleNamespace(data=started["journal"]), started["exit"]))
+    _need(tuple(digest(x) for x in witness) == (journal_digest, exit_digest),
+          "repair_physical_receipt_unbound")
     raw = _read_manifest(destination / MANIFEST)
     files = _tree(destination / "data")
     _need(_manifest_bytes(files) == raw and _tree(destination / "restore-isolated") == files,
