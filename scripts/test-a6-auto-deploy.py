@@ -905,6 +905,10 @@ class AutoDeployTests(unittest.TestCase):
         import a6_post_v3_backup as backup
 
         self.assertEqual(backup.AUDIT_MEMORY, "2g")
+        self.assertEqual(
+            backup.AUDIT_MAVEN_META_TMPFS,
+            "--tmpfs=/root/.m2/repository/.meta:rw,nosuid,nodev,noexec,size=4m,mode=0700,uid=0,gid=0",
+        )
         source = Path(backup.__file__).read_text(encoding="utf-8")
         self.assertNotIn("--memory=1g", source)
         self.assertIn('"--memory=" + AUDIT_MEMORY', source)
@@ -926,6 +930,17 @@ class AutoDeployTests(unittest.TestCase):
             with self.assertRaises(backup.ProductionBackupError) as failed:
                 backup._run(["docker", "run"])
         self.assertEqual(str(failed.exception), "post_v3_process_failed")
+        # Only static, scoped reasons; never disclose raw JVM stderr.
+        for err, expected in (
+            ("/root/.m2/repository/.meta/resolver-status.properties: Read-only file system\nprivate-record", "post_v3_audit_maven_metadata_readonly"),
+            ("Error building classpath\nprivate-record", "post_v3_audit_classpath_failed"),
+            ("unknown private-record", "post_v3_process_failed"),
+        ):
+            with patch("a6_post_v3_backup.subprocess.run", return_value=CompletedProcess((), 1, "", err)):
+                with self.assertRaises(backup.ProductionBackupError) as audit_error:
+                    backup._run(["docker", "run"], audit_process=True)
+                self.assertEqual(str(audit_error.exception), expected)
+                self.assertNotIn("private-record", str(audit_error.exception))
         with patch("a6_post_v3_backup.subprocess.run", side_effect=TimeoutExpired("docker", 240)):
             with self.assertRaises(backup.ProductionBackupError) as expired:
                 backup._run(["docker", "run"])
@@ -935,6 +950,41 @@ class AutoDeployTests(unittest.TestCase):
         with self.assertRaises(backup.ProductionBackupError) as still_blocked:
             backup.validate_audit(parsed)
         self.assertEqual(str(still_blocked.exception), "post_v3_semantic_audit_failed:partial-v3-progress=1")
+
+    def test_audit_image_allows_only_bounded_maven_metadata_tmpfs(self):
+        import a6_post_v3_backup as backup
+        audit = {"status": "PASS", "blocked": 0, "fullSha256": "a" * 64,
+                 **dict.fromkeys(backup.CHECKS, True), **dict.fromkeys(backup.COUNTS, 1)}
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            source = parent / "restore-isolated"
+            source.mkdir()
+            (source / "fixture").write_text("synthetic", encoding="utf-8")
+            def inspect_command(args, *, audit_process):
+                self.assertTrue(audit_process)
+                self.assertIn("--read-only", args)
+                self.assertIn("--network=none", args)
+                self.assertIn("--pull=never", args)
+                self.assertIn("--cap-drop=ALL", args)
+                self.assertIn("--user=0:0", args)
+                self.assertEqual([a for a in args if a.startswith("--tmpfs=")], [
+                    "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777",
+                    backup.AUDIT_MAVEN_META_TMPFS,
+                ])
+                mounts = [a for a in args if a.startswith("--mount=")]
+                self.assertEqual(len(mounts), 2)
+                self.assertTrue(mounts[0].endswith(",dst=/audit-storage"))
+                self.assertNotIn(str(source), mounts[0])
+                self.assertEqual(mounts[1], "--mount=type=bind,src=" +
+                                 str(backup.CODE_ROOT) + ",dst=/audit-code,readonly")
+                return json.dumps(audit)
+            with patch.object(backup, "read_manifest", return_value=[]), \
+                 patch.object(backup, "_verify"), \
+                 patch.object(backup, "_run", side_effect=inspect_command):
+                self.assertEqual(backup._audit_image(
+                    {"system": "synthetic", "database": "fixture"}, JVM, source, parent), audit)
+            self.assertEqual((source / "fixture").read_text(encoding="utf-8"), "synthetic")
+            self.assertEqual(list(parent.iterdir()), [source])
 
     def test_abort_before_cutover_archives_without_completing_or_deleting_backup(self):
         from a6_production_contract import CURRENT

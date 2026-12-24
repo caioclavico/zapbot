@@ -32,6 +32,13 @@ CHECKS = ("requiredSchemaVerified", "pokemonIdentityVerified",
           "historicalReceiptVerified", "historicalProvenanceVerified")
 # 1g esgotou o heap em Arrays/copyOf na cópia isolada; 2g concluiu o processo.
 AUDIT_MEMORY = "2g"
+# Clojure tools.deps/Maven resolver atualiza apenas metadados transitórios
+# ao montar o classpath offline, mesmo com os JARs já presentes na imagem.
+# Preserve o repositório de artefatos e a raiz inteiros somente-leitura;
+# não permitir downloads, execuções ou cache persistente nesse diretório.
+AUDIT_MAVEN_META_TMPFS = (
+    "--tmpfs=/root/.m2/repository/.meta:rw,nosuid,nodev,noexec,size=4m,mode=0700,uid=0,gid=0"
+)
 _REASON = re.compile(r"^[a-z][A-Za-z0-9]*(-[a-z0-9]+)*$")
 
 
@@ -208,7 +215,7 @@ def plan(window):
     return value
 
 
-def _run(args, timeout=240):
+def _run(args, timeout=240, *, audit_process=False):
     try:
         result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -222,6 +229,14 @@ def _run(args, timeout=240):
     if (result.returncode == 2 and isinstance(document, dict)
             and document.get("status") == "BLOCKED"):
         return result.stdout
+    if audit_process:
+        # O stderr da JVM pode conter conteúdo do banco. Exporte somente
+        # categorias estáticas; jamais copie uma linha/argumento ao recibo.
+        if ("/root/.m2/repository/.meta/resolver-status.properties: Read-only file system"
+                in result.stderr):
+            raise ProductionBackupError("post_v3_audit_maven_metadata_readonly")
+        if "Error building classpath" in result.stderr:
+            raise ProductionBackupError("post_v3_audit_classpath_failed")
     raise ProductionBackupError("post_v3_process_failed")
 
 
@@ -322,6 +337,7 @@ def _audit_image(value, image, restored, work_parent, *, diagnostic_only=False):
                    "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                    "--user=0:0", "--memory=" + AUDIT_MEMORY, "--pids-limit=256",
                    "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777",
+                   AUDIT_MAVEN_META_TMPFS,
                    "--workdir=/tmp",
                    "--env=POKEMON_PROGRESSIVE_XP_V3=true",
                    "--env=CLJ_JVM_OPTS=-Daether.syncContext.named.factory=rwlock-local",
@@ -334,7 +350,7 @@ def _audit_image(value, image, restored, work_parent, *, diagnostic_only=False):
                    '"/app/modules/pokemon/domain" "/app/modules/pokemon/infrastructure"]}',
                    "-M", "-e", expression, "--", "/audit-storage", value["system"],
                    value["database"], "abb8955f-7ebe-4084-a634-fd74cfa9bf62"]
-        raw = _run(command)
+        raw = _run(command, audit_process=True)
         try:
             result = json.loads(raw.splitlines()[-1])
         except (ValueError, IndexError) as exc:
