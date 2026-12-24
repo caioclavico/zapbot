@@ -1029,7 +1029,7 @@ class AutoDeployTests(unittest.TestCase):
         world = lab.World()
         with self.assertRaises(DeployError) as refused:
             abort_before_cutover(directory, "gha-202611302334", world.runner, plan,
-                                 lambda destination: evidence(destination, window))
+                                 lambda destination: evidence(destination, window),hold_reader=lambda:"true")
         self.assertEqual(str(refused.exception), "window_abort_refused")
         self.assertTrue((directory / JOURNAL).exists())
         self.assertTrue((window / "backup-manifest.txt").is_file())
@@ -1041,7 +1041,7 @@ class AutoDeployTests(unittest.TestCase):
         world.health = "unhealthy"
         with self.assertRaises(DeployError) as closed:
             abort_before_cutover(directory, "gha-202611302334", world.runner, plan,
-                                 lambda destination: evidence(destination, window))
+                                 lambda destination: evidence(destination, window),hold_reader=lambda:"true")
         self.assertEqual(str(closed.exception), "abort_origin_not_open")
         self.assertTrue((directory / JOURNAL).exists())
         self.assertTrue(world.jvm_running)
@@ -1050,8 +1050,26 @@ class AutoDeployTests(unittest.TestCase):
         os.chmod(directory, 0o700)
         window = prepared(directory, steps)
         world = lab.World()
+        current=(directory / JOURNAL).read_bytes()
+        with self.assertRaisesRegex(DeployError,"hold_not_protected"):
+            abort_before_cutover(directory,"gha-202611302334",world.runner,plan,
+                                 lambda destination:evidence(destination,window),hold_reader=lambda:"false")
+        hold=iter(("true","false"))
+        with self.assertRaisesRegex(DeployError,"window_abort_prewrite_drift"):
+            abort_before_cutover(directory,"gha-202611302334",world.runner,plan,
+                                 lambda destination:evidence(destination,window),hold_reader=lambda:next(hold))
+        self.assertEqual((directory/JOURNAL).read_bytes(),current)
+        # Once the marker is durable, loss of HOLD must leave the original
+        # checkpoint in place; only the same exact protected abort may retire.
+        hold_after_mark=iter(("true","true","false"))
+        with self.assertRaisesRegex(DeployError,"window_abort_prewrite_drift"):
+            abort_before_cutover(directory,"gha-202611302334",world.runner,plan,
+                                 lambda destination:evidence(destination,window),hold_reader=lambda:next(hold_after_mark))
+        self.assertTrue(load(directory)["abortedBeforeCutover"])
+        self.assertFalse(load(directory)["deployComplete"])
+        self.assertFalse((directory/"a6-window-gha-202611302334.aborted-before-cutover.json").exists())
         result = abort_before_cutover(directory, "gha-202611302334", world.runner, plan,
-                                      lambda destination: evidence(destination, window))
+                                      lambda destination: evidence(destination, window),hold_reader=lambda:"true")
         self.assertTrue(result["archived"])
         self.assertFalse(result["deleted"])
         self.assertFalse(result["deployComplete"])

@@ -257,23 +257,37 @@ def _rollback_from_registry(bootstrap, runner):
             revisions.add(entry["imageSha"])
     if (anchor["rollbackJvmDigest"], anchor["rollbackNodeDigest"]) == (jvm, node):
         revisions.add(anchor["rollbackSha"])
-    if not revisions:
-        baseline_file = PLAN_ROOT.parent / "official-operational-baseline.json"
-        if baseline_file.is_file():
-            try:
-                from a6_operational_baseline import verify_active_baseline
-                verified_base = verify_active_baseline(active_path=baseline_file, runner=runner)
-                base_doc = json.loads(baseline_file.read_text(encoding="utf-8"))
-                base_state = base_doc.get("state") or {}
+    # Once the canonical operational seal has been established from a
+    # recovered release, registry ancestry alone cannot authorize a NEW
+    # automatic plan. In particular a closed pre-cutover failure may have
+    # restarted the original JVM: old images match but StartedAt does not.
+    # Preserve older bootstrap behavior only when no completed seal exists.
+    baseline_file = PLAN_ROOT.parent / "official-operational-baseline.json"
+    if os.path.lexists(baseline_file):
+        try:
+            from a6_operational_baseline import _checked_seal, _private_root_file, verify_active_baseline
+            base_raw = _private_root_file(baseline_file)
+            base_doc = _checked_seal(base_raw)
+            base_state = base_doc["state"]
+            completed = base_state.get("provenance",{}).get("kind") == "canonical-completed-recovery-v1"
+            if completed or not revisions:
+                def baseline_runner(args):
+                    return runner(args,capture_output=True,text=True,check=False,timeout=30)
+                verified_base = verify_active_baseline(active_path=baseline_file,runner=baseline_runner)
                 c_jvm = base_state.get("jvm") or {}
                 c_node = base_state.get("node") or {}
-                if (verified_base.get("verified") is True
-                        and c_jvm.get("imageDigest") == jvm
-                        and c_node.get("imageDigest") == node
-                        and re.fullmatch(r"[0-9a-f]{40}", str(c_jvm.get("revision") or ""))):
-                    revisions.add(c_jvm["revision"])
-            except Exception:
-                pass
+                if (verified_base.get("verified") is not True
+                        or verified_base.get("baselineSha256") != base_doc.get("baselineSha256")
+                        or _private_root_file(baseline_file) != base_raw
+                        or verified_base.get("currentJvm") != jvm or verified_base.get("currentNode") != node
+                        or c_jvm.get("imageDigest") != jvm or c_node.get("imageDigest") != node
+                        or not re.fullmatch(r"[0-9a-f]{40}", str(c_jvm.get("revision") or ""))
+                        or c_jvm.get("revision") != c_node.get("revision")
+                        or (revisions and c_jvm["revision"] not in revisions)):
+                    raise DeployError("post_v3_auto_baseline_unverified")
+                revisions.add(c_jvm["revision"])
+        except Exception as exc:
+            raise DeployError("post_v3_auto_baseline_unverified") from exc
     if len(revisions) != 1:
         raise DeployError("post_v3_auto_baseline_unknown")
     return revisions.pop(), jvm, node, anchor

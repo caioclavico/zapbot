@@ -1985,6 +1985,172 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         self.assertEqual(self.host.mutating_commands, [])
 
 
+    def test_failed_deploy_reseal_preserves_snapshot_chain_and_checks_retry(self):
+        common,window,journal,write_journal,prior,receipt=self._completed_fixture()
+        baseline.reseal_baseline(authorization=baseline.COMPLETED_AUTHORIZATION,completed_window=window,**common)
+        recovered=json.loads(self.host.active_baseline.read_bytes())
+        jvm=self.host._find_container("odisseu-a6-jvm")
+        jvm["State"]["StartedAt"]="2026-12-23T08:00:00Z"
+        args={k:v for k,v in common.items() if k!="expected_topology"}
+        verify_args={k:v for k,v in args.items() if k!="window_state"}
+        cold="cold-20261223"
+        ev={"maintenanceWindow":cold,"completedWindow":window,"attemptSha256":"a"*64,
+            "snapshotProofSha256":"b"*64,"reopenJournalSha256":"c"*64,
+            "priorBaselineSha256":recovered["baselineSha256"],"liveContainers":recovered["state"]["provenance"]["liveContainers"]}
+        with patch.object(baseline,"_snapshot_reopen_evidence",return_value=ev):
+            baseline.reseal_completed_after_snapshot(authorization=baseline.COMPLETED_SNAPSHOT_AUTHORIZATION,
+                                                     snapshot_window=cold,**args)
+        original=self.host.active_baseline.read_bytes();before=json.loads(original)
+        jvm["State"]["StartedAt"]="2026-12-24T03:17:11.902773099Z"
+        with self.assertRaisesRegex(baseline.BaselineError,"live_state_diverged"):
+            baseline.verify_active_baseline(**verify_args)
+        failed="gha-6612345"
+        active_j=self.host.window_state/"a6-window-checkpoint.json"
+        retired=self.host.window_state/("a6-window-"+failed+".aborted-before-cutover.json")
+        # No root reseal before the existing official operator closure.
+        token=baseline.COMPLETED_ABORTED_DEPLOY_AUTHORIZATION+":"+failed+":"+before["baselineSha256"]
+        with self.assertRaisesRegex(baseline.BaselineError,"checkpoint_not_retired"):
+            baseline.reseal_completed_after_aborted_deploy(authorization=token,deploy_window=failed,**args)
+        active_j.unlink(); retired.write_bytes(b'{"abortedBeforeCutover":true}')
+        os.chmod(retired,0o600)
+        def proof(w,p,l,raw,**kw):
+            return {"deployWindow":w,"priorBaselineSha256":p["baselineSha256"],
+                "liveContainers":p["state"]["provenance"]["liveContainers"],
+                "journalSha256":baseline.sha256_bytes(raw),"planSha256":"d"*64,"planFileSha256":"e"*64,
+                "intentSha256":"f"*64,"manifestSha256":"1"*64,"backupAttestationSha256":"2"*64,
+                "stoppedAt":"2026-12-24T03:16:50.42745407Z","reopenedAt":l["jvm"]["startedAt"],
+                "snapshotAuthority":False,"deployAuthority":False,"deploymentCompleted":False}
+        with patch.object(baseline,"_deploy_abort_root_evidence",side_effect=proof):
+            with self.assertRaisesRegex(baseline.BaselineError,"not_authorized"):
+                baseline.reseal_completed_after_aborted_deploy(authorization=token+"x",deploy_window=failed,**args)
+            stray=self.host.window_state/("a6-window-"+failed+".uncertain.json")
+            stray.touch()
+            with self.assertRaisesRegex(baseline.BaselineError,"checkpoint_not_retired"):
+                baseline.reseal_completed_after_aborted_deploy(authorization=token,deploy_window=failed,**args)
+            stray.unlink()
+            archive_write=baseline._write_once_root
+            def flip(path,data,**kw):
+                archive_write(path,data,**kw)
+                if path.name.startswith("baseline-deploy-abort-"):self.host.hold="false"
+            with patch.object(baseline,"_write_once_root",side_effect=flip), \
+                 self.assertRaisesRegex(baseline.BaselineError,"hold_not_protected"):
+                baseline.reseal_completed_after_aborted_deploy(authorization=token,deploy_window=failed,**args)
+            self.assertEqual(self.host.active_baseline.read_bytes(),original)
+            self.host.hold="true"
+            result=baseline.reseal_completed_after_aborted_deploy(authorization=token,deploy_window=failed,**args)
+            self.assertTrue(result["sealed"]);self.assertFalse(result["deployAuthority"])
+            self.assertEqual(result["sequence"],before["sequence"]+1)
+            after=self.host.active_baseline.read_bytes()
+            check=baseline.verify_active_baseline(**verify_args)
+            self.assertTrue(check["verified"])
+            self.assertFalse(check["completedDeployAbortedReopen"]["evidence"]["snapshotAuthority"])
+            self.assertTrue(baseline.reseal_completed_after_aborted_deploy(
+                authorization=token,deploy_window=failed,**args)["idempotent"])
+            self.assertEqual(after,self.host.active_baseline.read_bytes())
+            raw=retired.read_bytes();retired.write_bytes(raw+b" ")
+            with self.assertRaisesRegex(baseline.BaselineError,"archive_invalid|replay_divergent|evidence_invalid|baseline_path_untrusted"):
+                baseline.reseal_completed_after_aborted_deploy(authorization=token,deploy_window=failed,**args)
+            self.assertEqual(after,self.host.active_baseline.read_bytes())
+        self.assertEqual(self.host.mutating_commands,[])
+
+    def test_failed_deploy_journal_rejects_changed_evidence_and_chronology(self):
+        import datetime
+        window="gha-6612345"; initial="2026-12-23T08:00:00Z"; stopped="2026-12-24T03:16:50.42745407Z"
+        restarted="2026-12-24T03:17:11.902773099Z"
+        oldj={"containerId":"6"*64,"startedAt":initial,"restartCount":0,"revision":REV_0231,"imageDigest":JVM_0231_DIGEST}
+        oldn={"containerId":"5"*64,"startedAt":"2026-12-22T09:00:00Z","restartCount":0,"revision":REV_0231,"imageDigest":NODE_0231_DIGEST}
+        prior={"sealedAt":"2026-12-24T02:40:00Z","state":{"vm":{"hostname":"odisseu-core"},"jvm":oldj,"node":oldn}}
+        live={"jvm":{**oldj,"startedAt":restarted},"node":oldn}
+        plan={"windowId":window,"protocol":"POST_V3_UPGRADE","imageSha":"a"*40,"jvmDigest":"sha256:"+"a"*64,
+              "nodeDigest":"sha256:"+"b"*64,"rollbackSha":REV_0231,"rollbackJvmDigest":JVM_0231_DIGEST,
+              "rollbackNodeDigest":NODE_0231_DIGEST}
+        times=["03:16:37","03:16:37","03:16:38","03:16:39","03:16:41","03:16:45","03:16:45","03:16:46","03:16:46",
+               "03:16:46","03:16:47","03:16:47","03:16:48","03:16:49","03:16:51","03:16:51","03:16:51","03:16:51",
+               "03:17:00","03:17:00","03:17:00","03:17:00","03:17:11","03:17:45","03:17:48"]
+        events=[{"kind":k,**({"op":op} if op else {}),"at":"2026-12-24T"+t+"Z"}
+                for (k,op),t in zip(baseline._DEPLOY_ABORT_EVENTS,times)]
+        for i in (5,7,10,18):events[i]["ok"]=True
+        witness={"containerId":oldj["containerId"],"startedAt":initial,"running":True,"restartCount":0}
+        events[13].update(service="jvm",phase="quiescent",shutdown=True,signal="SIGTERM",active=0,before=witness)
+        events[14].update(service="jvm",voluntaryExit=True,exit={**witness,"running":False,"exitCode":143,"finishedAt":stopped})
+        events[22].update(ok=False,reason="post_v3_process_failed");events[24].update(resolution="hold_restored",receiptVerified=False)
+        drained={"documents":[{"Name":"/odisseu-a6-"+k,"Id":v["containerId"],"Image":v["imageDigest"],
+              "RestartCount":0,"State":{"StartedAt":v["startedAt"],"Running":True}} for k,v in (("jvm",oldj),("node",oldn))],
+              "jvm":{"phase":"quiescent","activeWrites":0},"node":{"phase":"quiescent"}}
+        document={"version":1,"windowId":window,"vmHostname":"odisseu-core","phase":"PREPARATION","phaseHistory":["PREPARATION"],
+            "pending":None,"lastCompleted":"manifest","next":"restore_isolated","steps":baseline._DEPLOY_ABORT_STEPS.copy(),
+            "deployComplete":False,"blocked":["post_v3_process_failed"],"events":events,"updatedAt":"2026-12-24T03:18:00Z",
+            "holdReleased":True,"holdRestored":True,"datomicRestored":False,"abortedBeforeCutover":True,
+            "binding":{"vmHostname":"odisseu-core","destination":"/var/backups/odisseu-a6/"+window+"/data","v3Protocol":"POST_V3_UPGRADE",
+                        "imageSha":plan["imageSha"],"jvmDigest":plan["jvmDigest"],"nodeDigest":plan["nodeDigest"]},
+            "postV3":{"drained":drained,"live":{"jvm":{"phase":"quiescent","activeWrites":0},"node":{"phase":"quiescent","activeOperations":0}},"plan":plan}}
+        actual={"Id":oldj["containerId"],"Image":JVM_0231_DIGEST,"Name":"/odisseu-a6-jvm","RestartCount":0,
+                "HostConfig":{"RestartPolicy":{"Name":"no"}},"State":{"Running":True,"OOMKilled":False,"StartedAt":restarted,"FinishedAt":stopped}}
+        ns=lambda t: int(datetime.datetime.fromisoformat("2026-12-24T"+t+"+00:00").timestamp())*1_000_000_000
+        roots={"plan":ns("03:16:34"),"intent":ns("03:16:53"),"manifest":ns("03:16:58"),"attestation":ns("03:16:59")}
+        run=lambda d=document,a=actual,t=roots:baseline._deploy_abort_journal(json.dumps(d).encode(),window,prior,live,plan,a,t)
+        self.assertEqual(run(),stopped)
+        for mutate in (lambda j:j["steps"].append("update_jvm"),lambda j:j["steps"].reverse(),
+                       lambda j:j.update(phaseHistory=["PREPARATION","QUIESCENT"]),lambda j:j.update(pending="restore"),
+                       lambda j:j["postV3"].update(proof={}),lambda j:j["events"][24].update(receiptVerified=True),
+                       lambda j:j["events"][14]["exit"].update(containerId="x"*64),
+                       lambda j:j["events"][22].update(ok=True),lambda j:j["events"][22].update(at="2026-12-24T03:19:00Z"),
+                       lambda j:j["postV3"]["drained"]["documents"][0].update(Image="sha256:"+"f"*64)):
+            changed=copy.deepcopy(document);mutate(changed)
+            with self.assertRaises(baseline.BaselineError):run(changed)
+        for mutate in (lambda a:a.update(Id="b"*64),lambda a:a.update(Image="sha256:"+"f"*64),
+                       lambda a:a["State"].update(FinishedAt="2026-12-24T03:14:00Z"),
+                       lambda a:a.update(RestartCount=1),lambda a:a["State"].update(OOMKilled=True)):
+            changed=copy.deepcopy(actual);mutate(changed)
+            with self.assertRaises(baseline.BaselineError):run(a=changed)
+        with self.assertRaisesRegex(baseline.BaselineError,"timestamp_invalid"):
+            run(t={**roots,"attestation":ns("03:18:00")})
+
+        # Root evidence files and manifest identity are checked independently
+        # from the operator journal. Mock only the official physical verifier,
+        # whose path-level restore/hash implementation has its own suites.
+        import a6_root_backup as root_backup
+        prior["baselineSha256"]="a"*64
+        prior["state"]["provenance"]={"liveContainers":{"jvm":oldj["containerId"],"node":oldn["containerId"]}}
+        root=Path(self.tmp.name)/"deploy-abort-root-fixture";root.mkdir()
+        plans=root/"plans";plans.mkdir()
+        dest=root/window;dest.mkdir()
+        paths={"plan":plans/(window+".json"),"intent":root/(window+".post-v3-intent.json"),
+               "manifest":dest/"backup-manifest.txt","attestation":dest/"backup-attestation.json"}
+        manifest=b"synthetic fixture manifest";mh=baseline.sha256_bytes(manifest)
+        files={"plan":json.dumps(plan).encode(),"manifest":manifest,
+            "intent":json.dumps({"windowId":window,"planSha256":post_backup.digest(plan),
+                "sourceJvmDigest":JVM_0231_DIGEST,"sourceNodeDigest":NODE_0231_DIGEST}).encode(),
+            "attestation":json.dumps({"window":window,"files":20,"volume":root_backup.DATOMIC_VOLUME,"manifestSha256":mh,"sourcePreserved":True,"restoreIsolated":True}).encode()}
+        def write_file(k,raw):
+            paths[k].write_bytes(raw);os.chmod(paths[k],0o600);os.utime(paths[k],ns=(roots[k],roots[k]))
+        for k,v in files.items():write_file(k,v)
+        status={"manifestVerified":True,"restoreIsolated":True,"sourcePreserved":True,
+                "intentPreserved":True,"manifestSha256":mh,"files":20,"volume":root_backup.DATOMIC_VOLUME}
+        runner=lambda args:subprocess.CompletedProcess(args,0,json.dumps([actual]),"")
+        with patch.object(root_backup,"BACKUP_ROOT",root), patch.object(post_backup,"PLAN_ROOT",plans), \
+             patch.object(post_backup,"plan",return_value=plan), patch.object(post_backup,"_physical",return_value=status) as physical:
+            get=lambda:baseline._deploy_abort_root_evidence(window,prior,live,json.dumps(document).encode(),runner=runner)
+            verified=get()
+            self.assertEqual(verified["manifestSha256"],mh);self.assertFalse(verified["deployAuthority"])
+            self.assertFalse(verified["snapshotAuthority"]);physical.assert_called_with(root_backup,window,plan)
+            for f in ("plan","intent","manifest","attestation"):
+                data=files[f]
+                if f=="manifest":bad=b"tampered manifest"
+                else:
+                    bad=json.loads(data);bad[next(iter(bad))]="foreign";bad=json.dumps(bad).encode()
+                write_file(f,bad)
+                with self.assertRaises(baseline.BaselineError):get()
+                write_file(f,data)
+            os.chmod(paths["intent"],0o644)
+            with self.assertRaisesRegex(baseline.BaselineError,"root_evidence_invalid"):get()
+            os.chmod(paths["intent"],0o600)
+            (dest/"post-v3-proof.json").touch()
+            with self.assertRaisesRegex(baseline.BaselineError,"root_evidence_invalid"):get()
+            (dest/"post-v3-proof.json").unlink()
+            self.assertEqual({k:p.read_bytes() for k,p in paths.items()},files)
+
+
     def test_completed_snapshot_reseal_real_coordinator_and_cold_guard(self):
         import a6_snapshot_window_host as snapshot
         import a6_snapshot_archive_link as link
