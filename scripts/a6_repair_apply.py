@@ -319,7 +319,7 @@ class ApplyHost:
                 # against the fresh physical manifest and no other writer.
                 from a6_repair_apply_physical import MANIFEST
                 from a6_repair_physical import _tree,_manifest_bytes,_read_manifest
-                return (self.cold() and _manifest_bytes(_tree(Path(DATOMIC_SOURCE)))==
+                return (self.cold() and _remaining_capacity() and _manifest_bytes(_tree(Path(DATOMIC_SOURCE)))==
                         _read_manifest(self.dest/MANIFEST))
             result=apply(generation,self.intent["window"],aggregate,binding,self.cold,prewrite=write_stable)
             need(writer_absent(self.intent["window"]) and self.cold(),"repair_apply_writer_uncertain")
@@ -594,6 +594,17 @@ def _capacity_preflight():
             "memoryAvailableBytes":int(mem[0])*1024,"offHostDisasterBackup":False}
 
 
+def _remaining_capacity():
+    # At the writer boundary the two fresh retained copies already exist;
+    # preserve room for a single verification-after working copy plus reserve.
+    source=Path(DATOMIC_SOURCE)
+    S=_dir_bytes(source);free=shutil.disk_usage(ROOT).free
+    mem=re.findall(r"^MemAvailable:\s+([0-9]+) kB$",Path("/proc/meminfo").read_text(),re.M)
+    need(S>0 and free>=S+2**30 and len(mem)==1 and int(mem[0])*1024>=3*2**30,
+         "repair_apply_prewrite_capacity_refused")
+    return True
+
+
 def _same_protected_live(prior,verified):
     old=prior["state"];new=verified["state"]
     need(verified["sequence"]==SEQ and verified["baselineSha256"]==SEAL
@@ -667,8 +678,8 @@ def main(window,authorization,*,action):
                         return {"originVerified":True,"idempotent":True,"originSha256":result["aggregate"]["originSha256"],**NO_AUTHORITY}
                     need(root.read("repair-seq12-origin-claim.json") is None and root.read(CLAIM) is None,
                          "repair_apply_origin_consumed")
-                    dest.mkdir(mode=0o700);book=Book(dest);book.seal(ORIGIN_CLAIM,claim)
                     root.seal("repair-seq12-origin-claim.json",{"window":window,"claimSha256":digest(claim)})
+                    dest.mkdir(mode=0o700);book=Book(dest);book.seal(ORIGIN_CLAIM,claim)
                     stage="origin_derivation"
                     aggregate=derive(generation,window,"old",stable,cold=False)
                     _derive_shape(aggregate)
@@ -686,7 +697,7 @@ def main(window,authorization,*,action):
                     return {"admitted":True,"readOnly":True,**capacity,**NO_AUTHORITY}
                 stage="apply_claim"
                 intent=_intent(window,prior,generation.name,time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),previous,origin)
-                book.seal(INTENT,intent);root.seal(CLAIM,{"window":window,"intentSha256":digest(intent)})
+                root.seal(CLAIM,{"window":window,"intentSha256":digest(intent)});book.seal(INTENT,intent)
                 directory=dest/"quiescence";directory.mkdir(mode=0o700)
                 journal=WindowJournal(directory,window,{"vmHostname":VM["hostname"],"destination":window,"v3Protocol":"REPAIR_APPLY_PHYSICAL_ONLY_V1"})
                 journal.note("repair_apply_attempt_opened")
