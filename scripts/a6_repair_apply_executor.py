@@ -211,7 +211,15 @@ def _live_cold(window, intent, stable):
             continue
         for item in doc.get("Mounts") or []:
             loc = item.get("Source")
-            need(type(loc) is str and loc.startswith("/"), "repair_apply_inventory_refused")
+            # Docker reports a local tmpfs with no source path; it cannot
+            # alias the Datomic host directory. All real bind/volume paths
+            # remain required, and any unknown mount form is refused.
+            if item.get("Type") == "tmpfs" and loc in ("", None):
+                need(type(item.get("Destination")) is str and item["Destination"].startswith("/"),
+                     "repair_apply_inventory_refused")
+                continue
+            need(item.get("Type") in ("bind", "volume")
+                 and type(loc) is str and loc.startswith("/"), "repair_apply_inventory_refused")
             loc = Path(loc)
             need(loc != source and loc not in source.parents and source not in loc.parents,
                  "repair_apply_live_bind_present")

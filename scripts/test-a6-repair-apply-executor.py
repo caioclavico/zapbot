@@ -313,6 +313,11 @@ class ColdGate(unittest.TestCase):
             node["Mounts"]=[{"Type":"bind","Source":"/fixture/volumes","Destination":"/other","RW":False}]
             with self.assertRaises(ValueError):
                 ex._live_cold(window,intent,lambda:True)
+            node["Mounts"]=[{"Type":"tmpfs","Source":"","Destination":"/tmp","RW":True}]
+            ex._live_cold(window,intent,lambda:True)
+            node["Mounts"]=[{"Type":"unknown","Source":"","Destination":"/tmp"}]
+            with self.assertRaises(ValueError):
+                ex._live_cold(window,intent,lambda:True)
             node["Mounts"]=[]
             volume["Mountpoint"]="/other"
             run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([volume]))
