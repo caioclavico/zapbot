@@ -14,6 +14,7 @@
    :raid-joined :raids-joined})
 
 (def ^:private max-rows 20000)
+(def ^:private competitive-prefix "[\"pvp-competitive-")
 
 (defn- retained-event [chat player start end raw]
   (let [event (try (edn/read-string raw) (catch Exception _ nil))]
@@ -28,13 +29,15 @@
   [db chat player start end own]
   (when (seq own)
     (let [rows (d/q {:query '[:find ?event ?id ?data
-                              :in $ ?chat
+                              :in $ ?chat ?competitive-prefix
                               :where [?p :player/chat-id ?chat]
                                      [?p :player/player-id ?id]
                                      [?save :save/player ?p]
                                      [?event :mission-event/save ?save]
+                                     [?event :mission-event/key ?key]
+                                     (not [(clojure.string/starts-with? ?key ?competitive-prefix)])
                                      [?event :mission-event/data-edn ?data]]
-                     :args [db chat] :limit (inc max-rows)})]
+                     :args [db chat competitive-prefix] :limit (inc max-rows)})]
       (when (<= (count rows) max-rows)
         (let [counts (reduce (fn [acc [_ id raw]]
                                (if-let [{:keys [metric]} (retained-event chat id start end raw)]
@@ -77,11 +80,13 @@
          ;; Keep query bounded and do not return any event payload to the caller.
          ;; Historical events are dated at the writer, not at the time of export.
          rows (d/q {:query '[:find ?event ?data
-                             :in $ ?player
+                             :in $ ?player ?competitive-prefix
                              :where [?save :save/player ?player]
                                     [?event :mission-event/save ?save]
+                                    [?event :mission-event/key ?key]
+                                    (not [(clojure.string/starts-with? ?key ?competitive-prefix)])
                                     [?event :mission-event/data-edn ?data]]
-                    :args [db (:db/id player-row)] :limit (inc max-rows)})
+                    :args [db (:db/id player-row) competitive-prefix] :limit (inc max-rows)})
          _ (when (> (count rows) max-rows)
              (throw (ex-info "pokemon_retrospective_limit" {})))
          events (keep #(retained-event chat player start end (second %)) rows)

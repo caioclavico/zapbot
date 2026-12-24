@@ -241,3 +241,15 @@ test('missões de outros eventos toleram objetivo ausente, repetido ou usado com
   assert.match(output, /7\. ⬜ Chocar ovos — 0\/1/);
   assert.deepEqual(output.split('\n').filter(line => line.startsWith('   🎯')), ['   🎯 Vencer 2 raids']);
 });
+
+test('progresso competitivo é leitura explícita sem claim ou recompensa', () => {
+  const data = {competitivePvp: {available: true, rewardsEnabled: false,
+    daily: {eligibleBattles: 1, eligibleWins: 0},
+    weekly: {eligibleBattles: 3, eligibleWins: 2, distinctOpponents: 2}}};
+  const output = present.formatMissions(data, 'all', '!pk');
+  assert.match(output, /PVP COMPETITIVO/);
+  assert.match(output, /Hoje: 1 batalhas elegíveis · 0 vitórias/);
+  assert.match(output, /Rivais diferentes: 2/);
+  assert.match(output, /recompensas competitivas ainda não habilitadas/);
+  assert.doesNotMatch(present.formatMissions({}, 'all'), /PVP COMPETITIVO/);
+});

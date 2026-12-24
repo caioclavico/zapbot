@@ -3,6 +3,8 @@
   (:require [clojure.edn :as edn]
             [datomic.client.api :as d]
             [pokemon.domain.errors :as err]
+            [pokemon.domain.competitive-pvp :as competitive]
+            [pokemon.infrastructure.datomic.competitive-pvp :as competitive-events]
             [pokemon.domain.events :as events]
             [pokemon.domain.identities :as id]
             [pokemon.domain.mission-catalog :as catalog]
@@ -61,7 +63,9 @@
                                    (sort-by key (state save :save/recompensas-pendentes-edn)))
             :progress-events ["wild-defeated" "wild-captured" "pvp-won" "gym-won" "gift-sent"
                               "evolved" "raid-joined" "raid-won" "egg-hatched"]
-            :unavailable-progress-events []})))
+            :unavailable-progress-events []}
+           (when (competitive/enabled?)
+             {:competitive-pvp (competitive-events/snapshot db save chat player (:slot ctx) instant timezone)}))))
 
 (defn read-missions [conn chat player slot opts]
   (let [db (d/db conn)]
