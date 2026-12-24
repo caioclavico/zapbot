@@ -136,6 +136,37 @@ class CoordinatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.host.recover(self.generation)
             inspect.assert_not_called();reopen.assert_not_called()
 
+    def test_actual_root_journal_and_applied_reopen_evidence(self):
+        directory=self.dest/"quiescence";directory.mkdir(mode=0o700)
+        self.stack.enter_context(patch.object(a,"_private_root_file",side_effect=lambda p,*_:p.read_bytes()))
+        self.stack.enter_context(patch("a6_window_journal._now",return_value="2026-12-24T21:00:10Z"))
+        j=WindowJournal(directory,self.window,{"vmHostname":a.VM["hostname"],"destination":self.window,
+                                               "v3Protocol":"REPAIR_APPLY_PHYSICAL_ONLY_V1"})
+        j.note("repair_apply_attempt_opened");j.note("repair_apply_node_maintenance_requested");j.note("repair_apply_node_quiescent")
+        old=self.prior["state"]["jvm"]
+        before={"containerId":old["containerId"],"startedAt":old["startedAt"],"restartCount":0}
+        stopped={**before,"running":False,"exitCode":143,"pid":0,"finishedAt":"2026-12-24T21:00:10Z"}
+        j.intent(a.OP,shutdown=True,service="jvm",before=before,signal="SIGTERM",phase="quiescent",active=0)
+        j.done(a.OP,service="jvm",voluntaryExit=True,exit=stopped)
+        self.book.seal(a.PHYSICAL_STARTED,{"journal":j.snapshot(),"exit":stopped})
+        self.book.seal(a.FRESH,self.fresh);self.write_claim()
+        with patch.object(self.host,"cold",return_value=True):self.host._seal_result(self.applied,self.aggregate,self.binding)
+        j.note("repair_apply_jvm_reopen_requested")
+        started="2026-12-24T21:00:10.100Z"
+        j.note("repair_apply_runtime_reopened",whatsappReady=True,jvmStartedAt=started,jvmRestartCount=0)
+        live={**self.prior["state"],"jvm":{**old,"startedAt":started}}
+        receipt={"kind":"a6-repair-apply-reopen-v1","intentSha256":digest(self.intent),
+                 "journalSha256":digest(j.data),"physicalReceiptSha256":digest(self.physical),
+                 "applyReceiptSha256":digest(self.book.read(a.RESULT)),"applied":True,**a.NO_AUTHORITY}
+        self.book.seal(a.REOPEN,receipt)
+        proof=a.apply_reopen_check(self.window,self.prior,live)
+        self.assertTrue(proof["applied"] and proof["strictAuditPass"] and proof["singleMirrorCas"])
+        self.assertEqual(proof["strictAuditSha256"],self.applied["auditSha256"])
+        self.assertEqual(proof["originSha256"],self.aggregate["originSha256"])
+        self.assertTrue(all(proof[k] is False for k in a.NO_AUTHORITY))
+        with self.assertRaises(ValueError):
+            a.apply_reopen_check(self.window,self.prior,{**live,"jvm":{**live["jvm"],"startedAt":"2026-12-24T21:01:10Z"}})
+
     def test_derive_and_result_reject_extra_data(self):
         with self.assertRaises(ValueError):a._derive_shape({**self.aggregate,"privateRow":"synthetic"})
         with self.assertRaises(ValueError):a._result_shape({**self.applied,"privateRow":"synthetic"},self.aggregate)
