@@ -5051,7 +5051,10 @@ function formatMissionEventList(events, prefix) {
     for (const mission of ev.missions || []) {
       const state = mission.estado;
       const icon = state === 'rewarded' ? '🎁' : state === 'completed' ? '✅' : '⬜';
-      lines.push(`${i}. ${icon} ${mission.nome || mission.objetivo || mission.id} — ${mission.progresso || 0}/${mission.meta || 0}`);
+      const name = typeof mission.nome === 'string' ? mission.nome.trim() : '';
+      const objective = typeof mission.objetivo === 'string' ? mission.objetivo.trim() : '';
+      lines.push(`${i}. ${icon} ${name || objective || mission.id} — ${mission.progresso || 0}/${mission.meta || 0}`);
+      if (name && objective && objective !== name) lines.push(`   🎯 ${objective}`);
       const rewardLine = state === 'rewarded' ? null : formatMissionRewards(mission);
       if (rewardLine) lines.push(`   ${rewardLine}`);
       i += 1;
