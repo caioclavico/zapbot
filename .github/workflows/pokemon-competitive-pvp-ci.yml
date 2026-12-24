@@ -9,6 +9,10 @@ on:
       - 'modules/pokemon/**'
       - 'shared/persistence/**'
       - 'deps.edn'
+      - 'migrations/pokemon/**'
+      - 'scripts/lib/pokemon-raid-pending-capture.cjs'
+      - 'src/zapbot/pokemon/whatsapp/adapter.cljs'
+      - 'test/pokemon-raid-short-reference.test.cjs'
       - '.github/workflows/pokemon-competitive-pvp-ci.yml'
   push:
     branches: [dev]
@@ -16,6 +20,10 @@ on:
       - 'modules/pokemon/**'
       - 'shared/persistence/**'
       - 'deps.edn'
+      - 'migrations/pokemon/**'
+      - 'scripts/lib/pokemon-raid-pending-capture.cjs'
+      - 'src/zapbot/pokemon/whatsapp/adapter.cljs'
+      - 'test/pokemon-raid-short-reference.test.cjs'
       - '.github/workflows/pokemon-competitive-pvp-ci.yml'
 
 permissions:
@@ -56,6 +64,13 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Seletor curto contextual de captura
+        run: node --test test/pokemon-raid-short-reference.test.cjs
+
       - name: Instalar Clojure CLI 1.12.6.1673
         shell: bash
         run: |
@@ -75,8 +90,8 @@ jobs:
             sleep $((attempt * 20))
           done
 
-      - name: Testes PvP competitivo e retrospectiva
+      - name: Testes PvP competitivo, retrospectiva e capturas
         run: >-
-          clojure -M -e "(require 'clojure.test 'pokemon.tests.competitive-pvp-test 'pokemon.tests.retrospective-datomic-test)
-          (let [r (clojure.test/run-tests 'pokemon.tests.competitive-pvp-test 'pokemon.tests.retrospective-datomic-test)]
+          clojure -M -e "(require 'clojure.test 'pokemon.tests.competitive-pvp-test 'pokemon.tests.retrospective-datomic-test 'pokemon.tests.raid-pending-capture-test)
+          (let [r (clojure.test/run-tests 'pokemon.tests.competitive-pvp-test 'pokemon.tests.retrospective-datomic-test 'pokemon.tests.raid-pending-capture-test)]
           (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"

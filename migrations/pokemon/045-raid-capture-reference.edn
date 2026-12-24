@@ -1,0 +1,16 @@
+[{:db/ident :raid-capture-ref/key
+  :db/valueType :db.type/string
+  :db/cardinality :db.cardinality/one
+  :db/unique :db.unique/value
+  :db/doc "Referência imutável por grupo/jogador/save/fence/raid."}
+ {:db/ident :raid-capture-ref/slot-key
+  :db/valueType :db.type/string
+  :db/cardinality :db.cardinality/one
+  :db/unique :db.unique/value
+  :db/doc "Reserva única de ordinal na coorte; nunca reutilizar durante a coorte."}
+ {:db/ident :raid-capture-ref/cohort
+  :db/valueType :db.type/string
+  :db/cardinality :db.cardinality/one}
+ {:db/ident :raid-capture-ref/ordinal
+  :db/valueType :db.type/long
+  :db/cardinality :db.cardinality/one}]

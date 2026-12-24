@@ -50,7 +50,8 @@
    "migrations/pokemon/041-kanto-league.edn"
    "migrations/pokemon/042-gym-snapshot.edn"
    trainer-character-migration
-   "migrations/pokemon/044-raid-capture-frambo-item.edn"])
+   "migrations/pokemon/044-raid-capture-frambo-item.edn"
+   "migrations/pokemon/045-raid-capture-reference.edn"])
 
 (def schema-meta-attr
   {:db/ident       :odisseu.schema/migration-id
@@ -123,3 +124,25 @@
                          (= tipo (get-in attr [:db/valueType :db/ident]))
                          (= :db.cardinality/one (get-in attr [:db/cardinality :db/ident])))
             (throw (ex-info "raid_frambo_schema_unconfirmed" {:attribute ident}))))))))
+
+
+(defn ensure-raid-capture-reference!
+  "Migration aditiva antes de retomar tráfego; não altera capturas existentes."
+  [conn]
+  (let [id "pokemon/045-raid-capture-reference"]
+    (when-not (applied? (d/db conn) id)
+      (when-not (applied? (d/db conn) "pokemon/044-raid-capture-frambo-item")
+        (throw (ex-info "raid_capture_reference_schema_prerequisite_missing" {})))
+      (install-one! conn "migrations/pokemon/045-raid-capture-reference.edn"))
+    (doseq [[ident tipo] [[:raid-capture-ref/key :db.type/string]
+                          [:raid-capture-ref/slot-key :db.type/string]
+                          [:raid-capture-ref/cohort :db.type/string]
+                          [:raid-capture-ref/ordinal :db.type/long]]]
+      (let [attr (d/pull (d/db conn) '[:db/ident {:db/valueType [:db/ident]}
+                                      {:db/cardinality [:db/ident]} {:db/unique [:db/ident]}] ident)]
+        (when-not (and (= ident (:db/ident attr))
+                       (= tipo (get-in attr [:db/valueType :db/ident]))
+                       (= :db.cardinality/one (get-in attr [:db/cardinality :db/ident]))
+                       (or (not (#{:raid-capture-ref/key :raid-capture-ref/slot-key} ident))
+                           (= :db.unique/value (get-in attr [:db/unique :db/ident]))))
+          (throw (ex-info "raid_capture_reference_schema_unconfirmed" {:ident ident})))))))
