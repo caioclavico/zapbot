@@ -204,6 +204,81 @@ def _canonical_mount_source(raw):
     return canonical
 
 
+# Exact historical exited audit containers whose temporary isolated copies have
+# already disappeared. This is an incident witness, not a /tmp exemption.
+MISSING_AUDIT_ROOT = Path("/tmp")
+MISSING_AUDIT_PATH_SHA256 = "b120400ddf4f564ad4ea97fea95777631c27e1487ea1fab087cc33def21602d7"
+MISSING_AUDIT_WITNESSES = {
+    "8577c0037dc9a378c2ef9d39a3b816b42d6b7db3b2f1625ca383ba4b7675852a":
+        "7a6a30a2e42e0b6236a2eb62de294040fcfab7540a49959f8439d3c3625b219f",
+    "97742dd8899cd026a8d285b91b1f5568eff04ef751d422aa7556fdad9e572242":
+        "9ee2415c6259ed85436662026b3c775c1c98ff40d90c2df83ddd78a7c2048e43",
+}
+
+
+def _disjoint(left, right):
+    return left != right and left not in right.parents and right not in left.parents
+
+
+def _missing_audit_source(doc, item, raw, live):
+    # Only a real ENOENT from strict resolution may reach this branch. The
+    # full fingerprint binds the actual historical source, mount and state.
+    expected = MISSING_AUDIT_WITNESSES.get(doc.get("Id"))
+    need(expected is not None and doc.get("State", {}).get("Running") is False
+         and item.get("Type") == "bind" and item.get("RW") is True
+         and item.get("Destination") == "/data/datomic-local"
+         and source_fingerprint(doc) == expected, "repair_apply_mount_source_refused")
+    clean_stopped(doc, "exited")
+    path = Path(raw)
+    need(str(path) == raw and ".." not in path.parts
+         and path.parent.parent == MISSING_AUDIT_ROOT
+         and re.fullmatch(r"a6-audit-136\.[A-Za-z0-9]+", path.parent.name) is not None
+         and path.name == "datomic-work"
+         and hashlib.sha256(raw.encode("utf-8")).hexdigest() == MISSING_AUDIT_PATH_SHA256
+         and _disjoint(path, live), "repair_apply_mount_source_refused")
+    # Walk downward from the root so a dangling symlink (including the
+    # first missing component) is rejected by lstat, not mistaken for ENOENT.
+    nearest = Path(path.anchor)
+    missing = False
+    try:
+        for part in path.parts[1:]:
+            candidate = nearest / part
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                missing = True
+                break
+            need(stat.S_ISDIR(info.st_mode) and candidate.resolve(strict=True) == candidate,
+                 "repair_apply_mount_source_refused")
+            nearest = candidate
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("repair_apply_mount_source_refused") from None
+    need(missing and (nearest == MISSING_AUDIT_ROOT or MISSING_AUDIT_ROOT in nearest.parents)
+         and _disjoint(nearest, live), "repair_apply_mount_source_refused")
+    # Reappearance is a changed observation, never part of the missing witness.
+    try:
+        path.resolve(strict=True)
+    except FileNotFoundError:
+        need(nearest.resolve(strict=True) == nearest, "repair_apply_mount_source_refused")
+        return path
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("repair_apply_mount_source_refused") from None
+    raise ValueError("repair_apply_mount_source_refused")
+
+
+def _container_mount_source(doc, item, live):
+    raw = item.get("Source")
+    need(type(raw) is str and raw.startswith("/"), "repair_apply_inventory_refused")
+    try:
+        canonical = Path(raw).resolve(strict=True)
+    except FileNotFoundError:
+        return _missing_audit_source(doc, item, raw, live)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("repair_apply_mount_source_refused") from None
+    need(str(canonical) == raw, "repair_apply_mount_source_refused")
+    return canonical
+
+
 def _live_mounts(window, liveContainers, previousJvm, stable, *, cold):
     """Same holder/volume admission before and during the cold interval."""
     need(stable() is True and writer_absent(window), "repair_apply_writer_uncertain")
@@ -258,7 +333,7 @@ def _live_mounts(window, liveContainers, previousJvm, stable, *, cold):
                      "repair_apply_inventory_refused")
                 continue
             need(item.get("Type") in ("bind", "volume"), "repair_apply_inventory_refused")
-            loc = _canonical_mount_source(loc)
+            loc = _container_mount_source(doc, item, source)
             if loc == source or loc in source.parents or source in loc.parents:
                 need(item is intended.get(doc["Id"]), "repair_apply_live_bind_present")
     p = _run(["docker", "volume", "inspect", DATOMIC_VOLUME])
