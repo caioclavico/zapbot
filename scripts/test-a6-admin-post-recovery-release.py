@@ -2078,6 +2078,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         fixtures={}
         first_claim=None
         v2_claim=None
+        global_selection=None
         for day in (23,24,25,26):
             cold=f"cold-fixture-{day}"
             destination=self.host.window_state / cold
@@ -2159,6 +2160,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 def read(self,key):
                     if key == snapshot._diagnostic_claim_name(window):return claim if day == 24 else first_claim
                     if key == snapshot._diagnostic_claim_name(window,v2=True):return claim if day == 25 else v2_claim
+                    if key == "snapshot-completed-recovery-selected-"+window+".json":return global_selection
                     return fixtures.get(self.path.name,({},{}))[0].get(key)
             for name in rows: (destination/name).touch()
             (qdir/snapshot.JOURNAL).touch();(qdir/"a6-window.lock").touch()
@@ -2271,6 +2273,9 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                         artifact=destination/filename;artifact.touch()
                         with self.assertRaises(baseline.BaselineError):seal()
                         artifact.unlink()
+                    global_selection={"attempt":dsha}
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    global_selection=None
                     old=rows[ADDITIONAL_COLD]["coldState"]["finishedAt"]
                     rows[ADDITIONAL_COLD]["coldState"]["finishedAt"]="2026-12-26T07:59:01.123456788Z"
                     with self.assertRaises(baseline.BaselineError):seal()

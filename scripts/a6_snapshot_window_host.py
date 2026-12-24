@@ -872,7 +872,9 @@ def _verified_normal_abort_after_v2(prior_baseline,before):
 
 def _aborted_source_evidence(destination,intent,attempt,journal,events,stopped):
     """Read-only historical PASS evidence; never reusable as current COLD."""
-    from a6_fresh_snapshot_emission import ADDITIONAL_COLD,_checked_additional_cold
+    from a6_fresh_snapshot_emission import ADDITIONAL_COLD,_checked_additional_cold,_selection_name
+    need(Book(destination.parent).read(_selection_name(completed_window=intent["completedWindow"])) is None,
+         "snapshot_aborted_source_selection_present")
     b=Book(destination)
     source=b.read(COLD)
     extra=b.read(ADDITIONAL_COLD)
