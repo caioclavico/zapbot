@@ -426,14 +426,16 @@ class HostWindow:
         need(stable() is True, "snapshot_window_protected_state_unavailable")
         attempt, op = require_sealed(self.destination, provider=provider, source_disk=source_disk,
                                      cold_state=self.cold_for_snapshot)
+        completed=_completed_intent(self.destination) if "completedRecoveryWindow" in attempt else None
+        normal=completed if (completed or {}).get("kind")==NORMAL_COMPLETED_KIND else None
         return finish_snapshot_proof(self.destination, nonce=attempt["nonce"], provider=provider,
-                                     operation=op["operation"], source_disk=source_disk, restore_disk=RESTORE_DISK,
+                                     operation=op["operation"], source_disk=source_disk, restore_disk=normal["restoreDiskName"] if normal else RESTORE_DISK,
                                      restore_zone=provider.zone, report_file=self.destination / "verifier-audit.json",
                                      signature_file=self.destination / "verifier-audit.sig",
                                      key_file=Path(policy_dir) / PUBLIC_KEY,
                                      pinned_key=pinned_key, auditor=AUDITOR, read_quiescence=self.read_quiescence,
                                      read_source_baseline=self.read_source_baseline, read_original=self.read_original,
-                                     stable=stable)
+                                     stable=stable,**({"normal_intent":normal} if normal else {}))
 
 
 def _failed_window(original):
@@ -656,13 +658,22 @@ def _completed_intent(destination):
         need(intent is None, "snapshot_completed_origin_mismatch")
         return None
     keys = {"kind", "completedWindow", "baselineSha256", "checkpointSha256", "gateSha256", "rollbackSha", "live", "previous", "original", "attemptSha256"}
-    need(isinstance(intent, dict) and set(intent) in (keys, keys | {"additional"}, keys | {"additional", "diagnosticOnly"})
+    normal_keys=keys|{"restoreDiskName","legacyRestoreDisk","restoreVerifierId","restoreSourceDisk"}
+    need(isinstance(intent, dict) and set(intent) in (keys, keys | {"additional"}, keys | {"additional", "diagnosticOnly"},normal_keys)
          and ("diagnosticOnly" not in intent or intent["diagnosticOnly"] is True)
-         and (intent.get("kind") == COMPLETED_KIND or
-              intent.get("kind") == NORMAL_COMPLETED_KIND and set(intent) == keys)
+         and (intent.get("kind") == COMPLETED_KIND and set(intent) in (keys,keys|{"additional"},keys|{"additional","diagnosticOnly"}) or
+              intent.get("kind") == NORMAL_COMPLETED_KIND and set(intent) == normal_keys)
          and intent.get("completedWindow") == attempt["completedRecoveryWindow"]
          and "failedWindow" not in attempt and intent.get("attemptSha256") == digest(attempt)
          and intent.get("original") == attempt["original"], "snapshot_completed_intent_unbound")
+    if intent.get("kind")==NORMAL_COMPLETED_KIND:
+        from a6_restore_disk_observation import restore_disk_name,NUMERIC_ID
+        old=intent.get("legacyRestoreDisk")
+        need(intent.get("restoreDiskName")==restore_disk_name(normal_completed_window=intent["completedWindow"],normal_cold_window=Path(destination).name)
+             and type(old) is dict and set(old)=={"id","name","selfLink","sourceSnapshot","sourceSnapshotId","status","sizeGb"}
+             and old.get("name")==RESTORE_DISK and old.get("status")=="READY" and NUMERIC_ID.fullmatch(str(old.get("id")))
+             and NUMERIC_ID.fullmatch(str(intent.get("restoreVerifierId"))) and type(intent.get("restoreSourceDisk")) is dict
+             and set(intent["restoreSourceDisk"])=={"name","id","sizeGb"},"snapshot_normal_restore_intent_invalid")
     if intent.get("diagnosticOnly") is True:
         _check_diagnostic_claim(destination,attempt,intent)
     else:
@@ -1232,16 +1243,22 @@ def _historical_snapshot_state(destination,prior,observed,provider,source_disk,*
             for k in (ORIGIN,WAIT,INTENT,ACCEPTED,OPERATION)})}
 
 
-def _postsubmit_auditor_attachment(provider,report,attempt,restore_id,verifier_id):
+def _postsubmit_auditor_attachment(provider,report,attempt,restore_id,verifier_id,*,normal_intent=None):
     """Require fresh authenticated observations of the exact disk and RO device alias."""
-    from a6_restore_disk_observation import (AUDITOR,VERIFIER,RESTORE_DISK,disk_observation,verified_observation)
+    from a6_restore_disk_observation import (AUDITOR,VERIFIER,RESTORE_DISK,disk_observation,verified_observation,normal_restore_attachment)
     from a6_snapshot_backup import GCE
+    normal_args={"normal_completed_window":normal_intent["completedWindow"],"normal_cold_window":attempt["window"]} if normal_intent else {}
+    name=normal_intent["restoreDiskName"] if normal_intent else RESTORE_DISK
     expected=verified_observation(report,attempt=attempt,provider=provider,
-                                  restore_disk=RESTORE_DISK,restore_zone=provider.zone)
+                                  restore_disk=name,restore_zone=provider.zone,**normal_args)
     need(report["restoreDiskId"]==restore_id and
-         disk_observation(provider.disk(RESTORE_DISK,zone=provider.zone),project=provider.project,zone=provider.zone,
-                snapshot_name=attempt["snapshot"],snapshot_id=report["snapshotId"],restore_id=restore_id)==expected,
+         disk_observation(provider.disk(name,zone=provider.zone),project=provider.project,zone=provider.zone,
+                snapshot_name=attempt["snapshot"],snapshot_id=report["snapshotId"],restore_id=restore_id,**normal_args)==expected,
          "snapshot_postsubmit_restore_disk_changed")
+    if normal_intent is not None:
+        result=normal_restore_attachment(provider,expected,intent=normal_intent,cold_window=attempt["window"])
+        need(result["instanceId"]==verifier_id,"snapshot_postsubmit_restore_alias_unverified")
+        return result
     # Exact verifier read only; no arbitrary caller URL/identity or write verb.
     instance=provider._get("zones/"+provider.zone+"/instances/"+VERIFIER)
     zonal=GCE+f"projects/{provider.project}/zones/{provider.zone}/"
@@ -1295,6 +1312,15 @@ def _verify_postsubmit_final(destination,prior,observed,proof):
          and digest(report["checksums"])==historical["source"]["sourceManifest"]
          and report["logicalAudit"]==historical["source"]["audit"],
          "snapshot_postsubmit_final_claim_unverified")
+    if historical["intent"]["kind"]==NORMAL_COMPLETED_KIND:
+        from a6_restore_disk_observation import disk_observation
+        i=historical["intent"]
+        old=i["legacyRestoreDisk"]
+        need(attachment["instanceId"]==i["restoreVerifierId"] and report["restoreDiskId"]!=old["id"]
+             and disk_observation(report["restoreDisk"],project=provider.project,zone=provider.zone,
+                  snapshot_name=historical["attempt"]["snapshot"],snapshot_id=report["snapshotId"],restore_id=report["restoreDiskId"],
+                  normal_completed_window=i["completedWindow"],normal_cold_window=destination.name)["name"]==i["restoreDiskName"],
+             "snapshot_postsubmit_final_claim_unverified")
     expected=_postsubmit_claim_value(historical,raw,sig,report,attachment,policy["verifierPublicSha256"])
     need(type(claim) is dict and claim=={**expected,"acceptedAt":claim.get("acceptedAt")}
          and 0<=(_time(claim["acceptedAt"])-_time(report["observedAt"])).total_seconds()<=OBSERVATION_AGE
@@ -1338,7 +1364,8 @@ def _complete_sealed_reopened(destination,*,authorization,provider,policy,stable
     _snapshot_reopened_state(prior,current,normal_success=normal_success)
     historical=_historical_snapshot_state(destination,prior,current,provider,policy["sourceDisk"])
     raw,sig,report=_postsubmit_signed_report(destination,policy)
-    attachment=_postsubmit_auditor_attachment(provider,report,historical["attempt"],restore_id,verifier_id)
+    attachment=_postsubmit_auditor_attachment(provider,report,historical["attempt"],restore_id,verifier_id,
+                    **({"normal_intent":historical["intent"]} if historical["intent"]["kind"]==NORMAL_COMPLETED_KIND else {}))
     need(report["snapshotId"]==historical["snapshot"]["id"] and report["nonce"]==historical["attempt"]["nonce"]
          and digest(report["checksums"])==historical["source"]["sourceManifest"]
          and report["logicalAudit"]==historical["source"]["audit"],
@@ -1372,7 +1399,8 @@ def _complete_sealed_reopened(destination,*,authorization,provider,policy,stable
                 and _private_read(destination/"quiescence"/JOURNAL,512*1024)==journal_raw
                 and _private_read(destination/"verifier-audit.json",4*1024*1024)==raw
                 and _private_read(destination/"verifier-audit.sig",64)==sig
-                and _postsubmit_auditor_attachment(provider,report,historical["attempt"],restore_id,verifier_id)==attachment)
+                and _postsubmit_auditor_attachment(provider,report,historical["attempt"],restore_id,verifier_id,
+                    **({"normal_intent":intent} if normal_success else {}))==attachment)
     def full_guard():
         if not guarded():
             return False
@@ -1381,7 +1409,8 @@ def _complete_sealed_reopened(destination,*,authorization,provider,policy,stable
         h=_historical_snapshot_state(destination,prior,live,provider,policy["sourceDisk"])
         r,s,a=_postsubmit_signed_report(destination,policy)
         return (h==historical and r==raw and s==sig and a==report
-                and _postsubmit_auditor_attachment(provider,a,h["attempt"],restore_id,verifier_id)==attachment)
+                and _postsubmit_auditor_attachment(provider,a,h["attempt"],restore_id,verifier_id,
+                    **({"normal_intent":intent} if normal_success else {}))==attachment)
     # Historical facts are named explicitly and derived from the immutable
     # cold prefix plus sourceManifest hash; do not call HostWindow.cold_for_snapshot.
     journal=WindowJournal(destination/"quiescence",destination.name,{},data=historical["historical"])
@@ -1395,7 +1424,7 @@ def _complete_sealed_reopened(destination,*,authorization,provider,policy,stable
     claimed=True
     result=emit(destination,nonce=historical["attempt"]["nonce"],provider=provider,
                 operation=historical["operation"]["operation"],source_disk_name=policy["sourceDisk"],
-                restored_disk_name=RESTORE_DISK,restored_disk_zone=provider.zone,
+                restored_disk_name=intent["restoreDiskName"] if normal_success else RESTORE_DISK,restored_disk_zone=provider.zone,
                 observe=lambda:observation,stable=guarded,historical_claim=digest(claim))
     proof=result["proofSha256"]
     select_issued(destination,DATOMIC_VOLUME,nonce=historical["attempt"]["nonce"],proof=proof,
@@ -1658,6 +1687,9 @@ def _completed_park_archive(destination, *, stable, authorization, return_names=
     need(hashlib.sha256(raw).hexdigest() == reseal["reopenJournalSha256"],
          "snapshot_completed_park_reopen_changed")
     provider = ComputeRead(VM["project"], VM["zone"])
+    if normal_success:
+        from a6_restore_disk_observation import normal_restore_preservation
+        normal_restore_preservation(provider,intent,destination.name)
     link = FreshArchiveBinding(destination, DATOMIC_VOLUME, provider=provider,
                                completed_window=intent["completedWindow"])
     parent_stable = stable
@@ -1830,6 +1862,8 @@ def main(window_id, *, action="finish", authorization=""):
             "snapshot_drain_evidence_already_present": "evidence_present",
             "snapshot_drain_snapshot_already_exists": "resource_present",
             "snapshot_postsubmit_restore_alias_unverified": "restore_alias_unverified",
+            "isolated_restore_normal_attachment_unverified": "restore_alias_unverified",
+            "isolated_restore_normal_verifier_identity_changed": "restore_alias_unverified",
             "snapshot_postsubmit_restore_disk_changed": "restore_disk_changed",
             "snapshot_postsubmit_historical_audit_divergent": "historical_audit_divergent",
             "snapshot_postsubmit_operation_timing_unverified": "operation_timing_unverified",
@@ -1943,6 +1977,8 @@ def _main(window_id, *, action="finish", authorization="", stage=lambda _: None)
                      verified.get("completedSnapshotAbortedReopen") is None,
                      "snapshot_normal_success_already_attempted")
                 completed=_completed_fields(verified,original,normal_success=True)
+                from a6_restore_disk_observation import normal_restore_preflight
+                completed.update(normal_restore_preflight(provider,completed_window=completed["completedWindow"],cold_window=window_id,source_disk_name=policy["sourceDisk"]))
                 _completed_holders_preflight()
                 _completed_capacity_preflight()
                 origin={"completed_window":completed["completedWindow"]}
@@ -2052,6 +2088,9 @@ def _main(window_id, *, action="finish", authorization="", stage=lambda _: None)
                 if completed is not None and completed.get("diagnosticOnly") is not True:
                     stage("snapshot_source_binding")
                     _pre_drain_snapshot_origin(host,provider,policy["sourceDisk"])
+                    if completed.get("kind")==NORMAL_COMPLETED_KIND:
+                        from a6_restore_disk_observation import normal_restore_preflight
+                        normal_restore_preflight(provider,completed_window=completed["completedWindow"],cold_window=window_id,source_disk_name=policy["sourceDisk"],prior=completed)
                     stage("drain_final_guard")
                     need(stable() is True, "snapshot_window_protected_state_unavailable")
                 if action == "drain-preflight":
@@ -2083,6 +2122,9 @@ def _main(window_id, *, action="finish", authorization="", stage=lambda _: None)
                 return {"quiescenceVerified": True, "sourceAuditSealed": True}
             _check_completed_additional_before_snapshot(action,destination,completed,host,stable)
             if action == "submit":
+                if (completed or {}).get("kind")==NORMAL_COMPLETED_KIND:
+                    from a6_restore_disk_observation import normal_restore_preflight
+                    normal_restore_preflight(provider,completed_window=completed["completedWindow"],cold_window=window_id,source_disk_name=policy["sourceDisk"],prior=completed)
                 return submit_for_exact_read(destination, provider=provider, source_disk=policy["sourceDisk"],
                                              cold_state=host.cold_for_snapshot, stable=stable)
             if action == "seal":

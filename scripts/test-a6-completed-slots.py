@@ -221,12 +221,24 @@ class CompletedSlotsTests(unittest.TestCase):
                       "previousCandidateId":additional["Id"],"newJvmId":NEW,"rollbackPredecessorId":OLD,
                       "jvmDigest":IMAGE,"t0AuditMatched":True,"hold":"true"}},
                       "binding":{"imageSha":SHA}},provenance["checkpointSha256"])
+            import a6_restore_disk_observation as restore
+            normal_name=restore.restore_disk_name(normal_completed_window="gha-123",normal_cold_window="cold-fixture") if normal else restore.RESTORE_DISK
+            zonal=GCE+f"projects/{host.VM['project']}/zones/{host.VM['zone']}/"
+            old_restore={"id":"111","name":restore.RESTORE_DISK,"selfLink":zonal+"disks/"+restore.RESTORE_DISK,
+                "sourceSnapshot":GCE+f"projects/{host.VM['project']}/global/snapshots/prior-fixture","sourceSnapshotId":"101","status":"READY","sizeGb":"144","users":[]}
+            instance={"name":restore.VERIFIER,"id":"555","selfLink":zonal+"instances/"+restore.VERIFIER,
+                "status":"TERMINATED","serviceAccounts":[{"email":f"{restore.AUDITOR}@{host.VM['project']}.iam.gserviceaccount.com"}],"disks":[]}
             class Provider:
                 project=host.VM["project"];zone=host.VM["zone"]
                 mode="missing"
-                def disk(self,name):
-                    return {"name":name,"status":"READY","id":"123",
+                def disk(self,name,zone=None):
+                    if normal and name==restore.RESTORE_DISK:return copy.deepcopy(old_restore)
+                    if normal and name==normal_name:raise ProductionBackupError("snapshot_provider_resource_missing")
+                    return {"name":name,"status":"READY","id":"123","sizeGb":"144",
                             "selfLink":GCE+f"projects/{self.project}/zones/{self.zone}/disks/{name}"}
+                def _get(self,path):
+                    if path=="zones/"+self.zone+"/instances/"+restore.VERIFIER:return copy.deepcopy(instance)
+                    raise AssertionError(path)
                 def snapshot(self,name):
                     if self.mode=="missing":raise ProductionBackupError("snapshot_provider_resource_missing")
                     if self.mode=="denied":raise ProductionBackupError("snapshot_provider_permission_denied")
@@ -276,6 +288,27 @@ class CompletedSlotsTests(unittest.TestCase):
                 with self.assertRaises(ProductionBackupError):
                     host.main("cold-fixture",action="begin-completed",authorization=host.COMPLETED_AUTH)
                 self.assertFalse((backups/"cold-fixture").exists())
+            if normal:
+                # All restore prerequisites are metadata-only and checked before
+                # any root intent, drain or GCE snapshot submission exists.
+                def refuse_begin():
+                    with self.assertRaises(ProductionBackupError):
+                        host.main("cold-fixture",action="begin-normal-success",authorization=host.NORMAL_COMPLETED_AUTH)
+                    self.assertFalse((backups/"cold-fixture").exists())
+                old_restore["users"]=[zonal+"instances/"+restore.VERIFIER];refuse_begin();old_restore["users"]=[]
+                instance["disks"]=[{"deviceName":"a6-datomic-audit","source":old_restore["selfLink"]}];refuse_begin();instance["disks"]=[]
+                saved_disk=provider.disk
+                def present_disk(name,zone=None):
+                    if name==normal_name:return {"name":name,"id":"999"}
+                    return saved_disk(name,zone=zone)
+                provider.disk=present_disk;refuse_begin()
+                def denied_disk(name,zone=None):
+                    if name==normal_name:raise ProductionBackupError("snapshot_provider_permission_denied")
+                    return saved_disk(name,zone=zone)
+                provider.disk=denied_disk;refuse_begin();provider.disk=saved_disk
+                self.assertNotEqual(normal_name,restore.RESTORE_DISK)
+                self.assertNotEqual(normal_name,restore.restore_disk_name(normal_completed_window="gha-123",normal_cold_window="cold-another"))
+                self.assertEqual(restore.restore_disk_name(),restore.RESTORE_DISK)
             begin=host.main("cold-fixture",action="begin-normal-success" if normal else "begin-completed-both",
                  authorization=host.NORMAL_COMPLETED_AUTH if normal else host.COMPLETED_BOTH_AUTH)
             self.assertTrue(begin["attemptOpened"])
@@ -283,6 +316,11 @@ class CompletedSlotsTests(unittest.TestCase):
             journal=qdir/JOURNAL
             initial={str(f.relative_to(destination)):f.read_bytes() for f in destination.rglob("*") if f.is_file()}
             self.assertFalse(lock.exists())
+            if normal:
+                old_restore["id"]="999"
+                with self.assertRaises(ProductionBackupError):host.main("cold-fixture",action="drain-preflight")
+                old_restore["id"]="111"
+                self.assertEqual(initial,{str(f.relative_to(destination)):f.read_bytes() for f in destination.rglob("*") if f.is_file()})
             result=host.main("cold-fixture",action="drain-preflight")
             self.assertEqual(result,{"drainPreflight":True,"coldLock":"absent","runtimeUnchanged":True,
                                     "snapshotSubmitted":False,"maintenanceEntered":False})
@@ -486,10 +524,13 @@ class CompletedSlotsTests(unittest.TestCase):
                 return real_run([str(ssl),*argv[1:]],**kwargs)
             p(coord.subprocess,"run",openssl_run)
             zonal=GCE+f"projects/{provider.project}/zones/{provider.zone}/"
-            restored={"id":"444","name":restore.RESTORE_DISK,"selfLink":zonal+"disks/"+restore.RESTORE_DISK,
+            restored={"id":"444","name":normal_name,"selfLink":zonal+"disks/"+normal_name,
                       "sourceSnapshot":snapshot_doc["selfLink"],"sourceSnapshotId":snapshot_doc["id"],
                       "status":"READY","users":[zonal+"instances/"+restore.VERIFIER]}
-            provider.disk=lambda name,zone=None:dict(restored if name==restore.RESTORE_DISK else source)
+            provider.disk=lambda name,zone=None:copy.deepcopy({**restored,"sizeGb":"144"} if name==normal_name else old_restore if normal and name==restore.RESTORE_DISK else source)
+            if normal:
+                instance["status"]="RUNNING"
+                instance["disks"]=[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"a6-datomic-audit","boot":False}]
             a=actual_book(destination).read(host.ATTEMPT)
             if postsubmit:
                 with self.assertRaises((OSError,ProductionBackupError)):
@@ -579,7 +620,7 @@ class CompletedSlotsTests(unittest.TestCase):
                     sp.reenroll_snapshot_policy(authorization=typed_prefix+":cold-fixture:999:555")
                 previous_disk_method=provider.disk
                 def denied_disk(name,zone=None):
-                    if name==restore.RESTORE_DISK:raise ProductionBackupError("snapshot_provider_permission_denied")
+                    if name==normal_name:raise ProductionBackupError("snapshot_provider_permission_denied")
                     return previous_disk_method(name,zone=zone)
                 provider.disk=denied_disk
                 import io
@@ -602,6 +643,28 @@ class CompletedSlotsTests(unittest.TestCase):
                 # same exact disk/auditor, correct RO alias, then sign.
                 instance["status"]="RUNNING"
                 instance["disks"][0]["deviceName"]="a6-datomic-audit"
+            if normal:
+                args={"project":provider.project,"zone":provider.zone,"snapshot_name":snap,"snapshot_id":"222","restore_id":"444",
+                      "normal_completed_window":"gha-123","normal_cold_window":"cold-fixture"}
+                self.assertEqual(restore.disk_observation(restored,**args),restored)
+                with self.assertRaises(ProductionBackupError):
+                    restore.disk_observation({**restored,"name":restore.RESTORE_DISK,"selfLink":old_restore["selfLink"]},**args)
+                with self.assertRaises(ProductionBackupError):
+                    restore.disk_observation({**restored,"sourceSnapshotId":"999"},**args)
+                with self.assertRaises(ProductionBackupError):restore.restore_disk_name(normal_completed_window="gha-123")
+                self.assertEqual(old_restore["id"],"111")
+                self.assertEqual(old_restore["users"],[])
+                self.assertEqual(restore._normal_readonly_alias(instance,restored)["diskId"],"444")
+                intent=actual_book(destination).read(host.COMPLETED_INTENT)
+                before_disk=provider.disk
+                def too_small(name,zone=None):
+                    row=before_disk(name,zone=zone)
+                    if name==normal_name:row["sizeGb"]="143"
+                    return row
+                provider.disk=too_small
+                with self.assertRaises(ProductionBackupError):
+                    restore.normal_restore_attachment(provider,restored,intent=intent,cold_window="cold-fixture")
+                provider.disk=before_disk
             report=restore.canonical({"protocol":restore.AUDIT_PROTOCOL,"auditor":restore.AUDITOR,"nonce":a["nonce"],
                      "snapshotId":"222","restoreDiskId":"444","restoreReadonly":True,
                      "checksums":{"fixture.dat":hashlib.sha256(b"synthetic").hexdigest()},

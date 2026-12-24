@@ -83,7 +83,7 @@ def _observations(a, *, attempt, journal, observed_exit, baseline, snapshot_id, 
 
 def issue_and_check(destination, *, nonce, provider, operation, source_disk, restore_disk, restore_zone,
                     report_file, signature_file, key_file, pinned_key, auditor,
-                    read_quiescence, read_source_baseline, read_original, stable):
+                    read_quiescence, read_source_baseline, read_original, stable, normal_intent=None):
     need(os.geteuid() == 0 and stable() is True, "coordinator_guard_unavailable")
     attempt = Book(destination).read(ATTEMPT)
     need(isinstance(attempt, dict) and attempt.get("nonce") == nonce, "coordinator_attempt_missing")
@@ -91,8 +91,27 @@ def issue_and_check(destination, *, nonce, provider, operation, source_disk, res
     report = _check_report(_private_read(report_file, LIMIT), _private_read(signature_file, 64),
                            key=_private_read(key_file, 4096), expected_key=pinned_key, expected_auditor=auditor)
     need(source_disk != restore_disk or provider.zone != restore_zone, "isolated_audit_restore_equals_source")
+    normal_args={}
+    if normal_intent is not None:
+        from a6_restore_disk_observation import normal_restore_attachment,disk_observation
+        need(Book(destination).read("completed-recovery-maintenance-intent.json")==normal_intent and
+             normal_intent.get("kind")=="odisseu-a6-completed-deploy-maintenance-v1" and
+             normal_intent.get("restoreDiskName")==restore_disk,"isolated_audit_normal_intent_unverified")
+        normal_args={"normal_completed_window":normal_intent["completedWindow"],"normal_cold_window":Path(destination).name}
     restored = verified_observation(report, attempt=attempt, provider=provider,
-                                    restore_disk=restore_disk, restore_zone=restore_zone)
+                                    restore_disk=restore_disk, restore_zone=restore_zone,**normal_args)
+    def normal_guard():
+        if normal_intent is None:
+            return True
+        current=disk_observation(provider.disk(restore_disk,zone=restore_zone),project=provider.project,zone=restore_zone,
+              snapshot_name=attempt["snapshot"],snapshot_id=report["snapshotId"],restore_id=report["restoreDiskId"],**normal_args)
+        need(current==restored,"isolated_audit_normal_restore_changed")
+        normal_restore_attachment(provider,current,intent=normal_intent,cold_window=Path(destination).name)
+        return True
+    need(normal_guard(),"isolated_audit_normal_restore_unverified")
+    parent_stable=stable
+    def stable():
+        return parent_stable() is True and normal_guard()
 
     class PinnedProvider:
         project = provider.project

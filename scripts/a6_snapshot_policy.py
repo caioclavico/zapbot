@@ -270,7 +270,7 @@ def _observe_sealed_reopened_policy(policy,window,restore_id,verifier_id,normal_
     from a6_snapshot_window_host import BACKUP_ROOT,_historical_snapshot_state
     from a6_snapshot_archive_link import backup_window
     from a6_fresh_snapshot_emission import SnapshotOperationRead
-    from a6_restore_disk_observation import RESTORE_DISK,disk_observation
+    from a6_restore_disk_observation import RESTORE_DISK,disk_observation,normal_restore_preservation
     prior=_checked_seal(_private_root_file(ACTIVE_BASELINE))
     current=observe_validated_state(expected_topology="canonical")
     _snapshot_reopened_state(prior,current,normal_success=normal_success)
@@ -284,14 +284,23 @@ def _observe_sealed_reopened_policy(policy,window,restore_id,verifier_id,normal_
     # IAM read preflight on the *exact existing* resources before the signed
     # report is generated; identity and snapshot chain cannot be inferred.
     from a6_production_backup import ProductionBackupError
+    normal_args={"normal_completed_window":h["intent"]["completedWindow"],"normal_cold_window":window} if normal_success else {}
+    name=h["intent"]["restoreDiskName"] if normal_success else RESTORE_DISK
+    if normal_success:
+        normal_restore_preservation(provider,h["intent"],window)
     try:
-        restore_row=provider.disk(RESTORE_DISK,zone=VM["zone"])
+        restore_row=provider.disk(name,zone=VM["zone"])
     except ProductionBackupError as exc:
         if str(exc)=="snapshot_provider_permission_denied":
             raise SnapshotPolicyError("snapshot_policy_postsubmit_restore_get_denied") from None
         raise
     disk=disk_observation(restore_row,project=VM["project"],zone=VM["zone"],
-                          snapshot_name=h["snapshot"]["name"],snapshot_id=h["snapshot"]["id"],restore_id=restore_id)
+                          snapshot_name=h["snapshot"]["name"],snapshot_id=h["snapshot"]["id"],restore_id=restore_id,**normal_args)
+    if normal_success:
+        need(disk["id"]!=h["intent"]["legacyRestoreDisk"]["id"] and verifier_id==h["intent"]["restoreVerifierId"] and
+             type(restore_row.get("sizeGb")) is str and re.fullmatch(r"[1-9][0-9]{0,5}",restore_row["sizeGb"]) and
+             int(restore_row["sizeGb"])>=int(h["intent"]["restoreSourceDisk"]["sizeGb"]),
+             "snapshot_policy_postsubmit_restore_identity_unverified")
     try:
         instance=provider._get("zones/"+VM["zone"]+"/instances/"+VERIFIER)
     except ProductionBackupError as exc:
