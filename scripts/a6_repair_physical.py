@@ -76,7 +76,9 @@ def _book(destination, intent):
           and re.fullmatch(r"sha256:[0-9a-f]{64}",intent["previousJvm"]["imageDigest"])
           and all(isinstance(intent[k], str) and HEX.fullmatch(intent[k])
                   for k in ("checkpointSha256", "generation"))
-          and book.read(INTENT) == intent, "repair_physical_intent_unbound")
+          and book.read(INTENT) == intent
+          and root.read("repair-seq11-claim.json")=={"window":destination.name,"intentSha256":digest(intent)},
+          "repair_physical_intent_unbound")
     _time(intent["startedAt"])
     return root, book
 

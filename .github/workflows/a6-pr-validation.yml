@@ -146,6 +146,7 @@ jobs:
           python3 scripts/test-a6-admin-post-recovery-release.py
           python3 scripts/test-a6-completed-snapshot-origin.py
           python3 scripts/test-a6-completed-slots.py
+          python3 scripts/test-a6-repair-baseline.py
           python3 scripts/test-a6-repair-backup.py
           python3 scripts/test-a6-repair-physical.py
           python3 scripts/test-a6-completed-additional-holder.py

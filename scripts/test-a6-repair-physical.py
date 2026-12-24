@@ -46,6 +46,7 @@ class Tests(unittest.TestCase):
                            previousJvm=dict(containerId=self.previous["Id"],imageDigest=self.previous["Image"],
                                             fingerprint=source_fingerprint(self.previous)),**r.AUTHORITY)
         Book(self.dest, owner=os.geteuid()).seal(r.INTENT, self.intent)
+        Book(self.root,owner=os.geteuid()).seal("repair-seq11-claim.json",{"window":self.dest.name,"intentSha256":digest(self.intent)})
         self.exit = dict(containerId="b"*64, running=False, pid=0, exitCode=143,
                          startedAt="2026-12-24T12:48:47Z",
                          finishedAt="2026-12-24T19:00:01Z", restartCount=0)
@@ -89,6 +90,11 @@ class Tests(unittest.TestCase):
     def verify(self):
         return r.verify_physical_receipt(self.dest, self.intent,
                                          digest(self.journal.data), digest(self.exit))
+
+    def test_missing_claim_refused(self):
+        (self.root/"repair-seq11-claim.json").unlink()
+        with self.assertRaises(ProductionBackupError):self.execute()
+        self.assertFalse((self.dest/"data").exists())
 
     def test_verified_physical_only(self):
         result = self.execute()

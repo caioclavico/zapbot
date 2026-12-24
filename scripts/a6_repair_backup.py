@@ -82,7 +82,10 @@ def _prior(doc):
 def _previous_jvm(prior, doc):
     state=_prior(prior);provenance=state["provenance"]
     plan,_,_=_historical_success_root_binding(provenance,state)
+    from a6_rollback_replacement import original_mount
+    from a6_production_contract import DATOMIC_VOLUME
     clean_stopped(doc,"exited")
+    original_mount(doc,DATOMIC_VOLUME)
     need(doc["Id"]==provenance["rollbackContainers"]["jvm"] and
          doc["Image"]==plan["rollbackJvmDigest"],"repair_previous_jvm_unverified")
     return {"containerId":doc["Id"],"imageDigest":doc["Image"],"fingerprint":source_fingerprint(doc)}
@@ -231,6 +234,7 @@ class RepairHost:
         # only while draining.
         phase=status(self.runner,JVM_PREFIX)
         if phase["phase"]=="draining":
+            self._identity()
             try:
                 enter(self.runner,JVM_PREFIX)
             except Exception:
@@ -288,8 +292,11 @@ class RepairHost:
                 if time.monotonic()>=deadline:
                     raise
                 time.sleep(2)
+        self._identity()
         resume_jvm(self.runner,JVM_PREFIX)
+        self._identity()
         self._settle_draining(node_status,enter_node,"activeOperations")
+        self._identity()
         resume_node(self.runner,JVM_PREFIX)
         self._identity()
         jvm,node=_runtime_health(self.inspect,self.runner)
@@ -299,6 +306,10 @@ class RepairHost:
                          jvmRestartCount=jvm["RestartCount"])
         need(self.stable() is True,"repair_protection_changed")
         result=self.book.read(RESULT)
+        if result is not None:
+            from a6_repair_physical import verify_physical_receipt
+            claim=self.book.read("repair-physical-started.json")
+            result=verify_physical_receipt(self.dest,self.intent,digest(claim["journal"]),digest(claim["exit"]))
         receipt={"kind":"a6-repair-reopen-v1","intentSha256":digest(self.intent),
                  "journalSha256":digest(journal.data),"physicalReceiptSha256":digest(result) if result else None,
                  "physicalBackupVerified":result is not None,**NO_AUTHORITY}
@@ -395,6 +406,16 @@ def main(window,authorization,*,reopen_only=False):
         hold=github_hold()
         raw=_private_root_file(ACTIVE_BASELINE)
         prior=_checked_seal(raw)
+        if prior.get("completedRepairReopen") is not None:
+            need(reopen_only and prior["completedRepairReopen"].get("repairWindow")==window
+                 and win() and announce() and hold.read()=="true"
+                 and CURRENT_ADMIN.resolve(strict=True)==generation, "repair_attempt_consumed")
+            checked=verify_active_baseline(expected_topology="canonical",need_groups=True,allow_repair_only=True)
+            need(checked["baselineSha256"]==prior["baselineSha256"] and win() and announce()
+                 and hold.read()=="true" and _private_root_file(ACTIVE_BASELINE)==raw,"repair_replay_unverified")
+            return {"sealed":True,"idempotent":True,"repairOnly":True,"sequence":prior["sequence"],
+                    "baselineSha256":prior["baselineSha256"],"physicalBackupVerified":
+                    prior["completedRepairReopen"]["evidence"]["physicalBackupVerified"],**NO_AUTHORITY}
         _prior(prior)
         # Operator-owned checkpoint is corroborating only. Its original
         # authoritative root archive is checked by verify_active_baseline.
@@ -448,7 +469,7 @@ def main(window,authorization,*,reopen_only=False):
             need(book.read(REOPEN) is not None,"repair_recovery_required")
         return reseal_repair_reopened(repair_window=window,
                     authorization=REPAIR_REOPEN_AUTHORIZATION+":"+window+":"+SEAL,
-                    locks_held=lambda:win() and announce())
+                    locks_held=stable)
 
 
 if __name__=="__main__":

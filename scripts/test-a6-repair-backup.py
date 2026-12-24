@@ -32,7 +32,7 @@ class CoordinatorTests(unittest.TestCase):
                             "startedAt":"2026-01-01T00:00:01Z","restartCount":0}},
                     "completedSnapshotAbortedReopen":{"snapshotWindow":repair.PRIOR,
                              "evidence":{"snapshotAuthority":False}}}
-        self.previous={"Id":"9"*64,"Image":"sha256:"+"8"*64,"Mounts":[],"State":{"Status":"exited","Running":False,"Pid":0,"Restarting":False,"Dead":False,"OOMKilled":False,"Paused":False,"Error":"","StartedAt":"2025-01-01","FinishedAt":"2025-01-02"},"HostConfig":{"RestartPolicy":{"Name":"no"},"Privileged":False,"AutoRemove":False}}
+        self.previous={"Id":"9"*64,"Image":"sha256:"+"8"*64,"Mounts":[{"Type":"volume","Name":"fixture","Source":"/fixture","Destination":"/data/datomic-local","RW":True}],"State":{"Status":"exited","Running":False,"Pid":0,"Restarting":False,"Dead":False,"OOMKilled":False,"Paused":False,"Error":"","StartedAt":"2025-01-01","FinishedAt":"2025-01-02"},"HostConfig":{"RestartPolicy":{"Name":"no"},"Privileged":False,"AutoRemove":False}}
         stack.enter_context(patch.object(repair,"_historical_success_root_binding",return_value=({"rollbackJvmDigest":self.previous["Image"]},{},{})))
         stack.enter_context(patch.object(repair,"clean_stopped"))
         self.previous_jvm={"containerId":self.previous["Id"],"imageDigest":self.previous["Image"],"fingerprint":repair.source_fingerprint(self.previous)}
