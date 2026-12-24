@@ -240,8 +240,15 @@ def _one_shot(window,generation,stable):
         return aggregate
     need(result is None and stable() and _observe(window,stable)==before and stable(),
          "repair_inspection_claim_refused")
-    # Durable claim BEFORE third copy/container/capacity check. Any failure
-    # after claim leaves a consumed partial, never an implicit retry.
+    # A read-only resource preflight must not consume the attempt. Repeat
+    # physical proof and exact assets after measuring and before the claim.
+    _capacity(backup.ROOT,source)
+    _verified_assets(generation)
+    need(stable() and _observe(window,stable)==before and stable()
+         and book.read(CLAIM) is None and book.read(RESULT) is None,
+         "repair_inspection_claim_refused")
+    # Durable claim BEFORE third copy/container; _inspect_copy independently
+    # rechecks capacity in case resources changed after this admission.
     book.seal(CLAIM,claim)
     recheck()
     aggregate=_inspect_copy(generation,backup.ROOT,source,stable)

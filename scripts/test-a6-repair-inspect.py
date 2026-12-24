@@ -138,6 +138,7 @@ class OneShotTests(unittest.TestCase):
         self.observe=self.stack.enter_context(patch.object(r,"_observe",return_value=self.before))
         self.assets=self.stack.enter_context(patch.object(r,"_verified_assets",return_value={}))
         self.inspect=self.stack.enter_context(patch.object(r,"_inspect_copy",return_value=OK))
+        self.capacity=self.stack.enter_context(patch.object(r,"_capacity"))
         self.book=Book(self.dest,owner=os.geteuid())
     def invoke(self):
         return r._one_shot(self.window,self.generation,lambda:self.stable)
@@ -154,10 +155,19 @@ class OneShotTests(unittest.TestCase):
         self.assertEqual(receipt["adminBundleSha256"],"e"*64)
         self.assertNotIn(str(self.root),json.dumps(receipt))
         initial=(self.dest/r.RESULT).read_bytes()
+        self.capacity.side_effect=ValueError("synthetic insufficient memory now")
         self.assertEqual(self.invoke(),OK)
         self.inspect.assert_called_once()
+        self.capacity.assert_called_once()
         self.assertEqual(initial,(self.dest/r.RESULT).read_bytes())
         self.assertEqual(os.stat(self.dest/r.RESULT).st_mode&0o777,0o600)
+    def test_insufficient_capacity_before_claim(self):
+        self.capacity.side_effect=ValueError("synthetic insufficient capacity")
+        with self.assertRaises(ValueError):self.invoke()
+        self.assertIsNone(self.book.read(r.CLAIM))
+        self.assertIsNone(self.book.read(r.RESULT))
+        self.inspect.assert_not_called()
+
     def test_claim_precedes_inspection_and_partial_blocks(self):
         def fail(*_):
             self.assertIsNotNone(self.book.read(r.CLAIM))
