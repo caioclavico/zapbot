@@ -611,6 +611,14 @@ class PanelLineageAttestationTests(unittest.TestCase):
                     assert req_json["baselineSha"]==BASELINE_SHA
                     assert hashlib.sha256(req_json["directPlan"].encode()).hexdigest()==req_json["planHash"]==plan_hash
                     obs.update(purpose=att.PANEL_DIRECT_RETRY_OBS_PURPOSE,baselinePlanHash="e"*64,previousRunId=49497555146)
+                if req_json["purpose"]==att.PANEL_DIRECT_NOOP_QUERY_PURPOSE:
+                    assert set(req_json)=={"purpose","window","planHash","candidateSha","workflowHeadSha","previousRequestId","directPlan","baselineSha","noop","baselineSealSha256"}
+                    assert req_json["directPlan"].encode()==direct_plan_bytes
+                    assert req_json["baselineSha"]==BASELINE_SHA
+                    assert req_json["noop"]==att.NOOP_ORIGIN
+                    assert req_json["baselineSealSha256"]==att.NOOP_BASELINE_SEAL
+                    obs.update(purpose=att.PANEL_DIRECT_NOOP_OBS_PURPOSE,baselinePlanHash="e"*64,previousRunId=49497555146,
+                               noop=req_json["noop"],baselineSealSha256=req_json["baselineSealSha256"])
                 obs.update(obs_overrides)
                 obs_bytes = att.canonical_json_bytes(obs)
                 obs_sig = _sign_ed25519(signer_key, obs_bytes)
@@ -624,7 +632,7 @@ class PanelLineageAttestationTests(unittest.TestCase):
 
         return FakeOpener()
 
-    def _make_panel_reader(self, opener=None, *, direct=False):
+    def _make_panel_reader(self, opener=None, *, direct=False, noop=False):
         op = opener or self._make_panel_opener()
         return lambda: att.query_panel_retry_state(
             window_id=PLAN_WINDOW,
@@ -644,7 +652,8 @@ class PanelLineageAttestationTests(unittest.TestCase):
             trusted_uid=self.uid,
             clock=lambda: 1_766_430_000,
             opener=op,
-            **({"direct_plan":(self.release_dir/"plan.json").read_text()} if direct else {}),
+            **({"direct_plan":(self.release_dir/"plan.json").read_text()} if direct or noop else {}),
+            **({"noop":dict(att.NOOP_ORIGIN),"baseline_seal":att.NOOP_BASELINE_SEAL} if noop else {}),
         )
 
     def test_direct_retry_v2_exact_plan_and_prior_terminal_identity(self):
@@ -689,6 +698,70 @@ class PanelLineageAttestationTests(unittest.TestCase):
                 att.validate_attestation_body({**body,"retry":{**body["retry"],**bad}},now=1_766_430_010,require_retry=True)
         with self.assertRaisesRegex(att.LineageAttestationError,"explicit_request_required"):
             att.produce_lineage_attestation(self.cand_sha,direct_retry_v2=True,**self._common_kwargs())
+
+    def test_direct_noop_v3_preserves_original_failure_and_requires_exact_incident(self):
+        window="gha-49497555146"
+        original_archive=self.window_state/("a6-window-"+window+".aborted-before-cutover.json")
+        original_archive.write_bytes(b'{"abortedBeforeCutover":true}\n');os.chmod(original_archive,0o600)
+        original=original_archive.read_bytes()
+        local={"baselineSha":BASELINE_SHA,"baselineNodeDigest":BASELINE_NODE_DIGEST,
+               "baselineJvmDigest":BASELINE_JVM_DIGEST,"baselineHealthy":True,"rollbackPreserved":True,
+               "baselineSealSha256":"a"*64,"completedDeployAbortedReopen":{"deployWindow":window,"evidence":{
+                   "deployWindow":window,"deploymentCompleted":False,"snapshotAuthority":False,"deployAuthority":False,
+                   "journalSha256":hashlib.sha256(original).hexdigest()}}}
+        noop={**att.NOOP_ORIGIN,"workflowHeadSha":self.admin_sha}
+        roots=[self.root/n for n in ("backups","plans","input-plans","retained")]
+        for p in roots:p.mkdir(mode=0o700)
+        for k,v in {"NOOP_CANDIDATE":self.cand_sha,"NOOP_FAILED_REQUEST":PREV_REQ_ID,
+                    "NOOP_FAILED_RUN":49497555146,"NOOP_FAILED_HEAD":self.prev_admin_sha,
+                    "NOOP_BASELINE_SEAL":"a"*64,"NOOP_ORIGIN":noop,
+                    "NOOP_ABSENCE_DIRS":tuple(roots[:3]),"NOOP_RETAINED_DIR":roots[3]}.items():
+            p=patch.object(att,k,v);p.start();self.addCleanup(p.stop)
+        def produce(overrides=None,*,reader=None,baseline_reader=None):
+            return att.produce_lineage_attestation(self.cand_sha,retry_request_id=PREV_REQ_ID,direct_noop_retry_v3=True,
+                **self._common_kwargs(hold_reader=lambda:"true",local_baseline_verifier=baseline_reader or (lambda:local),
+                    panel_retry_reader=reader or self._make_panel_reader(self._make_panel_opener(overrides),noop=True)))
+        def verify(env):
+            return att.verify_attestation_envelope(env,self.runner_pub_der,now=1_766_430_010,
+                openssl_bin=self.openssl_wrapper,trusted_uid=self.uid,require_retry=True)
+        body=verify(produce());retry=body["retry"]
+        self.assertEqual(set(retry),att.DIRECT_NOOP_RETRY_KEYS)
+        self.assertEqual(retry["previousConclusion"],"failure")
+        self.assertEqual(retry["previousRunId"],49497555146)
+        self.assertEqual(retry["noop"],noop)
+        self.assertEqual(retry["baselineSealSha256"],"a"*64)
+        self.assertEqual(original_archive.read_bytes(),original)
+        for change in ({"logSha256":"0"*64},{"productionChanged":True},{"runId":noop["runId"]+1},
+                       {"reason":"deployed"},{"conclusion":"failure"},{"jobId":0},{"stepNumber":7},
+                       {"requestId":"00000000-0000-0000-0000-000000000000"}):
+            altered={**noop,**change}
+            with self.subTest(change=change),self.assertRaises(att.LineageAttestationError):
+                produce({"noop":altered})
+            with self.assertRaises(att.LineageAttestationError):
+                att.validate_attestation_body({**body,"retry":{**retry,"noop":altered}},now=1_766_430_010)
+        for change in ({"baselineSealSha256":"b"*64},{"previousConclusion":"success"},
+                       {"previousRunId":noop["runId"]},{"noActiveWindow":False},{"noActiveDeployApproval":False}):
+            with self.subTest(change=change),self.assertRaises(att.LineageAttestationError):produce(change)
+        with self.assertRaises(att.LineageAttestationError):produce(reader=self._make_panel_reader(direct=True))
+        with self.assertRaises(att.LineageAttestationError):produce(baseline_reader=lambda:{**local,"baselineSealSha256":"b"*64})
+        proof_window="gha-"+str(noop["runId"])
+        for pos,p in enumerate([*roots[:3],self.window_state]):
+            path=p/(proof_window if pos==0 else proof_window+".json")
+            path.touch()
+            with self.assertRaisesRegex(att.LineageAttestationError,"noop_.*evidence_present"):produce()
+            path.unlink()
+        r=roots[3]/"intent.json";r.write_text(json.dumps({"completedRecoveryWindow":proof_window}));os.chmod(r,0o600)
+        with self.assertRaisesRegex(att.LineageAttestationError,"noop_retirement_evidence_present"):produce()
+        r.unlink()
+        def drift_reader():
+            result=self._make_panel_reader(noop=True)()
+            (roots[0]/proof_window).touch()
+            return result
+        with self.assertRaisesRegex(att.LineageAttestationError,"noop_root_evidence_present"):produce(reader=drift_reader)
+        (roots[0]/proof_window).unlink()
+        original_archive.write_bytes(b"changed")
+        with self.assertRaisesRegex(att.LineageAttestationError,"previous_archive_mismatch"):produce()
+        self.assertFalse((self.window_state/JOURNAL).exists())
 
     def test_04_retry_positive_and_negative_active_window_uncertain_state_and_panel_guards(self):
         # Diário reconciliado aquiescente da tentativa anterior
