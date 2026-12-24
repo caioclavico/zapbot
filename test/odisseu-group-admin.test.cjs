@@ -172,6 +172,7 @@ t('ban atualiza metadados quando autor é admin mas o cargo do bot está ausente
   original.removeParticipants=()=>a.fail('authorization must not remove anyone');
   let reads=0;
   m.client.pupPage={evaluate:async (_reader,group)=>{
+    if (!group) return null; // self accessor unavailable; official contact fallback
     reads++;
     return {id:group,participants:[member(phone,true),member(selfLid,true)]};
   }};
@@ -220,4 +221,57 @@ t('status 200 precisa de confirmação posterior do grupo sem PN/LID do alvo', a
   a.equal(await confirmGroupRemoval(m,verified,'51009@c.us',lid),true);
   m.client.getContactLidAndPhone=async()=>[];
   a.equal(await confirmGroupRemoval(m,verified,'51009@c.us',lid),false);
+});
+
+t('ban reconhece o LID da própria sessão sem depender de consulta de contatos', async () => {
+  const m=mock([member(phone,true),member(selfLid,true)]);
+  m.client.getContactLidAndPhone=async()=>[];
+  const previous=global.window;
+  global.window={require:name=>{
+    a.equal(name,'WAWebUserPrefsMeUser');
+    return {getMaybeMePnUser:()=>({user:'51002',server:'c.us'}),
+      getMaybeMeLidUser:()=>({_serialized:selfLid})};
+  }};
+  try {
+    m.client.pupPage={evaluate:async(fn,...args)=>args.length ? null : fn()};
+    const result=await inspectGroupAdmin(m,{checkBot:true,requireGroup:true});
+    a.equal(result.actor,'admin');
+    a.equal(result.bot,'admin');
+  } finally {
+    if(previous===undefined) delete global.window;
+    else global.window=previous;
+  }
+});
+
+t('ban mantém a negativa do bot e rejeita identidades próprias contraditórias ou de sessão trocada', async () => {
+  const cases=[
+    {entries:[member(phone,true),member(self,true),member(selfLid,false)],
+     own:{pn:self,lid:selfLid}, expected:'unavailable'},
+    {entries:[member(phone,true),member(self,false),member(selfLid,true)],
+     own:{pn:self,lid:selfLid}, expected:'not-admin'},
+    {entries:[member(phone,true),member(selfLid,true)],
+     own:{pn:'59999@c.us',lid:selfLid}, expected:'unavailable'},
+    {entries:[member(phone,true),member(selfLid,true)],
+     own:{pn:self,lid:'90049@c.us'}, expected:'unavailable'},
+    {entries:[member(phone,true),member(selfLid,false)],
+     own:{pn:self,lid:selfLid}, expected:'not-admin'},
+  ];
+  for(const {entries,own,expected} of cases){
+    const m=mock(entries,{resolve:async()=>[]});
+    m.client.pupPage={evaluate:async(_fn,group)=>group?{id:group,participants:entries}:own};
+    const result=await inspectGroupAdmin(m,{checkBot:true,requireGroup:true});
+    a.equal(result.actor,'admin');
+    a.equal(result.bot,expected);
+  }
+});
+
+t('ban não usa identidades próprias para liberar autor comum e não adivinha aliases', async () => {
+  const m=mock([member(phone,false),member(selfLid,true)]);
+  m.client.pupPage={evaluate:()=>a.fail('actor denied before any bot query')};
+  const result=await inspectGroupAdmin(m,{checkBot:true});
+  a.equal(result.actor,'not-admin');
+  a.equal(result.bot,'unavailable');
+  const missing=mock([member(phone,true),member('51002@lid',true)],{resolve:async()=>[]});
+  missing.client.pupPage={evaluate:async()=>null};
+  a.equal((await inspectGroupAdmin(missing,{checkBot:true})).bot,'unavailable');
 });

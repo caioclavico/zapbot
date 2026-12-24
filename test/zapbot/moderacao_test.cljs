@@ -8,12 +8,13 @@
     (let [gid "12345@g.us"
           admin "51001@c.us"
           self "51002@c.us"
+          self-lid "72002@lid"
           target "51003@c.us"
           lid "72003@lid"
           calls (atom [])
           member (fn [id role] #js {:id #js {:_serialized id} :isAdmin role :isSuperAdmin false})
           participants (atom #js [(member admin true)])
-          refreshed (atom #js [(member admin true) (member self true) (member lid false)])
+          refreshed (atom #js [(member admin true) (member self-lid true) (member lid false)])
           mentions (atom #js [#js {:id #js {:_serialized target}}])
           quote (atom nil)
           status (atom 200)
@@ -31,7 +32,9 @@
                                                                           #js [#js {:pn target :lid lid}]
                                                                           #js [])))
                                     :pupPage #js {:evaluate (fn [_ group]
-                                                              (p/resolved #js {:id group :participants @refreshed}))}}
+                                                              (p/resolved (if group
+                                                                            #js {:id group :participants @refreshed}
+                                                                            #js {:pn self :lid self-lid})))}}
                        :getChat (fn [] (set! (.-participants chat) @participants) (p/resolved chat))
                        :getMentions (fn [] (p/resolved @mentions))
                        :getQuotedMessage (fn [] (p/resolved @quote))}]
@@ -45,6 +48,10 @@
                   _ (reset! participants #js [(member admin true) (member self false) (member lid false)])
                   r (mod/banir message)
                   _ (is (re-find #"Preciso" r))
+                  _ (reset! participants #js [(member admin true) (member self true) (member self-lid false) (member lid false)])
+                  r (mod/banir message)
+                  _ (is (re-find #"Não consegui confirmar se sou admin" r))
+                  _ (is (= [[lid]] @calls))
                   _ (reset! participants #js [(member admin true) (member self true) (member lid false)])
                   _ (reset! mentions #js [#js {:id target} #js {:id lid}])
                   r (mod/banir message)
