@@ -67,6 +67,7 @@ class ApplyBaseline(unittest.TestCase):
         self.stack.enter_context(patch.object(b,"_private_root_file",lambda path,*a:Path(path).read_bytes()))
         self.stack.enter_context(patch.object(b,"_write_once_root",self.write_once))
         self.stack.enter_context(patch.object(b,"_atomic_replace_root",lambda path,value,**kw:Path(path).write_bytes(value)))
+        self.original_history=b._normal_success_prior
         self.stack.enter_context(patch.object(b,"_normal_success_prior",lambda path,*a,**kw:b._checked_seal(Path(path).read_bytes())))
         self.original_observe=b.observe_validated_state
         self.observe=self.stack.enter_context(patch.object(b,"observe_validated_state",side_effect=lambda **kw:copy.deepcopy(self.live)))
@@ -181,6 +182,36 @@ class ApplyBaseline(unittest.TestCase):
         doc=json.loads(self.active.read_bytes())
         Path(doc["previousBaselinePath"]).write_bytes(self.raw+b" ")
         with self.assertRaises(b.BaselineError): b.verify_active_baseline(**self.args)
+
+    def test_actual_historical_dispatch_checks_applied_edge_before_snapshot(self):
+        self.seal()
+        applied=b._checked_seal(self.active.read_bytes())
+        prior_path=Path(applied["previousBaselinePath"])
+        # Exercise the actual historical dispatch for both the applied record
+        # and its later snapshot edge. At the seq12 boundary alone trust the
+        # pre-existing lineage fixture; existing suite covers it in full.
+        def history(path,*args,**kwargs):
+            if Path(path)==prior_path:
+                return b._checked_seal(Path(path).read_bytes())
+            return self.original_history(path,*args,**kwargs)
+        snapshot_sha=b.sha256_bytes(self.active.read_bytes())
+        snapshot_path=self.archive/("snapshot-predecessor-"+snapshot_sha+".json")
+        snapshot_path.write_bytes(self.active.read_bytes())
+        live=copy.deepcopy(self.live);live["jvm"]["startedAt"]="2026-12-24T14:00:00Z"
+        body={"kind":b.KIND,"sequence":14,"sealedAt":"2026-12-24T14:01:00Z",
+              "originBaselinePath":str(self.origin),"originBaselineSha256":self.prior["originBaselineSha256"],
+              "previousBaselinePath":str(snapshot_path),"previousBaselineSha256":snapshot_sha,
+              "state":live,"completedSnapshotReopen":{"snapshotWindow":"cold-repaired-fixture","evidence":{
+                  "maintenanceWindow":"cold-repaired-fixture","completedWindow":b.REPAIR_APPLY_COMPLETED_WINDOW,
+                  "priorBaselineSha256":applied["baselineSha256"],
+                  "liveContainers":applied["state"]["provenance"]["liveContainers"],
+                  "attemptSha256":"7"*64,"reopenJournalSha256":"8"*64,"snapshotProofSha256":"9"*64}}}
+        successor={**body,"baselineSha256":b.sha256_json(body)}
+        self.active.write_bytes(b.canonical_bytes(successor))
+        with patch.object(b,"_normal_success_prior",side_effect=history):
+            self.assertEqual(history(self.active,self.archive,self.origin),successor)
+            self.evidence["originSha256"]="9"*64
+            with self.assertRaises(b.BaselineError):history(self.active,self.archive,self.origin)
 
     def test_no_direct_normal_success_parent_transition(self):
         self.seal()
