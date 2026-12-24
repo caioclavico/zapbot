@@ -58,6 +58,8 @@ from a6_window_journal import WindowLock
 KIND = "odisseu-a6-operational-baseline-v2"
 AUTHORIZATION = "autorizar-resselar-baseline-a6"
 COMPLETED_AUTHORIZATION = "autorizar-reconciliar-recuperacao-concluida-a6"
+NORMAL_SUCCESS_AUTHORIZATION = "autorizar-reconciliar-deploy-concluido-a6"
+NORMAL_SUCCESS = "canonical-completed-deploy-v1"
 COMPLETED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-apos-snapshot-comprovado-a6"
 COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-reabertura-snapshot-abortado-a6"
 COMPLETED_ABORTED_DEPLOY_AUTHORIZATION = "autorizar-resselar-deploy-abortado-a6"
@@ -641,7 +643,7 @@ def _completed_heap_probe(runner, jvm_doc: dict) -> int:
 def _completed_binding(window: str, journal: dict, predecessor: dict,
                        normalization: dict, plan: dict, proof: dict, gate: dict,
                        node_doc: dict, jvm_doc: dict, node_rev: str, jvm_rev: str,
-                       previous_docs: dict | None = None, *, live_vm=None, runner=None) -> dict:
+                       previous_docs: dict | None = None, *, live_vm=None, runner=None, normal_success=False) -> dict:
     """Pure strict validator: inputs were acquired from authenticated host readers."""
     from a6_post_v3_backup import digest, validate_audit
     from a6_supervised_deploy import SUPERVISED_STEPS
@@ -653,11 +655,13 @@ def _completed_binding(window: str, journal: dict, predecessor: dict,
           and old.get("recoveryPending") is False and old.get("vm") == live_vm,
           "baseline_completed_predecessor_invalid")
     prior_node, prior_jvm = old.get("node") or {}, old.get("jvm") or {}
-    _need(normalization.get("canonicalNodeId") == prior_node.get("containerId")
-          and normalization.get("canonicalNodeImage") == prior_node.get("imageDigest")
-          and normalization.get("jvmId") == prior_jvm.get("containerId")
-          and prior_node.get("revision") == prior_jvm.get("revision"),
+    _need(prior_node.get("revision") == prior_jvm.get("revision"),
           "baseline_completed_normalization_predecessor_mismatch")
+    if not normal_success:
+        _need(normalization.get("canonicalNodeId") == prior_node.get("containerId")
+              and normalization.get("canonicalNodeImage") == prior_node.get("imageDigest")
+              and normalization.get("jvmId") == prior_jvm.get("containerId"),
+              "baseline_completed_normalization_predecessor_mismatch")
     _need(re.fullmatch(r"gha-[1-9][0-9]{0,19}", window) is not None
           and journal.get("version") == 1 and journal.get("windowId") == window
           and journal.get("deployComplete") is True and journal.get("holdRestored") is True
@@ -708,16 +712,26 @@ def _completed_binding(window: str, journal: dict, predecessor: dict,
     _need(gate == {**gate_body, "gateSha256": digest(gate_body)}
           and post.get("gateVerified") is True and post.get("liveGate") == gate,
           "baseline_completed_live_gate_mismatch")
-    recovery = post.get("jvmMemoryRecovery") or {}
-    _need(recovery.get("rollbackPredecessorId") == prior_jvm["containerId"]
-          and recovery.get("newJvmId") == jvm_doc["Id"]
-          and recovery.get("nodeId") == prior_node["containerId"]
-          and recovery.get("jvmDigest") == jvm_doc["Image"]
-          and recovery.get("t0ProofSha256") == proof["proofSha256"]
-          and recovery.get("liveAuditFullSha256") == audit["fullSha256"]
-          and recovery.get("t0AuditMatched") is True and recovery.get("hold") == "true"
-          and recovery.get("effectiveMaxHeapBytes") == 2 * 1024 ** 3,
-          "baseline_completed_recovery_binding_mismatch")
+    if normal_success:
+        # Typed normal workflow, never the recovery-only branch. The root
+        # proof/gate and journal must agree and neither a recovery nor an
+        # aborted deploy is eligible as a normal completed successor.
+        _need(set(post) == {"plan", "proof", "drained", "live", "liveGate", "gateVerified", "resumeAttempted"}
+              and post["resumeAttempted"] is True
+              and journal.get("phase") == "PREPARATION"
+              and journal.get("phaseHistory") == ["PREPARATION"],
+              "baseline_normal_success_journal_shape_invalid")
+    else:
+        recovery = post.get("jvmMemoryRecovery") or {}
+        _need(recovery.get("rollbackPredecessorId") == prior_jvm["containerId"]
+              and recovery.get("newJvmId") == jvm_doc["Id"]
+              and recovery.get("nodeId") == prior_node["containerId"]
+              and recovery.get("jvmDigest") == jvm_doc["Image"]
+              and recovery.get("t0ProofSha256") == proof["proofSha256"]
+              and recovery.get("liveAuditFullSha256") == audit["fullSha256"]
+              and recovery.get("t0AuditMatched") is True and recovery.get("hold") == "true"
+              and recovery.get("effectiveMaxHeapBytes") == 2 * 1024 ** 3,
+              "baseline_completed_recovery_binding_mismatch")
     drained = (post.get("drained") or {}).get("documents")
     _need(type(drained) is list and len(drained) == 2, "baseline_completed_origin_documents_missing")
     by_name = {d.get("Name"): d for d in drained if type(d) is dict}
@@ -876,6 +890,132 @@ def _existing_completed_context(active_path: Path, archive_dir: Path, origin_pat
             "window": provenance.get("windowId"), "committed": provenance}
 
 
+def _historical_success_root_binding(provenance: dict, state: dict) -> tuple[dict,dict,dict]:
+    """Recheck archived root plan/proof/gate without treating old pair as live."""
+    from a6_post_v3_backup import plan, _read, digest, validate_audit
+    import a6_root_backup as admin
+    from a6_production_backup import ProductionBackupError
+    try:
+        window = provenance["windowId"]
+        _need(type(window) is str and re.fullmatch(r"gha-[1-9][0-9]{0,19}", window),
+              "baseline_success_history_window_invalid")
+        value = plan(window)
+        path = admin._destination(window)
+        proof = _read(path / "post-v3-proof.json")
+        gate = _read(path / "post-v3-live-gate.json")
+        validate_audit(proof["audit"])
+        images = {k: state[k]["imageDigest"] for k in ("node","jvm")}
+        containers = {k: state[k]["containerId"] for k in ("node","jvm")}
+        expected_gate = {"windowId":window,"proofSha256":proof["proofSha256"],
+                         "planSha256":digest(value),"containers":containers,"verified":True}
+        _need(gate == {**expected_gate,"gateSha256":digest(expected_gate)}
+              and proof["proofSha256"] == digest({k:v for k,v in proof.items() if k!="proofSha256"})
+              and proof["planSha256"] == digest(value)
+              and proof["rollbackV3Aware"] is True
+              and proof["manifestSha256"] == proof["restoreManifestSha256"]
+              and all(provenance[k] == v for k,v in {
+                  "proofSha256":proof["proofSha256"],"gateSha256":gate["gateSha256"],"planSha256":digest(value),
+                  "manifestSha256":proof["manifestSha256"],"liveContainers":containers,
+                  "imageSha":state["node"]["revision"],"rollbackSha":value["rollbackSha"]}.items())
+              and state["node"]["revision"] == state["jvm"]["revision"]
+              and all(value[k] == proof[k] == v for k,v in {"imageSha":state["node"]["revision"],
+                  "nodeDigest":images["node"],"jvmDigest":images["jvm"]}.items())
+              and all(proof[k]==value[k] for k in ("windowId","protocol","rollbackSha","rollbackNodeDigest","rollbackJvmDigest")),
+              "baseline_success_history_root_binding_invalid")
+        return value,proof,gate
+    except (ProductionBackupError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise BaselineError("baseline_success_history_root_binding_invalid") from exc
+
+
+def _normal_success_prior(prior_path: Path, archive_dir: Path, origin_path: Path, *, depth=0) -> dict:
+    """Validate each archived root-owned transition, bounded and acyclic by sequence."""
+    _need(depth < 32, "baseline_success_history_too_deep")
+    prior_raw = _private_root_file(prior_path)
+    prior = _checked_seal(prior_raw)
+    _verify_completed_origin(prior, origin_path)
+    state = prior["state"]
+    provenance = state.get("provenance") or {}
+    if provenance.get("kind") == "canonical-completed-recovery-v1":
+        context = _existing_completed_context(prior_path, archive_dir, origin_path)
+        _need(context is not None and context.get("committed") == provenance,
+              "baseline_success_recovery_history_invalid")
+        receipt=provenance["normalizationReceipt"]
+        _need(sha256_bytes(_private_root_file(Path(receipt["receiptPath"]),131_072))==receipt["receiptSha256"],
+              "baseline_success_recovery_normalization_receipt_invalid")
+        _historical_success_root_binding(provenance,state)
+        return prior
+    _need(provenance.get("kind") == NORMAL_SUCCESS, "baseline_success_predecessor_kind_invalid")
+    parent_path,journal_path = _completed_archive_paths(archive_dir,provenance["predecessorSha256"],
+                                                        provenance["checkpointSha256"])
+    parent_raw = _private_root_file(parent_path)
+    journal_raw = _private_root_file(journal_path,524_288)
+    parent = _normal_success_prior(parent_path,archive_dir,origin_path,depth=depth+1)
+    _need(sha256_bytes(parent_raw)==provenance["predecessorSha256"]
+          and sha256_bytes(journal_raw)==provenance["checkpointSha256"]
+          and prior["previousBaselinePath"]==str(parent_path)
+          and prior["previousBaselineSha256"]==sha256_bytes(parent_raw)
+          and parent["sequence"]+1==prior["sequence"]
+          and prior["originBaselineSha256"]==parent["originBaselineSha256"],
+          "baseline_success_history_chain_invalid")
+    journal=json.loads(journal_raw)
+    _need(journal.get("windowId")==provenance["windowId"] and journal.get("deployComplete") is True
+          and journal.get("holdRestored") is True and journal.get("pending") is None
+          and journal.get("blocked")==[] and journal.get("next") is None
+          and journal.get("lastCompleted")=="validate_game"
+          and (journal.get("postV3") or {}).get("gateVerified") is True
+          and provenance["rollbackSha"]==parent["state"]["node"]["revision"]
+          and provenance["rollbackContainers"]=={k:parent["state"][k]["containerId"] for k in ("node","jvm")},
+          "baseline_success_history_checkpoint_invalid")
+    plan,proof,gate=_historical_success_root_binding(provenance,state)
+    from a6_supervised_deploy import SUPERVISED_STEPS
+    from a6_window_journal import _contains_secret_material
+    post=journal["postV3"]
+    _need(journal["steps"]==list(SUPERVISED_STEPS) and not _contains_secret_material(journal)
+          and journal["datomicRestored"] is False
+          and post["plan"]==plan and post["proof"]==proof and post["liveGate"]==gate
+          and plan["rollbackNodeDigest"]==parent["state"]["node"]["imageDigest"]
+          and plan["rollbackJvmDigest"]==parent["state"]["jvm"]["imageDigest"],
+          "baseline_success_history_checkpoint_invalid")
+    return prior
+
+
+def _normal_success_context(active_path, archive_dir, origin_path):
+    if not Path(active_path).exists():
+        return None
+    raw=_private_root_file(Path(active_path))
+    candidate=json.loads(raw)
+    provenance=(candidate.get("state") or {}).get("provenance") or {}
+    if provenance.get("kind")!=NORMAL_SUCCESS:
+        return None
+    _checked_seal(raw)
+    _normal_success_prior(Path(active_path),Path(archive_dir),Path(origin_path))
+    parent,journal=_completed_archive_paths(archive_dir,provenance["predecessorSha256"],provenance["checkpointSha256"])
+    return {"normalSuccess":True,"predecessor":_private_root_file(parent),
+            "journal":_private_root_file(journal,524_288),"window":provenance["windowId"],"committed":provenance}
+
+
+def _verify_normal_success_transition(context, node_doc, jvm_doc, node_rev, jvm_rev,
+                                      previous_docs, live_vm, runner, active_path, archive_dir, origin_path):
+    prior_raw=context["predecessor"]
+    journal_raw=context["journal"]
+    prior_path = Path(active_path) if context.get("committed") is None else _completed_archive_paths(
+        archive_dir,sha256_bytes(prior_raw),sha256_bytes(journal_raw))[0]
+    _need(_private_root_file(prior_path)==prior_raw,"baseline_success_predecessor_drift")
+    prior=_normal_success_prior(prior_path,Path(archive_dir),Path(origin_path))
+    journal=json.loads(journal_raw)
+    window=context["window"]
+    _need(window!=prior["state"]["provenance"].get("windowId"),"baseline_success_window_replay")
+    plan,proof,gate=_root_completed_gate(window)
+    binding=_completed_binding(window,journal,prior,{},plan,proof,gate,node_doc,jvm_doc,node_rev,jvm_rev,
+        previous_docs=previous_docs if context.get("committed") is None else None,
+        live_vm=live_vm,runner=runner,normal_success=True)
+    result={"kind":NORMAL_SUCCESS,"predecessorSha256":sha256_bytes(prior_raw),
+            "checkpointSha256":sha256_bytes(journal_raw),**binding}
+    if context.get("committed") is not None:
+        _need(result==context["committed"],"baseline_success_sealed_provenance_divergent")
+    return result
+
+
 def _verify_canonical_transition_evidence(
     node_doc: dict,
     jvm_doc: dict,
@@ -891,6 +1031,12 @@ def _verify_canonical_transition_evidence(
     live_vm=None,
     runner=None,
 ) -> dict:
+    normal_context = completed_context if (completed_context or {}).get("normalSuccess") is True else None
+    if completed_context is None:
+        normal_context = _normal_success_context(active_path,archive_dir,origin_path)
+    if normal_context is not None:
+        return _verify_normal_success_transition(normal_context,node_doc,jvm_doc,node_rev,jvm_rev,
+            previous_docs,live_vm,runner,active_path,archive_dir,origin_path)
     rec, receipt = _normalization_receipt(recovery_root)
     matches = rec is None or (rec.get("canonicalNodeId") == node_doc["Id"]
               and rec.get("canonicalNodeImage") == node_doc["Image"]
@@ -1217,10 +1363,25 @@ def reseal_baseline(
     guard_dir: Path = GUARD,
     clock=time.time,
     completed_window: str | None = None,
+    normal_success_window: str | None = None,
+    expected_normal_predecessor: str | None = None,
+    expected_normal_candidate: str | None = None,
+    expected_normal_checkpoint: str | None = None,
     **observe_kwargs,
 ) -> dict:
     _need(os.geteuid() == ROOT_UID, "baseline_root_required")
-    _need(authorization == (COMPLETED_AUTHORIZATION if completed_window is not None else AUTHORIZATION),
+    normal_success = normal_success_window is not None
+    _need(not normal_success or completed_window is None,"baseline_success_mode_invalid")
+    if normal_success:
+        _need(all(type(x) is str and pat.fullmatch(x) for x,pat in (
+            (expected_normal_predecessor,HEX64),(expected_normal_candidate,SHA40),(expected_normal_checkpoint,HEX64))),
+            "baseline_success_expected_binding_required")
+        completed_window=normal_success_window
+    else:
+        _need(all(x is None for x in (expected_normal_predecessor,expected_normal_candidate,expected_normal_checkpoint)),
+              "baseline_success_mode_invalid")
+    _need(authorization == (NORMAL_SUCCESS_AUTHORIZATION if normal_success else COMPLETED_AUTHORIZATION
+                            if completed_window is not None else AUTHORIZATION),
           "baseline_authorization_invalid")
 
     window_state = Path(window_state)
@@ -1257,9 +1418,16 @@ def reseal_baseline(
             _need(chain.get("originBaselineSha256") == prior["originBaselineSha256"],
                   "baseline_completed_origin_chain_unverified")
             previous = (prior.get("state") or {}).get("provenance") or {}
-            if previous.get("kind") == "canonical-completed-recovery-v1":
+            if (previous.get("kind") == "canonical-completed-recovery-v1" and not normal_success
+                or normal_success and previous.get("kind") == NORMAL_SUCCESS and previous.get("windowId") == completed_window):
                 _need(previous.get("windowId") == completed_window,
                       "baseline_completed_already_reconciled_other_window")
+                if normal_success:
+                    archived_parent = _checked_seal(_private_root_file(Path(prior["previousBaselinePath"])))
+                    _need(archived_parent["baselineSha256"]==expected_normal_predecessor
+                          and previous["imageSha"]==expected_normal_candidate
+                          and previous["checkpointSha256"]==expected_normal_checkpoint,
+                          "baseline_success_expected_binding_mismatch")
                 validated = verify_active_baseline(expected_topology="canonical", active_path=active_path,
                     archive_dir=archive_dir, origin_path=origin_path, guard_dir=guard_dir, **observe_kwargs)
                 _need(locks_held(), "baseline_announcer_lock_lost")
@@ -1268,12 +1436,17 @@ def reseal_baseline(
             journal_path = window_state / "a6-window-checkpoint.json"
             raw_journal = _read_completed_journal(journal_path, operator_uid)
             completed_context = {"predecessor": prior_raw, "journal": raw_journal, "window": completed_window}
+            if normal_success:
+                _need(prior["baselineSha256"]==expected_normal_predecessor
+                      and sha256_bytes(raw_journal)==expected_normal_checkpoint,
+                      "baseline_success_expected_binding_mismatch")
+                completed_context["normalSuccess"]=True
         def observe():
             return observe_validated_state(expected_topology=expected_topology, guard_dir=guard_dir,
                 active_path=active_path, archive_dir=archive_dir, origin_path=origin_path, completed_context=completed_context,
                 **observe_kwargs)
         before = observe()
-        if completed_context is None and (before.get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1":
+        if completed_context is None and (before.get("provenance") or {}).get("kind") in ("canonical-completed-recovery-v1",NORMAL_SUCCESS):
             current_record = _checked_seal(_private_root_file(Path(active_path)))
             sealed_before = current_record["state"]
             _need(before["jvm"] == sealed_before.get("jvm") and before["node"] == sealed_before.get("node"),
@@ -1285,9 +1458,16 @@ def reseal_baseline(
             return {"sealed": True, "idempotent": True, "baselineSha256": current_record["baselineSha256"],
                     "sequence": current_record["sequence"], "topology": before["topology"],
                     "botVersion": before["botVersion"]}
+        if normal_success:
+            _need(before["node"]["revision"]==before["jvm"]["revision"]==expected_normal_candidate,
+                  "baseline_success_expected_binding_mismatch")
+            old_version=prior["state"]["botVersion"]
+            _need(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",old_version)
+                  and tuple(map(int,before["botVersion"].split(".")))>tuple(map(int,old_version.split("."))),
+                  "baseline_success_version_not_advanced")
         if completed_context is not None:
             _need(before["topology"] == "canonical"
-                  and before["provenance"]["kind"] == "canonical-completed-recovery-v1",
+                  and before["provenance"]["kind"] == (NORMAL_SUCCESS if normal_success else "canonical-completed-recovery-v1"),
                   "baseline_completed_provenance_required")
             predecessor_archive, checkpoint_archive = _completed_archive_paths(
                 archive_dir, sha256_bytes(prior_raw), sha256_bytes(raw_journal))
@@ -1928,7 +2108,7 @@ def verify_active_baseline(
           and live["exclusivity"] == sealed_state.get("exclusivity")
           and live["hold"] == "true",
           "baseline_live_state_diverged_from_seal")
-    if (sealed_state.get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1":
+    if (sealed_state.get("provenance") or {}).get("kind") in ("canonical-completed-recovery-v1",NORMAL_SUCCESS):
         _need(live.get("provenance") == sealed_state["provenance"],
               "baseline_completed_sealed_provenance_divergent")
     transition = (doc.get("completedDeployAbortedReopen") or {}).get("evidence",{}).get("announcementTransition")
@@ -1975,14 +2155,21 @@ def main(argv=None) -> int:
     group.add_argument("--observe", action="store_true", help="Somente observar e validar o estado vivo")
     group.add_argument("--verify", action="store_true", help="Verificar o estado vivo contra o baseline selado ativo")
     group.add_argument("--reseal", action="store_true", help="Gerar novo baseline selado encadeado")
+    group.add_argument("--reconcile-normal-success", metavar="GHA_WINDOW", help="Ressela deploy normal concluído por provas root; não toca containers")
     group.add_argument("--reconcile-completed", metavar="GHA_WINDOW", help="Ressela uma recuperação concluída e comprovada por root; não toca containers")
     group.add_argument("--reconcile-completed-after-snapshot", metavar="COLD_WINDOW", help="Ressela apenas após snapshot frio e reabertura comprovados; não toca containers")
     group.add_argument("--reconcile-completed-after-aborted-snapshot", metavar="COLD_WINDOW", help="Ressela reabertura comprovada antes de qualquer snapshot; não autoriza park")
     group.add_argument("--reconcile-completed-after-aborted-deploy", metavar="GHA_WINDOW", help="Ressela após abort oficial já arquivado, sem autoridade de deploy")
     parser.add_argument("--topology", choices=("scope-reader", "canonical"), default=None)
     parser.add_argument("--authorization", default="")
+    parser.add_argument("--expected-normal-predecessor")
+    parser.add_argument("--expected-normal-candidate")
+    parser.add_argument("--expected-normal-checkpoint")
     args = parser.parse_args(argv)
     try:
+        _need(args.reconcile_normal_success is not None or all(x is None for x in (
+            args.expected_normal_predecessor,args.expected_normal_candidate,args.expected_normal_checkpoint)),
+            "baseline_success_mode_invalid")
         if args.observe:
             out = observe_validated_state(expected_topology=args.topology)
         elif args.verify:
@@ -1995,7 +2182,10 @@ def main(argv=None) -> int:
             out = reseal_completed_after_snapshot(authorization=args.authorization, snapshot_window=args.reconcile_completed_after_snapshot)
         else:
             out = reseal_baseline(authorization=args.authorization, expected_topology=args.topology,
-                                  completed_window=args.reconcile_completed)
+                                  completed_window=args.reconcile_completed,normal_success_window=args.reconcile_normal_success,
+                                  expected_normal_predecessor=args.expected_normal_predecessor,
+                                  expected_normal_candidate=args.expected_normal_candidate,
+                                  expected_normal_checkpoint=args.expected_normal_checkpoint)
     except (BaselineError, DeployError, OSError, ValueError, KeyError) as exc:
         reason = str(exc) if isinstance(exc, (BaselineError, DeployError)) else "baseline_operation_failed"
         print(reason, file=sys.stderr)
