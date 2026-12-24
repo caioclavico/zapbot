@@ -372,6 +372,18 @@ def cli(argv=None):
             os.umask(old)
         print(json.dumps(result))
         return 0
+    if len(args) == 3 and args[0] == "--repair-inspect-history":
+        from a6_repair_inspect import main as inspect_main
+        old = os.umask(0o077)
+        try:
+            result = inspect_main(args[1], args[2])
+        except Exception:
+            print("backup_admin_blocked repair_inspection_unproven", file=sys.stderr)
+            return 2
+        finally:
+            os.umask(old)
+        print(json.dumps(result))
+        return 0
     completed_actions = {
         '--snapshot-proof-begin-normal-success': 'begin-normal-success',
         '--snapshot-proof-park-normal-success': 'park-normal-success',
