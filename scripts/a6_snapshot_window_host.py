@@ -944,7 +944,7 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
     return _completed_reopen_witness(snapshot_window,prior_baseline,observed_state)
 
 
-def _completed_reopen_witness(snapshot_window,prior_baseline,observed_state,*,postsubmit=False,successor_selection=None):
+def _completed_reopen_witness(snapshot_window,prior_baseline,observed_state,*,postsubmit=False,successor_selection=None,require_report=True):
     """Shared strict seven-event witness; postsubmit evidence is separate authority."""
     from a6_operational_baseline import _docker_timestamp
     from a6_snapshot_archive_link import ComputeRead
@@ -1008,10 +1008,18 @@ def _completed_reopen_witness(snapshot_window,prior_baseline,observed_state,*,po
     if postsubmit:
         from a6_snapshot_window_producer import WAIT, INTENT, ACCEPTED, OPERATION
         from a6_snapshot_archive_link import LINK
-        mandatory = {COLD,ADDITIONAL_COLD,WAIT,INTENT,ACCEPTED,OPERATION,"verifier-audit.json","verifier-audit.sig"}
+        mandatory = {COLD,ADDITIONAL_COLD,WAIT,INTENT,ACCEPTED,OPERATION}
+        reports={"verifier-audit.json","verifier-audit.sig"}
+        if require_report:
+            mandatory |= reports
+            allowed |= {POSTSUBMIT_CLAIM,POSTSUBMIT_FINAL,SEALED,LINK,"gce-snapshot-attestation.json",ADDITIONAL_FINAL}
+        else:
+            # Policy-only prerequisite: no issuance/selection/claim yet;
+            # reports are not needed and do not confer authority.
+            need(successor_selection is None,"snapshot_postsubmit_selection_unverified")
         need(not diagnostic_only and "additional" in intent and mandatory <= actual_names,
              "snapshot_postsubmit_evidence_missing")
-        allowed |= mandatory | {POSTSUBMIT_CLAIM,POSTSUBMIT_FINAL,SEALED,LINK,"gce-snapshot-attestation.json",ADDITIONAL_FINAL}
+        allowed |= mandatory | reports
 
     source_aborted = COLD in actual_names or ADDITIONAL_COLD in actual_names
     if source_aborted:
@@ -1130,12 +1138,12 @@ def _historical_timestamp(value):
     return int(time.timestamp()),int((match[2] or "").ljust(9,"0"))
 
 
-def _historical_snapshot_state(destination,prior,observed,provider,source_disk):
+def _historical_snapshot_state(destination,prior,observed,provider,source_disk,*,require_report=True):
     """Resolve only the original, completed operation and cold prefix; no live data read."""
     from a6_snapshot_window_producer import (ORIGIN,WAIT,INTENT,ACCEPTED,OPERATION,require_sealed,_shape)
     from a6_fresh_snapshot_emission import _checked_additional_cold
     from a6_snapshot_backup import _snapshot
-    witness=_completed_reopen_witness(destination.name,prior,observed,postsubmit=True)
+    witness=_completed_reopen_witness(destination.name,prior,observed,postsubmit=True,require_report=require_report)
     book=Book(destination)
     intent=_completed_intent(destination)
     attempt,extra,source=_checked_additional_cold(destination,DATOMIC_VOLUME,intent["completedWindow"])

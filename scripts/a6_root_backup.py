@@ -348,8 +348,12 @@ def cli(argv=None):
         from a6_snapshot_policy import reenroll_snapshot_policy
         try:
             result = reenroll_snapshot_policy(authorization=args[1])
-        except (ProductionBackupError, DeployError, OSError, KeyError, TypeError, ValueError):
-            print('backup_admin_blocked snapshot_policy_reenroll_refused', file=sys.stderr)
+        except Exception as exc:
+            reasons={"snapshot_policy_postsubmit_restore_get_denied","snapshot_policy_postsubmit_verifier_get_denied"}
+            reason=str(exc)
+            if reason not in reasons:
+                reason="snapshot_policy_reenroll_refused"
+            print('backup_admin_blocked '+reason, file=sys.stderr)
             return 2
         print(json.dumps(result))
         return 0

@@ -35,6 +35,12 @@ Somente quando a janela normal de **dois holders** tem as provas root da fonte f
 
 Uma autorização separada e exata deve identificar o disco restaurado existente e a instância auditora existente. Com a identidade GCE inscrita, verificar apenas leitura do snapshot/operation/source disk, da restauração e da instância auditora. A instância deve estar RUNNING com service account prevista e **o mesmo disco** anexado READ_ONLY com deviceName a6-datomic-audit (não persistent-disk-1). Ajustar vínculo RO/alias é operação externa separadamente autorizada; não é feita por código root. Nunca ampliar permissões por inferência. GET 403 bloqueia antes da claim, não autoriza retry. O auditor isolado existente produz relatório Ed25519 com o nonce do attempt, snapshot ID, restore disk ID, manifest e audit PASS da restauração, dentro de 300 s da admissão; não reutilizar relatório antigo nem chave diferente. Posicionar arquivos root 0600 do relatório/assinatura no diretório original conforme procedimento oficial, sem editar prova anterior.
 
+A instalação da nova geração administrativa pode preceder a re-selagem histórica do baseline, que ainda tem o StartedAt anterior. Não editar policy manualmente nem usar o reenrollment genérico neste estado. Depois da CI e instalação oficial, somente autorização tipada separada:
+
+    a6-root-backup --snapshot-policy-reenroll autorizar-reinscrever-politica-snapshot-selado-reaberto-a6:COLD_WINDOW:RESTORE_DISK_ID:VERIFIER_INSTANCE_ID
+
+Sob locks globais e cold lock já existentes, essa variante verifica o testemunho histórico completo + DONE/READY e cadeia root, os IDs atuais reabertos e saudáveis, checkpoint/ausência de ticket, manifesto oficial da geração instalada, chave/source anteriores e os GETs autenticados exatos do restore existente e da instância auditora. Não cria claim, snapshot, receipt de homologação, baseline nem autoridade de park. Somente a geração da policy existente muda, com recibo root preservado. Auditor pode estar desligado nesta etapa; o alias final deve ser comprovado posteriormente. Read 403 impede a reinscrição antes da assinatura; qualquer concessão necessária é restrita ao recurso exato e requer autorização separada.
+
 Com o kit oficial já instalado, policy reinscrita com mesma chave/identidade, auditor ainda disponível para observações autenticadas, e autorização explícita, executar diretamente como root:
 
     a6-root-backup --snapshot-proof-finish-sealed-reopened COLD_WINDOW autorizar-provar-snapshot-selado-reaberto-a6:RESTORE_DISK_ID:VERIFIER_INSTANCE_ID
