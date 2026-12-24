@@ -83,6 +83,14 @@ class ParserTests(unittest.TestCase):
                           copy=Path("/disposable/data"),expected=DERIVE,cold=True)
         self.assertEqual(after[-6:],["verify-after"]+[str(EXPECTED[k]) for k in ex.COMMIT_KEYS])
         self.assertNotIn(ex.DATOMIC_VOLUME," ".join(after))
+        for invocation in (cmd, derive, after):
+            ix = invocation.index("repair-apply")
+            self.assertEqual(invocation[ix+1:ix+5],
+                             ["-J-Xms64m", "-J-Xmx1280m", "-Srepro", "-Sdeps"])
+            self.assertEqual([x for x in invocation if x.startswith("-J-Xm")],
+                             ["-J-Xms64m", "-J-Xmx1280m"])
+            self.assertIn("--memory=2g", invocation)
+            self.assertIn("--memory-swap=2g", invocation)
         with self.assertRaises(ValueError):
             ex._command(name,Path("/code"),"apply",expected=DERIVE,copy=Path("/other"),cold=True)
         with self.assertRaises(ValueError):

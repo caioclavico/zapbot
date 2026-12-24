@@ -290,7 +290,7 @@ def _command(name, code, mode, *, expected=None, copy=None, cold=False):
         "--env=CLJ_JVM_OPTS=-Daether.syncContext.named.factory=rwlock-local",
         mount, "--mount=type=bind,src=" + str(code) + ",dst=/repair-code,readonly",
         "--entrypoint=sh", IMAGE, "-c", 'cp /app/deps.edn ./deps.edn && exec clojure "$@"',
-        "repair-apply", "-Srepro", "-Sdeps",
+        "repair-apply", "-J-Xms64m", "-J-Xmx1280m", "-Srepro", "-Sdeps",
         '{:paths ["/app/apps/odisseu/src" "/app/shared/persistence/src" '
         '"/app/modules/pokemon/domain" "/app/modules/pokemon/infrastructure"]}',
         "-M", "-e", expression, "--", *arguments,
