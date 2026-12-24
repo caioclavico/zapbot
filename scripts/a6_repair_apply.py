@@ -622,7 +622,7 @@ def main(window,authorization,*,action):
     from a6_operational_baseline import (reseal_repair_applied_reopened, REPAIR_APPLY_AUTHORIZATION,
                                          _read_completed_journal,sha256_bytes)
     from a6_repair_apply_physical import _prior_evidence
-    from a6_repair_apply_executor import derive,writer_absent
+    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts
     stage="authority"
     try:
         auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH}
@@ -664,6 +664,9 @@ def main(window,authorization,*,action):
                 previous=_previous_jvm(prior,_inspect(ORIGINAL))
                 need(_inspect(ACTIVE)["Config"].get("User") in ("","0","0:0","root","root:root") and writer_absent(window),
                      "repair_apply_writer_identity_refused")
+                stage="live_mounts"
+                need(preflight_live_mounts(window,{k:prior["state"][k]["containerId"] for k in ("jvm","node")},previous,stable) is True,
+                     "repair_apply_live_mounts_refused")
                 stage="capacity";capacity=_capacity_preflight()
                 _prior_evidence(verify_copies=True)
                 need(stable() is True,"repair_apply_protected_guard")
