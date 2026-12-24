@@ -310,12 +310,16 @@ class ColdGate(unittest.TestCase):
                      "StartedAt":"2026-12-24T20:22:03Z","FinishedAt":"2026-12-24T21:00:00Z"}}
         node={"Id":"a"*64,"Name":"/odisseu-a6-node","State":{"Running":True,"Status":"running"},"Mounts":[]}
         volume={"Name":ex.DATOMIC_VOLUME,"Driver":"local","Scope":"local","Mountpoint":source,"Options":None}
-        intent={"liveContainers":{"jvm":vm["Id"],"node":node["Id"]}}
+        previous=json.loads(json.dumps(vm))
+        previous.update(Id="c"*64,Name="/odisseu-a6-jvm-previous",Image="sha256:"+"d"*64)
+        intent={"liveContainers":{"jvm":vm["Id"],"node":node["Id"]},
+                "previousJvm":{"containerId":previous["Id"],"imageDigest":previous["Image"],
+                               "fingerprint":ex.source_fingerprint(previous)}}
         window="repair-apply-0241-fixture"
         with ExitStack() as stack:
             stack.enter_context(patch.object(ex,"DATOMIC_SOURCE",source))
             stack.enter_context(patch.object(ex,"writer_absent",return_value=True))
-            raw=stack.enter_context(patch.object(ex.physical,"_raw_documents",return_value=[vm,node]))
+            raw=stack.enter_context(patch.object(ex.physical,"_raw_documents",return_value=[vm,node,previous]))
             run=stack.enter_context(patch.object(ex,"_run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps([volume]))))
             stack.enter_context(patch.object(ex.physical,"_mountinfo",return_value="fixture"))
             stack.enter_context(patch.object(ex.physical,"_no_nested_mounts"))
@@ -343,6 +347,29 @@ class ColdGate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ex._live_cold(window,intent,lambda:True)
             node["Mounts"]=[]
+            unknown={"Name":"/unknown","Id":"e"*64,"State":{"Running":False,"Status":"exited"},
+                     "Mounts":[{"Type":"bind","Source":str(alias),"Destination":"/other","RW":True}]}
+            raw.return_value=[vm,node,previous,unknown]
+            with self.assertRaises(ValueError):
+                ex._live_cold(window,intent,lambda:True)
+            unknown["Mounts"][0]["Source"]=source
+            with self.assertRaises(ValueError):
+                ex._live_cold(window,intent,lambda:True)
+            unknown["Mounts"][0]["Source"]=str(unrelated)
+            ex._live_cold(window,intent,lambda:True)
+            previous["HostConfig"]["RestartPolicy"]["Name"]="always"
+            with self.assertRaises(ValueError):
+                ex._live_cold(window,intent,lambda:True)
+            previous["HostConfig"]["RestartPolicy"]["Name"]="no"
+            vm["State"].update(Running=True,Status="running")
+            handles.reset_mock()
+            self.assertTrue(ex.preflight_live_mounts(window,intent["liveContainers"],intent["previousJvm"],lambda:True))
+            handles.assert_not_called()
+            unknown["Mounts"][0]["Source"]=str(alias)
+            with self.assertRaises(ValueError):
+                ex.preflight_live_mounts(window,intent["liveContainers"],intent["previousJvm"],lambda:True)
+            raw.return_value=[vm,node,previous]
+            vm["State"].update(Running=False,Status="exited")
             volume["Mountpoint"]="/other"
             run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([volume]))
             with self.assertRaises(ValueError):

@@ -19,7 +19,7 @@ import uuid
 
 from a6_production_contract import DATOMIC_SOURCE, DATOMIC_VOLUME, VM
 from a6_production_backup import _active_writer
-from a6_rollback_replacement import Book, clean_stopped, original_mount, need
+from a6_rollback_replacement import Book, clean_stopped, original_mount, source_fingerprint, need
 from a6_root_backup import _no_open_handles
 from a6_snapshot_backup import digest
 from a6_snapshot_window_host import CURRENT_ADMIN
@@ -204,51 +204,63 @@ def _canonical_mount_source(raw):
     return canonical
 
 
-def _live_cold(window, intent, stable):
-    """Use actual Docker and procfs, not caller-supplied inventory."""
+def _live_mounts(window, liveContainers, previousJvm, stable, *, cold):
+    """Same holder/volume admission before and during the cold interval."""
     need(stable() is True and writer_absent(window), "repair_apply_writer_uncertain")
     raw = physical._raw_documents()
-    need(_active_writer(raw, DATOMIC_VOLUME) is None, "repair_apply_live_writer_present")
-    # A bind mount of the live directory, a parent or a child is a
-    # holder too, even if it does not mention the Docker volume name.
-    # Refuse any running container with such a mount (including RO).
+    need(len({d["Name"] for d in raw}) == len(raw)
+         and len({d["Id"] for d in raw}) == len(raw)
+         and not any(d["Name"].lstrip("/").startswith(PREFIX) for d in raw),
+         "repair_apply_inventory_refused")
+    by_name = {d["Name"]: d for d in raw}
+    jvm = by_name.get("/odisseu-a6-jvm")
+    node = by_name.get("/odisseu-a6-node")
+    previous = by_name.get("/odisseu-a6-jvm-previous")
+    need(type(jvm) is dict and type(node) is dict and type(previous) is dict
+         and jvm["Id"] == liveContainers["jvm"] and node["Id"] == liveContainers["node"]
+         and previous["Id"] == previousJvm["containerId"]
+         and previous["Image"] == previousJvm["imageDigest"]
+         and jvm["Image"] == IMAGE
+         and jvm.get("Config", {}).get("User") in ("", "0:0", "0", "root", "root:root")
+         and node["State"]["Running"] is True,
+         "repair_apply_live_identity_refused")
+    clean_stopped(previous, "exited")
+    need(source_fingerprint(previous) == previousJvm["fingerprint"], "repair_apply_previous_refused")
+    if cold:
+        clean_stopped(jvm, "exited")
+        need(_active_writer(raw, DATOMIC_VOLUME) is None, "repair_apply_live_writer_present")
+    else:
+        state = jvm["State"]
+        need(state["Running"] is True and state["Status"] == "running"
+             and all(state.get(k) is False for k in ("Restarting", "Dead", "OOMKilled", "Paused"))
+             and jvm["HostConfig"]["RestartPolicy"]["Name"] == "no"
+             and jvm["HostConfig"]["Privileged"] is False and jvm["HostConfig"]["AutoRemove"] is False
+             and _active_writer([d for d in raw if d is not jvm], DATOMIC_VOLUME) is None,
+             "repair_apply_live_writer_present")
+    intended = {}
+    for doc in (jvm, previous):
+        original_mount(doc, DATOMIC_VOLUME)
+        mount = [m for m in doc["Mounts"] if m.get("Destination") == "/data/datomic-local"]
+        need(len(mount) == 1 and mount[0]["Source"] == DATOMIC_SOURCE,
+             "repair_apply_live_mount_refused")
+        intended[doc["Id"]] = mount[0]
+    # Scan all containers, including stopped ones. No archive is exempt from
+    # canonical path checks: only the two exact intended mounts may intersect.
     source = _canonical_mount_source(DATOMIC_SOURCE)
     for doc in raw:
         state = doc.get("State")
         need(type(state) is dict and type(state.get("Running")) is bool,
              "repair_apply_inventory_refused")
-        if not state["Running"]:
-            continue
         for item in doc.get("Mounts") or []:
             loc = item.get("Source")
-            # Docker reports a local tmpfs with no source path; it cannot
-            # alias the Datomic host directory. All real bind/volume paths
-            # remain required, and any unknown mount form is refused.
             if item.get("Type") == "tmpfs" and loc in ("", None):
                 need(type(item.get("Destination")) is str and item["Destination"].startswith("/"),
                      "repair_apply_inventory_refused")
                 continue
-            need(item.get("Type") in ("bind", "volume")
-                 and type(loc) is str and loc.startswith("/"), "repair_apply_inventory_refused")
+            need(item.get("Type") in ("bind", "volume"), "repair_apply_inventory_refused")
             loc = _canonical_mount_source(loc)
-            need(loc != source and loc not in source.parents and source not in loc.parents,
-                 "repair_apply_live_bind_present")
-    need(not any(d["Name"].lstrip("/").startswith(PREFIX) for d in raw),
-         "repair_apply_writer_uncertain")
-    by_name = {d["Name"]: d for d in raw}
-    jvm = by_name.get("/odisseu-a6-jvm")
-    node = by_name.get("/odisseu-a6-node")
-    need(type(jvm) is dict and type(node) is dict
-         and jvm["Id"] == intent["liveContainers"]["jvm"] and node["Id"] == intent["liveContainers"]["node"]
-         and jvm["Image"] == IMAGE
-         and jvm.get("Config", {}).get("User") in ("", "0:0", "0", "root", "root:root")
-         and node["State"]["Running"] is True,
-         "repair_apply_live_identity_refused")
-    clean_stopped(jvm, "exited")
-    original_mount(jvm, DATOMIC_VOLUME)
-    mount = [m for m in jvm["Mounts"] if m.get("Destination") == "/data/datomic-local"]
-    need(len(mount) == 1 and mount[0]["Source"] == DATOMIC_SOURCE,
-         "repair_apply_live_mount_refused")
+            if loc == source or loc in source.parents or source in loc.parents:
+                need(item is intended.get(doc["Id"]), "repair_apply_live_bind_present")
     p = _run(["docker", "volume", "inspect", DATOMIC_VOLUME])
     need(p.returncode == 0, "repair_apply_volume_refused")
     volume = json.loads(p.stdout)
@@ -261,8 +273,18 @@ def _live_cold(window, intent, stable):
     source = Path(DATOMIC_SOURCE)
     physical._no_nested_mounts(source, physical._mountinfo())
     physical._no_symlinks(source)
-    _no_open_handles(source)
+    if cold:
+        _no_open_handles(source)
     need(stable() is True, "repair_apply_cold_guard_changed")
+    return True
+
+
+def preflight_live_mounts(window, liveContainers, previousJvm, stable):
+    return _live_mounts(window, liveContainers, previousJvm, stable, cold=False)
+
+
+def _live_cold(window, intent, stable):
+    return _live_mounts(window, intent["liveContainers"], intent["previousJvm"], stable, cold=True)
 
 
 def _command(name, code, mode, *, expected=None, copy=None, cold=False):
