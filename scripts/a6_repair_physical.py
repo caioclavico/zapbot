@@ -8,7 +8,9 @@ caller-selected source and no deployment backup attestation format.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -21,8 +23,9 @@ from a6_production_backup import (
 )
 from a6_production_contract import DATOMIC_SOURCE, DATOMIC_VOLUME
 from a6_production_deploy import shutdown_witness
-from a6_rollback_replacement import Book
-from a6_root_backup import _collect, _no_open_handles, _no_symlinks, _signature
+from a6_rollback_replacement import Book, clean_stopped, original_mount, source_fingerprint
+from a6_root_backup import _collect, _no_open_handles, _no_symlinks, _signature, _read
+from a6_retained_rollback import load_committed, witnessed_mount_exclusions
 from a6_snapshot_backup import digest, _time
 from a6_snapshot_window_host import _data_files
 from a6_window_journal import _contains_secret_material
@@ -58,12 +61,19 @@ def _book(destination, intent):
     expected = dict(kind=INTENT_KIND, window=destination.name, baselineSequence=11,
                     baselineSha256=BASELINE, completedWindow=COMPLETED,
                     priorWindow=PRIOR, **AUTHORITY)
-    fields = set(expected) | {"liveContainers", "checkpointSha256", "generation", "startedAt"}
+    fields = set(expected) | {"liveContainers", "checkpointSha256", "generation", "startedAt", "previousJvm"}
     _need(type(intent) is dict and set(intent) == fields
           and all(intent.get(k) == v and type(intent[k]) is type(v) for k, v in expected.items())
           and type(intent["liveContainers"]) is dict and set(intent["liveContainers"]) == {"jvm", "node"}
           and all(isinstance(v, str) and HEX.fullmatch(v) for v in intent["liveContainers"].values())
           and intent["liveContainers"]["jvm"] != intent["liveContainers"]["node"]
+          and type(intent["previousJvm"]) is dict
+          and set(intent["previousJvm"]) == {"containerId", "imageDigest", "fingerprint"}
+          and all(type(intent["previousJvm"][k]) is str and HEX.fullmatch(intent["previousJvm"][k])
+                  for k in ("containerId","fingerprint"))
+          and intent["previousJvm"]["containerId"] not in intent["liveContainers"].values()
+          and type(intent["previousJvm"]["imageDigest"]) is str
+          and re.fullmatch(r"sha256:[0-9a-f]{64}",intent["previousJvm"]["imageDigest"])
           and all(isinstance(intent[k], str) and HEX.fullmatch(intent[k])
                   for k in ("checkpointSha256", "generation"))
           and book.read(INTENT) == intent, "repair_physical_intent_unbound")
@@ -169,20 +179,72 @@ def _check_quiescence(intent, quiescence):
     return deepcopy(journal.data), deepcopy(stopped)
 
 
+def _raw_documents():
+    # The existing root collection excludes vouchered archives for its
+    # exclusivity gate. Inspect the complete inventory independently first
+    # so none of those exclusions can hide an active writer.
+    ids = _read(["docker","ps","-aq"]).split()
+    _need(bool(ids) and len(ids) == len(set(ids))
+          and all(re.fullmatch(r"[0-9a-f]{12,64}",x) for x in ids),
+          "repair_physical_inventory_unverified")
+    docs = json.loads(_read(["docker","inspect",*ids]))
+    _need(type(docs) is list and len(docs) == len(ids)
+          and all(type(d) is dict and HEX.fullmatch(str(d.get("Id")))
+                  and isinstance(d.get("Name"),str) for d in docs)
+          and len({d["Id"] for d in docs}) == len({d["Name"] for d in docs}) == len(docs)
+          and all(sum(d["Id"].startswith(x) for d in docs) == 1 for x in ids),
+          "repair_physical_inventory_unverified")
+    return tuple(docs)
+
+
+def _signature_of(documents):
+    return sorted(_signature(SimpleNamespace(documents=documents)),key=lambda row:row[0])
+
+
 def _observed(intent, source):
     _no_open_handles(source)
+    raw = _raw_documents()
+    _need(_active_writer(raw,DATOMIC_VOLUME) is None, "repair_physical_writer_unverified")
+    all_docs = {d["Name"].lstrip("/"):d for d in raw}
+    expected = intent["previousJvm"]
+    previous = all_docs.get("odisseu-a6-jvm-previous")
+    _need(type(previous) is dict and previous["Name"] == "/odisseu-a6-jvm-previous"
+          and previous["Id"] == expected["containerId"] and previous["Image"] == expected["imageDigest"],
+          "repair_physical_previous_unverified")
+    clean_stopped(previous,"exited")
+    original_mount(previous,DATOMIC_VOLUME)
+    _need(source_fingerprint(previous) == expected["fingerprint"],
+          "repair_physical_previous_unverified")
     collection, vm = _collect()
-    reason = _quiescence_reason(collection, vm)
-    _need(reason is None and _active_writer(collection.documents, DATOMIC_VOLUME) is None
-          and collection.node_phase == "quiescent" and collection.jvm_phase in ("quiescent", "frozen"),
+    actual_ids = {d["Id"] for d in collection.documents}
+    omitted = {d["Id"] for d in raw} - actual_ids
+    # Independently corroborate every omission already made by _collect.
+    # No new archive exemption is created or persisted here.
+    if omitted:
+        committed = load_committed()
+        _need(committed is not None and omitted == witnessed_mount_exclusions(raw,committed,DATOMIC_VOLUME),
+              "repair_physical_inventory_unverified")
+    raw_filtered = tuple(d for d in raw if d["Id"] not in omitted)
+    _need(_signature_of(raw_filtered) == _signature_of(collection.documents),
+          "repair_physical_inventory_unverified")
+    # The sole incident-specific stopped predecessor can remain mounted:
+    # allow it only in this repair-only *quiescence/capacity* check, never
+    # in _active_writer's full inventory or generic backup admission.
+    filtered = replace(collection, documents=tuple(
+        d for d in collection.documents if d["Id"] != expected["containerId"]))
+    reason = _quiescence_reason(filtered, vm)
+    _need(reason is None and _active_writer(filtered.documents, DATOMIC_VOLUME) is None
+          and collection.node_phase == "quiescent" and collection.jvm_phase in ("quiescent","frozen"),
           "repair_physical_writer_unverified")
-    docs = {d["Name"].lstrip("/"): d for d in collection.documents}
-    _need(all(docs["odisseu-a6-" + k]["Id"] == intent["liveContainers"][k]
-              for k in ("jvm", "node"))
+    docs = {d["Name"].lstrip("/"):d for d in collection.documents}
+    _need(all(docs["odisseu-a6-" + k]["Id"] == intent["liveContainers"][k] for k in ("jvm","node"))
           and docs["odisseu-a6-jvm"]["State"]["Running"] is False
           and docs["odisseu-a6-node"]["State"]["Running"] is True,
           "repair_physical_runtime_changed")
-    return _signature(collection), vm, collection
+    # Observe the complete physical inventory on every gate, not just the
+    # filtered admission view. The old predecessor hash also binds full
+    # definition and stopped state independently of _signature.
+    return _signature_of(raw), vm, filtered
 
 
 def _claim(intent, journal_digest, exit_digest):

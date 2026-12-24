@@ -2,13 +2,17 @@
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from dataclasses import replace
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import a6_repair_physical as r
 from a6_production_backup import ProductionBackupError
-from a6_rollback_replacement import Book
+from a6_rollback_replacement import Book,source_fingerprint
+from a6_mount_policy import Collection
+from a6_production_contract import DATOMIC_VOLUME,VM
+from a6_production_backup import _active_writer,_quiescence_reason
 from a6_snapshot_backup import digest
 
 
@@ -24,12 +28,23 @@ class Tests(unittest.TestCase):
         self.root.mkdir(mode=0o700)
         self.dest = self.root / "repair-test-1"
         self.dest.mkdir(mode=0o700)
+        mount=dict(Type="volume",Name=DATOMIC_VOLUME,Source=str(self.src),
+                   Destination="/data/datomic-local",RW=True)
+        self.previous=dict(Name="/odisseu-a6-jvm-previous",Id="e"*64,Image="sha256:"+"f"*64,
+                           Mounts=[mount],RestartCount=0,
+                           HostConfig=dict(RestartPolicy={"Name":"no"},Privileged=False,AutoRemove=False,
+                                           Mounts=[dict(Type="volume",Source=DATOMIC_VOLUME,Target="/data/datomic-local")]),
+                           State=dict(Status="exited",Running=False,Pid=0,Restarting=False,Dead=False,OOMKilled=False,
+                                      Paused=False,Error="",ExitCode=143,StartedAt="2026-12-24T03:00:00Z",
+                                      FinishedAt="2026-12-24T09:00:00Z"))
         self.intent = dict(kind=r.INTENT_KIND, window=self.dest.name,
                            baselineSequence=11, baselineSha256=r.BASELINE,
                            completedWindow=r.COMPLETED, priorWindow=r.PRIOR,
                            liveContainers={"node": "a"*64, "jvm": "b"*64},
                            checkpointSha256="c"*64, generation="d"*64,
-                           startedAt="2026-12-24T19:00:00Z", **r.AUTHORITY)
+                           startedAt="2026-12-24T19:00:00Z",
+                           previousJvm=dict(containerId=self.previous["Id"],imageDigest=self.previous["Image"],
+                                            fingerprint=source_fingerprint(self.previous)),**r.AUTHORITY)
         Book(self.dest, owner=os.geteuid()).seal(r.INTENT, self.intent)
         self.exit = dict(containerId="b"*64, running=False, pid=0, exitCode=143,
                          startedAt="2026-12-24T12:48:47Z",
@@ -47,15 +62,21 @@ class Tests(unittest.TestCase):
         self.stable = Mock(return_value=True)
         # Host observations injected only in tests. No generic source override
         # exists in the production function or CLI.
-        self.collection = SimpleNamespace(
-            node_phase="quiescent", jvm_phase="quiescent",
-            documents=[dict(Name="/odisseu-a6-jvm", Id="b"*64, State={"Running":False}),
-                       dict(Name="/odisseu-a6-node", Id="a"*64, State={"Running":True})])
+        docs=(
+            dict(Name="/odisseu-a6-jvm", Id="b"*64, State={"Running":False},
+                 Mounts=[mount],HostConfig={"Privileged":False},CapEff="0"),
+            dict(Name="/odisseu-a6-node", Id="a"*64, State={"Running":True},Mounts=[]),
+            self.previous)
+        self.collection = Collection("docker-inspect-subprocess",docs,"","quiescent","quiescent",0,0,
+                                     DATOMIC_VOLUME,"odisseu-a6-jvm")
+        self.raw=docs
         self.start_patch(patch.multiple(
             r, ROOT_UID=os.geteuid(), REPAIR_ROOT=self.root, DATOMIC_SOURCE=str(self.src),
-            _collect=Mock(side_effect=lambda:(self.collection, {"hostname":"synthetic"})),
-            _no_open_handles=Mock(), _quiescence_reason=Mock(return_value=None),
-            _active_writer=Mock(return_value=None), admit=Mock(return_value={"admitted":True})))
+            _collect=Mock(side_effect=lambda:(self.collection,dict(VM))),
+            _raw_documents=Mock(side_effect=lambda:self.raw),
+            _no_open_handles=Mock(), _quiescence_reason=Mock(wraps=_quiescence_reason),
+            _active_writer=Mock(wraps=_active_writer), admit=Mock(return_value={"admitted":True})))
+
 
     def start_patch(self, p):
         p.start()
@@ -164,6 +185,36 @@ class Tests(unittest.TestCase):
         (self.dest/"restore-isolated/synthetic.datomic").write_bytes(b"changed")
         with self.assertRaises(ProductionBackupError):
             self.verify()
+
+    def test_exact_predecessor_filter_and_unknown_holder(self):
+        # The intended predecessor is excluded only from the targeted
+        # quiescence check. The full inventory is passed to writer checks.
+        self.execute()
+        self.assertIn(self.previous, r._active_writer.call_args_list[0].args[0])
+        self.assertNotIn(self.previous, r.admit.call_args.args[0].documents)
+        self.assertEqual(len(r.admit.call_args.args[0].documents),2)
+
+    def test_unknown_stopped_holder_refused(self):
+        unknown={**self.previous,"Id":"1"*64,"Name":"/odisseu-a6-jvm-unknown"}
+        self.raw=(*self.raw,unknown)
+        self.collection=replace(self.collection,documents=self.raw)
+        with self.assertRaises(ProductionBackupError):
+            self.execute()
+        self.assertFalse((self.dest/r.STARTED).exists())
+
+    def test_unknown_active_holder_cannot_hide(self):
+        unknown={**self.previous,"Id":"1"*64,"Name":"/odisseu-a6-jvm-unknown",
+                 "State":{"Running":True}}
+        self.raw=(*self.raw,unknown)
+        with self.assertRaises(ProductionBackupError):
+            self.execute()
+        self.assertFalse((self.dest/r.STARTED).exists())
+
+    def test_previous_fingerprint_drift(self):
+        self.previous["State"]["FinishedAt"]="2026-12-24T09:01:00Z"
+        with self.assertRaises(ProductionBackupError):
+            self.execute()
+        self.assertFalse((self.dest/r.STARTED).exists())
 
     def test_started_witness_tamper(self):
         self.execute()
