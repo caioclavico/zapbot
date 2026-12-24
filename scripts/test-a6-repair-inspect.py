@@ -41,7 +41,7 @@ class InspectionTests(unittest.TestCase):
             cmd=cmds[-1]
             self.assertEqual(cmd[:2],["docker","run"])
             self.assertTrue(all(x in cmd for x in ["--rm","--pull=never","--network=none","--read-only",
-                "--cap-drop=ALL","--security-opt=no-new-privileges","--memory=2g","--memory-swap=2g","--pids-limit=256","--log-driver=none",r.IMAGE]))
+                "--cap-drop=ALL","--security-opt=no-new-privileges","--memory=2g","--memory-swap=2g","--cpus=1.0","--pids-limit=256","--log-driver=none",r.IMAGE]))
             self.assertNotIn(str(source),str(cmd))
             self.assertNotIn("/var/lib/docker/volumes",str(cmd))
             self.assertEqual(copied.call_args.args[0],source)

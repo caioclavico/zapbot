@@ -163,7 +163,7 @@ def _inspect_copy(generation, root, source, stable):
                     '(a6.repair-inspect/-main) (System/exit 0)')
         command=["docker","run","--name",name,"--rm","--pull=never","--network=none",
                  "--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
-                 "--user=0:0","--memory=2g","--memory-swap=2g","--pids-limit=256","--log-driver=none",
+                 "--user=0:0","--memory=2g","--memory-swap=2g","--cpus=1.0","--pids-limit=256","--log-driver=none",
                  "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777",AUDIT_MAVEN_META_TMPFS,
                  "--workdir=/tmp","--env=POKEMON_PROGRESSIVE_XP_V3=true",
                  "--env=CLJ_JVM_OPTS=-Daether.syncContext.named.factory=rwlock-local",
