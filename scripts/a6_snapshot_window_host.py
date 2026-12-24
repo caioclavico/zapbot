@@ -771,7 +771,7 @@ def _aborted_cold_lock_identity(qdir):
     return ((parent.st_dev,parent.st_ino),(lock.st_dev,lock.st_ino))
 
 
-def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=False):
+def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=False, normal_after_source=False):
     """For a running JVM Docker may retain FinishedAt from the prior stop.
     Accept only the exact previous root-witnessed exit, never a date alone.
     """
@@ -793,13 +793,13 @@ def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=Fal
     need(str(parent_path) == prior_baseline.get("previousBaselinePath")
          and sha256_bytes(raw_parent) == parent_sha and parent["sequence"]+1 == prior_baseline["sequence"]
          and parent.get("completedSnapshotReopen") is None
-         and ((normal_after_v2 and type(parent.get("completedSnapshotAbortedReopen")) is dict
+         and (((normal_after_v2 or normal_after_source) and type(parent.get("completedSnapshotAbortedReopen")) is dict
                and HASH.fullmatch(str(parent["completedSnapshotAbortedReopen"]["evidence"].get("diagnosticReceiptSha256")))
                and prior_baseline["sequence"] == claim["priorSequence"])
-              or (not normal_after_v2 and claim.get("kind") == DIAGNOSTIC_V2_KIND and prior_baseline["sequence"] == claim["priorSequence"]
+              or (not normal_after_v2 and not normal_after_source and claim.get("kind") == DIAGNOSTIC_V2_KIND and prior_baseline["sequence"] == claim["priorSequence"]
                and type(parent.get("completedSnapshotAbortedReopen")) is dict
                and parent["completedSnapshotAbortedReopen"]["evidence"].get("diagnosticReceiptSha256") is None)
-              or (not normal_after_v2 and claim.get("kind") == DIAGNOSTIC_KIND and parent.get("completedSnapshotAbortedReopen") is None)),
+              or (not normal_after_v2 and not normal_after_source and claim.get("kind") == DIAGNOSTIC_KIND and parent.get("completedSnapshotAbortedReopen") is None)),
          "snapshot_aborted_prior_exit_unverified")
     _verify_completed_origin(parent,HISTORICAL_ORIGIN)
     _verify_completed_origin(prior_baseline,HISTORICAL_ORIGIN)
@@ -811,7 +811,19 @@ def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=Fal
     raw=_private_read(destination/"quiescence"/JOURNAL,512*1024)
     need(hashlib.sha256(raw).hexdigest() == evidence["reopenJournalSha256"],
          "snapshot_aborted_prior_exit_unverified")
-    if normal_after_v2:
+    if normal_after_source:
+        # At most one previous normal source-only abort; its immediate
+        # parent MUST be v2 PASS, independently revalidated by recursion.
+        # Another source-aborted parent is refused by the hash constraint
+        # above, which bounds recursion and prevents cyclic claims.
+        previous_attempt=Book(destination).read(ATTEMPT)
+        previous_intent=_completed_intent(destination)
+        need(type(previous_attempt) is dict and previous_attempt.get("diagnosticOnly") is not True
+             and type(previous_intent) is dict and previous_intent.get("diagnosticOnly") is not True
+             and evidence.get("diagnosticReceiptSha256") is None
+             and all(HASH.fullmatch(str(evidence.get(k))) for k in ("sourceColdSha256","additionalColdSha256")),
+             "snapshot_normal_abort_source_predecessor_unverified")
+    elif normal_after_v2:
         previous_attempt=Book(destination).read(ATTEMPT)
         previous_receipt=Book(destination).read(DIAGNOSTIC_RECEIPT)
         previous_intent=_completed_intent(destination)
@@ -839,9 +851,10 @@ def _verify_prior_aborted_evidence(prior_baseline, claim, *, normal_after_v2=Fal
     return json.loads(raw)["events"][4]["exit"],parent["state"]["jvm"]
 
 
-def _verified_prior_aborted_exit(prior_baseline,claim,before, *, normal_after_v2=False):
+def _verified_prior_aborted_exit(prior_baseline,claim,before, *, normal_after_v2=False, normal_after_source=False):
     from a6_operational_baseline import _docker_timestamp
-    exit_state,old_jvm=_verify_prior_aborted_evidence(prior_baseline,claim,normal_after_v2=normal_after_v2)
+    exit_state,old_jvm=_verify_prior_aborted_evidence(prior_baseline,claim,normal_after_v2=normal_after_v2,
+                                                     normal_after_source=normal_after_source)
     need(exit_state["containerId"] == before["containerId"] == old_jvm["containerId"]
          and exit_state["startedAt"] == old_jvm["startedAt"]
          and exit_state["restartCount"] == before["restartCount"] == old_jvm["restartCount"]
@@ -852,22 +865,25 @@ def _verified_prior_aborted_exit(prior_baseline,claim,before, *, normal_after_v2
     return True
 
 
-def _verified_normal_abort_after_v2(prior_baseline,before):
+def _verified_normal_abort_lineage(prior_baseline,before):
     """Read-only evidence binding, not a diagnostic claim or snapshot grant."""
     previous=prior_baseline.get("completedSnapshotAbortedReopen")
     evidence=(previous or {}).get("evidence") or {}
+    source_only = ("sourceColdSha256" in evidence or "additionalColdSha256" in evidence)
     need(type(previous) is dict and set(previous) == {"snapshotWindow","evidence"}
          and prior_baseline.get("completedSnapshotReopen") is None
          and evidence.get("snapshotAuthority") is False
-         and HASH.fullmatch(str(evidence.get("diagnosticReceiptSha256"))),
-         "snapshot_normal_abort_v2_prior_unverified")
+         and ((source_only and evidence.get("diagnosticReceiptSha256") is None
+               and all(HASH.fullmatch(str(evidence.get(k))) for k in ("sourceColdSha256","additionalColdSha256")))
+              or (not source_only and HASH.fullmatch(str(evidence.get("diagnosticReceiptSha256"))))),
+         "snapshot_normal_abort_prior_unverified")
     # Synthetic in-memory descriptor only passes exact roots already sealed by
     # v2. The nested proof revalidates the actual v2 claim and receipt.
     binding={"priorAbortedWindow":previous["snapshotWindow"],
              "priorAbortedEvidenceSha256":digest(evidence),
              "priorDiagnosticReceiptSha256":evidence["diagnosticReceiptSha256"],
              "priorSequence":prior_baseline["sequence"]}
-    return _verified_prior_aborted_exit(prior_baseline,binding,before,normal_after_v2=True)
+    return _verified_prior_aborted_exit(prior_baseline,binding,before,normal_after_v2=not source_only,normal_after_source=source_only)
 
 
 def _aborted_source_evidence(destination,intent,attempt,journal,events,stopped):
@@ -993,7 +1009,7 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
          "snapshot_aborted_shutdown_witness_invalid")
     need(before["finishedAt"] == "0001-01-01T00:00:00Z" or
          (diagnostic_only and _verified_prior_aborted_exit(prior_baseline,claim,before)) or
-         (not diagnostic_only and _verified_normal_abort_after_v2(prior_baseline,before)),
+         (not diagnostic_only and _verified_normal_abort_lineage(prior_baseline,before)),
          "snapshot_aborted_prior_exit_unverified")
     times = [_docker_timestamp(e["at"]) for e in ev]
     need(times == sorted(times) and j.get("updatedAt") == ev[-1]["at"]
@@ -1005,7 +1021,7 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
          "snapshot_aborted_reopen_temporal_order_invalid")
     source_evidence={}
     if source_aborted:
-        need(_verified_normal_abort_after_v2(prior_baseline,before),
+        need(_verified_normal_abort_lineage(prior_baseline,before),
              "snapshot_aborted_cold_source_prior_unverified")
         source_evidence=_aborted_source_evidence(destination,intent,attempt,j,ev,stopped)
     diagnostic_hash = None

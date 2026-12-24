@@ -2063,7 +2063,10 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
     def test_normal_abort_after_source_pass_and_no_submit(self):
         self._normal_after_v2_chain(success=False,source_abort=True)
 
-    def _normal_after_v2_chain(self, *, success, source_abort=False):
+    def test_two_consecutive_source_aborts_bounded_and_cycle_refused(self):
+        self._normal_after_v2_chain(success=False,source_abort=True,repeat_abort=True)
+
+    def _normal_after_v2_chain(self, *, success, source_abort=False,repeat_abort=False):
         import a6_snapshot_window_host as snapshot
         import a6_snapshot_archive_link as link
         from a6_snapshot_window_producer import ORIGIN
@@ -2079,7 +2082,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         first_claim=None
         v2_claim=None
         global_selection=None
-        for day in (23,24,25,26):
+        for day in ((23,24,25,26,27,28) if repeat_abort else (23,24,25,26)):
             cold=f"cold-fixture-{day}"
             destination=self.host.window_state / cold
             destination.mkdir()
@@ -2098,7 +2101,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 claim=snapshot._diagnostic_claim(verified,attempt,first_claim=first_claim)
                 if day == 24:first_claim=claim
                 if day == 25:v2_claim=claim
-            elif day == 26:attempt["snapshot"]="odisseu-0231-cold-"+"b"*24
+            elif day >= 26:attempt["snapshot"]="odisseu-0231-cold-"+("bcd"[day-26])*24
             dsha=snapshot.digest(attempt)
             intent["attemptSha256"]=dsha
             jvm=inspect(snapshot.ACTIVE)
@@ -2141,7 +2144,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 rows[snapshot.DIAGNOSTIC_STARTED]=started
                 rows[snapshot.DIAGNOSTIC_RECEIPT]={**started,"summary":summary}
             from a6_fresh_snapshot_emission import ADDITIONAL_COLD,ADDITIONAL_KIND
-            if day == 26 and source_abort:
+            if day >= 26 and source_abort:
                 intent["additional"]={"name":"odisseu-a6-jvm-rollback-"+"f"*12,
                     "id":"8"*64,"image":intent["live"]["jvm"]["image"],"fingerprint":"9"*64,"sourceFingerprint":"a"*64}
                 pre={**cold_j,"events":events[:5],"updatedAt":events[4]["at"]}
@@ -2254,6 +2257,27 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                         old_receipt["summary"]["unclassifiedBlocked"]=1
                 else:
                     provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
+                    if day == 28:
+                        with self.assertRaises(baseline.BaselineError):seal()
+                        self.assertEqual(self.host.active_baseline.read_bytes(),before_raw)
+                        self.assertEqual(self.host.mutating_commands,[])
+                        return
+                    if day == 27:
+                        # Current predecessor's archived parent must not be
+                        # replaced by itself or an unrelated chain record.
+                        active=json.loads(before_raw)
+                        parent_path=Path(active["previousBaselinePath"])
+                        parent_raw=parent_path.read_bytes()
+                        parent_path.write_bytes(before_raw)
+                        try:
+                            with self.assertRaises(baseline.BaselineError):seal()
+                        finally:
+                            parent_path.write_bytes(parent_raw)
+                        older=fixtures["cold-fixture-26"][0][ADDITIONAL_COLD]
+                        old_hash=older["primaryColdSha256"]
+                        older["primaryColdSha256"]="f"*64
+                        with self.assertRaises(baseline.BaselineError):seal()
+                        older["primaryColdSha256"]=old_hash
                     stale=previous["finishedAt"]
                     previous["finishedAt"]="2026-12-25T07:59:01.123456788Z"
                     with self.assertRaises(baseline.BaselineError):seal()
@@ -2267,7 +2291,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                     with self.assertRaises(baseline.BaselineError):seal()
                     v2_receipt["summary"]["status"]="PASS"
                 # A source seal or unexpected evidence prevents even a read-only reseal.
-                if day == 26 and source_abort:
+                if day >= 26 and source_abort:
                     from a6_snapshot_window_producer import WAIT,INTENT,ACCEPTED,OPERATION
                     for filename in (WAIT,INTENT,ACCEPTED,OPERATION,"snapshot-emission-sealed.json"):
                         artifact=destination/filename;artifact.touch()
@@ -2318,7 +2342,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             self.assertEqual(final["completedSnapshotAbortedReopen"]["evidence"]["diagnosticReceiptSha256"],
                              snapshot.digest(rows[snapshot.DIAGNOSTIC_RECEIPT]) if day in (24,25) else None)
             self.assertEqual(final["state"]["provenance"],original_provenance)
-            if day == 26 and source_abort:
+            if day >= 26 and source_abort:
                 proof=final["completedSnapshotAbortedReopen"]["evidence"]
                 self.assertEqual(proof["sourceColdSha256"],snapshot.digest(rows[snapshot.COLD]))
                 self.assertEqual(proof["additionalColdSha256"],snapshot.digest(rows[ADDITIONAL_COLD]))
