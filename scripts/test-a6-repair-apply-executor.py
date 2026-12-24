@@ -357,6 +357,48 @@ class ColdGate(unittest.TestCase):
                 ex._live_cold(window,intent,lambda:True)
             unknown["Mounts"][0]["Source"]=str(unrelated)
             ex._live_cold(window,intent,lambda:True)
+            # Synthetic replica of the historical exited audit holder. No
+            # real production data or Docker calls; pins are derived here.
+            audit_root=root / "audit-tmp"
+            audit_root.mkdir()
+            missing=audit_root / "a6-audit-136.fixture/datomic-work"
+            audit=json.loads(json.dumps(previous))
+            audit.update(Id="f"*64,Name="/a6-v3-restore-jvm-136")
+            audit["Mounts"]=[{"Type":"bind","Source":str(missing),
+                               "Destination":"/data/datomic-local","RW":True}]
+            raw.return_value=[vm,node,previous,audit]
+            with self.assertRaises(ValueError):
+                ex._live_cold(window,intent,lambda:True)
+            with patch.object(ex,"MISSING_AUDIT_ROOT",audit_root), \
+                 patch.object(ex,"MISSING_AUDIT_PATH_SHA256",ex.hashlib.sha256(str(missing).encode()).hexdigest()), \
+                 patch.object(ex,"MISSING_AUDIT_WITNESSES",{audit["Id"]:ex.source_fingerprint(audit)}) as pins:
+                self.assertTrue(ex._live_cold(window,intent,lambda:True))
+                vm["State"].update(Running=True,Status="running")
+                self.assertTrue(ex.preflight_live_mounts(window,intent["liveContainers"],intent["previousJvm"],lambda:True))
+                vm["State"].update(Running=False,Status="exited")
+                audit["HostConfig"]["RestartPolicy"]["Name"]="always"
+                with self.assertRaises(ValueError):
+                    ex._live_cold(window,intent,lambda:True)
+                audit["HostConfig"]["RestartPolicy"]["Name"]="no"
+                missing.parent.symlink_to(root / "never-created",target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    ex._live_cold(window,intent,lambda:True)
+                missing.parent.unlink()
+                missing.parent.mkdir()
+                missing.symlink_to(path,target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    ex._live_cold(window,intent,lambda:True)
+                missing.unlink()
+                real_resolve=Path.resolve
+                def denied(p,*args,**kwargs):
+                    if p==missing:
+                        raise PermissionError("fixture: never expose")
+                    return real_resolve(p,*args,**kwargs)
+                with patch.object(Path,"resolve",denied), self.assertRaisesRegex(ValueError,"repair_apply_mount_source_refused"):
+                    ex._live_cold(window,intent,lambda:True)
+                with patch.object(ex,"MISSING_AUDIT_WITNESSES",{audit["Id"]:"a"*64}), self.assertRaises(ValueError):
+                    ex._live_cold(window,intent,lambda:True)
+            raw.return_value=[vm,node,previous,unknown]
             previous["HostConfig"]["RestartPolicy"]["Name"]="always"
             with self.assertRaises(ValueError):
                 ex._live_cold(window,intent,lambda:True)
