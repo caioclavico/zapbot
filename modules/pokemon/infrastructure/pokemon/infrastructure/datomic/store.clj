@@ -40,6 +40,8 @@
             [pokemon.application.mission-economy :as mission-economy-app]
             [pokemon.infrastructure.datomic.mission-queries :as mission-reads]
             [pokemon.infrastructure.datomic.mission-events :as mission-events]
+            [pokemon.infrastructure.datomic.competitive-pvp :as competitive-events]
+            [pokemon.domain.competitive-pvp :as competitive-pvp]
             [pokemon.infrastructure.datomic.outbreak-captures :as outbreak-captures]
             [pokemon.infrastructure.datomic.mission-economy :as mission-economy]
             [pokemon.infrastructure.datomic.account-provisioning :as provisioning]
@@ -779,6 +781,7 @@
                              :fence (:player/fence-generation player)})))
         (let [built (mission-events/attach db writer-ctx
                                            (build-tx db save) mission-instant)
+              built (competitive-events/attach db writer-ctx built mission-instant)
               built (trainer-progression/enrich db built)
               built (adventure-activity/attach db writer-ctx built)
               tx (into (writer-fence-tx chat-id player-id writer-ctx) (:tx built))
@@ -5143,6 +5146,7 @@
                              :status-x (:status poke)
                              :collection-index idx
                              :agora agora})
+                     state (competitive-pvp/mark-challenge state)
                      idle (battle-idle-store/touch-attrs agora)
                      state (assoc state
                                   :last-activity-at (:battle/last-activity-at idle)
@@ -5418,6 +5422,7 @@
                                                      :pokemon (nth col collection-index)
                                                      :agora agora))
                                  (:rng request))
+                     next-state (competitive-pvp/track-turn state next-state side action)
                      ;; Sem apto após nocaute → derrota imediata (1 mon ou 3 esgotados).
                      next-state
                      (let [col-x (query-collection

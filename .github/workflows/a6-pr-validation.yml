@@ -259,6 +259,12 @@ jobs:
       - name: M3.4 batalha
         run: clojure -M:test-m3-battle
 
+      - name: PvP competitivo (flag padrão OFF, recibos Datomic)
+        run: >-
+          clojure -M -e "(require 'clojure.test 'pokemon.tests.competitive-pvp-test)
+          (let [r (clojure.test/run-tests 'pokemon.tests.competitive-pvp-test)]
+          (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"
+
       - name: M3.5 ginásio
         run: clojure -M:test-m3-gym
 

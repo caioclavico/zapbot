@@ -5100,6 +5100,22 @@ function formatMissionsSummary(data, prefix = '!pk') {
     });
     lines.push(`🎉 Evento ativo: ${labels.join(', ')}`);
   }
+  const competitive = readEitherKey(data, 'competitivePvp', 'competitive-pvp');
+  if (competitive) {
+    lines.push('', '⚔️ *PVP COMPETITIVO — FUNDAÇÃO*');
+    if (competitive.available === true && competitive.daily && competitive.weekly) {
+      const daily = competitive.daily;
+      const weekly = competitive.weekly;
+      lines.push(
+        `Hoje: ${readEitherKey(daily, 'eligibleBattles', 'eligible-battles')} batalhas elegíveis · ${readEitherKey(daily, 'eligibleWins', 'eligible-wins')} vitórias`,
+        `Semana: ${readEitherKey(weekly, 'eligibleBattles', 'eligible-battles')} batalhas elegíveis · ${readEitherKey(weekly, 'eligibleWins', 'eligible-wins')} vitórias`,
+        `Rivais diferentes: ${readEitherKey(weekly, 'distinctOpponents', 'distinct-opponents')}`
+      );
+    } else {
+      lines.push('Progresso competitivo indisponível no momento.');
+    }
+    lines.push('Apenas progresso de teste; recompensas competitivas ainda não habilitadas.');
+  }
   lines.push('', '☀️ *DIÁRIAS SUGERIDAS*');
   if (dailySug.length) dailySug.forEach((m) => lines.push(formatSuggestedLine(m)));
   else lines.push('• Nenhuma pendente — consulte a lista completa.');
