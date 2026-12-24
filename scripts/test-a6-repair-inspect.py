@@ -2,6 +2,10 @@
 from pathlib import Path
 import hashlib
 import json
+import os
+from functools import partial
+from contextlib import ExitStack
+from a6_rollback_replacement import Book
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -119,5 +123,84 @@ class InspectionTests(unittest.TestCase):
         with patch.object(r.os,"geteuid",return_value=1000),patch.object(r.os,"uname") as uname:
             with self.assertRaises(ValueError):r.main("repair-0241-test",r.AUTH)
             uname.assert_not_called()
+
+class OneShotTests(unittest.TestCase):
+    def setUp(self):
+        self.stack=ExitStack();self.addCleanup(self.stack.close)
+        self.root=Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.window="repair-0241-test";self.dest=self.root/self.window
+        self.dest.mkdir(mode=0o700)
+        self.generation=self.root/("e"*64)
+        self.before=("b"*64,"c"*64,self.dest/"restore-isolated")
+        self.stable=True
+        self.stack.enter_context(patch.object(r.backup,"ROOT",self.root))
+        self.stack.enter_context(patch.object(r,"Book",partial(Book,owner=os.geteuid())))
+        self.observe=self.stack.enter_context(patch.object(r,"_observe",return_value=self.before))
+        self.assets=self.stack.enter_context(patch.object(r,"_verified_assets",return_value={}))
+        self.inspect=self.stack.enter_context(patch.object(r,"_inspect_copy",return_value=OK))
+        self.book=Book(self.dest,owner=os.geteuid())
+    def invoke(self):
+        return r._one_shot(self.window,self.generation,lambda:self.stable)
+    def test_completion_and_readonly_replay(self):
+        self.assertEqual(self.invoke(),OK)
+        self.inspect.assert_called_once()
+        claim=self.book.read(r.CLAIM);receipt=self.book.read(r.RESULT)
+        self.assertEqual(receipt["aggregate"],OK)
+        self.assertTrue(all(claim[k] is False and receipt[k] is False for k in r.backup.NO_AUTHORITY))
+        self.assertEqual(receipt["baselineSha256"],"b"*64)
+        self.assertEqual(receipt["physicalReceiptSha256"],"c"*64)
+        self.assertEqual(receipt["codeSha256"],r.CODE)
+        self.assertEqual(receipt["imageDigest"],r.IMAGE)
+        self.assertEqual(receipt["adminBundleSha256"],"e"*64)
+        self.assertNotIn(str(self.root),json.dumps(receipt))
+        initial=(self.dest/r.RESULT).read_bytes()
+        self.assertEqual(self.invoke(),OK)
+        self.inspect.assert_called_once()
+        self.assertEqual(initial,(self.dest/r.RESULT).read_bytes())
+        self.assertEqual(os.stat(self.dest/r.RESULT).st_mode&0o777,0o600)
+    def test_claim_precedes_inspection_and_partial_blocks(self):
+        def fail(*_):
+            self.assertIsNotNone(self.book.read(r.CLAIM))
+            self.assertIsNone(self.book.read(r.RESULT))
+            raise TimeoutError("synthetic")
+        self.inspect.side_effect=fail
+        with self.assertRaises(TimeoutError):self.invoke()
+        with self.assertRaises(ValueError):self.invoke()
+        self.inspect.assert_called_once()
+    def test_guard_flip_never_writes_result(self):
+        def flip(*_):
+            self.stable=False
+            return OK
+        self.inspect.side_effect=flip
+        with self.assertRaises(ValueError):self.invoke()
+        self.assertIsNotNone(self.book.read(r.CLAIM))
+        self.assertIsNone(self.book.read(r.RESULT))
+        self.stable=True
+        with self.assertRaises(ValueError):self.invoke()
+        self.inspect.assert_called_once()
+    def test_proof_or_code_drift_refuses_replay(self):
+        self.invoke()
+        self.observe.return_value=("d"*64,"c"*64,self.before[2])
+        with self.assertRaises(ValueError):self.invoke()
+        self.observe.return_value=self.before
+        self.assets.side_effect=ValueError("synthetic")
+        with self.assertRaises(ValueError):self.invoke()
+        self.inspect.assert_called_once()
+    def test_untrusted_book_refuses(self):
+        self.dest.chmod(0o755)
+        with self.assertRaises(ValueError):self.invoke()
+        self.inspect.assert_not_called()
+    def test_tampered_result_refuses_replay(self):
+        self.invoke()
+        receipt=self.book.read(r.RESULT)
+        (self.dest/r.RESULT).unlink() # synthetic corruption only
+        self.book.seal(r.RESULT,{**receipt,"releaseAuthority":0})
+        with self.assertRaises(ValueError):self.invoke()
+        self.inspect.assert_called_once()
+    def test_unproven_is_also_consumed(self):
+        self.inspect.return_value={"status":"UNPROVEN"}
+        self.assertEqual(self.invoke(),{"status":"UNPROVEN"})
+        self.assertEqual(self.invoke(),{"status":"UNPROVEN"})
+        self.inspect.assert_called_once()
 
 if __name__=="__main__":unittest.main()

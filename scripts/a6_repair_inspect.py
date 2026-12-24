@@ -33,6 +33,8 @@ CODE = {
 }
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 GIB = 1 << 30
+CLAIM = "repair-inspection-claim.json"
+RESULT = "repair-inspection-result.json"
 
 def _read_commitment(raw):
     need(isinstance(raw, str) and len(raw) <= 64*1024, "repair_inspection_output_refused")
@@ -93,7 +95,8 @@ def _observe(window, stable):
          "repair_inspection_physical_refused")
     return doc["baselineSha256"], digest(result), dest/"restore-isolated"
 
-def _assets(generation, code):
+def _verified_assets(generation):
+    assets={}
     for name, expected in CODE.items():
         fd=os.open(generation/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,"rb") as f:
@@ -103,6 +106,11 @@ def _assets(generation, code):
                  and 0<info.st_size<=2*1024*1024,"repair_inspection_asset_refused")
             raw=f.read(2*1024*1024+1)
         need(len(raw)==info.st_size and hashlib.sha256(raw).hexdigest()==expected,"repair_inspection_asset_refused")
+        assets[name]=raw
+    return assets
+
+def _assets(generation, code):
+    for name, raw in _verified_assets(generation).items():
         with os.fdopen(os.open(code/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400),"wb") as out:
             out.write(raw)
 
@@ -191,6 +199,62 @@ def _inspect_copy(generation, root, source, stable):
             physical._no_nested_mounts(tmp,physical._mountinfo())
             shutil.rmtree(tmp)
 
+def _one_shot(window,generation,stable):
+    # Both existing coordinator locks are held by main. Each call freshly
+    # verifies root physical evidence and pinned code; no caller-supplied proof.
+    before=_observe(window,stable)
+    _verified_assets(generation)
+    need(stable(),"repair_inspection_guard_changed")
+    baseline_sha,physical_sha,source=before
+    need(HEX.fullmatch(baseline_sha) and HEX.fullmatch(physical_sha)
+         and HEX.fullmatch(generation.name) and source==backup.ROOT/window/"restore-isolated","repair_inspection_claim_refused")
+    book=Book(backup.ROOT/window)
+    claim={"kind":"a6-repair-inspection-claim-v1","window":window,"baselineSequence":12,
+           "baselineSha256":baseline_sha,"physicalReceiptSha256":physical_sha,
+           "imageDigest":IMAGE,"adminBundleSha256":generation.name,
+           "codeSha256":dict(CODE),**backup.NO_AUTHORITY}
+    existing=book.read(CLAIM); result=book.read(RESULT)
+    def expected(aggregate):
+        return {"kind":"a6-repair-inspection-result-v1","claimSha256":digest(claim),
+                "baselineSequence":12,"baselineSha256":baseline_sha,
+                "physicalReceiptSha256":physical_sha,"imageDigest":IMAGE,
+                "adminBundleSha256":generation.name,"codeSha256":dict(CODE),"aggregate":aggregate,**backup.NO_AUTHORITY}
+    def recheck():
+        _verified_assets(generation)
+        need(stable() and _observe(window,stable)==before and stable(),
+             "repair_inspection_proof_changed")
+        observed_claim=book.read(CLAIM)
+        need(observed_claim==claim
+             and all(observed_claim.get(k) is False for k in backup.NO_AUTHORITY),
+             "repair_inspection_proof_changed")
+    if existing is not None:
+        # Partial/unknown execution cannot be repeated. A completed receipt
+        # is read-only replay only, with strict payload and current proof.
+        need(existing==claim and all(existing.get(k) is False for k in backup.NO_AUTHORITY)
+             and type(result) is dict,"repair_inspection_attempt_consumed")
+        aggregate=_read_commitment(json.dumps(result.get("aggregate"),separators=(",",":")))
+        need(result==expected(aggregate) and all(result.get(k) is False for k in backup.NO_AUTHORITY),
+             "repair_inspection_result_unverified")
+        recheck()
+        need(book.read(RESULT)==result,"repair_inspection_result_unverified")
+        return aggregate
+    need(result is None and stable() and _observe(window,stable)==before and stable(),
+         "repair_inspection_claim_refused")
+    # Durable claim BEFORE third copy/container/capacity check. Any failure
+    # after claim leaves a consumed partial, never an implicit retry.
+    book.seal(CLAIM,claim)
+    recheck()
+    aggregate=_inspect_copy(generation,backup.ROOT,source,stable)
+    aggregate=_read_commitment(json.dumps(aggregate,separators=(",",":")))
+    recheck()
+    receipt=expected(aggregate)
+    need(book.read(RESULT) is None and stable(),"repair_inspection_result_unverified")
+    book.seal(RESULT,receipt)
+    recheck()
+    need(book.read(RESULT)==receipt,"repair_inspection_result_unverified")
+    return aggregate
+
+
 def main(window,authorization):
     need(os.geteuid()==0 and os.uname().nodename.split(".")[0]==backup.VM["hostname"]
          and backup.WINDOW.fullmatch(window) and authorization==AUTH,
@@ -206,7 +270,4 @@ def main(window,authorization):
         def stable():
             require_recovery_clear(GUARD)
             return win() and ann() and hold.read()=="true" and CURRENT_ADMIN.resolve(strict=True)==generation and baseline._private_root_file(baseline.ACTIVE_BASELINE)==raw
-        before=_observe(window,stable)
-        result=_inspect_copy(generation,backup.ROOT,before[2],stable)
-        need(_observe(window,stable)==before,"repair_inspection_proof_changed")
-        return result
+        return _one_shot(window,generation,stable)
