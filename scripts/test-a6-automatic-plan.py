@@ -176,6 +176,37 @@ class PlannerTests(unittest.TestCase):
             approved.assert_called_once_with(WINDOW, SHA, "c" * 64)
         self.assertFalse(self.installed.exists())
 
+    def test_canonical_completed_seal_is_required_even_when_registry_matches_images(self):
+        import a6_operational_baseline as baseline
+        registry = self.path / "registry"
+        registry.mkdir()
+        self.add_patch(planner, "PLAN_ROOT", registry)
+        path=self.path / "official-operational-baseline.json"
+        path.write_bytes(b"fixture")
+        document={"baselineSha256":"a"*64,"state":{"provenance":{"kind":"canonical-completed-recovery-v1"},
+            "jvm":{"imageDigest":OLD_JVM,"revision":OLD},"node":{"imageDigest":OLD_NODE,"revision":OLD}}}
+        runner=lambda *a,**kw: subprocess.CompletedProcess(a,0,self.rows,"")
+        with patch.object(baseline,"_private_root_file",return_value=b"fixture"), \
+             patch.object(baseline,"_checked_seal",return_value=document):
+            with patch.object(baseline,"verify_active_baseline",side_effect=baseline.BaselineError("baseline_live_state_diverged_from_seal")):
+                with self.assertRaisesRegex(DeployError,"post_v3_auto_baseline_unverified"):
+                    planner._rollback_from_registry("bootstrap",runner)
+            observed={"verified":True,"baselineSha256":"a"*64,"currentJvm":OLD_JVM,"currentNode":OLD_NODE}
+            with patch.object(baseline,"verify_active_baseline",return_value={**observed,"baselineSha256":"b"*64}):
+                with self.assertRaisesRegex(DeployError,"post_v3_auto_baseline_unverified"):
+                    planner._rollback_from_registry("bootstrap",runner)
+            with patch.object(baseline,"_private_root_file",side_effect=[b"fixture",b"changed"]), \
+                 patch.object(baseline,"verify_active_baseline",return_value=observed):
+                with self.assertRaisesRegex(DeployError,"post_v3_auto_baseline_unverified"):
+                    planner._rollback_from_registry("bootstrap",runner)
+            with patch.object(baseline,"verify_active_baseline",return_value=observed) as verify:
+                self.assertEqual(planner._rollback_from_registry("bootstrap",runner)[:3],(OLD,OLD_JVM,OLD_NODE))
+                verify.assert_called_once()
+            document["state"]["jvm"]["revision"]="e"*40
+            with patch.object(baseline,"verify_active_baseline",return_value=observed):
+                with self.assertRaisesRegex(DeployError,"post_v3_auto_baseline_unverified"):
+                    planner._rollback_from_registry("bootstrap",runner)
+
     def test_conflict_cannot_overwrite(self):
         self.run_plan()
         existing = json.loads(self.installed.read_text())

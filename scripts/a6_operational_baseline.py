@@ -60,6 +60,7 @@ AUTHORIZATION = "autorizar-resselar-baseline-a6"
 COMPLETED_AUTHORIZATION = "autorizar-reconciliar-recuperacao-concluida-a6"
 COMPLETED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-apos-snapshot-comprovado-a6"
 COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-reabertura-snapshot-abortado-a6"
+COMPLETED_ABORTED_DEPLOY_AUTHORIZATION = "autorizar-resselar-deploy-abortado-a6"
 IDLE_ATTEMPTS = 6
 IDLE_DELAY_SECONDS = 1.0
 HISTORICAL_ORIGIN = Path("/etc/odisseu-a6/official-operational-baseline-e9403a0.json")
@@ -786,14 +787,21 @@ def _existing_completed_context(active_path: Path, archive_dir: Path, origin_pat
     for depth in range(32):
         success = recovery_seal.get("completedSnapshotReopen")
         aborted = recovery_seal.get("completedSnapshotAbortedReopen")
-        if success is None and aborted is None:
+        failed_deploy = recovery_seal.get("completedDeployAbortedReopen")
+        if success is None and aborted is None and failed_deploy is None:
             break
-        _need(not (success is not None and aborted is not None) and (success is None or depth == 0),
+        # A successful cold snapshot can precede precisely one typed failed
+        # deploy closure. It may not otherwise appear under an older seal.
+        _need(sum(x is not None for x in (success, aborted, failed_deploy)) == 1
+              and (failed_deploy is None or depth == 0)
+              and (success is None or depth == 0 or
+                   (depth == 1 and active.get("completedDeployAbortedReopen") is not None)),
               "baseline_completed_snapshot_archive_invalid")
-        record = success if success is not None else aborted
+        record = failed_deploy if failed_deploy is not None else success if success is not None else aborted
         parent_sha = recovery_seal.get("previousBaselineSha256")
         _need(HEX64.fullmatch(str(parent_sha)) is not None, "baseline_completed_snapshot_archive_invalid")
-        parent_path = Path(archive_dir) / ("snapshot-predecessor-" + parent_sha + ".json")
+        prefix = "deploy-abort-predecessor-" if failed_deploy is not None else "snapshot-predecessor-"
+        parent_path = Path(archive_dir) / (prefix + parent_sha + ".json")
         parent_raw = _private_root_file(parent_path)
         parent = _checked_seal(parent_raw)
         _need(recovery_seal.get("previousBaselinePath") == str(parent_path)
@@ -803,10 +811,20 @@ def _existing_completed_context(active_path: Path, archive_dir: Path, origin_pat
               "baseline_completed_snapshot_archive_invalid")
         _verify_completed_origin(parent, origin_path)
         _snapshot_reopened_state(parent, recovery_seal["state"])
-        _need(type(record) is dict and set(record) == {"snapshotWindow","evidence"}
-              and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(record["snapshotWindow"])),
-              "baseline_completed_snapshot_archive_invalid")
-        _check_snapshot_reopen_evidence(record["snapshotWindow"],parent,record["evidence"],aborted=aborted is not None)
+        if failed_deploy is not None:
+            _need(type(record) is dict and set(record) == {"deployWindow","evidence"}
+                  and re.fullmatch(r"gha-[1-9][0-9]{0,19}",str(record["deployWindow"]))
+                  and parent.get("completedSnapshotReopen") is not None,
+                  "baseline_completed_deploy_abort_archive_invalid")
+            evidence = _check_deploy_abort_evidence(record["deployWindow"],parent,recovery_seal["state"],record["evidence"])
+            _need(sha256_bytes(_private_root_file(Path(archive_dir) / ("deploy-abort-journal-" +
+                  evidence["journalSha256"] + ".json"), 524_288)) == evidence["journalSha256"],
+                  "baseline_completed_deploy_abort_archive_invalid")
+        else:
+            _need(type(record) is dict and set(record) == {"snapshotWindow","evidence"}
+                  and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(record["snapshotWindow"])),
+                  "baseline_completed_snapshot_archive_invalid")
+            _check_snapshot_reopen_evidence(record["snapshotWindow"],parent,record["evidence"],aborted=aborted is not None)
         recovery_seal = parent
     else:
         raise BaselineError("baseline_completed_snapshot_chain_too_deep")
@@ -1456,6 +1474,262 @@ def reseal_completed_after_snapshot(
                 "archivePath": str(archive_file), "previousBaselineSha256": prior_sha}
 
 
+_DEPLOY_ABORT_STEPS = ["authorization","preflight","images","node_maintenance","jvm_drain",
+                       "quiescence","stop_jvm","exclusive","backup","manifest"]
+_DEPLOY_ABORT_EVENTS = [
+    ("window_opened",None),("step","authorization"),("step","preflight"),("step","images"),
+    ("intent","hold_release"),("done","hold_release"),("intent","node_maintenance"),
+    ("done","node_maintenance"),("step","node_maintenance"),("intent","jvm_drain"),
+    ("done","jvm_drain"),("step","jvm_drain"),("step","quiescence"),
+    ("intent","post_v3_stop"),("done","post_v3_stop"),("step","stop_jvm"),("step","exclusive"),
+    ("intent","post_v3_backup"),("done","post_v3_backup"),("step","backup"),("step","manifest"),
+    ("intent","post_v3_audit"),("done","post_v3_audit"),("intent","hold_restore"),("reconciled","hold_restore"),
+]
+_DEPLOY_ABORT_JOURNAL_KEYS = {"version","windowId","vmHostname","binding","phase","phaseHistory",
+    "pending","lastCompleted","next","steps","deployComplete","blocked","events","updatedAt",
+    "holdReleased","holdRestored","datomicRestored","postV3","abortedBeforeCutover"}
+
+def _check_deploy_abort_evidence(window, prior, live, evidence):
+    fields = {"deployWindow","priorBaselineSha256","liveContainers","journalSha256",
+              "planSha256","planFileSha256","intentSha256","manifestSha256","backupAttestationSha256",
+              "stoppedAt","reopenedAt","snapshotAuthority","deployAuthority","deploymentCompleted"}
+    expected = {"deployWindow":window,"priorBaselineSha256":prior["baselineSha256"],
+                "liveContainers":prior["state"]["provenance"]["liveContainers"],
+                "stoppedAt":evidence.get("stoppedAt") if isinstance(evidence,dict) else None,
+                "reopenedAt":live["jvm"]["startedAt"],"snapshotAuthority":False,
+                "deployAuthority":False,"deploymentCompleted":False}
+    _need(type(evidence) is dict and set(evidence)==fields and
+          all(evidence.get(k)==v for k,v in expected.items()) and
+          all(evidence.get(k) is False for k in ("snapshotAuthority","deployAuthority","deploymentCompleted")) and
+          all(HEX64.fullmatch(str(evidence.get(k))) is not None for k in
+              ("journalSha256","planSha256","planFileSha256","intentSha256","manifestSha256","backupAttestationSha256"))
+          and _docker_timestamp(prior["state"]["jvm"]["startedAt"]) < _docker_timestamp(evidence["stoppedAt"])
+              < _docker_timestamp(evidence["reopenedAt"]),
+          "baseline_completed_deploy_abort_evidence_invalid")
+    return evidence
+
+def _deploy_abort_journal(raw, window, prior, live, plan, actual_jvm, times):
+    """Validate the operator journal only with root plan/backup and real Docker
+    corroboration. No comparison to live gameplay and no snapshot/deploy proof."""
+    from a6_window_journal import VERSION
+    from a6_operational_window import _unique_pairs
+    j = json.loads(raw, object_pairs_hook=_unique_pairs)
+    old = prior["state"]
+    _need(type(j) is dict and set(j)==_DEPLOY_ABORT_JOURNAL_KEYS
+          and j["version"]==VERSION and j["windowId"]==window and j["vmHostname"]==old["vm"]["hostname"]
+          and j["phase"]=="PREPARATION" and j["phaseHistory"]==["PREPARATION"]
+          and j["pending"] is None and j["lastCompleted"]=="manifest" and j["next"]=="restore_isolated"
+          and j["steps"]==_DEPLOY_ABORT_STEPS and j["deployComplete"] is False
+          and j["abortedBeforeCutover"] is True and j["holdReleased"] is True and j["holdRestored"] is True
+          and j["datomicRestored"] is False and j["blocked"]==["post_v3_process_failed"]
+          and j["binding"]=={"vmHostname":old["vm"]["hostname"],"destination":"/var/backups/odisseu-a6/"+window+"/data",
+                            "v3Protocol":"POST_V3_UPGRADE","imageSha":plan["imageSha"],
+                            "jvmDigest":plan["jvmDigest"],"nodeDigest":plan["nodeDigest"]}
+          and set(j["postV3"])=={"drained","live","plan"} and j["postV3"]["plan"]==plan
+          and plan["windowId"]==window and plan["protocol"]=="POST_V3_UPGRADE"
+          and plan["rollbackSha"]==old["jvm"]["revision"]==old["node"]["revision"]
+          and plan["rollbackJvmDigest"]==old["jvm"]["imageDigest"]
+          and plan["rollbackNodeDigest"]==old["node"]["imageDigest"] and plan["imageSha"]!=plan["rollbackSha"]
+          and plan["jvmDigest"]!=plan["rollbackJvmDigest"] and plan["nodeDigest"]!=plan["rollbackNodeDigest"],
+          "baseline_completed_deploy_abort_journal_invalid")
+    drained = j["postV3"]["drained"]
+    _need(isinstance(drained.get("documents"), list) and isinstance(drained.get("jvm"),dict)
+          and isinstance(drained.get("node"),dict) and drained["jvm"].get("phase")=="quiescent"
+          and drained["jvm"].get("activeWrites")==0 and drained["node"].get("phase")=="quiescent"
+          and j["postV3"]["live"].get("node",{}).get("activeOperations")==0
+          and j["postV3"]["live"].get("node",{}).get("phase")=="quiescent"
+          and j["postV3"]["live"].get("jvm",{}).get("activeWrites")==0
+          and j["postV3"]["live"].get("jvm",{}).get("phase")=="quiescent",
+          "baseline_completed_deploy_abort_drain_invalid")
+    for service in ("jvm","node"):
+        docs = [d for d in drained["documents"] if d.get("Name")=="/odisseu-a6-"+service]
+        _need(len(docs)==1 and docs[0].get("Id")==old[service]["containerId"]
+              and docs[0].get("Image")==old[service]["imageDigest"]
+              and docs[0].get("State",{}).get("StartedAt")==old[service]["startedAt"]
+              and docs[0].get("State",{}).get("Running") is True
+              and docs[0].get("RestartCount")==old[service]["restartCount"],
+              "baseline_completed_deploy_abort_drain_invalid")
+    ev=j["events"]
+    _need(isinstance(ev,list) and [(e.get("kind"),e.get("op")) for e in ev]==_DEPLOY_ABORT_EVENTS
+          and all(ev[i].get("ok") is True for i in (5,7,10,18))
+          and ev[22].get("ok") is False and ev[22].get("reason")=="post_v3_process_failed"
+          and ev[24].get("resolution")=="hold_restored" and ev[24].get("receiptVerified") is False
+          and ev[13].get("service")=="jvm" and ev[13].get("phase")=="quiescent"
+          and ev[13].get("shutdown") is True and ev[13].get("signal")=="SIGTERM" and ev[13].get("active")==0
+          and ev[14].get("service")=="jvm" and ev[14].get("voluntaryExit") is True,
+          "baseline_completed_deploy_abort_event_invalid")
+    before, exited = ev[13]["before"], ev[14]["exit"]
+    oldj=old["jvm"]; state=actual_jvm["State"]
+    _need(before.get("containerId")==exited.get("containerId")==actual_jvm["Id"]==oldj["containerId"]
+          and before.get("startedAt")==exited.get("startedAt")==oldj["startedAt"]
+          and before.get("running") is True and exited.get("running") is False
+          and exited.get("exitCode") in (0,143) and before.get("restartCount")==exited.get("restartCount")
+              ==oldj["restartCount"]==actual_jvm["RestartCount"]==live["jvm"]["restartCount"]
+          and actual_jvm["Image"]==oldj["imageDigest"] and actual_jvm["Name"]=="/odisseu-a6-jvm"
+          and state.get("Running") is True and state.get("OOMKilled") is False
+          and actual_jvm.get("HostConfig",{}).get("RestartPolicy",{}).get("Name")=="no"
+          and state.get("StartedAt")==live["jvm"]["startedAt"]
+          and state.get("FinishedAt")==exited.get("finishedAt"),
+          "baseline_completed_deploy_abort_exit_invalid")
+    ts=lambda x: _docker_timestamp(x)
+    ns=lambda x:divmod(x,1_000_000_000)
+    t=[ts(e["at"]) for e in ev]
+    stopped=ts(exited["finishedAt"]); reopened=ts(state["StartedAt"])
+    _need(t==sorted(t) and ts(j["updatedAt"])>=t[-1]
+          and ts(prior["sealedAt"])<=ns(times["plan"])<=t[0]
+          and t[13]<=stopped<=t[14]<=t[17]<=ns(times["intent"])<=ns(times["manifest"])
+              <=ns(times["attestation"])<=t[18]
+          and t[21]<=t[22]<reopened<=t[23]<=t[24]
+          and ts(oldj["startedAt"])<stopped,
+          "baseline_completed_deploy_abort_timestamp_invalid")
+    return exited["finishedAt"]
+
+def _deploy_abort_root_evidence(window, prior, live, raw, *, runner=None):
+    import a6_root_backup as admin
+    import a6_post_v3_backup as post
+    runner=runner or _default_runner
+    dest=admin.BACKUP_ROOT/window
+    plan_path=post.PLAN_ROOT/(window+".json")
+    intent_path=admin.BACKUP_ROOT/(window+".post-v3-intent.json")
+    manifest=dest/"backup-manifest.txt"; attestation=dest/"backup-attestation.json"
+    files={"plan":plan_path,"intent":intent_path,"manifest":manifest,"attestation":attestation}
+    before={k:(p.lstat(),_private_root_file(p,524_288)) for k,p in files.items()}
+    _need(all(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600
+              for st,_ in before.values()) and
+          not any(os.path.lexists(dest / n)
+                  for n in ("post-v3-proof.json","post-v3-live-gate.json")),
+          "baseline_completed_deploy_abort_root_evidence_invalid")
+    plan=post.plan(window)
+    verified=post._physical(admin,window,plan)
+    it=json.loads(before["intent"][1]); at=json.loads(before["attestation"][1])
+    _need(json.loads(before["plan"][1])==plan and it=={"windowId":window,"planSha256":post.digest(plan),
+          "sourceJvmDigest":plan["rollbackJvmDigest"],"sourceNodeDigest":plan["rollbackNodeDigest"]}
+          and set(at)=={"window","files","manifestSha256","restoreIsolated","sourcePreserved","volume"}
+          and at.get("window")==window and at.get("manifestSha256")==sha256_bytes(before["manifest"][1])
+          and at.get("restoreIsolated") is True and at.get("sourcePreserved") is True
+          and at.get("volume")==admin.DATOMIC_VOLUME==verified.get("volume")
+          and type(at.get("files")) is int and at["files"]>0 and verified.get("files")==at["files"]
+          and verified.get("manifestSha256")==at["manifestSha256"]
+          and all(verified.get(k) is True for k in ("manifestVerified","sourcePreserved","restoreIsolated","intentPreserved")),
+          "baseline_completed_deploy_abort_root_evidence_invalid")
+    result=runner(["docker","inspect",prior["state"]["jvm"]["containerId"]])
+    _need(result.returncode==0,"baseline_completed_deploy_abort_exit_invalid")
+    docs=json.loads(result.stdout);_need(type(docs) is list and len(docs)==1,"baseline_completed_deploy_abort_exit_invalid")
+    stopped=_deploy_abort_journal(raw,window,prior,live,plan,docs[0],
+                                 {k:st.st_mtime_ns for k,(st,_) in before.items()})
+    _need(all((p.lstat().st_ino,p.lstat().st_mtime_ns,_private_root_file(p,524_288))==
+              (before[k][0].st_ino,before[k][0].st_mtime_ns,before[k][1]) for k,p in files.items())
+          and not any(os.path.lexists(dest / n) for n in ("post-v3-proof.json","post-v3-live-gate.json")),
+          "baseline_completed_deploy_abort_root_evidence_drift")
+    return _check_deploy_abort_evidence(window,prior,live,{
+        "deployWindow":window,"priorBaselineSha256":prior["baselineSha256"],
+        "liveContainers":prior["state"]["provenance"]["liveContainers"],
+        "journalSha256":sha256_bytes(raw),"planSha256":post.digest(plan),
+        "planFileSha256":sha256_bytes(before["plan"][1]),"intentSha256":sha256_bytes(before["intent"][1]),
+        "manifestSha256":at["manifestSha256"],"backupAttestationSha256":sha256_bytes(before["attestation"][1]),
+        "stoppedAt":stopped,"reopenedAt":live["jvm"]["startedAt"],"snapshotAuthority":False,
+        "deployAuthority":False,"deploymentCompleted":False})
+
+def reseal_completed_after_aborted_deploy(*, authorization, deploy_window, active_path=ACTIVE_BASELINE,
+        archive_dir=ARCHIVE_DIR, origin_path=HISTORICAL_ORIGIN, window_state=WINDOW_STATE, guard_dir=GUARD,
+        clock=time.time, **observe_kwargs):
+    """Only after the *official* operator abort has archived the failed window.
+
+    Operator precondition: independently confirm the exact GitHub Actions run
+    has terminal failure, expected candidate/head/request, no active competing
+    deploy, and owner authorization for this window immediately before abort.
+    The local root credential deliberately cannot read Actions runs; this receipt
+    attests local failed-before-cutover reopen only, not a GitHub conclusion.
+    Keep HOLD protected through retirement/reseal. A stale recovered seal blocks
+    each new automatic plan even when the old registry images still match.
+    A second failed-deploy edge or further cold maintenance requires a newly
+    reviewed transition; no generic recursive or snapshot authority is granted.
+    Never closes a running window, touches containers, emits T0 or approves deploy."""
+    import pwd
+    _need(os.geteuid()==ROOT_UID and re.fullmatch(r"gha-[1-9][0-9]{0,19}",deploy_window) is not None,
+          "baseline_completed_deploy_abort_not_authorized")
+    operator=pwd.getpwnam("caioclavico"); operator_uid=operator.pw_uid
+    window_state=Path(window_state); info=window_state.lstat()
+    _need(window_state.is_absolute() and window_state.resolve(strict=True)==window_state
+          and stat.S_ISDIR(info.st_mode) and info.st_uid==operator_uid and stat.S_IMODE(info.st_mode)==0o700,
+          "baseline_completed_window_directory_untrusted")
+    journal=window_state/("a6-window-"+deploy_window+".aborted-before-cutover.json")
+    active_path,archive_dir=Path(active_path),Path(archive_dir)
+    with _completed_existing_lock(window_state/"a6-window.lock",operator_uid,window_operator=operator) as win, \
+         _completed_existing_lock(Path(guard_dir)/"announcer-resume.lock",ROOT_UID) as announce:
+        def no_window():
+            return (not os.path.lexists(window_state/"a6-window-checkpoint.json")
+                    and [p.name for p in window_state.iterdir() if p.name.startswith("a6-window-"+deploy_window)]==[journal.name])
+        _need(no_window(),"baseline_completed_deploy_abort_checkpoint_not_retired")
+        raw=_read_completed_journal(journal,operator_uid)
+        active_raw=_private_root_file(active_path);active=_checked_seal(active_raw)
+        record=active.get("completedDeployAbortedReopen")
+        prior_raw=active_raw;prior=active
+        if record is not None:
+            _need(record.get("deployWindow")==deploy_window,"baseline_completed_deploy_abort_already_resealed")
+            prev=active.get("previousBaselineSha256")
+            _need(HEX64.fullmatch(str(prev)) is not None,"baseline_completed_deploy_abort_archive_invalid")
+            path=archive_dir/("deploy-abort-predecessor-"+prev+".json")
+            prior_raw=_private_root_file(path);prior=_checked_seal(prior_raw)
+            _need(sha256_bytes(prior_raw)==prev and active.get("previousBaselinePath")==str(path)
+                  and prior["sequence"]+1==active["sequence"],"baseline_completed_deploy_abort_archive_invalid")
+        _need(authorization==COMPLETED_ABORTED_DEPLOY_AUTHORIZATION+":"+deploy_window+":"+prior["baselineSha256"]
+              and prior.get("completedSnapshotReopen") is not None and prior.get("completedDeployAbortedReopen") is None,
+              "baseline_completed_deploy_abort_not_authorized")
+        def observe():
+            return observe_validated_state(expected_topology="canonical",guard_dir=guard_dir,
+                active_path=active_path,archive_dir=archive_dir,origin_path=origin_path,**observe_kwargs)
+        live=observe();_snapshot_reopened_state(prior,live)
+        def root_evidence(observed):
+            from a6_production_backup import ProductionBackupError
+            try:
+                return _deploy_abort_root_evidence(deploy_window,prior,observed,raw,runner=observe_kwargs.get("runner"))
+            except (ProductionBackupError, DeployError, OSError, ValueError, KeyError, TypeError) as exc:
+                raise BaselineError("baseline_completed_deploy_abort_root_evidence_invalid") from exc
+        evidence=root_evidence(live)
+        archive_journal=archive_dir/("deploy-abort-journal-"+evidence["journalSha256"]+".json")
+        def stable():
+            now=observe()
+            return (now==live and no_window() and _read_completed_journal(journal,operator_uid)==raw
+                    and root_evidence(now)==evidence
+                    and _private_root_file(active_path)==active_raw and win() and announce()
+                    and _hold_protected_now(observe_kwargs.get("hold_reader")) and win() and announce())
+        if record is not None:
+            _need(record=={"deployWindow":deploy_window,"evidence":evidence}
+                  and _private_root_file(archive_journal,524_288)==raw
+                  and live["jvm"]==active["state"]["jvm"] and live["node"]==active["state"]["node"]
+                  and stable(),"baseline_completed_deploy_abort_replay_divergent")
+            return {"sealed":True,"idempotent":True,"sequence":active["sequence"],
+                    "baselineSha256":active["baselineSha256"],"deployAuthority":False}
+        chain=_load_prior_chain(active_path=active_path,origin_path=origin_path)
+        _verify_completed_origin(prior,origin_path)
+        _need(chain.get("originBaselineSha256")==prior["originBaselineSha256"],
+              "baseline_completed_origin_chain_unverified")
+        prior_sha=sha256_bytes(prior_raw); predecessor=archive_dir/("deploy-abort-predecessor-"+prior_sha+".json")
+        body={"kind":KIND,**chain,"previousBaselinePath":str(predecessor),
+              "sealedAt":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(clock())),
+              "state":live,"completedDeployAbortedReopen":{"deployWindow":deploy_window,"evidence":evidence}}
+        sealed={**body,"baselineSha256":sha256_json(body)}
+        _need(stable(),"baseline_completed_deploy_abort_prewrite_drift")
+        for path,contents in ((predecessor,prior_raw),(archive_journal,raw)):
+            if path.exists():
+                _need(_private_root_file(path,524_288)==contents,"baseline_completed_deploy_abort_archive_invalid")
+            else:
+                _write_once_root(path,contents,mode=0o600)
+        archive=archive_dir/(f"baseline-deploy-abort-{body['sequence']:04d}-{deploy_window}-{prior_sha[:12]}.json")
+        if archive.exists():
+            existing=_checked_seal(_private_root_file(archive))
+            compare=lambda v:{k:x for k,x in v.items() if k not in ("sealedAt","baselineSha256")}
+            _need(compare(existing)==compare(sealed),"baseline_completed_deploy_abort_archive_invalid")
+            sealed=existing
+        else:
+            _write_once_root(archive,canonical_bytes(sealed),mode=0o644)
+        _need(stable(),"baseline_completed_deploy_abort_prewrite_drift")
+        _atomic_replace_root(active_path,canonical_bytes(sealed))
+        return {"sealed":True,"sequence":sealed["sequence"],"baselineSha256":sealed["baselineSha256"],
+                "deployAuthority":False,"snapshotAuthority":False,"deploymentCompleted":False}
+
+
 def verify_active_baseline(
     *,
     expected_topology: str | None = None,
@@ -1520,6 +1794,8 @@ def verify_active_baseline(
            if doc.get("completedSnapshotReopen") is not None else {}),
         **({"completedSnapshotAbortedReopen":doc["completedSnapshotAbortedReopen"]}
            if doc.get("completedSnapshotAbortedReopen") is not None else {}),
+        **({"completedDeployAbortedReopen":doc["completedDeployAbortedReopen"]}
+           if doc.get("completedDeployAbortedReopen") is not None else {}),
     }
 
 
@@ -1532,6 +1808,7 @@ def main(argv=None) -> int:
     group.add_argument("--reconcile-completed", metavar="GHA_WINDOW", help="Ressela uma recuperação concluída e comprovada por root; não toca containers")
     group.add_argument("--reconcile-completed-after-snapshot", metavar="COLD_WINDOW", help="Ressela apenas após snapshot frio e reabertura comprovados; não toca containers")
     group.add_argument("--reconcile-completed-after-aborted-snapshot", metavar="COLD_WINDOW", help="Ressela reabertura comprovada antes de qualquer snapshot; não autoriza park")
+    group.add_argument("--reconcile-completed-after-aborted-deploy", metavar="GHA_WINDOW", help="Ressela após abort oficial já arquivado, sem autoridade de deploy")
     parser.add_argument("--topology", choices=("scope-reader", "canonical"), default=None)
     parser.add_argument("--authorization", default="")
     args = parser.parse_args(argv)
@@ -1540,6 +1817,8 @@ def main(argv=None) -> int:
             out = observe_validated_state(expected_topology=args.topology)
         elif args.verify:
             out = verify_active_baseline(expected_topology=args.topology)
+        elif args.reconcile_completed_after_aborted_deploy:
+            out = reseal_completed_after_aborted_deploy(authorization=args.authorization, deploy_window=args.reconcile_completed_after_aborted_deploy)
         elif args.reconcile_completed_after_aborted_snapshot:
             out = reseal_completed_after_snapshot(authorization=args.authorization, snapshot_window=args.reconcile_completed_after_aborted_snapshot, aborted=True)
         elif args.reconcile_completed_after_snapshot:

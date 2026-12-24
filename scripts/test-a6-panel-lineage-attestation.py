@@ -535,6 +535,7 @@ class PanelLineageAttestationTests(unittest.TestCase):
         cand_sha = self.cand_sha
         prev_admin_sha = self.prev_admin_sha
         plan_hash = self.plan_hash
+        direct_plan_bytes = (self.release_dir/"plan.json").read_bytes()
 
         class FakeResponse:
             def __init__(self, body_bytes: bytes, url: str, code: int):
@@ -604,6 +605,12 @@ class PanelLineageAttestationTests(unittest.TestCase):
                     "noActiveWindow": True,
                     "noActiveDeployApproval": True,
                 }
+                if req_json["purpose"]==att.PANEL_DIRECT_RETRY_QUERY_PURPOSE:
+                    assert set(req_json)=={"purpose","window","planHash","candidateSha","workflowHeadSha","previousRequestId","directPlan","baselineSha"}
+                    assert req_json["directPlan"].encode()==direct_plan_bytes
+                    assert req_json["baselineSha"]==BASELINE_SHA
+                    assert hashlib.sha256(req_json["directPlan"].encode()).hexdigest()==req_json["planHash"]==plan_hash
+                    obs.update(purpose=att.PANEL_DIRECT_RETRY_OBS_PURPOSE,baselinePlanHash="e"*64,previousRunId=49497555146)
                 obs.update(obs_overrides)
                 obs_bytes = att.canonical_json_bytes(obs)
                 obs_sig = _sign_ed25519(signer_key, obs_bytes)
@@ -617,7 +624,7 @@ class PanelLineageAttestationTests(unittest.TestCase):
 
         return FakeOpener()
 
-    def _make_panel_reader(self, opener=None):
+    def _make_panel_reader(self, opener=None, *, direct=False):
         op = opener or self._make_panel_opener()
         return lambda: att.query_panel_retry_state(
             window_id=PLAN_WINDOW,
@@ -637,7 +644,51 @@ class PanelLineageAttestationTests(unittest.TestCase):
             trusted_uid=self.uid,
             clock=lambda: 1_766_430_000,
             opener=op,
+            **({"direct_plan":(self.release_dir/"plan.json").read_text()} if direct else {}),
         )
+
+    def test_direct_retry_v2_exact_plan_and_prior_terminal_identity(self):
+        window="gha-49497555146"
+        archived=self.window_state/("a6-window-"+window+".aborted-before-cutover.json")
+        archived.write_bytes(b'{"abortedBeforeCutover":true}\n');os.chmod(archived,0o600)
+        original=archived.read_bytes()
+        local={
+            "baselineSha":BASELINE_SHA,"baselineNodeDigest":BASELINE_NODE_DIGEST,
+            "baselineJvmDigest":BASELINE_JVM_DIGEST,"baselineHealthy":True,"rollbackPreserved":True,
+            "baselineSealSha256":"a"*64,"completedDeployAbortedReopen":{"deployWindow":window,"evidence":{
+                "deployWindow":window,"deploymentCompleted":False,"snapshotAuthority":False,"deployAuthority":False,
+                "journalSha256":hashlib.sha256(original).hexdigest()}}}
+        def produce(overrides=None,*,reader=None,baseline_reader=None):
+            return att.produce_lineage_attestation(self.cand_sha,retry_request_id=PREV_REQ_ID,direct_retry_v2=True,
+                **self._common_kwargs(hold_reader=lambda:"true",local_baseline_verifier=baseline_reader or (lambda:local),
+                    panel_retry_reader=reader or self._make_panel_reader(self._make_panel_opener(overrides),direct=True)))
+        def verify(envelope):
+            return att.verify_attestation_envelope(envelope,self.runner_pub_der,now=1_766_430_010,
+                openssl_bin=self.openssl_wrapper,trusted_uid=self.uid,require_retry=True)
+        body=verify(produce())
+        self.assertEqual(set(body["retry"]),att.DIRECT_RETRY_KEYS)
+        self.assertEqual(body["retry"]["directPlan"].encode(),(self.release_dir/"plan.json").read_bytes())
+        self.assertEqual(body["retry"]["baselinePlanHash"],"e"*64)
+        self.assertEqual(body["retry"]["previousRunId"],49497555146)
+        self.assertNotEqual(body["retry"]["planHash"],body["retry"]["baselinePlanHash"])
+        for bad in ({"baselinePlanHash":self.plan_hash},{"baselinePlanHash":"bad"},{"previousRunId":True},
+                    {"previousRunId":49497555147},{"previousRunId":2**53},{"previousWindowId":None},
+                    {"nonce":"f"*48},{"purpose":att.PANEL_RETRY_OBS_PURPOSE},{"issuedAt":1_766_429_970},
+                    {"expiresAt":1_766_429_999},{"noActiveWindow":False},{"noActiveDeployApproval":False},
+                    {"previousConclusion":"success"},{"targetSha":"f"*40},{"planHash":"b"*64}):
+            with self.subTest(bad=bad),self.assertRaises(att.LineageAttestationError):produce(bad)
+        with self.assertRaises(att.LineageAttestationError):produce(reader=self._make_panel_reader())
+        with self.assertRaises(att.LineageAttestationError):produce(baseline_reader=lambda:{**local,"completedDeployAbortedReopen":None})
+        observations=iter([local,{**local,"baselineSealSha256":"b"*64}])
+        with self.assertRaisesRegex(att.LineageAttestationError,"local_proof_changed"):produce(baseline_reader=lambda:next(observations))
+        archived.write_bytes(b'changed')
+        with self.assertRaisesRegex(att.LineageAttestationError,"previous_archive_mismatch"):produce()
+        archived.write_bytes(original)
+        for bad in ({"directPlan":body["retry"]["directPlan"]+" "},{"baselinePlanHash":body["retry"]["planHash"]},{"previousRunId":False}):
+            with self.assertRaises(att.LineageAttestationError):
+                att.validate_attestation_body({**body,"retry":{**body["retry"],**bad}},now=1_766_430_010,require_retry=True)
+        with self.assertRaisesRegex(att.LineageAttestationError,"explicit_request_required"):
+            att.produce_lineage_attestation(self.cand_sha,direct_retry_v2=True,**self._common_kwargs())
 
     def test_04_retry_positive_and_negative_active_window_uncertain_state_and_panel_guards(self):
         # Diário reconciliado aquiescente da tentativa anterior

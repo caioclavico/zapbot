@@ -59,6 +59,8 @@ PANEL_ORIGIN = "https://deploy-odisseu-clavico.ovalcord9.chatgpt.site"
 PANEL_RETRY_PATH = "/api/window-link/retry-state"
 PANEL_RETRY_QUERY_PURPOSE = "odisseu-panel-retry-state-query-v1"
 PANEL_RETRY_OBS_PURPOSE = "odisseu-panel-retry-state-v1"
+PANEL_DIRECT_RETRY_QUERY_PURPOSE = "odisseu-panel-direct-retry-state-query-v2"
+PANEL_DIRECT_RETRY_OBS_PURPOSE = "odisseu-panel-direct-retry-state-v2"
 TRANSPORT_PURPOSE = "odisseu-link-vm-transport-v1"
 REPO_HTTPS_URL = "https://github.com/caioclavico/zapbot.git"
 
@@ -152,6 +154,9 @@ PANEL_RETRY_OBS_KEYS = frozenset({
     "noActiveWindow",
     "noActiveDeployApproval",
 })
+
+DIRECT_RETRY_KEYS = RETRY_KEYS | {"directPlan","baselinePlanHash","previousRunId"}
+PANEL_DIRECT_RETRY_OBS_KEYS = PANEL_RETRY_OBS_KEYS | {"baselinePlanHash","previousRunId"}
 
 QUIESCENT_JOURNAL_SUFFIXES = (
     ".reconciled-before-cutover.json",
@@ -544,6 +549,60 @@ def _verify_window_directory_quiescent(
             )
 
 
+def _direct_plan_document(raw_text, *, window, plan_hash, candidate_sha, baseline_node, baseline_jvm, now):
+    """Direct retry uses the exact root-sealed web plan bytes, never an automatic
+    check-only plan digest or the historical Site pointer hash."""
+    _need(type(raw_text) is str, "retry_direct_plan_invalid")
+    raw = raw_text.encode("utf-8", "strict")
+    _need(0 < len(raw) <= 4096 and hashlib.sha256(raw).hexdigest()==plan_hash,
+          "retry_direct_plan_hash_mismatch")
+    doc = strict_json_loads(raw)
+    canonical = (json.dumps(doc,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode("utf-8")
+    _need(raw==canonical and set(doc)==SEALED_WEB_PLAN_KEYS and doc["window"]==window
+          and PLAN_WINDOW_RE.fullmatch(window) is not None and doc["sha"]==candidate_sha
+          and all(type(doc[k]) is str and HEX64_RE.fullmatch(doc[k]) is not None
+                  for k in ("node","jvm","rollbackNode","rollbackJvm","launcherSha256","preflightSha256"))
+          and "sha256:"+doc["rollbackNode"]==baseline_node and "sha256:"+doc["rollbackJvm"]==baseline_jvm
+          and doc["node"]!=doc["rollbackNode"] and doc["jvm"]!=doc["rollbackJvm"]
+          and type(doc["validUntil"]) is int and doc["validUntil"]>now,
+          "retry_direct_plan_invalid")
+    return doc
+
+
+def _direct_observation_identity(obs, plan_hash, window):
+    run_id=obs.get("previousRunId")
+    _need(type(run_id) is int and 0<run_id<=2**53-1
+          and obs.get("previousWindowId")=="gha-"+str(run_id)
+          and obs["previousWindowId"]!=window
+          and type(obs.get("baselinePlanHash")) is str
+          and HEX64_RE.fullmatch(obs["baselinePlanHash"]) is not None
+          and obs["baselinePlanHash"]!=plan_hash,
+          "retry_direct_observation_identity_invalid")
+
+
+def _direct_baseline_binding(state, window, window_state):
+    # Only the typed recovered baseline edge for this prior failed window
+    # qualifies for direct-v2. It is not a publication or snapshot authority.
+    edge=state.get("completedDeployAbortedReopen")
+    ev=edge.get("evidence") if type(edge) is dict else None
+    _need(type(state.get("baselineSealSha256")) is str
+          and HEX64_RE.fullmatch(state["baselineSealSha256"]) is not None
+          and type(edge) is dict and edge.get("deployWindow")==window
+          and type(ev) is dict and ev.get("deployWindow")==window
+          and ev.get("deploymentCompleted") is False
+          and ev.get("deployAuthority") is False and ev.get("snapshotAuthority") is False
+          and HEX64_RE.fullmatch(str(ev.get("journalSha256"))) is not None,
+          "retry_direct_baseline_binding_invalid")
+    from a6_operational_baseline import _read_completed_journal, BaselineError
+    directory=Path(window_state)
+    try:
+        raw=_read_completed_journal(directory/("a6-window-"+window+".aborted-before-cutover.json"),
+                                    directory.lstat().st_uid)
+    except (BaselineError,OSError,ValueError) as exc:
+        raise LineageAttestationError("retry_direct_previous_archive_missing") from exc
+    _need(hashlib.sha256(raw).hexdigest()==ev["journalSha256"],"retry_direct_previous_archive_mismatch")
+
+
 def _verify_local_release_plan(
     release_dir: Path,
     candidate_sha: str,
@@ -552,6 +611,7 @@ def _verify_local_release_plan(
     link_journal_dir: Path | None = DEFAULT_LINK_JOURNAL_DIR,
     post_v3_verifier=None,
     trusted_uid: int = 0,
+    direct_retry_v2: bool = False,
 ) -> dict:
     """Mede independentemente `plan.json` selado, scripts acompanhantes, validade e ausência de plano seguinte."""
     release_dir = Path(release_dir)
@@ -623,7 +683,12 @@ def _verify_local_release_plan(
         "retry_post_v3_plan_mismatch",
     )
 
+    if direct_retry_v2:
+        _direct_plan_document(plan_raw.decode("utf-8"),window=window_id,plan_hash=plan_hash,
+            candidate_sha=candidate_sha,baseline_node=rollback_node_digest,
+            baseline_jvm=rollback_jvm_digest,now=now)
     return {
+        **({"directPlan":plan_raw.decode("utf-8")} if direct_retry_v2 else {}),
         "window": window_id,
         "planHash": plan_hash,
         "sha": candidate_sha,
@@ -636,7 +701,7 @@ def _verify_local_release_plan(
     }
 
 
-def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD) -> dict:
+def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD, direct_retry_v2: bool = False) -> dict:
     from a6_operational_baseline import BaselineError, verify_active_baseline
     import a6_retained_rollback as retained
 
@@ -705,6 +770,9 @@ def _default_local_baseline_and_rollback_check(*, guard_dir: Path = GUARD) -> di
                 raise LineageAttestationError("retry_rollback_not_preserved") from exc
 
     return {
+        **({"baselineSealSha256":verified.get("baselineSha256"),
+            "completedDeployAbortedReopen":verified.get("completedDeployAbortedReopen")}
+           if direct_retry_v2 else {}),
         "baselineSha": baseline_sha,
         "baselineNodeDigest": baseline_node_digest,
         "baselineJvmDigest": baseline_jvm_digest,
@@ -733,6 +801,7 @@ def query_panel_retry_state(
     clock=time.time,
     nonce_factory=lambda: secrets.token_hex(24),
     opener=None,
+    direct_plan: str | None = None,
 ) -> dict:
     """Consulta somente leitura autenticada do painel (`site-authority.der`) para `retry`."""
     _need(
@@ -758,8 +827,15 @@ def query_panel_retry_state(
     nonce = nonce_factory()
     _need(type(nonce) is str and NONCE48_RE.fullmatch(nonce) is not None, "retry_nonce_invalid")
 
+    direct = direct_plan is not None
+    if direct:
+        direct_doc=_direct_plan_document(direct_plan,window=window_id,plan_hash=plan_hash,
+            candidate_sha=candidate_sha,baseline_node=expected_baseline_node_digest,
+            baseline_jvm=expected_baseline_jvm_digest,now=at)
+        _need(direct_doc["validUntil"]==expected_valid_until,"retry_direct_plan_invalid")
     req_body = canonical_json_bytes({
-        "purpose": PANEL_RETRY_QUERY_PURPOSE,
+        "purpose": PANEL_DIRECT_RETRY_QUERY_PURPOSE if direct else PANEL_RETRY_QUERY_PURPOSE,
+        **({"directPlan":direct_plan,"baselineSha":expected_baseline_sha} if direct else {}),
         "window": window_id,
         "planHash": plan_hash,
         "candidateSha": candidate_sha,
@@ -817,9 +893,9 @@ def query_panel_retry_state(
 
     obs = strict_json_loads(obs_payload)
     now = int(clock())
-    _need(set(obs) == PANEL_RETRY_OBS_KEYS, "retry_panel_observation_fields_invalid")
+    _need(set(obs) == (PANEL_DIRECT_RETRY_OBS_KEYS if direct else PANEL_RETRY_OBS_KEYS), "retry_panel_observation_fields_invalid")
     _need(
-        obs["purpose"] == PANEL_RETRY_OBS_PURPOSE
+        obs["purpose"] == (PANEL_DIRECT_RETRY_OBS_PURPOSE if direct else PANEL_RETRY_OBS_PURPOSE)
         and obs["owner"] == expected_owner
         and obs["runner"] == RUNNER
         and obs["nonce"] == nonce
@@ -873,6 +949,9 @@ def query_panel_retry_state(
           "retry_previous_window_id_invalid")
     _need(obs["noActiveWindow"] is True, "retry_panel_active_window_reported")
     _need(obs["noActiveDeployApproval"] is True, "retry_panel_active_approval_reported")
+    if direct:
+        _direct_observation_identity(obs,plan_hash,window_id)
+        _need(issued_at>=at-5,"retry_panel_observation_expired")
     return obs
 
 
@@ -937,7 +1016,7 @@ def validate_attestation_body(
 
     if has_retry:
         retry = body["retry"]
-        _need(type(retry) is dict and set(retry) == RETRY_KEYS, "attestation_retry_keys_invalid")
+        _need(type(retry) is dict and set(retry) in (RETRY_KEYS,DIRECT_RETRY_KEYS), "attestation_retry_keys_invalid")
         _need(type(retry["window"]) is str and PLAN_WINDOW_RE.fullmatch(retry["window"]) is not None,
               "attestation_retry_window_invalid")
         _need(type(retry["planHash"]) is str and HEX64_RE.fullmatch(retry["planHash"]) is not None,
@@ -963,6 +1042,12 @@ def validate_attestation_body(
             "noActiveDeployApproval",
         ):
             _need(retry[flag] is True, f"attestation_retry_flag_not_true:{flag}")
+        if set(retry)==DIRECT_RETRY_KEYS:
+            _direct_plan_document(retry["directPlan"],window=retry["window"],plan_hash=retry["planHash"],
+                candidate_sha=cand_sha,baseline_node=retry["baselineNodeDigest"],
+                baseline_jvm=retry["baselineJvmDigest"],now=now)
+            _direct_observation_identity({**retry,"previousWindowId":"gha-"+str(retry["previousRunId"])},
+                retry["planHash"],retry["window"])
 
     return body
 
@@ -1010,6 +1095,7 @@ def produce_lineage_attestation(
     *,
     expected_workflow_head: str = "",
     retry_request_id: str = "",
+    direct_retry_v2: bool = False,
     repo_root: Path | None = None,
     operator_config: Path = DEFAULT_OPERATOR_CONFIG,
     signing_key: Path = DEFAULT_SIGNING_KEY,
@@ -1043,6 +1129,8 @@ def produce_lineage_attestation(
         _need(type(retry_request_id) is str and UUID_RE.fullmatch(retry_request_id) is not None,
               "retry_request_id_invalid")
 
+    _need(type(direct_retry_v2) is bool and (not direct_retry_v2 or retry_request_id!=""),
+          "retry_direct_explicit_request_required")
     started_at = int(clock())
     owner = _read_registered_owner(operator_config, trusted_uid=trusted_uid)
     _verify_private_key_metadata(signing_key, trusted_uid=trusted_uid)
@@ -1101,10 +1189,11 @@ def produce_lineage_attestation(
                 link_journal_dir=link_journal_dir,
                 post_v3_verifier=post_v3_verifier,
                 trusted_uid=trusted_uid,
+                **({"direct_retry_v2":True} if direct_retry_v2 else {}),
             )
 
             baseline_check = local_baseline_verifier or (
-                lambda: _default_local_baseline_and_rollback_check(guard_dir=guard_dir)
+                lambda: _default_local_baseline_and_rollback_check(guard_dir=guard_dir, **({"direct_retry_v2":True} if direct_retry_v2 else {}))
             )
             local_state = baseline_check()
             _need(
@@ -1150,6 +1239,7 @@ def produce_lineage_attestation(
                     openssl_bin=openssl_bin,
                     trusted_uid=trusted_uid,
                     clock=clock,
+                    **({"direct_plan":local_plan["directPlan"]} if direct_retry_v2 else {}),
                 )
             )
             panel_obs = remote_query()
@@ -1157,7 +1247,7 @@ def produce_lineage_attestation(
             rel_info = panel_obs.get("releaseInfo") if type(panel_obs) is dict else None
             _need(
                 type(panel_obs) is dict
-                and panel_obs.get("purpose") == PANEL_RETRY_OBS_PURPOSE
+                and panel_obs.get("purpose") == (PANEL_DIRECT_RETRY_OBS_PURPOSE if direct_retry_v2 else PANEL_RETRY_OBS_PURPOSE)
                 and panel_obs.get("owner") == owner
                 and panel_obs.get("runner") == RUNNER
                 and panel_obs.get("deployStarted") is False
@@ -1202,6 +1292,13 @@ def produce_lineage_attestation(
                 or (type(prev_window_id) is str and WINDOW_ID_RE.fullmatch(prev_window_id) is not None),
                 "retry_previous_window_id_invalid",
             )
+            if direct_retry_v2:
+                _need(set(panel_obs)==PANEL_DIRECT_RETRY_OBS_KEYS and
+                    type(panel_obs.get("issuedAt")) is int and type(panel_obs.get("expiresAt")) is int and
+                    panel_obs["issuedAt"]<=now_after_panel+5 and now_after_panel<panel_obs["expiresAt"]<=panel_obs["issuedAt"]+60,
+                    "retry_direct_observation_invalid")
+                _direct_observation_identity(panel_obs,local_plan["planHash"],local_plan["window"])
+                _direct_baseline_binding(local_state,prev_window_id,window_state)
             _verify_window_directory_quiescent(window_state, previous_window_id=prev_window_id)
             if prev_window_id and github_run_reader is not None:
                 run_id = prev_window_id.split("-", 1)[1]
@@ -1215,6 +1312,8 @@ def produce_lineage_attestation(
                 )
 
             retry_block = {
+                **({"directPlan":local_plan["directPlan"],"baselinePlanHash":panel_obs["baselinePlanHash"],
+                    "previousRunId":panel_obs["previousRunId"]} if direct_retry_v2 else {}),
                 "window": local_plan["window"],
                 "planHash": local_plan["planHash"],
                 "previousRequestId": retry_request_id,
@@ -1247,6 +1346,7 @@ def produce_lineage_attestation(
                 link_journal_dir=link_journal_dir,
                 post_v3_verifier=post_v3_verifier,
                 trusted_uid=trusted_uid,
+                **({"direct_retry_v2":True} if direct_retry_v2 else {}),
             )
             _need(
                 rechecked_plan["window"] == local_plan["window"]
@@ -1260,6 +1360,14 @@ def produce_lineage_attestation(
             except RecoveryBlocked as exc:
                 raise LineageAttestationError(f"retry_recovery_changed_before_sign:{exc}") from exc
             _need(hold_reader() == "true", "retry_hold_changed_before_sign")
+            if direct_retry_v2:
+                _need(rechecked_plan==local_plan and baseline_check()==local_state,
+                      "retry_direct_local_proof_changed_before_sign")
+                _direct_baseline_binding(local_state,panel_obs["previousWindowId"],window_state)
+                _verify_window_directory_quiescent(window_state,previous_window_id=panel_obs["previousWindowId"])
+                _need(int(clock())<panel_obs["expiresAt"],"retry_direct_observation_expired_before_sign")
+                _need(hold_reader()=="true" and master_head_reader()==head_before,
+                      "retry_direct_final_gate_changed")
 
         checked_at = int(clock())
         _need(started_at <= checked_at <= started_at + MAX_SIGN_DURATION_SECONDS,
@@ -1313,6 +1421,7 @@ def main(argv=None) -> int:
     parser.add_argument("--candidate-sha", required=True, help="SHA de 40 hex da candidata de runtime")
     parser.add_argument("--expected-workflow-head", default="", help="Guarda adicional opcional contra o HEAD da master")
     parser.add_argument("--retry-request-id", default="", help="UUID da tentativa anterior falhada/cancelada no painel")
+    parser.add_argument("--direct-retry-v2",action="store_true",help="Opt-in de retry direto, sem fallback à referência histórica")
     parser.add_argument("--repo", default="", help="Caminho opcional de repositório Git root-owned local")
     args = parser.parse_args(argv)
     try:
@@ -1320,6 +1429,7 @@ def main(argv=None) -> int:
             args.candidate_sha,
             expected_workflow_head=args.expected_workflow_head,
             retry_request_id=args.retry_request_id,
+            direct_retry_v2=args.direct_retry_v2,
             repo_root=Path(args.repo) if args.repo else None,
         )
     except (LineageAttestationError, OSError, subprocess.SubprocessError, ValueError) as exc:

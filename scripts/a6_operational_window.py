@@ -996,7 +996,7 @@ def _confirm_origin_open(runner, rollback_jvm, rollback_node):
         raise DeployError("abort_origin_not_open")
 
 
-def abort_before_cutover(state, window_id, runner, plan, evidence=None):
+def abort_before_cutover(state, window_id, runner, plan, evidence=None, *, hold_reader=None):
     """Arquiva a janela depois do manifesto e antes da troca. Não apaga o backup.
 
     deployComplete permanece false. O diário ativo sai do caminho para outra
@@ -1008,13 +1008,20 @@ def abort_before_cutover(state, window_id, runner, plan, evidence=None):
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(plan.get("rollbackJvmDigest") or ""))
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(plan.get("rollbackNodeDigest") or ""))):
         raise DeployError("window_abort_refused")
+    # Archiving must not occur while a publication is admitted. External
+    # operator also confirms exact failed terminal run/no competing workflow.
+    hold_reader = hold_reader or github_hold().read
     directory = state_dir(state)
     with WindowLock(directory):
+        if hold_reader() != "true":
+            raise DeployError("hold_not_protected")
         record = load(directory)
         if not _abortable_before_cutover(record, window_id):
             raise DeployError("window_abort_refused")
         evidence_report = _backup_evidence(record, evidence)
         _confirm_origin_open(runner, plan["rollbackJvmDigest"], plan["rollbackNodeDigest"])
+        if hold_reader() != "true" or load(directory) != record:
+            raise DeployError("window_abort_prewrite_drift")
         binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
         journal = WindowJournal(directory, window_id, binding, data=record)
         journal.update(abortedBeforeCutover=True, deployComplete=False)
@@ -1022,6 +1029,8 @@ def abort_before_cutover(state, window_id, runner, plan, evidence=None):
         if (saved is None or saved.get("abortedBeforeCutover") is not True
                 or saved.get("deployComplete") is True):
             raise DeployError("checkpoint_write_failed")
+        if hold_reader() != "true" or load(directory) != saved:
+            raise DeployError("window_abort_prewrite_drift")
         target = retire_aborted(directory, saved)
         if (directory / JOURNAL).exists() or not target.is_file():
             raise DeployError("checkpoint_write_failed")
