@@ -530,7 +530,7 @@ class CompletedSlotsTests(unittest.TestCase):
             provider.disk=lambda name,zone=None:copy.deepcopy({**restored,"sizeGb":"144"} if name==normal_name else old_restore if normal and name==restore.RESTORE_DISK else source)
             if normal:
                 instance["status"]="RUNNING"
-                instance["disks"]=[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"a6-datomic-audit","boot":False}]
+                instance["disks"]=[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"a6-datomic-audit","boot":False,"autoDelete":False}]
             a=actual_book(destination).read(host.ATTEMPT)
             if postsubmit:
                 with self.assertRaises((OSError,ProductionBackupError)):
@@ -561,7 +561,7 @@ class CompletedSlotsTests(unittest.TestCase):
                 p(host,"_aborted_cold_lock_identity",lock_identity)
                 instance={"name":restore.VERIFIER,"id":"555","selfLink":zonal+"instances/"+restore.VERIFIER,
                      "zone":zonal.rstrip("/"),"status":"TERMINATED","serviceAccounts":[{"email":f"{restore.AUDITOR}@{provider.project}.iam.gserviceaccount.com"}],
-                     "disks":[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"persistent-disk-1","boot":False}]}
+                     "disks":[{"source":restored["selfLink"],"mode":"READ_ONLY","deviceName":"persistent-disk-1","boot":False,"autoDelete":False}]}
                 prod={"name":host.VM["instance"],"id":"123","selfLink":zonal+"instances/"+host.VM["instance"],
                     "zone":zonal.rstrip("/"),"status":"RUNNING","serviceAccounts":[{"email":"production-fixture@example.test"}],
                     "disks":[{"boot":True,"source":source["selfLink"],"mode":"READ_WRITE","type":"PERSISTENT"}]}
@@ -655,6 +655,9 @@ class CompletedSlotsTests(unittest.TestCase):
                 self.assertEqual(old_restore["id"],"111")
                 self.assertEqual(old_restore["users"],[])
                 self.assertEqual(restore._normal_readonly_alias(instance,restored)["diskId"],"444")
+                instance["disks"][0]["autoDelete"]=True
+                with self.assertRaises(ProductionBackupError):restore._normal_readonly_alias(instance,restored)
+                instance["disks"][0]["autoDelete"]=False
                 intent=actual_book(destination).read(host.COMPLETED_INTENT)
                 before_disk=provider.disk
                 def too_small(name,zone=None):

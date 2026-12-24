@@ -120,7 +120,7 @@ def normal_restore_preservation(provider, intent, cold_window):
 def _normal_readonly_alias(verifier,disk):
     target=[x for x in verifier["disks"] if x.get("source")==disk["selfLink"] or x.get("deviceName")=="a6-datomic-audit"]
     _need(verifier.get("status")=="RUNNING" and len(target)==1 and target[0].get("source")==disk["selfLink"]
-          and target[0].get("deviceName")=="a6-datomic-audit" and target[0].get("mode")=="READ_ONLY" and target[0].get("boot") is False,
+          and target[0].get("deviceName")=="a6-datomic-audit" and target[0].get("mode")=="READ_ONLY" and target[0].get("boot") is False and target[0].get("autoDelete") is False,
           "isolated_restore_normal_attachment_unverified")
     return {"instanceId":verifier["id"],"diskId":disk["id"],"deviceName":"a6-datomic-audit","mode":"READ_ONLY"}
 
