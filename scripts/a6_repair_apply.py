@@ -321,7 +321,7 @@ class ApplyHost:
                 from a6_repair_physical import _tree,_manifest_bytes,_read_manifest
                 return (self.cold() and _manifest_bytes(_tree(Path(DATOMIC_SOURCE)))==
                         _read_manifest(self.dest/MANIFEST))
-            result=apply(generation,self.intent["window"],aggregate,binding,write_stable)
+            result=apply(generation,self.intent["window"],aggregate,binding,self.cold,prewrite=write_stable)
             need(writer_absent(self.intent["window"]) and self.cold(),"repair_apply_writer_uncertain")
             self._seal_result(result,aggregate,binding)
         finally:

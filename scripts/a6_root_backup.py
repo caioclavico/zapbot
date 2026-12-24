@@ -384,6 +384,26 @@ def cli(argv=None):
             os.umask(old)
         print(json.dumps(result))
         return 0
+    repair_apply_actions={"--repair-apply-origin":"origin","--repair-apply-preflight":"preflight",
+                          "--repair-apply-execute":"execute","--repair-apply-recover":"recover"}
+    if len(args)==3 and args[0] in repair_apply_actions:
+        from a6_repair_apply import main as apply_main, ApplyGateError
+        old=os.umask(0o077)
+        try:
+            result=apply_main(args[1],args[2],action=repair_apply_actions[args[0]])
+        except ApplyGateError as exc:
+            code=str(exc)
+            if not re.fullmatch(r"repair_apply_refused_[a-z_]{1,40}",code):
+                code="repair_apply_refused_unknown"
+            print("backup_admin_blocked "+code,file=sys.stderr)
+            return 2
+        except Exception:
+            print("backup_admin_blocked repair_apply_refused_unknown",file=sys.stderr)
+            return 2
+        finally:
+            os.umask(old)
+        print(json.dumps(result))
+        return 0
     completed_actions = {
         '--snapshot-proof-begin-normal-success': 'begin-normal-success',
         '--snapshot-proof-park-normal-success': 'park-normal-success',
