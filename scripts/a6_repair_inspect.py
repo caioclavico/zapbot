@@ -39,7 +39,13 @@ def _read_commitment(raw):
     # JVM may emit startup notices. Only final line is parsed/exported.
     lines = raw.splitlines()
     need(bool(lines), "repair_inspection_output_refused")
-    value = json.loads(lines[-1])
+    def unique(pairs):
+        result={}
+        for key,value in pairs:
+            need(key not in result,"repair_inspection_output_refused")
+            result[key]=value
+        return result
+    value = json.loads(lines[-1],object_pairs_hook=unique)
     if value == {"status": "UNPROVEN"}:
         return value
     need(type(value) is dict and set(value) == {"status","blocked","reason","planSha256"}

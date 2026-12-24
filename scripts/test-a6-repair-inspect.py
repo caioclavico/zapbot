@@ -20,6 +20,7 @@ class InspectionTests(unittest.TestCase):
     def test_output_only_static(self):
         self.assertEqual(r._read_commitment(json.dumps(OK)),OK)
         self.assertEqual(r._read_commitment('{"status":"UNPROVEN"}'),{"status":"UNPROVEN"})
+        with self.assertRaises(ValueError):r._read_commitment('{"status":"PASS","status":"UNPROVEN"}')
         for bad in ({**OK,"pokemonId":"private"}, {**OK,"blocked":True}, {**OK,"blocked":2},
                     {**OK,"reason":"other"},{**OK,"planSha256":"x"}, {"status":"PASS"},
                     {"status":"UNPROVEN","detail":"private"}):
