@@ -1457,7 +1457,9 @@ def main(window_id, *, action="finish", authorization=""):
         return previous
     try:
         return _main(window_id, action=action, authorization=authorization, stage=stage)
-    except (ProductionBackupError, DeployError, OSError, KeyError, TypeError, ValueError, AttributeError, IndexError, subprocess.SubprocessError) as exc:
+    except Exception as exc:
+        # Any unexpected failure is still fail-closed. Process termination
+        # (BaseException) is not converted into an administrative outcome.
         known = {
             "baseline_completed_lock_busy_or_unavailable": "lock_busy",
             "snapshot_window_lock_busy": "lock_busy",

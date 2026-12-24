@@ -249,6 +249,18 @@ class CompletedSlotsTests(unittest.TestCase):
                     self.assertEqual(cli.cli(["--snapshot-proof-drain-preflight","cold-fixture"]),2)
                 self.assertEqual(log.getvalue(),"backup_admin_blocked snapshot_capacity_refused\n")
             # More exact preflight refusals, not new writes.
+            # Unexpected exceptions no longer escape as a raw traceback
+            # containing connector response content or other sensitive data.
+            import io
+            for failure in (RuntimeError("secret=example-token"),AssertionError("secret=fixture-data")):
+                with patch.object(host,"_completed_capacity_preflight",side_effect=failure):
+                    log=io.StringIO()
+                    with contextlib.redirect_stderr(log):
+                        self.assertEqual(cli.cli(["--snapshot-proof-drain-preflight","cold-fixture"]),2)
+                    self.assertEqual(log.getvalue(),"backup_admin_blocked snapshot_capacity_refused\n")
+            with patch.object(host,"_completed_capacity_preflight",side_effect=KeyboardInterrupt()):
+                with self.assertRaises(KeyboardInterrupt):
+                    host.main("cold-fixture",action="drain-preflight")
             with (state/"a6-window.lock").open("rb") as fd:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 with self.assertRaisesRegex(ProductionBackupError,"snapshot_window_lock_lock_busy"):
