@@ -188,3 +188,56 @@ test('Natal encerrado mantém resgate explícito e mostra Frambo Dourada', () =>
   assert.match(output, /missoes evento resgatar natal/);
   assert.doesNotMatch(output, /Termina em/);
 });
+
+test('missões sazonais exibem objetivo explícito sem alterar progresso, estado ou prêmio', () => {
+  // Mesmo DTO do projetor de missões JVM: a definição do catálogo mantém
+  // nome, objetivo e recompensas, acrescidos do progresso e estado.
+  const event = (id, nome, missions) => ({id, nome, status: 'active', missions});
+  const mission = (id, nome, objetivo, progresso, meta, estado, recompensas, more = {}) =>
+    ({id, nome, objetivo, progresso, meta, estado, recompensas, ...more});
+  const natal = event('natal-em-kanto-2026', 'Natal em Kanto', [
+    mission('natal-capturas', 'Neve em Kanto', 'Capturar 3 Pokémon do tipo Gelo', 1, 3, 'in_progress',
+      {pokebola: 4, 'grande-bola': 2, fruta: 2}),
+    mission('natal-ovo', 'Presente surpresa', 'Chocar 1 ovo (Pokémon entregue)', 1, 1, 'completed',
+      {'ultra-bola': 1, 'fruta-dourada': 1}, {'familia-doce': 'snorunt', 'quantidade-doce': 2}),
+    mission('natal-raid', 'Reunião de Natal', 'Participar de 1 raid', 1, 1, 'rewarded',
+      {'grande-bola': 2, 'fruta-dourada': 1}, {'familia-doce': 'spheal', 'quantidade-doce': 2})
+  ]);
+  const christmas = present.formatMissions({events: [natal]}, 'evento', '!pk');
+  assert.match(christmas, /1\. ⬜ Neve em Kanto — 1\/3\n   🎯 Capturar 3 Pokémon do tipo Gelo\n   🎁 2 Frambo \+ 4 Poké Bolas \+ 2 Grande Bolas/);
+  assert.match(christmas, /2\. ✅ Presente surpresa — 1\/1\n   🎯 Chocar 1 ovo \(Pokémon entregue\)\n   🎁 1 Frambo Dourada \+ 1 Ultra Bolas \+ 2 doces de uma família do evento/);
+  assert.match(christmas, /3\. 🎁 Reunião de Natal — 1\/1\n   🎯 Participar de 1 raid\n\nResgatar/);
+  assert.match(christmas, /Resgatar: `!pk missoes evento resgatar`/);
+  const virada = event('festival-da-virada-2026-2027', 'Festival da Virada', [
+    mission('virada-evolucao', 'Nova jornada', 'Evoluir 1 Pokémon pelo comando de evolução', 0, 1, 'available',
+      {'grande-bola': 2, 'pedra-trovao': 1}),
+    mission('virada-tipos', 'Novos horizontes', 'Capturar 3 tipos diferentes de Pokémon', 2, 3, 'in_progress',
+      {pokebola: 4, 'grande-bola': 2}, {'familia-doce': 'pikachu', 'quantidade-doce': 2}),
+    mission('virada-raid', 'Festa em equipe', 'Participar de 1 raid', 1, 1, 'completed',
+      {'ultra-bola': 1}, {'familia-doce': 'voltorb', 'quantidade-doce': 2})
+  ]);
+  const newYear = present.formatMissions({events: [virada]}, 'eventos', '!pk');
+  assert.match(newYear, /1\. ⬜ Nova jornada — 0\/1\n   🎯 Evoluir 1 Pokémon pelo comando de evolução/);
+  assert.match(newYear, /2\. ⬜ Novos horizontes — 2\/3\n   🎯 Capturar 3 tipos diferentes de Pokémon/);
+  assert.match(newYear, /3\. ✅ Festa em equipe — 1\/1\n   🎯 Participar de 1 raid/);
+});
+
+test('missões de outros eventos toleram objetivo ausente, repetido ou usado como título', () => {
+  const output = present.formatMissions({events: [{status: 'active', nome: 'Outro evento', missions: [
+    {id: 'legacy', objetivo: 'Capturar Pokémon', meta: 4, progresso: 1, estado: 'in_progress'},
+    {id: 'only-name', nome: 'Explorador', meta: 3, estado: 'available'},
+    {id: 'blank', nome: 'Preparação', objetivo: '   ', meta: 1, estado: 'available'},
+    {id: 'duplicate', nome: 'Ganhar batalhas', objetivo: ' Ganhar batalhas ', meta: 2, progresso: 2, estado: 'completed'},
+    {id: 'fallback', meta: 1},
+    {id: 'ordinary', nome: 'Caçador', objetivo: 'Vencer 2 raids', meta: 2, estado: 'available'},
+    {id: 'blank-name', nome: '   ', objetivo: 'Chocar ovos', meta: 1},
+  ]}]}, 'evento');
+  assert.match(output, /1\. ⬜ Capturar Pokémon — 1\/4/);
+  assert.match(output, /2\. ⬜ Explorador — 0\/3/);
+  assert.match(output, /3\. ⬜ Preparação — 0\/1/);
+  assert.match(output, /4\. ✅ Ganhar batalhas — 2\/2/);
+  assert.match(output, /5\. ⬜ fallback — 0\/1/);
+  assert.match(output, /6\. ⬜ Caçador — 0\/2\n   🎯 Vencer 2 raids/);
+  assert.match(output, /7\. ⬜ Chocar ovos — 0\/1/);
+  assert.deepEqual(output.split('\n').filter(line => line.startsWith('   🎯')), ['   🎯 Vencer 2 raids']);
+});
