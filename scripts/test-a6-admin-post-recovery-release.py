@@ -1882,6 +1882,148 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         with self.assertRaisesRegex(baseline.BaselineError,"archive_integrity_mismatch"):
             baseline.verify_active_baseline(**verify_args)
 
+    def test_normal_success_reseal_chains_recovery_and_next_normal_deploy(self):
+        from a6_supervised_deploy import SUPERVISED_STEPS
+        from a6_production_deploy import shutdown_state
+        common, old_window, old_journal, write_journal, _, _ = self._completed_fixture()
+        host=self.host
+        baseline.reseal_baseline(authorization=baseline.COMPLETED_AUTHORIZATION,completed_window=old_window,**common)
+        history={old_window:(old_journal["postV3"]["plan"],old_journal["postV3"]["proof"],old_journal["postV3"]["liveGate"])}
+        def historical_reader(path):
+            window=Path(path).parent.name
+            return history[window][1 if Path(path).name=="post-v3-proof.json" else 2]
+        def root_view(window):
+            # Only the current root live gate is valid for current IDs.
+            self.assertEqual(history[window][2]["containers"],
+                             {role:next(d["Id"] for d in host.containers.values()
+                                 if d["Name"]=="/odisseu-a6-"+role) for role in ("node","jvm")})
+            return history[window]
+        def next_deploy(window, version, revision, digests, identities, day):
+            prior=json.loads(host.active_baseline.read_bytes())
+            old=prior["state"]
+            for d in host.containers.values():
+                if d["Name"].endswith("-previous"):
+                    d["Name"]+="-historical-"+d["Id"][:8]
+            drained=[];events=[];containers={}
+            for role in ("node","jvm"):
+                d=host.containers[old[role]["containerId"]]
+                drained.append({"Name":d["Name"],"Id":d["Id"],"Image":d["Image"]})
+                new=copy.deepcopy(d); new["Id"]=identities[role];new["Image"]=digests[role]
+                new["Config"]["Labels"]["org.opencontainers.image.revision"]=revision
+                new["State"].update(StartedAt=f"2026-12-{day}T{'08' if role=='jvm' else '09'}:00:00Z")
+                host.containers[new["Id"]]=new
+                host.images[digests[role]]={"Id":digests[role],"Architecture":"amd64",
+                    "Config":{"Labels":{"org.opencontainers.image.revision":revision}}}
+                containers[role]=new["Id"]
+                d["Name"]+="-previous";d["Created"]="2026-12-20T00:00:00Z"
+                d["HostConfig"]["RestartPolicy"]["Name"]="no"
+                d["State"].update(Running=False,Status="exited",Pid=0,ExitCode=0 if role=="node" else 143,
+                    FinishedAt=f"2026-12-{day}T{'07:00' if role=='jvm' else '08:30'}:00Z",
+                    Health={"Status":"unhealthy"})
+                events.append({"kind":"done","voluntaryExit":True,"service":role,
+                               "exit":shutdown_state(host.runner,["docker"],d["Id"])})
+            host.bot_version=version
+            plan={"protocol":"POST_V3_UPGRADE","windowId":window,"imageSha":revision,
+                  "nodeDigest":digests["node"],"jvmDigest":digests["jvm"],"rollbackSha":old["node"]["revision"],
+                  "rollbackNodeDigest":old["node"]["imageDigest"],"rollbackJvmDigest":old["jvm"]["imageDigest"],
+                  "auditCodeSha256":"a"*64,"system":"synthetic","database":"synthetic"}
+            audit={"status":"PASS","blocked":0,"fullSha256":"b"*64,
+                   **{k:1 for k in post_backup.COUNTS},**{k:True for k in post_backup.CHECKS}}
+            proof=post_backup._proof_payload(plan,{"manifestSha256":"c"*64},audit)
+            proof["proofSha256"]=post_backup.digest(proof)
+            gate={"windowId":window,"proofSha256":proof["proofSha256"],"planSha256":post_backup.digest(plan),
+                  "containers":containers,"verified":True}
+            gate["gateSha256"]=post_backup.digest(gate)
+            journal={"version":1,"windowId":window,"deployComplete":True,"holdRestored":True,
+                     "datomicRestored":False,"pending":None,"blocked":[],"next":None,"lastCompleted":"validate_game",
+                     "steps":list(SUPERVISED_STEPS),"phase":"PREPARATION","phaseHistory":["PREPARATION"],
+                     "vmHostname":old["vm"]["hostname"],"binding":{"vmHostname":old["vm"]["hostname"],
+                      "destination":"/var/backups/odisseu-a6/"+window+"/data","v3Protocol":"POST_V3_UPGRADE",
+                      "imageSha":revision,"nodeDigest":digests["node"],"jvmDigest":digests["jvm"]},
+                     "postV3":{"plan":plan,"proof":proof,"liveGate":gate,"gateVerified":True,"resumeAttempted":True,
+                               "drained":{"documents":drained},"live":{}},"events":events}
+            history[window]=(plan,proof,gate)
+            write_journal(journal)
+            return journal
+        with patch.object(baseline,"_root_completed_gate",side_effect=root_view), \
+             patch.object(post_backup,"plan",side_effect=lambda w:history[w][0]), \
+             patch.object(post_backup,"_read",side_effect=historical_reader):
+            w="gha-23456"
+            journal=next_deploy(w,"0.24.0","7"*40,{"node":"sha256:"+"7"*64,"jvm":"sha256:"+"8"*64},
+                                {"node":"7"*64,"jvm":"8"*64},23)
+            prior=host.active_baseline.read_bytes()
+            auth={"authorization":baseline.NORMAL_SUCCESS_AUTHORIZATION,"normal_success_window":w,
+                  "expected_normal_predecessor":json.loads(prior)["baselineSha256"],"expected_normal_candidate":"7"*40,
+                  "expected_normal_checkpoint":baseline.sha256_bytes((host.window_state/"a6-window-checkpoint.json").read_bytes()),
+                  **common}
+            for key in ("expected_normal_predecessor","expected_normal_candidate","expected_normal_checkpoint"):
+                bad={**auth,key:"0"*len(auth[key])}
+                with self.assertRaisesRegex(baseline.BaselineError,"baseline_success_expected_binding_mismatch"):
+                    baseline.reseal_baseline(**bad)
+            host.hold="false"
+            with self.assertRaisesRegex(baseline.BaselineError,"baseline_hold_not_protected"):
+                baseline.reseal_baseline(**auth)
+            host.hold="true"
+            for change in (lambda j:j.update(deployComplete=False),lambda j:j.update(pending={"op":"x"}),
+                           lambda j:j["postV3"].update(jvmMemoryRecovery={}),lambda j:j.update(steps=j["steps"][:-1]),
+                           lambda j:j["events"].pop()):
+                invalid=copy.deepcopy(journal);change(invalid);write_journal(invalid)
+                bad_auth={**auth,"expected_normal_checkpoint":baseline.sha256_bytes((host.window_state/"a6-window-checkpoint.json").read_bytes())}
+                with self.assertRaises(baseline.BaselineError): baseline.reseal_baseline(**bad_auth)
+                self.assertEqual(host.active_baseline.read_bytes(),prior)
+            write_journal(journal)
+            old_gate=history[old_window][2]
+            old_hash=old_gate["gateSha256"]
+            old_gate["gateSha256"]="d"*64
+            with self.assertRaisesRegex(baseline.BaselineError,"baseline_success_history_root_binding_invalid"):
+                baseline.reseal_baseline(**auth)
+            old_gate["gateSha256"]=old_hash
+            self.assertEqual(host.active_baseline.read_bytes(),prior)
+            new_gate=history[w][2]
+            new_hash=new_gate["gateSha256"]
+            new_gate["gateSha256"]="e"*64
+            with self.assertRaisesRegex(baseline.BaselineError,"baseline_completed_live_gate_mismatch"):
+                baseline.reseal_baseline(**auth)
+            new_gate["gateSha256"]=new_hash
+            self.assertEqual(host.active_baseline.read_bytes(),prior)
+            # Simulate a failure after the immutable archive has been published:
+            # the active baseline stays old, resumable only with the same guards.
+            original_write=baseline._write_once_root
+            def archive_then_hold(path,*args,**kwargs):
+                original_write(path,*args,**kwargs)
+                if Path(path).name.startswith("baseline-completed-"):
+                    host.hold="false"
+            with patch.object(baseline,"_write_once_root",side_effect=archive_then_hold):
+                with self.assertRaises(baseline.BaselineError): baseline.reseal_baseline(**auth)
+            self.assertEqual(host.active_baseline.read_bytes(),prior)
+            host.hold="true"
+            result=baseline.reseal_baseline(**auth)
+            self.assertEqual(result["botVersion"],"0.24.0")
+            active=host.active_baseline.read_bytes()
+            self.assertEqual(json.loads(active)["state"]["provenance"]["kind"],baseline.NORMAL_SUCCESS)
+            self.assertEqual(Path(json.loads(active)["previousBaselinePath"]).read_bytes(),prior)
+            verify_args={k:v for k,v in common.items() if k!="window_state"}
+            self.assertTrue(baseline.verify_active_baseline(**verify_args)["verified"])
+            self.assertTrue(baseline.reseal_baseline(**auth)["idempotent"])
+            self.assertEqual(host.active_baseline.read_bytes(),active)
+            # The next deployment may succeed through the same typed route;
+            # historical proof verification cannot call old LIVE checks.
+            w2="gha-34567"
+            next_deploy(w2,"0.24.1","9"*40,{"node":"sha256:"+"9"*64,"jvm":"sha256:"+"a"*64},
+                        {"node":"9"*64,"jvm":"a"*64},24)
+            result=baseline.reseal_baseline(authorization=baseline.NORMAL_SUCCESS_AUTHORIZATION,
+                                            normal_success_window=w2,expected_normal_predecessor=json.loads(active)["baselineSha256"],
+                                            expected_normal_candidate="9"*40,
+                                            expected_normal_checkpoint=baseline.sha256_bytes((host.window_state/"a6-window-checkpoint.json").read_bytes()),
+                                            **common)
+            self.assertEqual(result["botVersion"],"0.24.1")
+            self.assertTrue(baseline.verify_active_baseline(**verify_args)["verified"])
+            self.assertEqual(host.mutating_commands,[])
+            sealed=json.loads(host.active_baseline.read_bytes())
+            archived=Path(sealed["previousBaselinePath"])
+            archived.write_bytes(archived.read_bytes()+b" ")
+            with self.assertRaises(baseline.BaselineError): baseline.verify_active_baseline(**verify_args)
+
     def test_completed_reconciliation_adversarial_no_write(self):
         common, window, journal, write_journal, prior, receipt = self._completed_fixture()
         auth = {"authorization":baseline.COMPLETED_AUTHORIZATION, "completed_window":window, **common}
