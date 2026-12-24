@@ -1986,6 +1986,12 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
 
 
     def test_failed_deploy_reseal_preserves_snapshot_chain_and_checks_retry(self):
+        self._failed_deploy_reseal_check(False)
+
+    def test_failed_deploy_reseal_exact_approved_announcement_transition(self):
+        self._failed_deploy_reseal_check(True)
+
+    def _failed_deploy_reseal_check(self, transition):
         common,window,journal,write_journal,prior,receipt=self._completed_fixture()
         baseline.reseal_baseline(authorization=baseline.COMPLETED_AUTHORIZATION,completed_window=window,**common)
         recovered=json.loads(self.host.active_baseline.read_bytes())
@@ -2005,6 +2011,47 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         with self.assertRaisesRegex(baseline.BaselineError,"live_state_diverged"):
             baseline.verify_active_baseline(**verify_args)
         failed="gha-6612345"
+        if transition:
+            # Independent synthetic root-enrolled before/after and exact official
+            # candidate plan. Fixture pins are deliberately not real group IDs.
+            old_doc = copy.deepcopy(self.host.panel_doc)
+            new_doc = copy.deepcopy(old_doc)
+            candidate = "a"*40
+            new_doc["imageSha"] = candidate
+            new_doc["approvalMessageId"] = "fixture-approved-0240"
+            new_doc["groups"] = old_doc["groups"][:8]
+            text = "Fixture announcement 0.24.0"
+            content = hashlib.sha256(text.encode()).hexdigest()
+            preview = hashlib.sha256(json.dumps(["all-active-groups","0.24.0",content,text],
+                separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+            new_doc["announcement"]["release"] = {"version":"0.24.0","approvedText":text,"contentHash":content}
+            new_doc["expectedPreview"] = preview
+            web_window = "odisseu-v0240-fixture"
+            paths = {"old":self.host.release_dir/"prior-announcement.json","new":self.host.panel_config,
+                     "plan":self.host.release_dir/"plan.json","launcher":self.host.release_dir/"official-window.sh",
+                     "preflight":self.host.release_dir/"official-preflight.sh"}
+            files = {"old":json.dumps(old_doc).encode(),"new":json.dumps(new_doc).encode(),
+                     "launcher":f'export A6_RELEASE_ANNOUNCEMENT_PREVIEW="{preview}"\n'.encode(),
+                     "preflight":f'approved_panel("{web_window}", "{candidate}", "{preview}")\n'.encode()}
+            plan = {"window":web_window,"sha":candidate,"node":"a"*64,"jvm":"b"*64,
+                    "rollbackNode":NODE_0231_DIGEST.removeprefix("sha256:"),
+                    "rollbackJvm":JVM_0231_DIGEST.removeprefix("sha256:"),
+                    "launcherSha256":baseline.sha256_bytes(files["launcher"]),
+                    "preflightSha256":baseline.sha256_bytes(files["preflight"]),"validUntil":1798152954}
+            files["plan"] = baseline.canonical_bytes(plan)
+            for k,p in paths.items():
+                p.write_bytes(files[k]);os.chmod(p,0o600)
+            pins = {"window":failed,"priorSeal":before["baselineSha256"],"candidate":candidate,
+                    "oldSha":REV_0231,"webWindow":web_window,"oldPreview":old_doc["expectedPreview"],
+                    "newPreview":preview,"oldCount":10,"newCount":8,"oldVersion":"0.23.1","newVersion":"0.24.0",
+                    "oldApprovalSha256":baseline.sha256_bytes(old_doc["approvalMessageId"].encode()),
+                    "newApprovalSha256":baseline.sha256_bytes(new_doc["approvalMessageId"].encode()),
+                    "oldContent":old_doc["announcement"]["release"]["contentHash"],"newContent":content,
+                    "rootPlanSha256":"d"*64,"rootPlanFileSha256":"e"*64,
+                    "fileHashes":{k:baseline.sha256_bytes(v) for k,v in files.items()}}
+            for patcher in (patch.object(baseline,"_DEPLOY_ABORT_0240",pins),
+                            patch.object(baseline,"_DEPLOY_ABORT_0240_FILES",paths)):
+                patcher.start();self.addCleanup(patcher.stop)
         active_j=self.host.window_state/"a6-window-checkpoint.json"
         retired=self.host.window_state/("a6-window-"+failed+".aborted-before-cutover.json")
         # No root reseal before the existing official operator closure.
@@ -2014,12 +2061,56 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         active_j.unlink(); retired.write_bytes(b'{"abortedBeforeCutover":true}')
         os.chmod(retired,0o600)
         def proof(w,p,l,raw,**kw):
-            return {"deployWindow":w,"priorBaselineSha256":p["baselineSha256"],
+            result = {"deployWindow":w,"priorBaselineSha256":p["baselineSha256"],
                 "liveContainers":p["state"]["provenance"]["liveContainers"],
                 "journalSha256":baseline.sha256_bytes(raw),"planSha256":"d"*64,"planFileSha256":"e"*64,
                 "intentSha256":"f"*64,"manifestSha256":"1"*64,"backupAttestationSha256":"2"*64,
                 "stoppedAt":"2026-12-24T03:16:50.42745407Z","reopenedAt":l["jvm"]["startedAt"],
                 "snapshotAuthority":False,"deployAuthority":False,"deploymentCompleted":False}
+            if kw.get("announcement") is not None:
+                result["announcementTransition"] = kw["announcement"]
+            return baseline._check_deploy_abort_evidence(w,p,l,result, announcement=kw.get("announcement"))
+        if transition:
+            # Direct generic admission remains immutable. Same-count audience
+            # replacement, arbitrary preview, rewritten bytes, stale plan and
+            # untrusted archive permissions/bytes fail before any active write.
+            def reseal():
+                return baseline.reseal_completed_after_aborted_deploy(authorization=token,deploy_window=failed,**args)
+            live = baseline.observe_validated_state(expected_topology="canonical",**verify_args)
+            with self.assertRaisesRegex(baseline.BaselineError,"live_binding_mismatch"):
+                baseline._snapshot_reopened_state(before,live)
+            with self.assertRaisesRegex(baseline.BaselineError,"announcement_unverified"):
+                baseline._deploy_abort_announcement_transition("gha-999",before,live,archive_dir=self.host.archive_baselines)
+            with self.assertRaisesRegex(baseline.BaselineError,"announcement_unverified"):
+                baseline._deploy_abort_announcement_transition(failed,before,
+                    {**live,"approvedAnnouncement":before["state"]["approvedAnnouncement"]},
+                    archive_dir=self.host.archive_baselines)
+            for key in ("old","new","plan","launcher","preflight"):
+                paths[key].write_bytes(files[key]+b" ")
+                with self.assertRaisesRegex(baseline.BaselineError,"announcement_unverified"):
+                    reseal()
+                self.assertEqual(self.host.active_baseline.read_bytes(),original)
+                paths[key].write_bytes(files[key])
+            # Even if the candidate bytes were newly pinned in a fixture,
+            # same-count disallowed groups cannot pass the independent set test.
+            disallowed=copy.deepcopy(new_doc);disallowed["groups"][-1]="99999999999999999@g.us"
+            raw=json.dumps(disallowed).encode();paths["new"].write_bytes(raw)
+            with patch.dict(pins["fileHashes"],{"new":baseline.sha256_bytes(raw)}):
+                with self.assertRaisesRegex(baseline.BaselineError,"announcement_unverified"):
+                    reseal()
+            paths["new"].write_bytes(files["new"])
+            os.chmod(paths["new"],0o644)
+            with self.assertRaisesRegex(baseline.BaselineError,"announcement_unverified"):
+                reseal()
+            os.chmod(paths["new"],0o600)
+            linked=paths["new"].with_name("duplicate-hardlink");os.link(paths["new"],linked)
+            with self.assertRaisesRegex(baseline.BaselineError,"announcement_unverified"):
+                reseal()
+            linked.unlink()
+            drift=copy.deepcopy(live);drift["node"]["imageDigest"]="sha256:"+"0"*64
+            transition_ev,_=baseline._deploy_abort_announcement_transition(failed,before,live,archive_dir=self.host.archive_baselines)
+            with self.assertRaisesRegex(baseline.BaselineError,"live_binding_mismatch"):
+                baseline._deploy_abort_reopened_state(before,drift,transition_ev)
         with patch.object(baseline,"_deploy_abort_root_evidence",side_effect=proof):
             with self.assertRaisesRegex(baseline.BaselineError,"not_authorized"):
                 baseline.reseal_completed_after_aborted_deploy(authorization=token+"x",deploy_window=failed,**args)
@@ -2044,6 +2135,32 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             check=baseline.verify_active_baseline(**verify_args)
             self.assertTrue(check["verified"])
             self.assertFalse(check["completedDeployAbortedReopen"]["evidence"]["snapshotAuthority"])
+            if transition:
+                ev=check["completedDeployAbortedReopen"]["evidence"]["announcementTransition"]
+                self.assertTrue(ev["audienceStrictSubset"]);self.assertFalse(ev["publicationAuthority"])
+                self.assertFalse(any(g in json.dumps(ev) for g in old_doc["groups"]))
+                proof_record=copy.deepcopy(check["completedDeployAbortedReopen"]["evidence"])
+                proof_record["planSha256"]="0"*64
+                with self.assertRaisesRegex(baseline.BaselineError,"evidence_invalid"):
+                    baseline._check_deploy_abort_evidence(failed,before,live,proof_record,announcement=ev)
+                proof_record=copy.deepcopy(check["completedDeployAbortedReopen"]["evidence"])
+                proof_record["announcementTransition"]["publicationAuthority"]=True
+                with self.assertRaisesRegex(baseline.BaselineError,"evidence_invalid"):
+                    baseline._check_deploy_abort_evidence(failed,before,live,proof_record,announcement=ev)
+                archived=baseline._announcement_abort_archive_paths(self.host.archive_baselines)
+                self.assertTrue(all(archived[k].read_bytes()==files[k] and
+                                    archived[k].stat().st_mode & 0o777 == 0o600 for k in files))
+                for key in archived:
+                    archived[key].write_bytes(files[key]+b" ")
+                    with self.assertRaisesRegex(baseline.BaselineError,"announcement_unverified"):
+                        baseline.verify_active_baseline(**verify_args)
+                    archived[key].write_bytes(files[key])
+                paths["new"].write_bytes(json.dumps(disallowed).encode())
+                with self.assertRaisesRegex(baseline.BaselineError,"announcement_unverified"):
+                    baseline.verify_active_baseline(**verify_args)
+                paths["new"].write_bytes(files["new"])
+                self.assertTrue(baseline.verify_active_baseline(**verify_args)["verified"])
+                self.assertEqual(self.host.active_baseline.read_bytes(),after)
             # Integration: the actual new seal/archived journal is consumed by
             # the independent direct retry producer, never interpreted as success.
             import a6_panel_lineage_attestation as producer

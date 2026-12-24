@@ -61,6 +61,42 @@ COMPLETED_AUTHORIZATION = "autorizar-reconciliar-recuperacao-concluida-a6"
 COMPLETED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-apos-snapshot-comprovado-a6"
 COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-reabertura-snapshot-abortado-a6"
 COMPLETED_ABORTED_DEPLOY_AUTHORIZATION = "autorizar-resselar-deploy-abortado-a6"
+# Incident-only admission: frozen, independently observed root records. These
+# pins authorize no publication and cannot be selected by CLI/environment input.
+# The original baseline binds the old preview/count, not the group IDs; exact
+# root backup and enrollment file hashes are therefore indispensable.
+_DEPLOY_ABORT_0240 = {
+    "window": "gha-51498475596",
+    "priorSeal": "86a516013ac6ef6062ec4aff90879f08abec21b5ade3f70e08289107c81d1112",
+    "candidate": "dac036b03ea58c018cc403747e5c3c32699d7034",
+    "oldSha": "125306c26929a8bf8fb918f78955aabba80f7041",
+    "webWindow": "odisseu-v0240-dac036b0-20261224",
+    "oldPreview": "9b5dce2f39d36f95b76b0a076919f03a94644318c59301c56dc6c93f7cc157aa",
+    "newPreview": "7ddba99d74488e155f198654717cff23b401f3460d580f751d7c66c64cd571f9",
+    "oldCount": 10, "newCount": 8,
+    "oldVersion": "0.23.1", "newVersion": "0.24.0",
+    "oldApprovalSha256": "fa8267f75885e02bcf86b796b6aa8a3e1258d2355e70c2aa36504324a999c3d5",
+    "newApprovalSha256": "79ff36ae05afe041b17fc2d6d8845b45c5b965224b9312ad840dfdf61b0c8f91",
+    "oldContent": "7384cb660227bae9ea6e1b11fb2bc9969588c6380ef18b7a33fee254b44e6867",
+    "newContent": "b71fc2d651f0364e1002248e62637a5c13f55a24b5fa2b63544b4020c92b3ea0",
+    "rootPlanSha256": "0e483d5316ecc8c4fa288d2c05dee8b71200844310a6ca1578aec728e5a78734",
+    "rootPlanFileSha256": "7dab13bba5f8999dbc999164bd360d0367172d032cff21e3a50a050d3268c083",
+    "fileHashes": {
+        "old": "66d1d2ba4b08fc2b5f43f555c0f37a6ecadc2faa06c367c964bd3a0fca6b9800",
+        "new": "c64e7152c00f372e5e2300644a72775ebe862932c6ee310be83abec037996643",
+        "plan": "6c420e1fa225e704c1f4978ba00a961cd9f3e1c2eabbe3a341cd84ca520d8c89",
+        "launcher": "4bc28bd7534c77441253149c6a2199451f4a7c7b47b76e185f700e1f1cbff6de",
+        "preflight": "5f711acb58069cb7cd742041789c6cebc98a5e229c13b4314d7215ec7418de03",
+    },
+}
+_DEPLOY_ABORT_0240_FILES = {
+    "old": Path("/root/odisseu-panel-approved-announcement-before-0240-66d1d2ba4b08.json"),
+    "new": Path("/etc/odisseu-web-deploy/release/panel-approved-announcement.json"),
+    "plan": Path("/etc/odisseu-web-deploy/release/plan.json"),
+    "launcher": Path("/etc/odisseu-web-deploy/release/official-window.sh"),
+    "preflight": Path("/etc/odisseu-web-deploy/release/official-preflight.sh"),
+}
+
 IDLE_ATTEMPTS = 6
 IDLE_DELAY_SECONDS = 1.0
 HISTORICAL_ORIGIN = Path("/etc/odisseu-a6/official-operational-baseline-e9403a0.json")
@@ -810,17 +846,21 @@ def _existing_completed_context(active_path: Path, archive_dir: Path, origin_pat
               and parent.get("state", {}).get("provenance") == provenance,
               "baseline_completed_snapshot_archive_invalid")
         _verify_completed_origin(parent, origin_path)
-        _snapshot_reopened_state(parent, recovery_seal["state"])
         if failed_deploy is not None:
             _need(type(record) is dict and set(record) == {"deployWindow","evidence"}
                   and re.fullmatch(r"gha-[1-9][0-9]{0,19}",str(record["deployWindow"]))
                   and parent.get("completedSnapshotReopen") is not None,
                   "baseline_completed_deploy_abort_archive_invalid")
-            evidence = _check_deploy_abort_evidence(record["deployWindow"],parent,recovery_seal["state"],record["evidence"])
+            announcement, _ = _deploy_abort_announcement_transition(record["deployWindow"], parent,
+                recovery_seal["state"], archive_dir=archive_dir, historical=True)
+            _deploy_abort_reopened_state(parent, recovery_seal["state"], announcement)
+            evidence = _check_deploy_abort_evidence(record["deployWindow"],parent,recovery_seal["state"],
+                record["evidence"], announcement=announcement)
             _need(sha256_bytes(_private_root_file(Path(archive_dir) / ("deploy-abort-journal-" +
                   evidence["journalSha256"] + ".json"), 524_288)) == evidence["journalSha256"],
                   "baseline_completed_deploy_abort_archive_invalid")
         else:
+            _snapshot_reopened_state(parent, recovery_seal["state"])
             _need(type(record) is dict and set(record) == {"snapshotWindow","evidence"}
                   and re.fullmatch(r"cold-[A-Za-z0-9_-]{1,58}",str(record["snapshotWindow"])),
                   "baseline_completed_snapshot_archive_invalid")
@@ -1489,7 +1529,95 @@ _DEPLOY_ABORT_JOURNAL_KEYS = {"version","windowId","vmHostname","binding","phase
     "pending","lastCompleted","next","steps","deployComplete","blocked","events","updatedAt",
     "holdReleased","holdRestored","datomicRestored","postV3","abortedBeforeCutover"}
 
-def _check_deploy_abort_evidence(window, prior, live, evidence):
+def _announcement_abort_archive_paths(archive_dir):
+    return {key: Path(archive_dir) / ("deploy-abort-announcement-" + key + "-" + digest)
+            for key, digest in _DEPLOY_ABORT_0240["fileHashes"].items()}
+
+
+def _deploy_abort_announcement_transition(window, prior, live, *, archive_dir, historical=False):
+    """Verify the exact already-enrolled 0.24.0 transition, never send or admit
+    another candidate. Only group counts/hashes enter the public baseline.
+    The private archived root enrollment bytes prove the recipient set, not
+    current delivery eligibility (the normal announcer still checks opt-outs).
+    """
+    from a6_release_announcement import approved_panel
+    from a6_operational_window import _unique_pairs
+    pins = _DEPLOY_ABORT_0240
+    reason = "baseline_completed_deploy_abort_announcement_unverified"
+    old = prior["state"]["approvedAnnouncement"]
+    new = live["approvedAnnouncement"]
+    if old == new and window != pins["window"] and prior["baselineSha256"] != pins["priorSeal"]:
+        return None, {}
+    _need(window == pins["window"] and prior["baselineSha256"] == pins["priorSeal"]
+          and old == {"enrolled": True, "groupCount": pins["oldCount"], "expectedPreview": pins["oldPreview"]}
+          and new == {"enrolled": True, "groupCount": pins["newCount"], "expectedPreview": pins["newPreview"]}
+          and prior["state"]["botVersion"] == live["botVersion"] == pins["oldVersion"]
+          and prior["state"]["node"]["revision"] == prior["state"]["jvm"]["revision"] == pins["oldSha"],
+          reason)
+    paths = _announcement_abort_archive_paths(archive_dir) if historical else _DEPLOY_ABORT_0240_FILES
+    def read():
+        result = {}
+        for key, path in paths.items():
+            st = path.lstat()
+            _need(st.st_nlink == 1 and stat.S_ISREG(st.st_mode) and not (st.st_mode & 0o007)
+                  and (not historical or stat.S_IMODE(st.st_mode) == 0o600), reason)
+            raw = _private_root_file(path, 65_536)
+            _need(sha256_bytes(raw) == pins["fileHashes"][key], reason)
+            result[key] = raw
+        return result
+    try:
+        before = read()
+        old_doc = approved_panel(pins["webWindow"], pins["oldSha"], pins["oldPreview"], panel_path=paths["old"])
+        new_doc = approved_panel(pins["webWindow"], pins["candidate"], pins["newPreview"], panel_path=paths["new"])
+        _need(sha256_bytes(old_doc["approvalMessageId"].encode("utf-8")) == pins["oldApprovalSha256"]
+              and sha256_bytes(new_doc["approvalMessageId"].encode("utf-8")) == pins["newApprovalSha256"]
+              and old_doc["approvalMessageId"] != new_doc["approvalMessageId"]
+              and old_doc["announcement"]["release"]["version"] == pins["oldVersion"]
+              and new_doc["announcement"]["release"]["version"] == pins["newVersion"]
+              and old_doc["announcement"]["release"]["contentHash"] == pins["oldContent"]
+              and new_doc["announcement"]["release"]["contentHash"] == pins["newContent"]
+              and len(old_doc["groups"]) == pins["oldCount"]
+              and len(new_doc["groups"]) == pins["newCount"]
+              and set(new_doc["groups"]) < set(old_doc["groups"]), reason)
+        plan = json.loads(before["plan"], object_pairs_hook=_unique_pairs)
+        _need(set(plan) == {"window","sha","node","jvm","rollbackNode","rollbackJvm",
+                            "launcherSha256","preflightSha256","validUntil"}
+              and plan["window"] == pins["webWindow"] and plan["sha"] == pins["candidate"]
+              and plan["rollbackNode"] == prior["state"]["node"]["imageDigest"].removeprefix("sha256:")
+              and plan["rollbackJvm"] == prior["state"]["jvm"]["imageDigest"].removeprefix("sha256:")
+              and all(HEX64.fullmatch(plan[k]) for k in ("node","jvm","rollbackNode","rollbackJvm"))
+              and plan["node"] != plan["rollbackNode"] and plan["jvm"] != plan["rollbackJvm"]
+              and plan["launcherSha256"] == pins["fileHashes"]["launcher"]
+              and plan["preflightSha256"] == pins["fileHashes"]["preflight"]
+              and type(plan["validUntil"]) is int
+              and _docker_timestamp(live["jvm"]["startedAt"])[0] < plan["validUntil"]
+              and ('export A6_RELEASE_ANNOUNCEMENT_PREVIEW="'+pins["newPreview"]+'"').encode() in before["launcher"]
+              and ('approved_panel("'+pins["webWindow"]+'", "'+pins["candidate"]+'", "'+pins["newPreview"]+'")').encode() in before["preflight"]
+              and read() == before, reason)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise BaselineError(reason) from exc
+    evidence = {"kind":"approved-0240-incident-v1", "before":old, "after":new,
+                "candidateSha":pins["candidate"], "webWindow":pins["webWindow"],
+                "candidateNodeDigest":"sha256:"+plan["node"], "candidateJvmDigest":"sha256:"+plan["jvm"],
+                "rootPlanSha256":pins["rootPlanSha256"], "fileHashes":dict(pins["fileHashes"]),
+                "audienceStrictSubset":True, "publicationAuthority":False}
+    return evidence, before
+
+
+def _deploy_abort_reopened_state(prior, live, announcement):
+    if announcement is None:
+        _snapshot_reopened_state(prior, live)
+    else:
+        _need(announcement["before"] == prior["state"]["approvedAnnouncement"]
+              and announcement["after"] == live["approvedAnnouncement"],
+              "baseline_completed_deploy_abort_announcement_unverified")
+        # Only after the private exact announcement evidence was independently
+        # verified, pass the original announcement field to the unchanged
+        # generic validator. Every other runtime/persistence invariant remains.
+        _snapshot_reopened_state(prior, {**live, "approvedAnnouncement": announcement["before"]})
+
+
+def _check_deploy_abort_evidence(window, prior, live, evidence, *, announcement=None):
     fields = {"deployWindow","priorBaselineSha256","liveContainers","journalSha256",
               "planSha256","planFileSha256","intentSha256","manifestSha256","backupAttestationSha256",
               "stoppedAt","reopenedAt","snapshotAuthority","deployAuthority","deploymentCompleted"}
@@ -1498,6 +1626,11 @@ def _check_deploy_abort_evidence(window, prior, live, evidence):
                 "stoppedAt":evidence.get("stoppedAt") if isinstance(evidence,dict) else None,
                 "reopenedAt":live["jvm"]["startedAt"],"snapshotAuthority":False,
                 "deployAuthority":False,"deploymentCompleted":False}
+    if announcement is not None:
+        fields.add("announcementTransition")
+        expected["announcementTransition"] = announcement
+        expected["planSha256"] = _DEPLOY_ABORT_0240["rootPlanSha256"]
+        expected["planFileSha256"] = _DEPLOY_ABORT_0240["rootPlanFileSha256"]
     _need(type(evidence) is dict and set(evidence)==fields and
           all(evidence.get(k)==v for k,v in expected.items()) and
           all(evidence.get(k) is False for k in ("snapshotAuthority","deployAuthority","deploymentCompleted")) and
@@ -1584,7 +1717,7 @@ def _deploy_abort_journal(raw, window, prior, live, plan, actual_jvm, times):
           "baseline_completed_deploy_abort_timestamp_invalid")
     return exited["finishedAt"]
 
-def _deploy_abort_root_evidence(window, prior, live, raw, *, runner=None):
+def _deploy_abort_root_evidence(window, prior, live, raw, *, runner=None, announcement=None):
     import a6_root_backup as admin
     import a6_post_v3_backup as post
     runner=runner or _default_runner
@@ -1600,6 +1733,11 @@ def _deploy_abort_root_evidence(window, prior, live, raw, *, runner=None):
                   for n in ("post-v3-proof.json","post-v3-live-gate.json")),
           "baseline_completed_deploy_abort_root_evidence_invalid")
     plan=post.plan(window)
+    if announcement is not None:
+        _need(plan.get("imageSha")==announcement["candidateSha"]
+              and plan.get("nodeDigest")==announcement["candidateNodeDigest"]
+              and plan.get("jvmDigest")==announcement["candidateJvmDigest"],
+              "baseline_completed_deploy_abort_announcement_unverified")
     verified=post._physical(admin,window,plan)
     it=json.loads(before["intent"][1]); at=json.loads(before["attestation"][1])
     _need(json.loads(before["plan"][1])==plan and it=={"windowId":window,"planSha256":post.digest(plan),
@@ -1628,7 +1766,8 @@ def _deploy_abort_root_evidence(window, prior, live, raw, *, runner=None):
         "planFileSha256":sha256_bytes(before["plan"][1]),"intentSha256":sha256_bytes(before["intent"][1]),
         "manifestSha256":at["manifestSha256"],"backupAttestationSha256":sha256_bytes(before["attestation"][1]),
         "stoppedAt":stopped,"reopenedAt":live["jvm"]["startedAt"],"snapshotAuthority":False,
-        "deployAuthority":False,"deploymentCompleted":False})
+        "deployAuthority":False,"deploymentCompleted":False,
+        **({"announcementTransition": announcement} if announcement is not None else {})}, announcement=announcement)
 
 def reseal_completed_after_aborted_deploy(*, authorization, deploy_window, active_path=ACTIVE_BASELINE,
         archive_dir=ARCHIVE_DIR, origin_path=HISTORICAL_ORIGIN, window_state=WINDOW_STATE, guard_dir=GUARD,
@@ -1679,11 +1818,15 @@ def reseal_completed_after_aborted_deploy(*, authorization, deploy_window, activ
         def observe():
             return observe_validated_state(expected_topology="canonical",guard_dir=guard_dir,
                 active_path=active_path,archive_dir=archive_dir,origin_path=origin_path,**observe_kwargs)
-        live=observe();_snapshot_reopened_state(prior,live)
+        live=observe()
+        announcement, announcement_files = _deploy_abort_announcement_transition(deploy_window, prior, live,
+                                                                                  archive_dir=archive_dir)
+        _deploy_abort_reopened_state(prior,live,announcement)
         def root_evidence(observed):
             from a6_production_backup import ProductionBackupError
             try:
-                return _deploy_abort_root_evidence(deploy_window,prior,observed,raw,runner=observe_kwargs.get("runner"))
+                return _deploy_abort_root_evidence(deploy_window,prior,observed,raw,runner=observe_kwargs.get("runner"),
+                                                  announcement=announcement)
             except (ProductionBackupError, DeployError, OSError, ValueError, KeyError, TypeError) as exc:
                 raise BaselineError("baseline_completed_deploy_abort_root_evidence_invalid") from exc
         evidence=root_evidence(live)
@@ -1691,6 +1834,8 @@ def reseal_completed_after_aborted_deploy(*, authorization, deploy_window, activ
         def stable():
             now=observe()
             return (now==live and no_window() and _read_completed_journal(journal,operator_uid)==raw
+                    and _deploy_abort_announcement_transition(deploy_window,prior,now,archive_dir=archive_dir)
+                        == (announcement,announcement_files)
                     and root_evidence(now)==evidence
                     and _private_root_file(active_path)==active_raw and win() and announce()
                     and _hold_protected_now(observe_kwargs.get("hold_reader")) and win() and announce())
@@ -1711,11 +1856,18 @@ def reseal_completed_after_aborted_deploy(*, authorization, deploy_window, activ
               "state":live,"completedDeployAbortedReopen":{"deployWindow":deploy_window,"evidence":evidence}}
         sealed={**body,"baselineSha256":sha256_json(body)}
         _need(stable(),"baseline_completed_deploy_abort_prewrite_drift")
-        for path,contents in ((predecessor,prior_raw),(archive_journal,raw)):
+        private_archives = [(predecessor,prior_raw),(archive_journal,raw)]
+        if announcement is not None:
+            private_archives.extend((_announcement_abort_archive_paths(archive_dir)[key],contents)
+                                    for key,contents in announcement_files.items())
+        for path,contents in private_archives:
             if path.exists():
                 _need(_private_root_file(path,524_288)==contents,"baseline_completed_deploy_abort_archive_invalid")
             else:
                 _write_once_root(path,contents,mode=0o600)
+        if announcement is not None:
+            _need(_deploy_abort_announcement_transition(deploy_window,prior,live,archive_dir=archive_dir,historical=True)
+                    == (announcement,announcement_files),"baseline_completed_deploy_abort_announcement_unverified")
         archive=archive_dir/(f"baseline-deploy-abort-{body['sequence']:04d}-{deploy_window}-{prior_sha[:12]}.json")
         if archive.exists():
             existing=_checked_seal(_private_root_file(archive))
@@ -1725,6 +1877,9 @@ def reseal_completed_after_aborted_deploy(*, authorization, deploy_window, activ
         else:
             _write_once_root(archive,canonical_bytes(sealed),mode=0o644)
         _need(stable(),"baseline_completed_deploy_abort_prewrite_drift")
+        if announcement is not None:
+            _need(_deploy_abort_announcement_transition(deploy_window,prior,live,archive_dir=archive_dir,historical=True)
+                    == (announcement,announcement_files),"baseline_completed_deploy_abort_announcement_unverified")
         _atomic_replace_root(active_path,canonical_bytes(sealed))
         return {"sealed":True,"sequence":sealed["sequence"],"baselineSha256":sealed["baselineSha256"],
                 "deployAuthority":False,"snapshotAuthority":False,"deploymentCompleted":False}
@@ -1776,6 +1931,21 @@ def verify_active_baseline(
     if (sealed_state.get("provenance") or {}).get("kind") == "canonical-completed-recovery-v1":
         _need(live.get("provenance") == sealed_state["provenance"],
               "baseline_completed_sealed_provenance_divergent")
+    transition = (doc.get("completedDeployAbortedReopen") or {}).get("evidence",{}).get("announcementTransition")
+    if transition is not None:
+        # This baseline admits only the exact private approved audience; mere
+        # equality of preview/count cannot detect same-count recipient swaps.
+        # The historical candidate plan remains archived; a new official plan
+        # can be produced independently without changing the approved audience.
+        path = _DEPLOY_ABORT_0240_FILES["new"]
+        try:
+            st = path.lstat()
+            _need(st.st_nlink == 1 and stat.S_ISREG(st.st_mode) and not (st.st_mode & 0o007)
+                  and sha256_bytes(_private_root_file(path,65_536)) == _DEPLOY_ABORT_0240["fileHashes"]["new"]
+                  and live.get("approvedAnnouncement") == transition["after"],
+                  "baseline_completed_deploy_abort_announcement_unverified")
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            raise BaselineError("baseline_completed_deploy_abort_announcement_unverified") from exc
     if need_groups:
         _need((live.get("approvedAnnouncement") or {}).get("groupCount", 0) >= 1,
               "baseline_approved_groups_missing")
