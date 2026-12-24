@@ -7,6 +7,7 @@
             [pokemon.application.trainer :as trainer]
             [pokemon.domain.errors :as err]
             [pokemon.domain.identities :as id]
+            [pokemon.domain.growth :as growth]
             [pokemon.infrastructure.datomic.profile-store :as profile-store]
             [pokemon.infrastructure.datomic.store :as store]))
 
@@ -236,3 +237,30 @@
     (is (= "p2" (:id-pokemon (first col))))
     (is (zero? (:collection-index (first col))))
     (is (= {"pidgey" 1 "rattata" 1} cards))))
+
+
+(deftest professor-use-persiste-xp-espelhado-v3
+  (with-redefs [growth/progressive-enabled? (constantly true)]
+    (let [[s conn] (fresh! "use-xp-v3")
+          ctx0 (boot! s "c" "ash")
+          ctx1 (add! s ctx0 pidgey)
+          ctx (add! s ctx1 (assoc pidgey :id-pokemon "p-target"))
+          sent (profile-store/professor-send! conn (assoc ctx :operation-id "send") 0 1000)
+          _ (profile-store/professor-confirm! conn (assoc ctx :operation-id "confirm") (:token sent) 1001)
+          lookup [:pokemon/id-pokemon "p-target"]
+          pull #(d/pull (d/db conn) '[:pokemon/xp :pokemon/xp-desde-nivel
+                                     :pokemon/xp-total :pokemon/xp-progress-version
+                                     :pokemon/level] lookup)
+          before (pull)
+          used (profile-store/professor-use! conn (assoc ctx :operation-id "use") 0)
+          after (pull)
+          replay (profile-store/professor-use! conn (assoc ctx :operation-id "use") 0)]
+      (is (true? (:used used)))
+      (is (= "progressive-xp-v3" (:pokemon/xp-progress-version after)))
+      (is (pos? (:pokemon/xp-desde-nivel after)))
+      (is (not= (:pokemon/xp-desde-nivel before) (:pokemon/xp-desde-nivel after)))
+      (is (= (:pokemon/xp-desde-nivel after) (:pokemon/xp after))
+          "O espelho de XP é parte do registro v3 persistido")
+      (is (true? (:duplicate replay)))
+      (is (= after (pull)) "Replay não concede XP novamente")
+      (is (= {"pidgey" 0} (:cards (profile-store/professor-cards conn "c" "ash" "a")))))))

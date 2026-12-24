@@ -398,6 +398,7 @@
              :tx (cond-> [[:db/add [:save/key sk] :save/professor-cards-edn
                            (pr-str (update cards fam dec))]
                           [:db/add lookup :pokemon/xp-desde-nivel (long (:xp-desde-nivel n))]
+                          [:db/add lookup :pokemon/xp (long (:xp-desde-nivel n))]
                           [:db/add lookup :pokemon/level (long (:nivel n))]
                           [:db/add lookup :pokemon/hp (long (:hp n))]
                           [:db/add lookup :pokemon/hp-atual (long (:hp-atual n))]
