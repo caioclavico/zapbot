@@ -173,9 +173,14 @@ def writer_name(window):
 def writer_absent(window):
     """A named writer or any uncertain incident container is a hard stop."""
     writer_name(window)
-    p = _run(["docker", "ps", "-a", "--filter", "name=^/" + PREFIX,
-              "--format", "{{.Names}}"])
-    return p.returncode == 0 and not p.stdout.strip()
+    # Check the complete inventory rather than trusting Docker filter regex
+    # semantics (including leading slash handling). A stopped retained writer
+    # also blocks reopen; it is not enough that no running writer was found.
+    p = _run(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    names = p.stdout.splitlines()
+    return (p.returncode == 0 and len(set(names)) == len(names)
+            and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", item) for item in names)
+            and not any(item.startswith(PREFIX) for item in names))
 
 
 def _image():
@@ -210,6 +215,8 @@ def _live_cold(window, intent, stable):
             loc = Path(loc)
             need(loc != source and loc not in source.parents and source not in loc.parents,
                  "repair_apply_live_bind_present")
+    need(not any(d["Name"].lstrip("/").startswith(PREFIX) for d in raw),
+         "repair_apply_writer_uncertain")
     by_name = {d["Name"]: d for d in raw}
     jvm = by_name.get("/odisseu-a6-jvm")
     node = by_name.get("/odisseu-a6-node")

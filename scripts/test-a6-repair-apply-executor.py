@@ -322,7 +322,9 @@ class ColdGate(unittest.TestCase):
     def test_writer_absence_broad_prefix(self):
         with patch.object(ex,"_run",return_value=SimpleNamespace(returncode=0,stdout="")) as run:
             self.assertTrue(ex.writer_absent("repair-apply-0241-fixture"))
-            self.assertIn("name=^/"+ex.PREFIX,run.call_args.args[0])
+            self.assertEqual(run.call_args.args[0],["docker","ps","-a","--format","{{.Names}}"])
+            run.return_value=SimpleNamespace(returncode=0,stdout="unrelated-healthy\n")
+            self.assertTrue(ex.writer_absent("repair-apply-0241-fixture"))
             run.return_value=SimpleNamespace(returncode=0,stdout="odisseu-a6-repair-apply-unknown\n")
             self.assertFalse(ex.writer_absent("repair-apply-0241-fixture"))
 
