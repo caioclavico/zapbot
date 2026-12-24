@@ -132,6 +132,35 @@ class AdditionalTests(unittest.TestCase):
         edit(value)
         p.write_text(json.dumps(value))
 
+    def test_main_shared_submit_seal_finish_additional_guard_uses_record_not_tuple(self):
+        from types import SimpleNamespace
+        import a6_snapshot_window_host as host
+        self.cold()
+        # Actual sealed records and actual verifier, not a fabricated tuple.
+        actual=fresh._checked_additional_cold(self.destination,VOLUME,WINDOW)
+        self.assertIsInstance(actual,tuple)
+        self.assertEqual(actual[1]["holder"],self.target)
+        # Red reproduction of the pre-fix dispatch's exact expression.
+        with self.assertRaises(TypeError):
+            _=actual["holder"]
+        guarded=SimpleNamespace(cold_for_snapshot=lambda:self.cold_state)
+        with patch.object(host,"DATOMIC_VOLUME",VOLUME):
+            for action in ("submit","seal","finish"):
+                with self.subTest(action=action):
+                    host._check_completed_additional_before_snapshot(action,self.destination,self.intent,guarded,
+                                                                      lambda:True,inspect=lambda _:self.holder)
+            with self.assertRaises(ProductionBackupError):
+                host._check_completed_additional_before_snapshot("submit",self.destination,self.intent,guarded,
+                                                                  lambda:False,inspect=lambda _:self.holder)
+            guarded.cold_for_snapshot=lambda:{**self.cold_state,"journal":"f"*64}
+            with self.assertRaises(ProductionBackupError):
+                host._check_completed_additional_before_snapshot("submit",self.destination,self.intent,guarded,
+                                                                  lambda:True,inspect=lambda _:self.holder)
+            guarded.cold_for_snapshot=lambda:self.cold_state
+            with self.assertRaises(ProductionBackupError):
+                host._check_completed_additional_before_snapshot("submit",self.destination,self.intent,guarded,
+                     lambda:True,inspect=lambda _:{**self.holder,"Id":"f"*64})
+
     def test_cold_authorizes_only_exact_fingerprint_and_rejects_holding_drift(self):
         for field, bad in (("Id", "f" * 64), ("Image", "sha256:" + "f" * 64), ("Name", "/other")):
             other = copy.deepcopy(self.holder)

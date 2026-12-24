@@ -2060,7 +2060,10 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
     def test_successful_normal_reseal_after_v2_chain(self):
         self._normal_after_v2_chain(success=True)
 
-    def _normal_after_v2_chain(self, *, success):
+    def test_normal_abort_after_source_pass_and_no_submit(self):
+        self._normal_after_v2_chain(success=False,source_abort=True)
+
+    def _normal_after_v2_chain(self, *, success, source_abort=False):
         import a6_snapshot_window_host as snapshot
         import a6_snapshot_archive_link as link
         from a6_snapshot_window_producer import ORIGIN
@@ -2136,6 +2139,20 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                      **{k:3 for k in COUNTS},**{k:True for k in CHECKS},"fullSha256":"a"*64})
                 rows[snapshot.DIAGNOSTIC_STARTED]=started
                 rows[snapshot.DIAGNOSTIC_RECEIPT]={**started,"summary":summary}
+            from a6_fresh_snapshot_emission import ADDITIONAL_COLD,ADDITIONAL_KIND
+            if day == 26 and source_abort:
+                intent["additional"]={"name":"odisseu-a6-jvm-rollback-"+"f"*12,
+                    "id":"8"*64,"image":intent["live"]["jvm"]["image"],"fingerprint":"9"*64,"sourceFingerprint":"a"*64}
+                pre={**cold_j,"events":events[:5],"updatedAt":events[4]["at"]}
+                primary={"attempt":dsha,"journal":snapshot.digest(pre),"exit":snapshot.digest(stopped),
+                         "sourceManifest":"b"*64,"original":attempt["original"],
+                         "audit":{"status":"PASS","logicalSha256":"c"*64}}
+                cold_state={"attempt":dsha,"journal":primary["journal"],"exit":primary["exit"],"sourceManifest":primary["sourceManifest"],
+                            "finishedAt":stopped["finishedAt"],"audit":snapshot.digest(primary["audit"])}
+                rows[snapshot.COLD]=primary
+                rows[ADDITIONAL_COLD]={"kind":ADDITIONAL_KIND,"completedWindow":window,"attemptSha256":dsha,
+                  "maintenanceIntentSha256":snapshot.digest(intent),"volume":snapshot.DATOMIC_VOLUME,
+                  "holder":intent["additional"],"coldState":cold_state,"primaryColdSha256":snapshot.digest(primary)}
             fixtures[cold]=(rows,cold_j)
             class FakeBook:
                 def __init__(self,path):self.path=Path(path)
@@ -2149,7 +2166,8 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                 normal_success = day == 26 and success
                 return baseline.reseal_completed_after_snapshot(authorization=(baseline.COMPLETED_SNAPSHOT_AUTHORIZATION if normal_success
                     else baseline.COMPLETED_ABORTED_SNAPSHOT_AUTHORIZATION),snapshot_window=cold,aborted=not normal_success,**args)
-            with patch.object(snapshot,"backup_window",side_effect=lambda _,w:self.host.window_state/w),patch.object(snapshot,"Book",side_effect=FakeBook), \
+            import a6_fresh_snapshot_emission as fresh
+            with patch.object(fresh,"Book",side_effect=FakeBook),patch.object(snapshot,"backup_window",side_effect=lambda _,w:self.host.window_state/w),patch.object(snapshot,"Book",side_effect=FakeBook), \
                  patch.object(snapshot,"_aborted_cold_lock_identity",return_value=((1,2),(1,3))), \
                  patch.object(snapshot,"_private_read",side_effect=lambda path,_:json.dumps(fixtures[Path(path).parent.parent.name][1]).encode()), \
                  patch.object(baseline,"ARCHIVE_DIR",common["archive_dir"]),patch.object(baseline,"HISTORICAL_ORIGIN",common["origin_path"]), \
@@ -2247,9 +2265,39 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
                     with self.assertRaises(baseline.BaselineError):seal()
                     v2_receipt["summary"]["status"]="PASS"
                 # A source seal or unexpected evidence prevents even a read-only reseal.
-                source=destination/snapshot.COLD;source.touch()
-                with self.assertRaises(baseline.BaselineError): seal()
-                source.unlink()
+                if day == 26 and source_abort:
+                    from a6_snapshot_window_producer import WAIT,INTENT,ACCEPTED,OPERATION
+                    for filename in (WAIT,INTENT,ACCEPTED,OPERATION,"snapshot-emission-sealed.json"):
+                        artifact=destination/filename;artifact.touch()
+                        with self.assertRaises(baseline.BaselineError):seal()
+                        artifact.unlink()
+                    old=rows[ADDITIONAL_COLD]["coldState"]["finishedAt"]
+                    rows[ADDITIONAL_COLD]["coldState"]["finishedAt"]="2026-12-26T07:59:01.123456788Z"
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    rows[ADDITIONAL_COLD]["coldState"]["finishedAt"]=old
+                    old=rows[snapshot.COLD]["audit"]["logicalSha256"]
+                    rows[snapshot.COLD]["audit"]["logicalSha256"]="f"*64
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    rows[snapshot.COLD]["audit"]["logicalSha256"]=old
+                    provider.return_value.snapshot.side_effect=None
+                    provider.return_value.snapshot.return_value={"name":attempt["snapshot"]}
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    provider.return_value.snapshot.side_effect=ProductionBackupError("snapshot_provider_resource_missing")
+                    self.host.hold="false"
+                    with self.assertRaises(baseline.BaselineError):seal()
+                    self.host.hold="true"
+                    lock_reads=[]
+                    def drift_lock(path):
+                        if path == qdir:
+                            lock_reads.append(path)
+                            return ((1,2),(1,3 if len(lock_reads)==1 else 4))
+                        return ((1,2),(1,3))
+                    with patch.object(snapshot,"_aborted_cold_lock_identity",side_effect=drift_lock):
+                        with self.assertRaises(baseline.BaselineError):seal()
+                else:
+                    source=destination/snapshot.COLD;source.touch()
+                    with self.assertRaises(baseline.BaselineError): seal()
+                    source.unlink()
                 stopped["exitCode"]=137
                 with self.assertRaises(baseline.BaselineError): seal()
                 stopped["exitCode"]=143
@@ -2265,6 +2313,12 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             self.assertEqual(final["completedSnapshotAbortedReopen"]["evidence"]["diagnosticReceiptSha256"],
                              snapshot.digest(rows[snapshot.DIAGNOSTIC_RECEIPT]) if day in (24,25) else None)
             self.assertEqual(final["state"]["provenance"],original_provenance)
+            if day == 26 and source_abort:
+                proof=final["completedSnapshotAbortedReopen"]["evidence"]
+                self.assertEqual(proof["sourceColdSha256"],snapshot.digest(rows[snapshot.COLD]))
+                self.assertEqual(proof["additionalColdSha256"],snapshot.digest(rows[ADDITIONAL_COLD]))
+                with patch.object(baseline,"ACTIVE_BASELINE",self.host.active_baseline):
+                    self.assertFalse(snapshot._completed_cold_stable(intent,lambda:True,destination=destination))
         self.assertEqual(self.host.mutating_commands,[])
 
     def test_completed_reconciliation_previous_identity_heap_origin_and_temporal_adversaries(self):

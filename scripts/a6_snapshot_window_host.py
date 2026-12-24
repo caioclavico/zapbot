@@ -870,6 +870,30 @@ def _verified_normal_abort_after_v2(prior_baseline,before):
     return _verified_prior_aborted_exit(prior_baseline,binding,before,normal_after_v2=True)
 
 
+def _aborted_source_evidence(destination,intent,attempt,journal,events,stopped):
+    """Read-only historical PASS evidence; never reusable as current COLD."""
+    from a6_fresh_snapshot_emission import ADDITIONAL_COLD,_checked_additional_cold
+    b=Book(destination)
+    source=b.read(COLD)
+    extra=b.read(ADDITIONAL_COLD)
+    need(type(source) is dict and set(source) == {"attempt","journal","exit","sourceManifest","audit","original"}
+         and type(extra) is dict and type(intent.get("additional")) is dict
+         and source["attempt"] == digest(attempt) and source["original"] == attempt["original"]
+         and source["journal"] == digest({**journal,"events":events[:5],"updatedAt":events[4]["at"]})
+         and source["exit"] == digest(stopped)
+         and HASH.fullmatch(str(source["sourceManifest"]))
+         and type(source["audit"]) is dict and set(source["audit"]) == {"status","logicalSha256"}
+         and source["audit"]["status"] == "PASS" and HASH.fullmatch(str(source["audit"]["logicalSha256"])),
+         "snapshot_aborted_cold_source_unverified")
+    a,record,cold=_checked_additional_cold(destination,DATOMIC_VOLUME,intent["completedWindow"])
+    expected={"attempt":source["attempt"],"journal":source["journal"],"exit":source["exit"],
+              "finishedAt":stopped["finishedAt"],"sourceManifest":source["sourceManifest"],"audit":digest(source["audit"])}
+    need(a == attempt and record == extra and cold == source
+         and record["holder"] == intent["additional"] and record["coldState"] == expected,
+         "snapshot_aborted_additional_cold_unverified")
+    return {"sourceColdSha256":digest(source),"additionalColdSha256":digest(record)}
+
+
 def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, observed_state):
     """Only a completed-origin cold attempt reopened before any source/submit authority."""
     from a6_operational_baseline import _docker_timestamp
@@ -916,6 +940,12 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
     else:
         need(marker is None and started is None and receipt is None, "snapshot_aborted_diagnostic_intent_invalid")
     actual_names = {p.name for p in destination.iterdir()}
+    from a6_fresh_snapshot_emission import ADDITIONAL_COLD
+    source_aborted = COLD in actual_names or ADDITIONAL_COLD in actual_names
+    if source_aborted:
+        need(not diagnostic_only and {COLD,ADDITIONAL_COLD} <= actual_names and "additional" in intent,
+             "snapshot_aborted_cold_source_unverified")
+        allowed |= {COLD,ADDITIONAL_COLD}
     need(actual_names <= allowed and {ATTEMPT,COMPLETED_INTENT,ORIGIN,RUNTIME,"quiescence"} <= actual_names,
          "snapshot_aborted_source_or_submission_evidence_present")
     qdir = destination / "quiescence"
@@ -971,6 +1001,11 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
          and _docker_timestamp(stopped["finishedAt"]) < _docker_timestamp(live_jvm["startedAt"])
          and _time(attempt["startedAt"]) <= _time(ev[3]["at"]),
          "snapshot_aborted_reopen_temporal_order_invalid")
+    source_evidence={}
+    if source_aborted:
+        need(_verified_normal_abort_after_v2(prior_baseline,before),
+             "snapshot_aborted_cold_source_prior_unverified")
+        source_evidence=_aborted_source_evidence(destination,intent,attempt,j,ev,stopped)
     diagnostic_hash = None
     if started is not None:
         pre_reopen = {**j, "events":ev[:5], "updatedAt":ev[4]["at"]}
@@ -1000,13 +1035,14 @@ def completed_aborted_snapshot_reopen_check(snapshot_window, prior_baseline, obs
     need(_private_read(qdir / JOURNAL,512*1024) == raw
          and {p.name for p in destination.iterdir()} == actual_names
          and _aborted_cold_lock_identity(qdir) == lock_identity
+         and (not source_aborted or _aborted_source_evidence(destination,intent,attempt,j,ev,stopped) == source_evidence)
          and (not diagnostic_only or _check_diagnostic_claim(destination,attempt,intent) == claim)
          and _completed_live_identity(intent), "snapshot_aborted_reopen_evidence_changed")
     return {"maintenanceWindow":snapshot_window,"completedWindow":intent["completedWindow"],
             "attemptSha256":a_sha,"reopenJournalSha256":hashlib.sha256(raw).hexdigest(),
             "priorBaselineSha256":prior_baseline["baselineSha256"],
             "liveContainers":{r:intent["live"][r]["id"] for r in ("node","jvm")},
-            "diagnosticReceiptSha256":diagnostic_hash,"snapshotAuthority":False}
+            "diagnosticReceiptSha256":diagnostic_hash,"snapshotAuthority":False,**source_evidence}
 
 
 def _inspect_optional(ref):
@@ -1335,6 +1371,16 @@ def _completed_cold_stable(intent, parent_stable, *, destination=None):
             and _completed_holders_preflight(additional_name=(intent.get("additional") or {}).get("name"), allow_cold=True))
 
 
+def _check_completed_additional_before_snapshot(action,destination,completed,host,stable, *, inspect=_inspect):
+    if action not in ("submit","seal","finish") or completed is None or "additional" not in completed:
+        return
+    from a6_fresh_snapshot_emission import _checked_additional_cold, _check_additional_holder
+    _,cold,_ = _checked_additional_cold(destination,DATOMIC_VOLUME,completed["completedWindow"])
+    _check_additional_holder(inspect(completed["additional"]["name"]),cold["holder"],DATOMIC_VOLUME)
+    need(cold["coldState"] == host.cold_for_snapshot() and stable(),
+         "snapshot_completed_additional_cold_changed")
+
+
 def main(window_id, *, action="finish", authorization=""):
     need(os.geteuid() == 0 and os.uname().nodename.split(".")[0] == VM["hostname"],
          "snapshot_window_host_not_authorized")
@@ -1485,12 +1531,7 @@ def main(window_id, *, action="finish", authorization=""):
                         volume=DATOMIC_VOLUME, holder_before=before, holder_after=_inspect(extra_name),
                         cold_state=host.cold_for_snapshot(), stable=stable)
                 return {"quiescenceVerified": True, "sourceAuditSealed": True}
-            if action in ("submit", "seal", "finish") and completed is not None and "additional" in completed:
-                from a6_fresh_snapshot_emission import _checked_additional_cold, _check_additional_holder
-                cold = _checked_additional_cold(destination, DATOMIC_VOLUME, completed["completedWindow"])
-                _check_additional_holder(_inspect(completed["additional"]["name"]), cold["holder"], DATOMIC_VOLUME)
-                need(cold["coldState"] == host.cold_for_snapshot() and stable(),
-                     "snapshot_completed_additional_cold_changed")
+            _check_completed_additional_before_snapshot(action,destination,completed,host,stable)
             if action == "submit":
                 return submit_for_exact_read(destination, provider=provider, source_disk=policy["sourceDisk"],
                                              cold_state=host.cold_for_snapshot, stable=stable)
