@@ -6,7 +6,8 @@ automática, Compose ativo, flag, seed, migração ou fallback que o habilite.
 
 A configuração admissível é fechada: endpoint e nomes fixos por escopo,
 identidades dos bancos observadas no Client API e fornecidas pela autoridade,
-IDs de instância/lease canônicos, quatro segredos distintos e diretório de
+IDs completos opacos dos DBs (nome-prefixado, sem inferir UUID), IDs UUID
+canônicos de instância/lease, quatro segredos distintos e diretório de
 manutenção preexistente e congelado. A proposta de nomes Contabo
 `odisseu-pokemon` e `odisseu-platform` não provisiona bancos. O escopo real
 requer validação de hostname do Peer; somente o escopo sintético preserva o
@@ -22,12 +23,14 @@ cooperativo, TTL ou assinatura não verificada como autoridade física.
 
 O host deve conferir, contra a operação autorizada, identidade/boot da
 máquina, container e imagem, geração do holder, identidades imutáveis dos dois
-DBs, exclusividade de acesso de rede e credenciais de escrita e prova de
+DBs (identificadores opacos completos do Peer nativo) e bases nativas frescas,
+exclusividade de acesso de rede e credenciais de escrita e prova de
 fencing do holder anterior, incluindo reconciliação de operações/recibos
 incertos. Deve manter um mecanismo físico que impeça outro writer enquanto
 a instância antiga ou transações admitidas ainda possam escrever. Expiração
-não é prova de término. A observação é local, monotônica e de vida limitada,
-limitada a 30 segundos e só renovável para o mesmo holder/generation; não pode reemitir geração
+não é prova de término. A observação é local, monotônica e
+limitada a 30 segundos e só renovável para o mesmo holder/generation,
+com bases nativas positivas e monotônicas desde a observação v2 inicial; não pode reemitir geração
 revogada. O processo não aceita outra geração sem nova instância.
 
 A bridge inicia congelada antes da abertura do socket local. A admissão de
@@ -41,7 +44,12 @@ sem guard mantém a API/comportamento existente.
 
 Os atributos de schema (ident, tipo, cardinalidade, unicidade) e o conjunto
 exato de recibos de migração Pokémon são verificados, não aplicados.
-O store da plataforma é criado somente após verificação do schema, sem a
+A observação v2 deve vincular as bases do Peer nativo às identidades exatas;
+a bridge compara nome/ID completo no conn e no valor DB observado, e usa
+somente a base t do valor DB fresco, nunca t potencialmente cacheado no conn.
+As mesmas bases são verificadas novamente antes de abrir, sem mudança de
+identidade e sem rebaixamento de testemunha. O store da plataforma é criado
+somente após verificação do schema, sem a
 transação incondicional do bootstrap. Isso não substitui paridade completa
 de migração, verificação de dados opacos, histórico nem prova externa de
 reconciliação.

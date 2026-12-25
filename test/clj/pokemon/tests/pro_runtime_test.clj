@@ -14,12 +14,15 @@
 (defn tmp [] (.getCanonicalPath (.toFile (Files/createTempDirectory "pro-runtime-" (make-array java.nio.file.attribute.FileAttribute 0)))))
 (defn config [dir]
   {:scope :synthetic :endpoint "bridge-peer:8998" :pokemon-db "odisseu-synthetic-http-pokemon"
-   :platform-db "odisseu-synthetic-http-platform" :pokemon-db-id (uuid) :platform-db-id (uuid)
+   :platform-db "odisseu-synthetic-http-platform"
+   :pokemon-db-id (str "odisseu-synthetic-http-pokemon-" (uuid))
+   :platform-db-id (str "odisseu-synthetic-http-platform-" (uuid))
    :instance-id (uuid) :access-key (secret "a") :peer-secret (secret "b")
    :token (secret "c") :maintenance-token (secret "d") :maintenance-dir dir})
 (defn proof [c]
   (merge (select-keys c [:scope :endpoint :pokemon-db-id :platform-db-id :instance-id])
-         {:kind :independently-fenced-and-reconciled-v1 :lease-id (uuid) :generation 2
+         {:kind :independently-fenced-and-reconciled-v2 :lease-id (uuid) :generation 2
+          :pokemon-db-basis 1000 :platform-db-basis 1000
           :valid-until-ns (+ (System/nanoTime) 20000000000)}))
 (defn authority [state]
   (reify runtime/PhysicalLeasePort (observation [_] @state)))
@@ -78,19 +81,22 @@
     ;; read-only before admission and refuse crossed or unprovisioned databases.
     (frozen! (:maintenance-dir c))
     (let [before [(:t (d/db pconn)) (:t (d/db qconn))]]
+      (swap! evidence assoc :pokemon-db-basis (first before) :platform-db-basis (second before))
       (with-redefs-fn {#'runtime/connect-pro! (fn [& _] [pconn qconn])
-                       #'runtime/observed-id #(if (identical? % pconn) (:pokemon-db-id c) (:platform-db-id c))}
+                       #'runtime/validate-db-identity! (fn [& _] nil)}
         #(is (thrown? Exception (runtime/start! c (authority evidence)))))
       (is (= before [(:t (d/db pconn)) (:t (d/db qconn))])))
     (trainer/bootstrap! (pokemon/make-store pconn))
     (platform/make-store qconn)
     (let [before [(:t (d/db pconn)) (:t (d/db qconn))]
-          observed #(cond (identical? % pconn) (:pokemon-db-id c)
-                          (identical? % qconn) (:platform-db-id c))]
-      (with-redefs-fn {#'runtime/connect-pro! (fn [& _] [qconn pconn]) #'runtime/observed-id observed}
+          observed (fn [conn _ _ expected-id]
+                     (when-not (= expected-id (if (identical? conn pconn) (:pokemon-db-id c) (:platform-db-id c)))
+                       (throw (ex-info "synthetic swapped DB" {}))))]
+      (swap! evidence assoc :pokemon-db-basis (first before) :platform-db-basis (second before))
+      (with-redefs-fn {#'runtime/connect-pro! (fn [& _] [qconn pconn]) #'runtime/validate-db-identity! observed}
         #(is (thrown? Exception (runtime/start! c (authority evidence)))))
       (is (= before [(:t (d/db pconn)) (:t (d/db qconn))]))
-      (with-redefs-fn {#'runtime/connect-pro! (fn [& _] [pconn qconn]) #'runtime/observed-id observed}
+      (with-redefs-fn {#'runtime/connect-pro! (fn [& _] [pconn qconn]) #'runtime/validate-db-identity! observed}
         #(let [http (runtime/start! c (authority evidence))
                post (fn [key] (call http "POST" "/v1/trainer/ensure" "Authorization" (str "Bearer " key)
                                     "{\"chatId\":\"proof-chat\",\"playerId\":\"proof-player\"}"))
@@ -123,6 +129,45 @@
              (is (= {:phase :frozen :read-write-drained true :bridge-stop-requested true :lease-released false}
                     (runtime/quiesce-and-stop! http 1000)))
              (finally (bridge/stop! http))))))))
+(deftest exact-full-opaque-pro-identity-and-native-basis
+  (let [c (config (tmp))
+        n1 (:pokemon-db c) n2 (:platform-db c)
+        i1 (str n1 "-same-suffix") i2 (str n2 "-same-suffix")
+        a {:db-name n1 :database-id i1 :t 900}
+        b {:db-name n1 :database-id i1 :t 1000}]
+    (is (nil? (#'runtime/validate-db-identity! a b n1 i1)))
+    (is (thrown? Exception (#'runtime/validate-db-identity! a (assoc b :database-id i2) n1 i1)))
+    (is (thrown? Exception (#'runtime/validate-db-identity! a (assoc b :db-name n2) n1 i1)))
+    (is (thrown? Exception (#'runtime/validate-db-identity! a b n1 (str n1 "-different"))))
+    (is (thrown? Exception (#'runtime/pin-config! (assoc c :pokemon-db-id i2))))
+    (is (thrown? Exception (#'runtime/pin-config! (assoc c :pokemon-db-id (uuid)))))
+    (is (nil? (#'runtime/validate-db-identity! {:db-name n2 :database-id i2 :t 100}
+                                             {:db-name n2 :database-id i2 :t 1000} n2 i2)))
+    ;; Stub only schema reads; db basis and actual opaque metadata are real-shaped.
+    (let [conn2 {:db-name n2 :database-id i2 :t 900}
+          cfg (assoc c :pokemon-db-id i1 :platform-db-id i2)
+          dbs {a b, conn2 {:db-name n2 :database-id i2 :t 1000}}
+          w {:pokemon-db-basis 1000 :platform-db-basis 1000}]
+      (with-redefs [d/db (fn [conn] (get dbs conn))]
+        ;; Stale native basis must fail BEFORE schema reads.
+        (is (thrown-with-msg? Exception #"pro_database_basis_mismatch"
+              (#'runtime/inspect-dbs! cfg (assoc w :pokemon-db-basis 999) a conn2)))))))
+(deftest witness-native-basis-renewal-and-regression
+  (let [c (config (tmp)) p (atom (proof c)) a (authority p) g (#'runtime/guard-for c a (#'runtime/lease-pin! c a))]
+    (is (true? (g)))
+    (swap! p update :pokemon-db-basis inc)
+    (is (true? (g)))
+    (is (= 1001 (:pokemon-db-basis (g :observation))))
+    (swap! p update :pokemon-db-basis dec)
+    (is (false? (g)))
+    (swap! p update :pokemon-db-basis inc)
+    (is (false? (g))))
+  (let [c (config (tmp)) state (atom (proof c)) a (authority state)
+        pin (#'runtime/lease-pin! c a)]
+    ;; A stale proof cannot replace even the initial observation before the
+    ;; first admission check.
+    (swap! state update :pokemon-db-basis dec)
+    (is (false? ((#'runtime/guard-for c a pin))))))
 (deftest guard-pin-revocation-is-permanent-across-direct-inspection
   (let [c (config (tmp)) p (proof c) state (atom p)
         a (authority state) guard (#'runtime/guard-for c a (#'runtime/lease-pin! c a))]

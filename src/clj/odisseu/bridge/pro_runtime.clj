@@ -40,6 +40,14 @@
 (defn- uuid-string? [s]
   (and (string? s)
        (try (= s (str (UUID/fromString s))) (catch Exception _ false))))
+(defn- opaque-db-id? [name id]
+  ;; Datomic Pro Database.id is opaque; actual SQL targets expose the entire
+  ;; exact name-prefixed identifier, not a UUID alone. Never normalize suffixes.
+  (and (string? name) (string? id) (<= 1 (count id) 256)
+       (str/starts-with? id (str name "-"))
+       (> (count id) (inc (count name)))
+       (not-any? #(Character/isISOControl ^char %) id)))
+(defn- basis? [t] (and (integer? t) (pos? t)))
 (defn- hex-secret? [s] (and (string? s) (boolean (re-matches #"[0-9a-f]{64}" s))))
 
 (defn- pin-config! [config]
@@ -51,40 +59,57 @@
                     :access-key :peer-secret :token :maintenance-token :instance-id :maintenance-dir})
                fixed (= endpoint (:endpoint fixed))
                (= pokemon-db (:pokemon-db fixed)) (= platform-db (:platform-db fixed))
-               (every? uuid-string? [instance-id pokemon-db-id platform-db-id])
+               (uuid-string? instance-id)
+               (opaque-db-id? pokemon-db pokemon-db-id)
+               (opaque-db-id? platform-db platform-db-id)
                (not= pokemon-db-id platform-db-id)
                (every? hex-secret? [access-key peer-secret token maintenance-token])
                (= 4 (count (set [access-key peer-secret token maintenance-token])))
                (string? maintenance-dir)) :pro_runtime_config_refused)
     fixed))
 
-(defn- lease-pin! [config authority]
+(defn- lease-observation! [config authority]
   (need (satisfies? PhysicalLeasePort authority) :physical_lease_provider_required)
   (let [o (try (observation authority) (catch Throwable _ nil))
         now (System/nanoTime)]
     (need (and (= #{:kind :scope :endpoint :instance-id :pokemon-db-id :platform-db-id
-                    :lease-id :generation :valid-until-ns} (set (keys o)))
-               (= :independently-fenced-and-reconciled-v1 (:kind o))
+                    :lease-id :generation :valid-until-ns :pokemon-db-basis :platform-db-basis}
+                    (set (keys o)))
+               (= :independently-fenced-and-reconciled-v2 (:kind o))
                (= (select-keys config [:scope :endpoint :instance-id :pokemon-db-id :platform-db-id])
                   (select-keys o [:scope :endpoint :instance-id :pokemon-db-id :platform-db-id]))
                (uuid-string? (:lease-id o))
                (integer? (:generation o)) (pos? (:generation o))
+               (basis? (:pokemon-db-basis o)) (basis? (:platform-db-basis o))
                (integer? (:valid-until-ns o))
                (< now (:valid-until-ns o) (+ now 30000000001)))
           :physical_lease_refused)
-    (dissoc o :valid-until-ns)))
+    o))
+
+(defn- lease-stable-pin [o]
+  (dissoc o :valid-until-ns :pokemon-db-basis :platform-db-basis))
+(defn- native-bases [o] [(:pokemon-db-basis o) (:platform-db-basis o)])
+(defn- lease-pin! [config authority]
+  (let [o (lease-observation! config authority)]
+    {:identity (lease-stable-pin o) :initial-native-bases (native-bases o)}))
 
 (defn- guard-for [config authority pin]
-  ;; The gate latches on one false/exception; retain the exact generation and
-  ;; holder. A refreshed deadline of the SAME verified holder is allowed.
-  (let [lock (Object.) revoked (atom false)]
-    (fn []
-      (locking lock
-        (if @revoked
-          false
-          (if (try (= pin (lease-pin! config authority)) (catch Throwable _ false))
-            true
-            (do (reset! revoked true) false)))))))
+  ;; Both direct observations and gate admissions share the permanent latch.
+  ;; A trusted host may renew proof of the SAME holder with fresh, monotonic
+  ;; native DB bases. No change of full opaque IDs/holder/generation is accepted.
+  (let [lock (Object.) revoked (atom false) last-bases (atom (:initial-native-bases pin))
+        observe! (fn []
+                   (locking lock
+                     (when-not @revoked
+                       (let [o (try (lease-observation! config authority) (catch Throwable _ nil))
+                             bases (native-bases o)]
+                         (if (and o (= (:identity pin) (lease-stable-pin o))
+                                  (every? true? (map <= @last-bases bases)))
+                           (do (reset! last-bases bases) o)
+                           (do (reset! revoked true) nil))))))]
+    (fn
+      ([] (boolean (observe!)))
+      ([purpose] (when (= purpose :observation) (observe!))))))
 
 (defn- frozen-marker! [dir]
   (let [f (io/file dir) marker (io/file f "bridge-maintenance.edn")]
@@ -115,9 +140,8 @@
               :else (throw (ex-info "schema_evolution_refused" {}))))
           {} (mapcat persistence/read-edn-resource files)))
 
-(defn- verify-schema! [conn expected]
-  (let [db (d/db conn)
-        rows (d/q {:query '[:find ?ident ?type ?card :where
+(defn- verify-schema! [db expected]
+  (let [rows (d/q {:query '[:find ?ident ?type ?card :where
                              [?a :db/ident ?ident] [?a :db/valueType ?t] [?t :db/ident ?type]
                              [?a :db/cardinality ?c] [?c :db/ident ?card]] :args [db] :timeout 3000})
         uniques (into {} (d/q {:query '[:find ?ident ?unique :where
@@ -131,22 +155,33 @@
     (need (= expected (select-keys actual (keys expected))) :pro_schema_refused)
     actual))
 
-(defn- observed-id [conn]
-  (let [id (:database-id (d/db conn))]
-    (need (or (instance? UUID id) (uuid-string? id)) :pro_database_identity_unconfirmed)
-    (str id)))
+(defn- validate-db-identity! [conn db expected-name expected-id]
+  ;; Actual Client Pro connection AND database values carry the full opaque ID.
+  ;; A connection's cached :t is not the fresh database basis; never use it.
+  (need (and (opaque-db-id? expected-name expected-id)
+             (= expected-name (:db-name conn) (:db-name db))
+             (= expected-id (:database-id conn) (:database-id db)))
+        :pro_database_identity_mismatch))
 
-(defn- inspect-dbs! [config pconn qconn]
-  (need (= [(:pokemon-db-id config) (:platform-db-id config)]
-           [(observed-id pconn) (observed-id qconn)]) :pro_database_identity_mismatch)
-  (let [p (verify-schema! pconn (expected-schema schema/migration-files))
-        q (verify-schema! qconn (expected-schema platform-files))
-        expected (set (map #(-> % (str/replace #"^migrations/" "") (str/replace #"\.edn$" "")) schema/migration-files))
-        receipts (set (map first (d/q {:query '[:find ?m :where [?e :odisseu.schema/migration-id ?m]]
-                                       :args [(d/db pconn)] :timeout 3000})))]
-    (need (and (= expected receipts)
-               (not (contains? p :platform.chat/id)) (not (contains? q :player/key)))
-          :pro_migration_or_database_scope_refused)))
+(defn- inspect-dbs! [config witness pconn qconn]
+  ;; The witness's positive bases were observed independently through Native
+  ;; Peer Database.id/basisT by the trusted host verifier, not self-reported by
+  ;; this Client connection. Use these same fresh immutable DB values for all
+  ;; schema/receipt queries, and reject stale or switched values.
+  (let [pdb (d/db pconn) qdb (d/db qconn)]
+    (validate-db-identity! pconn pdb (:pokemon-db config) (:pokemon-db-id config))
+    (validate-db-identity! qconn qdb (:platform-db config) (:platform-db-id config))
+    (need (and (basis? (:t pdb)) (basis? (:t qdb))
+               (= (native-bases witness) [(:t pdb) (:t qdb)]))
+          :pro_database_basis_mismatch)
+    (let [p (verify-schema! pdb (expected-schema schema/migration-files))
+          q (verify-schema! qdb (expected-schema platform-files))
+          expected (set (map #(-> % (str/replace #"^migrations/" "") (str/replace #"\.edn$" "")) schema/migration-files))
+          receipts (set (map first (d/q {:query '[:find ?m :where [?e :odisseu.schema/migration-id ?m]]
+                                         :args [pdb] :timeout 3000})))]
+      (need (and (= expected receipts)
+                 (not (contains? p :platform.chat/id)) (not (contains? q :player/key)))
+            :pro_migration_or_database_scope_refused))))
 
 (defn- connect-pro! [config fixed]
   ;; No Local fallback, database creation, schema bootstrap, or dynamic endpoint.
@@ -171,9 +206,12 @@
     (frozen-marker! (:maintenance-dir config))
     (need (guard) :physical_lease_refused)
     (let [[pconn qconn] (connect-pro! config fixed)
-          inspect! #(do (need (guard) :physical_lease_refused)
-                        (inspect-dbs! config pconn qconn)
-                        (need (guard) :physical_lease_refused))]
+          inspect! #(let [witness (guard :observation)]
+                      (need witness :physical_lease_refused)
+                      (inspect-dbs! config witness pconn qconn)
+                      (let [after (guard :observation)]
+                        (need (and after (= (native-bases witness) (native-bases after)))
+                              :pro_native_basis_changed_during_inspection)))]
       (inspect!)
       (frozen-marker! (:maintenance-dir config))
       (let [http (bridge/start! {:host "127.0.0.1" :port 0 :token (:token config)
