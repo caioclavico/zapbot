@@ -94,6 +94,92 @@ def check_ci():
     return image
 
 
+
+# Diagnostics are confined to this synthetic-only hosted fixture. They never
+# print an inspect document, exception message, path, id, hash or Datomic row.
+# Compare complete documents, then test only known unordered mount fields.
+def inspect_difference(left, right):
+    if type(left) is not dict or type(right) is not dict:
+        return "unobserved"
+    if left == right:
+        return "exact"
+
+    def ordered(doc, fields):
+        # Deep copy: comparison MUST NOT alter anything passed to the executor.
+        result = json.loads(json.dumps(doc))
+        for field in fields:
+            container = result if field == "Mounts" else result.get("HostConfig")
+            if type(container) is not dict or type(container.get("Mounts")) is not list:
+                continue
+            container["Mounts"].sort(key=lambda value: json.dumps(value, sort_keys=True))
+        return result
+
+    for fields, label in ((("Mounts",), "mount_order_only"),
+                          (("HostConfig.Mounts",), "host_mount_order_only"),
+                          (("Mounts", "HostConfig.Mounts"), "both_mount_orders_only")):
+        if ordered(left, fields) == ordered(right, fields):
+            return label
+    return "other_difference"
+
+
+class FixtureDiagnostics:
+    # Match only exact static labels known in the synthetic tested paths.
+    SAFE = frozenset({
+        "repair_apply_binding_refused", "repair_apply_writer_uncertain",
+        "repair_apply_created_identity_refused", "repair_apply_created_definition_refused",
+        "repair_apply_created_mount_refused", "repair_apply_created_env_refused",
+        "repair_apply_created_claim_refused", "repair_apply_proof_file_refused",
+        "repair_apply_inventory_refused", "repair_apply_live_identity_refused",
+        "repair_apply_previous_refused", "repair_apply_live_writer_present",
+        "repair_apply_live_mount_refused", "repair_apply_mount_source_refused",
+        "repair_apply_live_bind_present", "repair_apply_volume_refused",
+        "repair_apply_cold_guard_changed", "repair_apply_prewrite_refused",
+        "repair_physical_inventory_unverified", "repair_physical_tree_invalid",
+        "repair_physical_mount_inventory_untrusted", "repair_physical_nested_mount_refused",
+        "replacement_datomic_mount_divergent", "replacement_not_stopped",
+        "replacement_original_exit_unknown",
+        "fixture_staged_type", "fixture_holder_drift", "fixture_node_not_running",
+        "fixture_prewrite_changed", "fixture_staged_not_never_started",
+        "fixture_staged_receipt_unbound", "fixture_wrong_identity_accepted",
+        "fixture_negative_started_writer"
+    })
+
+    def __init__(self):
+        self.first = None
+        self.last = None
+        self.bulk = None
+        self.failures = {}
+
+    def created(self, original, *args, **kwargs):
+        doc = original(*args, **kwargs)
+        if not kwargs.get("probe", False):
+            if self.first is None:
+                self.first = doc
+            self.last = doc
+        return doc
+
+    def inventory(self, original):
+        rows = original()
+        if self.first is not None:
+            found = [row for row in rows if row.get("Id") == self.first.get("Id")]
+            self.bulk = found[0] if len(found) == 1 else None
+        return rows
+
+    def observe(self, stage, fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            reason = exc.args[0] if type(exc) in (ValueError, AssertionError) and len(exc.args) == 1 else None
+            self.failures[stage] = reason if type(reason) is str and reason in self.SAFE else "unknown"
+            raise
+
+    def report(self):
+        for stage in ("validate", "stable", "cold", "prewrite"):
+            print("fixture_prestart_diagnostic:" + stage + "=" + self.failures.get(stage, "not_refused"), flush=True)
+        print("fixture_prestart_diagnostic:initial_vs_latest=" + inspect_difference(self.first, self.last), flush=True)
+        print("fixture_prestart_diagnostic:bulk_vs_latest=" + inspect_difference(self.bulk, self.last), flush=True)
+
+
 def run_fixture():
     image = check_ci()
     token = uuid.uuid4().hex
@@ -258,7 +344,28 @@ def run_fixture():
                         "fixture_negative_started_writer")
             return True
 
-        result = ex.apply(generation, window, expected, binding, stable, prewrite=prewrite)
+        diagnostic = FixtureDiagnostics()
+        original_created = ex._created_document
+        original_inventory = ex.physical._raw_documents
+        original_validate = ex.StagedWriter.validate
+        original_cold = ex._live_cold
+        # Observe only, without changing return values, order or exceptions.
+        with ExitStack() as observation:
+            observation.enter_context(patch.object(ex, "_created_document", side_effect=lambda *a, **kw:
+                diagnostic.created(original_created, *a, **kw)))
+            observation.enter_context(patch.object(ex.physical, "_raw_documents", side_effect=lambda:
+                diagnostic.inventory(original_inventory)))
+            observation.enter_context(patch.object(ex.StagedWriter, "validate", new=lambda self:
+                diagnostic.observe("validate", original_validate, self)))
+            observation.enter_context(patch.object(ex, "_live_cold", side_effect=lambda *a, **kw:
+                diagnostic.observe("cold", original_cold, *a, **kw)))
+            try:
+                result = ex.apply(generation, window, expected, binding,
+                    lambda *a: diagnostic.observe("stable", stable, *a),
+                    prewrite=lambda *a: diagnostic.observe("prewrite", prewrite, *a))
+            except ex.ApplyRefused:
+                diagnostic.report()
+                raise
         require(result["status"] == "APPLIED_VERIFIED", "fixture_apply_not_verified")
         require(len(staged_ids) == 1 and book.read(ex.STAGED_RECORD)["containerId"] == staged_ids[0]
                 and ex.writer_absent(window), "fixture_writer_not_consumed")
