@@ -368,7 +368,8 @@ def _created_document(container_id, name, command, proof, source, *, probe=False
          and host["Memory"]==2*2**30 and host["MemorySwap"]==2*2**30
          and host["NanoCpus"]==2_000_000_000 and host["PidsLimit"]==256
          and host["LogConfig"]["Type"]=="none" and config["User"]=="0:0"
-         and config["Entrypoint"]==["sh"] and config["Cmd"]==command[command.index(IMAGE)+1:],
+         and config["Entrypoint"]==["sh"] and type(config["Cmd"]) is list
+         and config["Cmd"]==list(command[command.index(IMAGE)+1:]),
          "repair_apply_created_definition_refused")
     expected={"/data/datomic-local":("bind" if probe else "volume",str(source),probe),
               PROOF_TARGET:("bind",str(proof),True)}
@@ -397,18 +398,38 @@ def _created_document(container_id, name, command, proof, source, *, probe=False
     return doc
 
 
+class ApplyRefused(ValueError):
+    """Static stage labels for failed staging, launch and verification."""
+    SAFE=frozenset({"precheck","prepare","claim","precreate","create",
+                    "staged_boot","staged_definition","staged_claim","staged_proof",
+                    "staged_receipt","staged_validation","prestart","start",
+                    "poststart","result","cleanup"})
+
+    def __init__(self,stage):
+        self.stage=stage if stage in self.SAFE else "unknown"
+        super().__init__(self.stage)
+
+
 class StagedWriter:
     """Exact root-created identity tied to immutable write claim and proof file."""
     def __init__(self, book, claim, command, container_id, proof):
+        stage=["staged_boot"]
+        try:self._prepare(book,claim,command,container_id,proof,stage)
+        except Exception:raise ApplyRefused(stage[0]) from None
+
+    def _prepare(self,book,claim,command,container_id,proof,stage):
         self.book=book;self.claim=claim;self.command=tuple(command);self.id=container_id;self.proof=proof
         self.name=claim["containerName"];self.boot=_boot_id()
+        stage[0]="staged_definition"
         doc=_created_document(container_id,self.name,self.command,proof,DATOMIC_SOURCE)
         self.doc_sha=digest(doc)
         self.record={"kind":"a6-repair-apply-writer-created-v1","writeClaimSha256":digest(claim),
                      "containerId":container_id,"containerDefinitionSha256":self.doc_sha,
                      "bootId":self.boot,"proofSha256":hashlib.sha256(_proof_bytes(self.boot,self.id)).hexdigest(),
                      **NO_AUTHORITY}
+        stage[0]="staged_claim"
         need(book.read(WRITE_STARTED)==claim and book.read(STAGED_RECORD) is None,"repair_apply_created_claim_refused")
+        stage[0]="staged_proof"
         fd=os.open(proof,os.O_WRONLY|os.O_NOFOLLOW)
         try:
             st=os.fstat(fd)
@@ -418,7 +439,9 @@ class StagedWriter:
             need(os.write(fd,raw)==len(raw),"repair_apply_proof_file_refused")
             os.fsync(fd)
         finally:os.close(fd)
+        stage[0]="staged_receipt"
         book.seal(STAGED_RECORD,self.record)
+        stage[0]="staged_validation"
         self.validate()
 
     def validate(self):
@@ -624,7 +647,19 @@ def _run_guard_probe(generation,window,stable,stage):
     generation,root,book=_scope(generation,window,stable)
     key="repair-guard-probe-"+generation.name+".json"
     if root.read(key) is not None:return verify_guard_probe(generation)
-    need(root.read(SINGLETON) is None and book.read(WRITE_STARTED) is None and stable() is True
+    from a6_operational_baseline import (REPAIR_APPLY_NEXT_WINDOW,REPAIR_APPLY_NEXT_CLAIM,
+        REPAIR_APPLY_NEXT_PREPARE_CLAIM,REPAIR_APPLY_NEXT_PREPARE_RECORD,REPAIR_APPLY_NEXT_BASELINE_SHA256,
+        _repair_apply_next_evidence_pins)
+    singleton=SINGLETON
+    if window==REPAIR_APPLY_NEXT_WINDOW:
+        singleton=REPAIR_APPLY_NEXT_CLAIM
+        prep=book.read(REPAIR_APPLY_NEXT_PREPARE_RECORD)
+        need(type(prep) is dict and prep=={"kind":"a6-repair-apply-next-preparation-v1","window":window,
+            "baselineSequence":13,"baselineSha256":REPAIR_APPLY_NEXT_BASELINE_SHA256,"generation":generation.name,
+            **_repair_apply_next_evidence_pins(),**NO_AUTHORITY}
+            and root.read(REPAIR_APPLY_NEXT_PREPARE_CLAIM)=={"window":window,"claimSha256":digest(prep)},
+            "repair_apply_kernel_probe_refused")
+    need(root.read(singleton) is None and book.read(WRITE_STARTED) is None and stable() is True
          and writer_absent(window),"repair_apply_kernel_probe_refused")
     claim_key="repair-guard-probe-claim-"+generation.name+".json"
     need(root.read(claim_key) is None and not any(p.is_dir() or p.is_symlink() for p in ROOT.glob("repair-guard-probe-*")),"repair_apply_kernel_probe_consumed")
@@ -768,14 +803,24 @@ def _binding(book, root, window, expected, binding):
     intent = book.read(INTENT)
     proof = book.read(PHYSICAL)
     plan = book.read(FRESH_PLAN)
+    from a6_operational_baseline import (REPAIR_APPLY_NEXT_WINDOW,REPAIR_APPLY_NEXT_CLAIM,
+        REPAIR_APPLY_NEXT_INTENT_KIND,REPAIR_APPLY_NEXT_BASELINE_SHA256,REPAIR_APPLY_NEXT_ORIGIN_SHA256,
+        _repair_apply_next_evidence_pins)
+    kind="a6-repair-apply-only-v1";sequence=12;baseline="8eac0e3e7df8bfd2740476447f96e44590d13b8811b132195b3ab6a656947ef6";singleton=SINGLETON
+    if window==REPAIR_APPLY_NEXT_WINDOW:
+        from a6_repair_apply_physical import _book as verify_next_intent
+        kind=REPAIR_APPLY_NEXT_INTENT_KIND;sequence=13;baseline=REPAIR_APPLY_NEXT_BASELINE_SHA256;singleton=REPAIR_APPLY_NEXT_CLAIM
+        verify_next_intent(book.path,intent)
+        need(expected["originSha256"]==REPAIR_APPLY_NEXT_ORIGIN_SHA256
+             and all(intent.get(k)==v for k,v in _repair_apply_next_evidence_pins().items()),"repair_apply_binding_refused")
     need(type(intent) is dict and type(proof) is dict and type(plan) is dict
          and digest(intent) == binding["intentSha256"]
-         and intent.get("kind") == "a6-repair-apply-only-v1"
+         and intent.get("kind") == kind
          and intent.get("window") == window
-         and intent.get("baselineSequence") == 12
-         and intent.get("baselineSha256") == "8eac0e3e7df8bfd2740476447f96e44590d13b8811b132195b3ab6a656947ef6"
+         and intent.get("baselineSequence") == sequence
+         and intent.get("baselineSha256") == baseline
          and intent.get("originSha256") == binding["originSha256"]
-         and root.read(SINGLETON) == {"window": window, "intentSha256": digest(intent)}
+         and root.read(singleton) == {"window": window, "intentSha256": digest(intent)}
          and digest(proof) == binding["physicalReceiptSha256"]
          and proof.get("kind") == "a6-repair-apply-physical-result-v1"
          and proof.get("window") == window
@@ -808,6 +853,13 @@ def _claim(generation, window, expected, binding):
 
 def apply(generation, window, expected, binding, stable, *, prewrite):
     """Authorize at most one Docker writer start, never retry."""
+    stage=["precheck"]
+    try:return _apply(generation,window,expected,binding,stable,prewrite=prewrite,stage=stage)
+    except ApplyRefused:raise
+    except Exception:raise ApplyRefused(stage[0]) from None
+
+
+def _apply(generation,window,expected,binding,stable,*,prewrite,stage):
     _commitment(expected)
     expected = dict(expected)
     generation, root, book = _scope(generation, window, stable)
@@ -820,6 +872,7 @@ def apply(generation, window, expected, binding, stable, *, prewrite):
     _live_cold(window, intent, stable)
     need(prewrite() is True, "repair_apply_prewrite_refused")
     _image()
+    stage[0]="prepare"
     work = Path(tempfile.mkdtemp(prefix="executor-write-", dir=book.path))
     launched = False
     try:
@@ -830,6 +883,7 @@ def apply(generation, window, expected, binding, stable, *, prewrite):
         command = _create_command(writer_name(window), code, expected, proof)
         _live_cold(window, _binding(book, root, window, expected, binding), stable)
         need(prewrite() is True, "repair_apply_prewrite_refused")
+        stage[0]="claim"
         claim = _claim(generation, window, expected, binding)
         need(book.read(WRITE_STARTED) is None, "repair_apply_attempt_consumed")
         # Root immutable write-start marker BEFORE the only Docker run. From
@@ -837,27 +891,37 @@ def apply(generation, window, expected, binding, stable, *, prewrite):
         # to rerun; coordinator must use verification on an isolated copy.
         book.seal(WRITE_STARTED, claim)
         need(book.read(WRITE_STARTED) == claim, "repair_apply_claim_refused")
+        stage[0]="precreate"
         _live_cold(window, _binding(book, root, window, expected, binding), stable)
         need(prewrite() is True and stable() is True, "repair_apply_prewrite_refused")
+        stage[0]="create"
         launched = True
         create=_run(command,timeout=30)
         cid=create.stdout.strip()
         need(create.returncode==0 and _hash(cid),"repair_apply_created_identity_refused")
+        stage[0]="staged_validation"
         staged=StagedWriter(book,claim,command,cid,proof)
+        stage[0]="prestart"
         _live_cold(window,_binding(book,root,window,expected,binding),stable,staged=staged)
         need(prewrite(staged) is True and stable(staged) is True,"repair_apply_prewrite_refused")
         staged.validate()
+        stage[0]="start"
         p = _run(["docker","start","-a",cid], timeout=240)
+        stage[0]="poststart"
         need(p.returncode == 0 and writer_absent(window), "repair_apply_writer_outcome_unverified")
         _live_cold(window, _binding(book, root, window, expected, binding), stable)
         _verified_assets(generation)
         need(book.read(WRITE_STARTED) == claim, "repair_apply_claim_changed")
+        stage[0]="result"
         return _result(p.stdout, "apply", expected)
     finally:
         # A Docker CLI killed by timeout is not proof the named writer died.
-        if not launched or writer_absent(window):
-            physical._no_nested_mounts(work, physical._mountinfo())
-            shutil.rmtree(work)
+        try:
+            if not launched or writer_absent(window):
+                physical._no_nested_mounts(work, physical._mountinfo())
+                shutil.rmtree(work)
+        except Exception:
+            raise ApplyRefused("cleanup") from None
 
 
 def verify_after(generation, window, expected, stable):

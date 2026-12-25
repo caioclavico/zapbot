@@ -229,6 +229,35 @@ class Fixtures(unittest.TestCase):
         with self.assertRaises(ValueError):ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
         self.assertEqual(self.run.call_count,1)
 
+    def test_apply_static_stages_no_untrusted_messages(self):
+        self.run.side_effect=RuntimeError("fixture private data")
+        with self.assertRaises(ex.ApplyRefused) as caught:
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(caught.exception.stage,"create")
+        self.assertEqual(str(caught.exception),"create")
+        self.assertEqual(ex.ApplyRefused("PRIVATE DATA").stage,"unknown")
+        self.assertIsNotNone(self.book.read(ex.WRITE_STARTED))
+        self.assertEqual(self.run.call_count,1)
+        with self.assertRaises(ValueError):ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(self.run.call_count,1)
+
+    def test_start_timeout_static_stage_preserves_uncertain_writer(self):
+        def observe_launch(cmd,timeout):
+            if cmd[1]=="create":
+                return SimpleNamespace(returncode=0,stdout="9"*64)
+            self.assertEqual(cmd,["docker","start","-a","9"*64])
+            self.absent.return_value=False
+            raise TimeoutError("fixture private data")
+        self.run.side_effect=observe_launch
+        with self.assertRaises(ex.ApplyRefused) as caught:
+            ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(caught.exception.stage,"start")
+        self.assertIsNotNone(self.book.read(ex.WRITE_STARTED))
+        self.assertTrue(any(self.dest.glob("executor-write-*")))
+        self.assertEqual(self.run.call_count,2)
+        with self.assertRaises(ValueError):ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(self.run.call_count,2)
+
     def test_mismatched_binding_refuses_before_claim(self):
         with self.assertRaises(ValueError):
             ex.apply(self.generation,self.window,DERIVE,
@@ -280,8 +309,9 @@ class Fixtures(unittest.TestCase):
             self.absent.return_value=False
             raise TimeoutError("fixture")
         self.run.side_effect=timeout
-        with self.assertRaises(TimeoutError):
+        with self.assertRaises(ex.ApplyRefused) as refused:
             ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(refused.exception.stage,"create")
         self.assertIsNotNone(self.book.read(ex.WRITE_STARTED))
         self.assertTrue(any(self.dest.glob("executor-write-*")))
         with self.assertRaises(ValueError):
@@ -376,6 +406,59 @@ class ColdGate(unittest.TestCase):
                 run.side_effect=lambda cmd: SimpleNamespace(returncode=0,stdout=json.dumps(env)) if cmd[:3]==["docker","image","inspect"] else run.return_value
                 self.assertEqual(ex._created_document(cid,name,command,proof,source),doc)
                 self.assertEqual(run.call_args_list[0].args[0],["docker","inspect","--type=container",cid])
+                self.assertEqual(ex._created_document(cid,name,tuple(command),proof,source),doc)
+
+                # Regression for the actual constructor, not the mock used by
+                # apply orchestration: it stores an immutable tuple while
+                # Docker JSON always decodes Cmd to a list.
+                proof.chmod(0o400)
+                book=Book(root,owner=os.geteuid())
+                claim={"containerName":name,"fixture":True,**ex.NO_AUTHORITY}
+                book.seal(ex.WRITE_STARTED,claim)
+                boot="12345678-1234-1234-1234-123456789abc"
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(ex,"DATOMIC_SOURCE",str(source)))
+                    stack.enter_context(patch.object(ex,"_boot_id",return_value=boot))
+                    if os.geteuid()!=0:
+                        # Emulate only root DAC access and ownership for this
+                        # one existing synthetic proof inode on non-root CI.
+                        # All real writes/fsync, Book seals, mode and other
+                        # inode checks are exercised without mocking the
+                        # constructor or _created_document.
+                        actual_open=os.open;actual_fstat=os.fstat
+                        proof_identity=(proof.stat().st_dev,proof.stat().st_ino)
+                        def root_open(path,flags,*args,**kw):
+                            if path==proof and flags & os.O_WRONLY:
+                                proof.chmod(0o600)
+                                try:return actual_open(path,flags,*args,**kw)
+                                finally:proof.chmod(0o400)
+                            return actual_open(path,flags,*args,**kw)
+                        def root_fstat(fd):
+                            st=actual_fstat(fd)
+                            if (st.st_dev,st.st_ino)!=proof_identity:return st
+                            return SimpleNamespace(st_uid=0,st_mode=st.st_mode,
+                                                   st_nlink=st.st_nlink,st_size=st.st_size)
+                        stack.enter_context(patch.object(ex.os,"open",side_effect=root_open))
+                        stack.enter_context(patch.object(ex.os,"fstat",side_effect=root_fstat))
+                    staged=ex.StagedWriter(book,claim,command,cid,proof)
+                    self.assertEqual(staged.command,tuple(command))
+                    self.assertEqual(staged.validate(),doc)
+                    self.assertEqual(staged.validate(),doc)
+                    self.assertEqual(proof.read_bytes(),ex._proof_bytes(boot,cid))
+                    self.assertEqual(proof.stat().st_mode & 0o777,0o400)
+                    record=book.read(ex.STAGED_RECORD)
+                    self.assertEqual(record["containerDefinitionSha256"],digest(doc))
+                    self.assertEqual(record["writeClaimSha256"],digest(claim))
+                    self.assertTrue(all(record[k] is False for k in ex.NO_AUTHORITY))
+                    altered=json.loads(json.dumps(doc));altered["Config"]["Cmd"][-1]="different"
+                    run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
+                    with self.assertRaises(ValueError):staged.validate()
+                    run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([doc]))
+                    self.assertEqual(staged.validate(),doc)
+                    with self.assertRaises(ex.ApplyRefused) as refused:
+                        ex.StagedWriter(book,claim,command,cid,proof)
+                    self.assertEqual(refused.exception.stage,"staged_claim")
+                    self.assertEqual(book.read(ex.STAGED_RECORD),record)
                 for section,field,value in [("HostConfig","CgroupnsMode","private"),("State","Running",True),
                                             ("HostConfig","CapDrop",[]),("HostConfig","Privileged",True),
                                             ("HostConfig","AutoRemove",False),("HostConfig","NetworkMode","host")]:

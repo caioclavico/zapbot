@@ -74,6 +74,25 @@ REPAIR_APPLY_OLD_PLAN_SHA256 = "0cc415869a24b882e3441b12a87ae14b677da47f1657061e
 REPAIR_APPLY_PRIOR_WINDOW = "repair-0241-20261224-01"
 REPAIR_APPLY_COMPLETED_WINDOW = "gha-51556629491"
 REPAIR_APPLY_WINDOW = re.compile(r"repair-apply-0241-[a-z0-9-]{1,40}")
+# One explicitly scoped successor of the independently verified, no-write
+# incident closure. This is not a generic retry or an authorization to use it.
+REPAIR_APPLY_NEXT_WINDOW = "repair-apply-0241-20261225-02"
+REPAIR_APPLY_ABORTED_WINDOW = "repair-apply-0241-20261224-01"
+REPAIR_APPLY_NEXT_BASELINE_SHA256 = "707f93e93250ea5e40cd828cb5eb564cdf29e69534aabea5c41298386068e8d5"
+REPAIR_APPLY_ABORT_RECEIPT_SHA256 = "9a66e527d242cf4610798e454fff994179652a17ac5d030cce1773daca16cb69"
+REPAIR_APPLY_ABORT_PHYSICAL_SHA256 = "2f686ce37e739421f8d70b5fceefee532b055bda161dbe20c242b5eab381f22c"
+REPAIR_APPLY_ABORT_REOPEN_SHA256 = "57d5c4bb026476d4e22d207745e0e8874267b8aa6d7da9b533cb7338e79d7413"
+REPAIR_APPLY_ABORT_JOURNAL_SHA256 = "706a5b69f1ca229a30110b7683724dbe847f1a0cb7e3dd69ccbff6eadd17a5cd"
+REPAIR_APPLY_ABORT_INTENT_SHA256 = "d9451efa1388fdcffe31f80a2bd3e4c32f26db4837d0ebdcb42e728c32f7305f"
+REPAIR_APPLY_NEXT_ORIGIN_SHA256 = "f39da81dac43a1af78e3c9ac38664bd20d70be371c969784d8fd80b22399c1b1"
+REPAIR_APPLY_NEXT_ORIGIN_RECEIPT_SHA256 = "3c618af0377324164d1ae58c582bb3976d6790aca7895dd616094521ceab73b2"
+REPAIR_APPLY_NEXT_PROTOCOL = "EAVT_TYPED_STREAM_V2"
+REPAIR_APPLY_NEXT_CLAIM = "repair-seq13-claim.json"
+REPAIR_APPLY_NEXT_PREPARE_CLAIM = "repair-seq13-preparation-claim.json"
+REPAIR_APPLY_NEXT_PREPARE_RECORD = "repair-apply-next-preparation.json"
+REPAIR_APPLY_NEXT_INTENT_KIND = "a6-repair-apply-after-no-write-v2"
+REPAIR_APPLY_NEXT_JOURNAL_PROTOCOL = "REPAIR_APPLY_AFTER_NO_WRITE_V2"
+REPAIR_APPLY_NEXT_AUTHORIZATION = "autorizar-reconciliar-reparo-sucessor-a6"
 
 NORMAL_SUCCESS_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-deploy-normal-apos-snapshot-comprovado-a6"
 NORMAL_SUCCESS_ABORTED_SNAPSHOT_AUTHORIZATION = "autorizar-resselar-deploy-normal-reabertura-abortada-a6"
@@ -1950,14 +1969,64 @@ def _repair_apply_prior_binding(prior):
           "baseline_repair_apply_predecessor_invalid")
 
 
+def _repair_apply_next_prior_binding(prior):
+    # Static incident pins complement (not replace) the original historical
+    # root verification by _repair_apply_predecessor. A generic abort seal is
+    # not sufficient: the prior write was independently proven unchanged.
+    edge=prior.get(REPAIR_APPLY_ABORTED_FIELD)
+    state=prior.get("state") or {};e=(edge or {}).get("evidence") or {}
+    expected={"maintenanceWindow":REPAIR_APPLY_ABORTED_WINDOW,
+              "completedWindow":REPAIR_APPLY_COMPLETED_WINDOW,
+              "priorBaselineSha256":REPAIR_APPLY_PREDECESSOR_SHA256,
+              "liveContainers":(state.get("provenance") or {}).get("liveContainers"),
+              "intentSha256":REPAIR_APPLY_ABORT_INTENT_SHA256,
+              "reopenJournalSha256":REPAIR_APPLY_ABORT_JOURNAL_SHA256,
+              "receiptSha256":REPAIR_APPLY_ABORT_REOPEN_SHA256,
+              "physicalReceiptSha256":REPAIR_APPLY_ABORT_PHYSICAL_SHA256,
+              "inspectionReceiptSha256":REPAIR_APPLY_INSPECTION_SHA256,
+              "applyReceiptSha256":REPAIR_APPLY_ABORT_RECEIPT_SHA256,
+              "originSha256":REPAIR_APPLY_NEXT_ORIGIN_SHA256,
+              "oldPlanSha256":REPAIR_APPLY_OLD_PLAN_SHA256,"strictAuditSha256":None,
+              "applied":False,"singleMirrorCas":False,"strictAuditPass":False,
+              "physicalBackupVerified":True,"nonTargetPreserved":True,"jvmShutdown":True,
+              "noWriteVerified":True,"snapshotAuthority":False,"rollbackAuthority":False,
+              "repairAuthority":False,"releaseAuthority":False}
+    _need(prior.get("sequence")==13 and prior.get("baselineSha256")==REPAIR_APPLY_NEXT_BASELINE_SHA256
+          and type(edge) is dict and set(edge)=={"repairWindow","evidence"}
+          and edge["repairWindow"]==REPAIR_APPLY_ABORTED_WINDOW
+          and e==expected and all(type(e[k]) is type(v) for k,v in expected.items())
+          and state.get("botVersion")=="0.24.0" and state.get("hold")=="true"
+          and state.get("topology")=="canonical" and state.get("recoveryPending") is False
+          and (state.get("provenance") or {}).get("kind")==NORMAL_SUCCESS
+          and state["provenance"].get("windowId")==REPAIR_APPLY_COMPLETED_WINDOW
+          and REPAIR_REOPEN_FIELD not in prior and REPAIR_APPLIED_FIELD not in prior
+          and all(prior.get(k) is None for k in
+                  ("completedSnapshotReopen","completedSnapshotAbortedReopen","completedDeployAbortedReopen")),
+          "baseline_repair_apply_next_predecessor_invalid")
+
+
+def _repair_apply_next_evidence_pins():
+    return {"previousApplyNoWriteReceiptSha256":REPAIR_APPLY_ABORT_RECEIPT_SHA256,
+            "previousApplyPhysicalReceiptSha256":REPAIR_APPLY_ABORT_PHYSICAL_SHA256,
+            "originReceiptSha256":REPAIR_APPLY_NEXT_ORIGIN_RECEIPT_SHA256,
+            "commitmentProtocol":REPAIR_APPLY_NEXT_PROTOCOL}
+
+
 def _check_repair_apply_evidence(window,prior,live,evidence):
     from a6_window_journal import _contains_secret_material
-    _repair_apply_prior_binding(prior)
+    successor=window==REPAIR_APPLY_NEXT_WINDOW
+    if successor:
+        _repair_apply_next_prior_binding(prior)
+    else:
+        _repair_apply_prior_binding(prior)
     expected={"maintenanceWindow":window,"completedWindow":REPAIR_APPLY_COMPLETED_WINDOW,
               "priorBaselineSha256":prior["baselineSha256"],
               "liveContainers":prior["state"]["provenance"]["liveContainers"],
               "inspectionReceiptSha256":REPAIR_APPLY_INSPECTION_SHA256,
               "oldPlanSha256":REPAIR_APPLY_OLD_PLAN_SHA256}
+    if successor:
+        expected.update(_repair_apply_next_evidence_pins())
+        expected["originSha256"]=REPAIR_APPLY_NEXT_ORIGIN_SHA256
     authority=("snapshotAuthority","rollbackAuthority","repairAuthority","releaseAuthority")
     hashes=("intentSha256","reopenJournalSha256","receiptSha256","originSha256")
     facts=("applied","physicalBackupVerified","strictAuditPass","nonTargetPreserved","singleMirrorCas","jvmShutdown","noWriteVerified")
@@ -1975,7 +2044,8 @@ def _check_repair_apply_evidence(window,prior,live,evidence):
         _need(all(evidence[k] is True for k in facts if k!="noWriteVerified")
               and evidence["noWriteVerified"] is False
               and all(type(evidence[k]) is str and HEX64.fullmatch(evidence[k]) for k in other)
-              and evidence["physicalReceiptSha256"]!=REPAIR_APPLY_OLD_PHYSICAL_SHA256,
+              and evidence["physicalReceiptSha256"]!=REPAIR_APPLY_OLD_PHYSICAL_SHA256
+              and (not successor or evidence["physicalReceiptSha256"]!=REPAIR_APPLY_ABORT_PHYSICAL_SHA256),
               "baseline_repair_apply_evidence_unverified")
     else:
         # Absence of a durable write intent, or a separate read-only proof
@@ -1991,7 +2061,8 @@ def _check_repair_apply_evidence(window,prior,live,evidence):
               and ((evidence["physicalBackupVerified"] is False and evidence["physicalReceiptSha256"] is None)
                    or (evidence["physicalBackupVerified"] is True and evidence["jvmShutdown"] is True
                        and type(evidence["physicalReceiptSha256"]) is str and HEX64.fullmatch(evidence["physicalReceiptSha256"])
-                       and evidence["physicalReceiptSha256"]!=REPAIR_APPLY_OLD_PHYSICAL_SHA256)),
+                       and evidence["physicalReceiptSha256"]!=REPAIR_APPLY_OLD_PHYSICAL_SHA256
+                        and (not successor or evidence["physicalReceiptSha256"]!=REPAIR_APPLY_ABORT_PHYSICAL_SHA256))),
               "baseline_repair_apply_abort_evidence_unverified")
     if evidence["jvmShutdown"]:
         _snapshot_reopened_state(prior,live,normal_success=True)
@@ -2032,7 +2103,10 @@ def _repair_apply_predecessor(record,archive_dir,origin_path,*,depth=0):
     path=Path(archive_dir)/("repair-apply-predecessor-"+sha+".json")
     raw=_private_root_file(path)
     prior=_checked_seal(raw)
-    _repair_apply_prior_binding(prior)
+    if edge["repairWindow"]==REPAIR_APPLY_NEXT_WINDOW:
+        _repair_apply_next_prior_binding(prior)
+    else:
+        _repair_apply_prior_binding(prior)
     _need(sha256_bytes(raw)==sha and str(path)==record.get("previousBaselinePath")
           and prior["sequence"]+1==record["sequence"]
           and prior["originBaselineSha256"]==record["originBaselineSha256"],
@@ -2063,7 +2137,15 @@ def reseal_repair_applied_reopened(*,repair_window,authorization,locks_held,
     old_field=(REPAIR_APPLIED_FIELD if REPAIR_APPLIED_FIELD in record else
                REPAIR_APPLY_ABORTED_FIELD if REPAIR_APPLY_ABORTED_FIELD in record else None)
     old_edge=record.get(old_field) if old_field else None
-    if old_field:
+    successor=repair_window==REPAIR_APPLY_NEXT_WINDOW
+    # A closed v1 no-write seal may only be consumed by this exact v2 window,
+    # and only under distinct authority. Same-window replay remains old code.
+    if successor and old_edge and old_edge.get("repairWindow")==REPAIR_APPLY_ABORTED_WINDOW:
+        _repair_apply_next_prior_binding(record)
+        _repair_apply_predecessor(record,archive_dir,origin_path)
+        old_field=old_edge=None
+        prior,prior_raw=record,active_raw
+    elif old_field:
         _need(type(old_edge) is dict and old_edge.get("repairWindow")==repair_window,
               "baseline_repair_apply_already_resealed")
         prior,prior_raw=_repair_apply_predecessor(record,archive_dir,origin_path)
@@ -2071,7 +2153,7 @@ def reseal_repair_applied_reopened(*,repair_window,authorization,locks_held,
         prior,prior_raw=record,active_raw
         _repair_apply_prior_binding(prior)
         _normal_success_prior(active_path,archive_dir,Path(origin_path))
-    _need(authorization==REPAIR_APPLY_AUTHORIZATION+":"+repair_window+":"+prior["baselineSha256"],
+    _need(authorization==(REPAIR_APPLY_NEXT_AUTHORIZATION if successor else REPAIR_APPLY_AUTHORIZATION)+":"+repair_window+":"+prior["baselineSha256"],
           "baseline_repair_apply_not_authorized")
     def observe():
         return observe_validated_state(expected_topology="canonical",guard_dir=guard_dir,

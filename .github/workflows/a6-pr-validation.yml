@@ -154,6 +154,7 @@ jobs:
           python3 scripts/test-a6-repair-apply-baseline.py
           python3 scripts/test-a6-repair-apply-executor.py
           python3 scripts/test-a6-repair-apply-coordinator.py
+          python3 scripts/test-a6-repair-apply-next.py
           python3 scripts/test-a6-completed-additional-holder.py
           python3 scripts/test-a6-snapshot-policy.py
           python3 scripts/test-a6-container-residues.py
