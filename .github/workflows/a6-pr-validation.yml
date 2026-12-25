@@ -128,6 +128,7 @@ jobs:
             scripts/a6-hold-recovery.sh scripts/a6-provision-admin.sh docker/jvm-storage-entrypoint.sh
           python3 scripts/check-container-inventory.py
           python3 scripts/test-ci-changes.py
+          python3 scripts/test-source-layout.py
           python3 scripts/test-ci-ssh.py
           python3 scripts/test-production-deploy-hold.py
           python3 scripts/test-a6-delivery.py

@@ -19,7 +19,7 @@ test('o bundle WhatsApp não alcança o motor Pokémon legado, nem por dependên
     if (visited.has(ns)) continue;
     visited.add(ns);
     assert.doesNotMatch(ns, /^zapbot\.pokemon\.legacy(?:\.|$)/, ns);
-    const stem = 'src/' + ns.replace(/\./g, '/').replace(/-/g, '_');
+    const stem = 'src/cljs/' + ns.replace(/\./g, '/').replace(/-/g, '_');
     const relative = ['.cljs', '.cljc'].map(extension => stem + extension)
       .find(candidate => fs.existsSync(path.join(root, candidate)));
     assert.ok(relative, `namespace do bundle sem fonte CLJS: ${ns}`);
@@ -39,10 +39,10 @@ test('reset, migração, catálogo e Sinistea continuam no lugar', () => {
   const shadow = source('shadow-cljs.edn');
   assert.match(shadow, /zapbot\.migrar-estado\/-main/);
   assert.match(shadow, /zapbot\.pokemon\.legacy\.resetar\/-main/);
-  assert.match(source('test/pokemon_benchmark.cljs'), /zapbot\.pokemon\.legacy\.core/);
-  assert.match(source('src/zapbot/pokemon/legacy/resetar.cljs'), /ns zapbot\.pokemon\.legacy\.resetar/);
-  assert.match(source('src/zapbot/pokemon/legacy/golpes.cljs'), /\(def nomes-pt/);
-  assert.match(source('src/zapbot/pokemon/whatsapp/adapter.cljs'), /evoluir-sinistea!/);
-  assert.match(source('src/zapbot/pokemon/whatsapp/adapter.cljs'), /catalisador-evolutivo/);
-  assert.match(source('src/zapbot/pokemon/whatsapp/adapter.cljs'), /O item não foi consumido/);
+  assert.match(source('test/cljs/pokemon_benchmark.cljs'), /zapbot\.pokemon\.legacy\.core/);
+  assert.match(source('src/cljs/zapbot/pokemon/legacy/resetar.cljs'), /ns zapbot\.pokemon\.legacy\.resetar/);
+  assert.match(source('src/cljs/zapbot/pokemon/legacy/golpes.cljs'), /\(def nomes-pt/);
+  assert.match(source('src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'), /evoluir-sinistea!/);
+  assert.match(source('src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'), /catalisador-evolutivo/);
+  assert.match(source('src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'), /O item não foi consumido/);
 });

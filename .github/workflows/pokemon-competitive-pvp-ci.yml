@@ -8,12 +8,14 @@ on:
     paths:
       - 'modules/pokemon/**'
       - 'shared/persistence/**'
+      - 'src/clj/**'
+      - 'test/clj/**'
       - 'deps.edn'
       - 'migrations/pokemon/**'
       - 'scripts/lib/pokemon-raid-pending-capture.cjs'
       - 'scripts/build-raid-capture-base-stats.py'
       - 'scripts/lib/pokemon-catalog-v1.json'
-      - 'src/zapbot/pokemon/whatsapp/adapter.cljs'
+      - 'src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'
       - 'test/pokemon-raid-short-reference.test.cjs'
       - '.github/workflows/pokemon-competitive-pvp-ci.yml'
   push:
@@ -21,12 +23,14 @@ on:
     paths:
       - 'modules/pokemon/**'
       - 'shared/persistence/**'
+      - 'src/clj/**'
+      - 'test/clj/**'
       - 'deps.edn'
       - 'migrations/pokemon/**'
       - 'scripts/lib/pokemon-raid-pending-capture.cjs'
       - 'scripts/build-raid-capture-base-stats.py'
       - 'scripts/lib/pokemon-catalog-v1.json'
-      - 'src/zapbot/pokemon/whatsapp/adapter.cljs'
+      - 'src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'
       - 'test/pokemon-raid-short-reference.test.cjs'
       - '.github/workflows/pokemon-competitive-pvp-ci.yml'
 

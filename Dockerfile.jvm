@@ -18,11 +18,32 @@ WORKDIR /app
 
 # Prefetch deps (cache de layer)
 COPY deps.edn ./
+# Preserve the existing container classpath ABI during the repository layout migration.
+# Fail closed if the canonical source-path vector changes; do not silently build
+# a mismatched classpath. The installed A6 audit helpers still use old /app roots.
+RUN test "$(head -n 1 deps.edn)" = '{:paths ["src/clj" "src/clj/resources" "test/clj"]' \
+    && sed -i '1c\{:paths ["apps/odisseu/src" "shared/persistence/src" "shared/config/src" "shared/observability/src" "modules/pokemon/domain" "modules/pokemon/application" "modules/pokemon/infrastructure" "modules/pokemon/tests" "modules/platform/domain" "modules/platform/application" "modules/platform/infrastructure" "modules/platform/tests"]' deps.edn \
+    && mkdir -p shared/config/src shared/observability/src
 RUN clojure -P -M:bridge-http
 
-COPY apps ./apps
-COPY shared ./shared
-COPY modules ./modules
+# One canonical source in Git; COPY into the established image ABI, no source
+# duplication, symlinks, host changes or namespace changes.
+COPY src/clj/odisseu/bridge ./apps/odisseu/src/odisseu/bridge
+COPY src/clj/odisseu/cutover ./apps/odisseu/src/odisseu/cutover
+COPY src/clj/odisseu/smoke ./apps/odisseu/src/odisseu/smoke
+COPY src/clj/odisseu/persistence ./shared/persistence/src/odisseu/persistence
+COPY src/clj/pokemon/domain ./modules/pokemon/domain/pokemon/domain
+COPY src/clj/resources ./modules/pokemon/domain
+COPY src/clj/pokemon/application ./modules/pokemon/application/pokemon/application
+COPY src/clj/pokemon/migration ./modules/pokemon/application/pokemon/migration
+COPY src/clj/pokemon/recovery.clj ./modules/pokemon/application/pokemon/recovery.clj
+COPY src/clj/pokemon/infrastructure ./modules/pokemon/infrastructure/pokemon/infrastructure
+COPY test/clj/pokemon/tests ./modules/pokemon/tests/pokemon/tests
+COPY src/clj/odisseu/platform/domain ./modules/platform/domain/odisseu/platform/domain
+COPY src/clj/odisseu/platform/application ./modules/platform/application/odisseu/platform/application
+COPY src/clj/odisseu/platform/infrastructure ./modules/platform/infrastructure/odisseu/platform/infrastructure
+COPY test/clj/odisseu/platform/tests ./modules/platform/tests/odisseu/platform/tests
+COPY apps/odisseu-dashboard ./apps/odisseu-dashboard
 COPY migrations ./migrations
 COPY docker/jvm-storage-entrypoint.sh /usr/local/bin/jvm-storage-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/jvm-storage-entrypoint.sh

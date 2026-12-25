@@ -10,10 +10,10 @@ from a6_writer_policy import inventory_report, prove_quiescence
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = (
-    "modules/pokemon/infrastructure/",
-    "modules/platform/infrastructure/",
-    "shared/persistence/",
-    "apps/odisseu/src/odisseu/bridge/",
+    "src/clj/pokemon/infrastructure/",
+    "src/clj/odisseu/platform/infrastructure/",
+    "src/clj/odisseu/persistence/",
+    "src/clj/odisseu/bridge/",
 )
 
 
@@ -46,7 +46,7 @@ class DatomicWriterTests(unittest.TestCase):
         self.assertTrue(any(item.endswith("http_server.clj") for item in found["runtime"]))
         self.assertTrue(found["bypass"])
         self.assertIn("scripts/a64_apply_028_schema_only.clj", found["bypass"])
-        self.assertIn("apps/odisseu/src/odisseu/cutover/rehearsal.clj", found["bypass"])
+        self.assertIn("src/clj/odisseu/cutover/rehearsal.clj", found["bypass"])
         self.assertFalse(found["quiescenceProven"])
         self.assertFalse(listed["quiescenceProven"])
         self.assertEqual(listed["clients"], 24)
@@ -57,7 +57,11 @@ class DatomicWriterTests(unittest.TestCase):
         tools = [row["path"] for row in inventory_report()["rows"] if row["transact"]]
         self.assertEqual(len(tools), 13)
         for relative in tools:
-            text = (ROOT / relative).read_text(encoding="utf-8")
+            # Inventory keeps the deployed image ABI for the signed host guard.
+            # Resolve the repository source without changing that runtime contract.
+            source_relative = relative.replace("apps/odisseu/src/odisseu/", "src/clj/odisseu/").replace(
+                "modules/pokemon/application/pokemon/migration/", "src/clj/pokemon/migration/")
+            text = (ROOT / source_relative).read_text(encoding="utf-8")
             self.assertNotIn("(d/client", text, relative)
             self.assertNotIn("runtime-client", text, relative)
             self.assertTrue(
@@ -152,10 +156,10 @@ class DatomicWriterTests(unittest.TestCase):
         self.assertIsNone(live)
 
     def test_recovery_gate_remains_closed_after_a_bad_marker(self):
-        source = (ROOT / "modules/pokemon/infrastructure/pokemon/infrastructure/http/maintenance_gate.clj").read_text(encoding="utf-8")
+        source = (ROOT / "src/clj/pokemon/infrastructure/http/maintenance_gate.clj").read_text(encoding="utf-8")
         self.assertIn("unreadable-maintenance-state", source)
         self.assertIn("A malformed marker must never silently reopen writes.", source)
-        server = (ROOT / "apps/odisseu/src/odisseu/bridge/http_server.clj").read_text(encoding="utf-8")
+        server = (ROOT / "src/clj/odisseu/bridge/http_server.clj").read_text(encoding="utf-8")
         self.assertIn(".odisseu-writer.lock", server)
 
 

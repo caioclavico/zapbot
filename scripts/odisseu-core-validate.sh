@@ -29,7 +29,7 @@ grep -q 'curl' Dockerfile.jvm && ok "curl in Dockerfile.jvm" || bad "curl missin
 grep -q 'ODISSEU_BRIDGE_SEED=false' Dockerfile.jvm && ok "seed default false" || bad "seed default"
 # /health responde sem require-auth no mesmo branch (contrato healthcheck)
 if awk '/\(= path "\/health"\)/,/\(or \(str\/starts-with\? path "\/admin"\)/' \
-     modules/pokemon/infrastructure/pokemon/infrastructure/http/bridge.clj \
+     src/clj/pokemon/infrastructure/http/bridge.clj \
      | grep -q 'require-auth!'; then
   bad "health branch calls require-auth"
 else
@@ -37,8 +37,8 @@ else
 fi
 
 
-if grep -q 'evaluate-m90-gates' apps/odisseu/src/odisseu/cutover/durability.clj \
-   && grep -A30 'defn evaluate-m90-gates' apps/odisseu/src/odisseu/cutover/durability.clj \
+if grep -q 'evaluate-m90-gates' src/clj/odisseu/cutover/durability.clj \
+   && grep -A30 'defn evaluate-m90-gates' src/clj/odisseu/cutover/durability.clj \
         | grep -q ':cutover-ready? false'; then
   ok "evaluate-m90-gates cutover-ready?=false"
 else
@@ -56,15 +56,15 @@ else
   bad "compose deve usar /app/.wwebjs_auth_core (não /.wwebjs_auth)"
 fi
 
-if grep -q 'bootstrap-tentativas' src/zapbot/core.cljs \
-   && grep -q 'bootstrap-group-discovery' src/zapbot/core.cljs \
+if grep -q 'bootstrap-tentativas' src/cljs/zapbot/core.cljs \
+   && grep -q 'bootstrap-group-discovery' src/cljs/zapbot/core.cljs \
    && grep -q 'WAWebCollections' scripts/lib/bootstrap-group-discovery.cjs; then
   ok "bootstrap descoberta leve WAWebCollections (M9.5)"
 else
   bad "descoberta de grupos M9.5 incompleta"
 fi
 
-if grep -q '/bootstrap/discover-groups' src/zapbot/whatsapp_saude.cljs; then
+if grep -q '/bootstrap/discover-groups' src/cljs/zapbot/whatsapp_saude.cljs; then
   ok "endpoint re-descoberta bootstrap (M9.5)"
 else
   bad "faltando /bootstrap/discover-groups"
@@ -72,7 +72,7 @@ fi
 
 if grep -q 'function helpersDisponiveis' scripts/lib/bootstrap-group-discovery.cjs \
    && grep -q 'autossuficiente' scripts/lib/bootstrap-group-discovery.cjs \
-   && grep -q 'agendar-descoberta-http!' src/zapbot/core.cljs; then
+   && grep -q 'agendar-descoberta-http!' src/cljs/zapbot/core.cljs; then
   ok "M9.5.1 evaluate autossuficiente + HTTP defer"
 else
   bad "M9.5.1 incompleto (helpers aninhados / HTTP)"
@@ -80,7 +80,7 @@ fi
 
 if grep -q 'POKEMON_JVM_ALLOW_DOCKER_HOST: "true"' docker-compose.odisseu-core.yml \
    && grep -q 'odisseu-jvm' scripts/lib/pokemon-jvm-client.cjs \
-   && grep -q 'allowDockerJvmHost' src/zapbot/pokemon/whatsapp/adapter.cljs; then
+   && grep -q 'allowDockerJvmHost' src/cljs/zapbot/pokemon/whatsapp/adapter.cljs; then
   ok "M9.5.2 Docker JVM URL allowlist"
 else
   bad "M9.5.2 POKEMON_JVM_ALLOW_DOCKER_HOST incompleto"

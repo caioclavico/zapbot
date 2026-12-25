@@ -14,9 +14,9 @@ const ROOT = path.join(__dirname, '..');
 test('HEALTH_BIND_HOST is only referenced by config + health server wiring', () => {
   const hits = [];
   for (const rel of [
-    'src/zapbot/config.cljs',
-    'src/zapbot/whatsapp_saude.cljs',
-    'src/zapbot/core.cljs',
+    'src/cljs/zapbot/config.cljs',
+    'src/cljs/zapbot/whatsapp_saude.cljs',
+    'src/cljs/zapbot/core.cljs',
     'scripts/lib/whatsapp-startup.cjs',
     'scripts/healthcheck.js'
   ]) {
@@ -26,9 +26,9 @@ test('HEALTH_BIND_HOST is only referenced by config + health server wiring', () 
     }
   }
   assert.deepEqual(hits.sort(), [
-    'src/zapbot/config.cljs',
-    'src/zapbot/core.cljs',
-    'src/zapbot/whatsapp_saude.cljs'
+    'src/cljs/zapbot/config.cljs',
+    'src/cljs/zapbot/core.cljs',
+    'src/cljs/zapbot/whatsapp_saude.cljs'
   ].sort());
   const startup = fs.readFileSync(path.join(ROOT, 'scripts/lib/whatsapp-startup.cjs'), 'utf8');
   assert.equal(startup.includes('HEALTH_BIND'), false);

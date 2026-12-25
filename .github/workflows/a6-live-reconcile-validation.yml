@@ -47,13 +47,13 @@ jobs:
           test "$(git rev-parse "$base_ref")" = "$expected"
           merge_base="$(git merge-base HEAD "$base_ref")"
           test "$merge_base" = "$expected"
-          pe_paths="$(git diff --name-only "$base_ref...HEAD" -- modules/pokemon | grep -E '(^|/)036-|trainer_progression|trainer_rewards|trade_store|trade_a441|bridge_tx' || true)"
-          growth_paths="$(git diff --name-only "$base_ref...HEAD" -- modules/pokemon | grep -E '(^|/)037-|growth_curves|growth-rate|domain/growth' || true)"
+          pe_paths="$(git diff --name-only "$base_ref...HEAD" -- modules/pokemon src/clj/pokemon src/clj/resources test/clj/pokemon | grep -E '(^|/)036-|trainer_progression|trainer_rewards|trade_store|trade_a441|bridge_tx' || true)"
+          growth_paths="$(git diff --name-only "$base_ref...HEAD" -- modules/pokemon src/clj/pokemon src/clj/resources test/clj/pokemon | grep -E '(^|/)037-|growth_curves|growth-rate|domain/growth' || true)"
           # jvm-mt: learn-move / MT / shop / presenters Node de MT.
           mt_paths="$(git diff --name-only "$base_ref...HEAD" | grep -E '(^|/)mt_a6|a6_mt_move|pokemon-mt-a6|mt_learnset|learn-move|pokemon_mt_http|domain/shop|domain/moves' || true)"
           # jvm-eggs: apenas domínio/testes JVM sob modules/pokemon (não workflow CI,
           # não egg-cards Node, não pokemon-jvm-joy-eggs presenter).
-          egg_paths="$(git diff --name-only "$base_ref...HEAD" -- modules/pokemon deps.edn \
+          egg_paths="$(git diff --name-only "$base_ref...HEAD" -- modules/pokemon src/clj/pokemon src/clj/resources test/clj/pokemon deps.edn \
             | grep -E '(^|/)(egg_activity|egg_hatch|egg_fixes|adventure_activity)\.clj$|(^|/)eggs\.clj$|deps\.edn' || true)"
           if [[ -n "$egg_paths" ]] && [[ "$egg_paths" == *deps.edn* ]]; then
             if ! git diff "$base_ref...HEAD" -- deps.edn | grep -qE 'test-a6-eggs|egg_activity|egg_hatch|egg-fixes'; then
@@ -77,7 +77,7 @@ jobs:
             echo "Scope=jvm-trainer-pe (RC #66 on drain tip; 036 additive)."
             printf '%s\n' "$pe_paths"
           elif git diff --quiet "$base_ref...HEAD" -- \
-              modules/pokemon apps/odisseu shared migrations deps.edn; then
+              modules/pokemon apps/odisseu shared src/clj test/clj migrations deps.edn; then
             echo "kind=node" >> "$GITHUB_OUTPUT"
             echo "Scope=node (no JVM/shared/deps gameplay paths)."
           else
@@ -165,7 +165,7 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin a6/live-baseline-8ef41c8
           git diff --check origin/a6/live-baseline-8ef41c8...HEAD -- \
-            .github deps.edn modules apps shared scripts test \
+            .github deps.edn modules apps shared scripts test src/clj \
             ':(exclude)artifacts/**' ':(exclude)docs/**'
 
       - name: Set up Java
@@ -223,7 +223,7 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin a6/live-baseline-8ef41c8
           git diff --check origin/a6/live-baseline-8ef41c8...HEAD -- \
-            .github deps.edn modules apps shared scripts test migrations \
+            .github deps.edn modules apps shared scripts test src/clj migrations \
             ':(exclude)artifacts/**' ':(exclude)docs/**'
 
       - name: Set up Java
@@ -430,7 +430,7 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin a6/live-baseline-8ef41c8
           git diff --check origin/a6/live-baseline-8ef41c8...HEAD -- \
-            .github deps.edn modules apps shared scripts test migrations \
+            .github deps.edn modules apps shared scripts test src/clj migrations \
             ':(exclude)artifacts/**' ':(exclude)docs/**'
 
       - name: Set up Java

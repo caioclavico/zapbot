@@ -369,7 +369,7 @@ describe('group-allowlist — environmentAllows (comando / outbox / raid notify)
 describe('group-allowlist — wiring no config.cljs', () => {
   it('config referencia ALLOWED_GROUP_IDS e lib compartilhada', () => {
     const cfg = fs.readFileSync(
-      path.join(__dirname, '../src/zapbot/config.cljs'),
+      path.join(__dirname, '../src/cljs/zapbot/config.cljs'),
       'utf8'
     );
     assert.match(cfg, /ALLOWED_GROUP_IDS/);
@@ -381,11 +381,11 @@ describe('group-allowlist — wiring no config.cljs', () => {
 
   it('outbox/raid delivery e admin notify usam chat-autorizado?', () => {
     const http = fs.readFileSync(
-      path.join(__dirname, '../src/zapbot/pokemon/whatsapp/adapter.cljs'),
+      path.join(__dirname, '../src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'),
       'utf8'
     );
     const core = fs.readFileSync(
-      path.join(__dirname, '../src/zapbot/core.cljs'),
+      path.join(__dirname, '../src/cljs/zapbot/core.cljs'),
       'utf8'
     );
     assert.match(http, /config\/chat-autorizado\? \(:chatId evento\)/);

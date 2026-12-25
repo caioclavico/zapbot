@@ -99,8 +99,8 @@ test('item equipado lê o ativo ou a posição da coleção e trata número ause
 
 test('every trade evolution in the JVM rules is discoverable and its item is equippable', () => {
   const { readFileSync } = require('node:fs');
-  const jvm = readFileSync(require.resolve('../modules/pokemon/domain/pokemon/domain/trade_evolution.clj'), 'utf8');
-  const shop = readFileSync(require.resolve('../modules/pokemon/domain/pokemon/domain/shop.clj'), 'utf8');
+  const jvm = readFileSync(require.resolve('../src/clj/pokemon/domain/trade_evolution.clj'), 'utf8');
+  const shop = readFileSync(require.resolve('../src/clj/pokemon/domain/shop.clj'), 'utf8');
   const aliases = jvm.split('(def ^:private item->pokeapi')[1].split('(def ^:private rules')[0];
   const rules = jvm.split('(def ^:private rules')[1].split('(def ^:private base-stats')[0];
   const pairs = Object.fromEntries([...aliases.matchAll(/"([a-z-]+)" "([a-z-]+)"/g)].map(m => m.slice(1)));

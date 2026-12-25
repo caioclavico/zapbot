@@ -37,5 +37,9 @@ artifacts/**/*.log
 artifacts/**/local-only/
 
 # Catálogo estático de chefes (Fase 12.7) — exception to data/
-!modules/pokemon/domain/pokemon/domain/data/
-!modules/pokemon/domain/pokemon/domain/data/raid_boss_catalog.edn
+!src/clj/pokemon/domain/data/
+!src/clj/pokemon/domain/data/raid_boss_catalog.edn
+
+# Python test/build cache (never source)
+__pycache__/
+*.py[cod]

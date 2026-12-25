@@ -19,6 +19,14 @@ descreve esse caminho anterior com Cassandra. As instruções de instalação,
 execução e persistência abaixo descrevem o **desenvolvimento legado**, não o
 procedimento de deploy da produção atual.
 
+## Código-fonte
+
+As fontes JVM e CLJS do Odisseu estão organizadas em `src/clj/` e `src/cljs/`, com
+os testes correspondentes em `test/clj/` e `test/cljs/`. O [mapa de arquitetura](docs/architecture/estrutura-repositorio.md)
+explica a próxima migração do runtime CJS para `src/js/` e o contrato de
+compatibilidade da imagem JVM com os helpers A6 existentes. O layout do Git
+não é autorização nem instrução de deploy.
+
 ## Funcionalidades
 
 | Comando                    | Descrição                                                     |

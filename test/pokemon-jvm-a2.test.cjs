@@ -216,14 +216,14 @@ test('coleção orienta escolher', () => {
 
 test('evolve envia o contrato da bridge b04682f e só consome depois do plano', () => {
   const fs = require('node:fs');
-  const http = fs.readFileSync(require('node:path').join(__dirname, '../src/zapbot/pokemon/whatsapp/adapter.cljs'), 'utf8');
+  const http = fs.readFileSync(require('node:path').join(__dirname, '../src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'), 'utf8');
   const bridge = fs.readFileSync(require('node:path').join(
     __dirname,
-    '../modules/pokemon/infrastructure/pokemon/infrastructure/http/bridge.clj'
+    '../src/clj/pokemon/infrastructure/http/bridge.clj'
   ), 'utf8');
   const store = fs.readFileSync(require('node:path').join(
     __dirname,
-    '../modules/pokemon/infrastructure/pokemon/infrastructure/datomic/store.clj'
+    '../src/clj/pokemon/infrastructure/datomic/store.clj'
   ), 'utf8');
   for (const chave of ['chatId', 'playerId', 'saveId', 'fenceGeneration', 'operationId', 'collectionIndex', 'itemId', 'dados']) {
     assert.match(http, new RegExp(chave));

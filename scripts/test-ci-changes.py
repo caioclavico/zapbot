@@ -25,18 +25,18 @@ class ChangeSelectionTests(unittest.TestCase):
         deployed, push_a, push_b = "d" * 40, "a" * 40, "b" * 40
         def paths(base, head):
             self.assertEqual(head, push_b)
-            return ["pokemon-service/runtime/main.cjs"] if base == push_a else ["src/zapbot/core.cljs", "pokemon-service/runtime/main.cjs"]
+            return ["pokemon-service/runtime/main.cjs"] if base == push_a else ["src/cljs/zapbot/core.cljs", "pokemon-service/runtime/main.cjs"]
         self.assertEqual(changes.affected_services(paths(push_a, push_b)), ["pokemon"])
         self.assertEqual(changes.services_since_baselines({"odisseu": deployed, "pokemon": deployed}, push_b, paths), ["odisseu", "pokemon"])
 
     def test_partial_deployment_has_independent_baselines(self):
         def paths(base, head):
-            return ["src/zapbot/core.cljs"] if base == "older" else []
+            return ["src/cljs/zapbot/core.cljs"] if base == "older" else []
         self.assertEqual(changes.services_since_baselines({"odisseu": "older", "pokemon": "newer"}, "head", paths), ["odisseu"])
 
     def test_missing_baseline_selects_whole_runtime(self):
         def paths(base, head):
-            return ["src/zapbot/core.cljs", "pokemon-service/runtime/main.cjs"] if base is None else []
+            return ["src/cljs/zapbot/core.cljs", "pokemon-service/runtime/main.cjs"] if base is None else []
         self.assertEqual(changes.services_since_baselines({"odisseu": "deployed", "pokemon": None}, "head", paths), ["pokemon"])
 
     def test_artifacts_from_pr_foreign_repo_and_other_workflow_are_ignored(self):
@@ -149,9 +149,17 @@ class ChangeSelectionTests(unittest.TestCase):
         self.assertEqual(changes.affected_services(["docs/deploy.md", "README.md", "LICENSE"]), [])
 
     def test_odisseu_runtime_and_build(self):
-        for path in ("src/zapbot/core.cljs", "test/zapbot/core_test.cljs", "Dockerfile", "package-lock.json", "scripts/healthcheck.js", "assets/abujamra.png"):
+        for path in ("src/cljs/zapbot/core.cljs", "test/cljs/zapbot/core_test.cljs", "Dockerfile", "package-lock.json", "scripts/healthcheck.js", "assets/abujamra.png"):
             with self.subTest(path=path):
                 self.assertEqual(changes.affected_services([path]), ["odisseu"])
+
+    def test_new_jvm_roots_preserve_conservative_validation(self):
+        for path in ("src/clj/pokemon/domain/hunt.clj", "src/clj/odisseu/platform/application/ports.clj",
+                     "src/clj/odisseu/persistence/datomic.clj", "src/clj/resources/move-mechanics.json",
+                     "test/clj/pokemon/tests/xp_equivalence_test.clj", "test/clj/odisseu/platform/tests/m70_bloqueio_admins_test.clj"):
+            with self.subTest(path=path):
+                self.assertEqual(changes.affected_services([path]), ["odisseu", "pokemon"])
+        self.assertEqual(changes.affected_services(["src/cljs/zapbot/core.cljs", "test/cljs/zapbot/core_test.cljs"]), ["odisseu"])
 
     def test_pokemon_is_independent(self):
         self.assertEqual(changes.affected_services(["pokemon-service/runtime/main.cjs", "pokemon-service/Dockerfile"]), ["pokemon"])

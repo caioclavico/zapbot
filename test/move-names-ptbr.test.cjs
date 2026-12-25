@@ -34,13 +34,13 @@ test('catálogo PT-BR cobre todos os slugs e não tem nome vazio', () => {
 test('os dois artefatos de nome e de efeito são o mesmo arquivo', () => {
   for (const arquivo of ['move-names-ptbr.json', 'move-effects.json']) {
     const a = fs.readFileSync(path.join(root, 'scripts/lib', arquivo), 'utf8');
-    const b = fs.readFileSync(path.join(root, 'modules/pokemon/domain', arquivo), 'utf8');
+    const b = fs.readFileSync(path.join(root, 'src/clj/resources', arquivo), 'utf8');
     assert.equal(a, b, arquivo);
   }
 });
 
 test('o JSON de nomes é o mesmo mapa de golpes.cljs', () => {
-  const src = fs.readFileSync(path.join(root, 'src/zapbot/pokemon/legacy/golpes.cljs'), 'utf8');
+  const src = fs.readFileSync(path.join(root, 'src/cljs/zapbot/pokemon/legacy/golpes.cljs'), 'utf8');
   const bloco = src.slice(src.indexOf('(def nomes-pt'), src.indexOf('(defn- normalizar-nome'));
   const pares = [...bloco.matchAll(/"((?:\\.|[^"\\])*)"\s+"((?:\\.|[^"\\])*)"/g)];
   assert.equal(pares.length, Object.keys(nomes.nomes).length);
@@ -64,7 +64,7 @@ test('alias inglês, português e ambiguidade de furacão', () => {
 
 test('mecanicas do Node e da JVM são a mesma cópia', () => {
   const node = JSON.parse(fs.readFileSync(path.join(root, 'scripts/lib/move-mechanics.json'), 'utf8'));
-  const jvm = JSON.parse(fs.readFileSync(path.join(root, 'modules/pokemon/domain/move-mechanics.json'), 'utf8'));
+  const jvm = JSON.parse(fs.readFileSync(path.join(root, 'src/clj/resources/move-mechanics.json'), 'utf8'));
   assert.deepEqual(node, jvm);
   assert.equal(node.protect.familia, 'protecao');
   assert.equal(node['leech-seed'].familia, 'semente');
@@ -75,7 +75,7 @@ test('mecanicas do Node e da JVM são a mesma cópia', () => {
 
 test('auditoria cobre o catálogo e não esconde efeito conhecido', () => {
   const audit = JSON.parse(fs.readFileSync(path.join(root, 'scripts/lib/move-effect-audit.json'), 'utf8'));
-  const copia = JSON.parse(fs.readFileSync(path.join(root, 'modules/pokemon/domain/move-effect-audit.json'), 'utf8'));
+  const copia = JSON.parse(fs.readFileSync(path.join(root, 'src/clj/resources/move-effect-audit.json'), 'utf8'));
   assert.deepEqual(audit, copia);
   const classes = {};
   for (const slug of Object.keys(nomes.nomes)) {

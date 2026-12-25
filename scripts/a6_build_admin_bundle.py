@@ -20,7 +20,7 @@ def build(directory, revision):
     payload = {}
     for name in EXPECTED - {"bundle-manifest.json"}:
         source = (root / "docker" / name if name == "chromium-seccomp.json" else
-                  root / "modules/pokemon/infrastructure/pokemon/infrastructure/datomic" / name
+                  root / "src/clj/pokemon/infrastructure/datomic" / name
                   if name == "xp_reconciliation.clj" else root / "scripts" / name)
         payload[name] = source.read_bytes()
     payload["bundle-manifest.json"] = json.dumps({
