@@ -88,6 +88,70 @@ services:
     cpus: 1
     pids_limit: 256
     logging: {driver: none}
+  # BEGIN opt-in synthetic history proof
+  synthetic-history-replay: &history-proof
+    image: odisseu-datomic-pro-staging:1.0.7745
+    user: "10001:10001"
+    entrypoint: ["/bin/sh", "/proof-code/run.sh"]
+    environment: {ODISSEU_SYNTHETIC_HISTORY_ONLY: "authorized-synthetic-history-only-v1"}
+    secrets: [datomic_password, pg_ca]
+    networks: [storage]
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777,nosuid,nodev"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    cpus: 1.5
+    pids_limit: 256
+    logging: {driver: none}
+    profiles: [history-replay]
+    command: [replay]
+    volumes:
+      - type: bind
+        source: ./synthetic-history-proof
+        target: /proof-kernel
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./synthetic-persisted-proof
+        target: /proof-code
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./synthetic-persisted-proof/.input
+        target: /proof-input
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./synthetic-persisted-proof/.output
+        target: /proof-output
+        read_only: false
+        bind: {create_host_path: false}
+  synthetic-history-verify:
+    <<: *history-proof
+    command: [verify]
+    volumes:
+      - type: bind
+        source: ./synthetic-history-proof
+        target: /proof-kernel
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./synthetic-persisted-proof
+        target: /proof-code
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./synthetic-persisted-proof/.input
+        target: /proof-input
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./synthetic-persisted-proof/.output
+        target: /proof-output
+        read_only: true
+        bind: {create_host_path: false}
+  # END opt-in synthetic history proof
 networks:
   storage: {internal: true}
   clients: {internal: true}

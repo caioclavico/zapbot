@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-      - name: Verify canonical and QA Compose models (no containers)
+      - name: Verify canonical, QA and opt-in history Compose models (no containers)
         run: |
           python3 -B scripts/test-env-ignore.py
           python3 -B scripts/test-canonical-compose.py --docker

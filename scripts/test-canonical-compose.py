@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Configuration-only proof; never reads real env files/credentials or starts Docker services."""
 import argparse
+import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 CANONICAL = ROOT / "deploy/contabo-datomic-pro/compose.yaml"
 PROJECT = "odisseu-contabo-synthetic"
 SERVICES = {"postgres", "transactor", "bootstrap", "peer"}
+HISTORY_SERVICES = {"synthetic-history-replay", "synthetic-history-verify"}
+# Exact previous canonical bytes at reviewed dev 7365d823. The isolated
+# history block may change independently; default/qa reference cannot drift.
+BASELINE_COMPOSE_SHA256 = "f38c6e3ff6aea93d8b4842f3e2019066f94c39750b2f6cd2a324d0e5b9084b34"
+HISTORY_BEGIN = b"  # BEGIN opt-in synthetic history proof\n"
+HISTORY_END = b"  # END opt-in synthetic history proof\n"
 SECRETS = {"pg_admin", "datomic_password", "pg_cert", "pg_key", "pg_ca", "peer_access", "peer_secret"}
 LEGACY = {
     "docker-compose.a6-ai-drain-sandbox.overlay.yml",
@@ -25,11 +33,55 @@ LEGACY = {
 ARCHIVED = {'archive/docker/a6-cutover-overlay.yml.txt': 'e659a10f73306c6b896635988e9c2767e17ad430', 'archive/docker/dashboard-staging-overlay.yml.txt': '7a96840db484bee1420d359c405a47a0c14420c8', 'archive/config/a6-cutover-rc.env.example.txt': '9e15712c258f947469fb57b144e81613cf4e4de6'}
 
 
-def validate_model(model, qa, directory):
+def baseline_reference():
+    raw = CANONICAL.read_bytes()
+    assert raw.count(HISTORY_BEGIN) == raw.count(HISTORY_END) == 1
+    start = raw.index(HISTORY_BEGIN)
+    end = raw.index(HISTORY_END, start) + len(HISTORY_END)
+    reference = raw[:start] + raw[end:]
+    assert hashlib.sha256(reference).hexdigest() == BASELINE_COMPOSE_SHA256
+    return reference
+
+
+def validate_history_service(key, service, directory):
+    assert service["profiles"] == ["history-replay"]
+    assert service["user"] == "10001:10001"
+    assert service["entrypoint"] == ["/bin/sh", "/proof-code/run.sh"]
+    assert service["command"] == (["replay"] if key == "synthetic-history-replay" else ["verify"])
+    assert service["environment"] == {"ODISSEU_SYNTHETIC_HISTORY_ONLY": "authorized-synthetic-history-only-v1"}
+    assert int(service["mem_limit"]) == 2 * 1024 ** 3 and float(service["cpus"]) == 1.5
+    assert set(service["cap_drop"]) == {"ALL"}
+    assert set(service["security_opt"]) == {"no-new-privileges:true"}
+    assert len(service["tmpfs"]) == 1
+    target, options = service["tmpfs"][0].split(":", 1)
+    assert target == "/tmp"
+    # Accept only equivalent byte spelling of the same 256 MiB cap.
+    assert set(options.split(",")) in ({"size=256m", "mode=1777", "nosuid", "nodev"},
+                                        {"size=268435456", "mode=1777", "nosuid", "nodev"})
+    assert not any(service.get(k) for k in ("depends_on", "build", "expose", "devices", "cap_add", "volumes_from"))
+    assert service.get("restart") in (None, "no")
+    expected = {
+        "/proof-kernel": ("synthetic-history-proof", True),
+        "/proof-code": ("synthetic-persisted-proof", True),
+        "/proof-input": ("synthetic-persisted-proof/.input", True),
+        "/proof-output": ("synthetic-persisted-proof/.output", key == "synthetic-history-verify"),
+    }
+    mounts = service["volumes"]
+    assert len(mounts) == 4 and {m["target"] for m in mounts} == set(expected)
+    for m in mounts:
+        source, ro = expected[m["target"]]
+        assert m["type"] == "bind" and Path(m["source"]).resolve() == directory / source
+        assert m.get("read_only", False) is ro
+        # Compose's rendered JSON can omit false booleans, whereas the
+        # source explicitly requires create_host_path:false on every bind.
+        assert m.get("bind", {}).get("create_host_path", False) is False
+
+
+def validate_model(model, qa, directory, history=False):
     """Validate Docker Compose's rendered JSON, not just YAML spelling."""
     assert model["name"] == PROJECT
     services = model["services"]
-    expected = SERVICES | ({"smoke"} if qa else set())
+    expected = SERVICES | ({"smoke"} if qa else set()) | (HISTORY_SERVICES if history else set())
     assert set(services) == expected, sorted(services)
     assert set(model["networks"]) == {"storage", "clients"}
     for key, network in model["networks"].items():
@@ -44,12 +96,13 @@ def validate_model(model, qa, directory):
         assert not secret.get("external")
     memberships = {"postgres": {"storage"}, "transactor": {"storage"},
                    "bootstrap": {"storage"}, "peer": {"storage", "clients"},
-                   "smoke": {"clients"}}
+                   "smoke": {"clients"}, **{k: {"storage"} for k in HISTORY_SERVICES}}
     service_secrets = {"postgres": {"pg_admin", "datomic_password", "pg_cert", "pg_key"},
                        "transactor": {"datomic_password", "pg_ca"},
                        "bootstrap": {"datomic_password", "pg_ca"},
                        "peer": {"datomic_password", "pg_ca", "peer_access", "peer_secret"},
-                       "smoke": {"peer_access", "peer_secret"}}
+                       "smoke": {"peer_access", "peer_secret"},
+                       **{k: {"datomic_password", "pg_ca"} for k in HISTORY_SERVICES}}
     for key, service in services.items():
         assert set(service["networks"]) == memberships[key]
         assert set(x["source"] if isinstance(x, dict) else x for x in service["secrets"]) == service_secrets[key]
@@ -61,7 +114,10 @@ def validate_model(model, qa, directory):
             assert "ALL" in service["cap_drop"]
             assert "no-new-privileges:true" in service["security_opt"]
             assert service["pids_limit"] == 256
-            assert not service.get("volumes")
+            if key in HISTORY_SERVICES:
+                validate_history_service(key, service, directory)
+            else:
+                assert not service.get("volumes")
             assert service["image"] == "odisseu-datomic-pro-staging:1.0.7745"
         else:
             assert "@sha256:" in service["image"]
@@ -84,6 +140,61 @@ class CanonicalComposeTests(unittest.TestCase):
         found = {p for p in tracked if re.fullmatch(r"(?:docker-)?compose(?:\..*)?\.ya?ml", Path(p).name)}
         self.assertEqual(found, LEGACY | {str(CANONICAL.relative_to(ROOT))})
         subprocess.run(["python3", str(ROOT / "scripts/check-container-inventory.py")], check=True)
+
+    def test_prior_canonical_bytes_and_explicit_history_profile(self):
+        reference = baseline_reference()
+        self.assertNotIn(b"synthetic-history-replay", reference)
+        raw = CANONICAL.read_bytes()
+        section = raw[raw.index(HISTORY_BEGIN):raw.index(HISTORY_END)]
+        self.assertEqual(section.count(b"bind: {create_host_path: false}"), 8)
+        self.assertIn(b"profiles: [history-replay]", section)
+        self.assertIn(b"synthetic-history-replay: &history-proof", section)
+        self.assertIn(b"synthetic-history-verify:", section)
+        self.assertIn(b"<<: *history-proof", section)
+
+    def test_history_model_validator_refuses_drift(self):
+        directory = Path("/synthetic-config-fixture")
+        key = "synthetic-history-verify"
+        service = {
+            "profiles": ["history-replay"], "user": "10001:10001",
+            "entrypoint": ["/bin/sh", "/proof-code/run.sh"], "command": ["verify"],
+            "environment": {"ODISSEU_SYNTHETIC_HISTORY_ONLY": "authorized-synthetic-history-only-v1"},
+            "mem_limit": 2147483648, "cpus": 1.5, "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "tmpfs": ["/tmp:size=256m,mode=1777,nosuid,nodev"],
+            "volumes": [
+                {"type": "bind", "source": str(directory / src), "target": dest,
+                 "read_only": True, "bind": {"create_host_path": False}}
+                for src, dest in [
+                    ("synthetic-history-proof", "/proof-kernel"),
+                    ("synthetic-persisted-proof", "/proof-code"),
+                    ("synthetic-persisted-proof/.input", "/proof-input"),
+                    ("synthetic-persisted-proof/.output", "/proof-output"),
+                ]
+            ]
+        }
+        validate_history_service(key, service, directory)
+        replay = copy.deepcopy(service)
+        replay["command"] = ["replay"]
+        replay["volumes"][-1]["read_only"] = False
+        validate_history_service("synthetic-history-replay", replay, directory)
+        mutations = [
+            ("profile", lambda x: x.update(profiles=["qa"])),
+            ("dependency", lambda x: x.update(depends_on={"postgres": {"condition": "service_started"}})),
+            ("build", lambda x: x.update(build={"context": "."})),
+            ("restart", lambda x: x.update(restart="always")),
+            ("input writable", lambda x: x["volumes"][2].update(read_only=False)),
+            ("verify output writable", lambda x: x["volumes"][3].update(read_only=False)),
+            ("implicit host creation", lambda x: x["volumes"][2]["bind"].update(create_host_path=True)),
+            ("wrong source", lambda x: x["volumes"][2].update(source="/elsewhere")),
+            ("changed resource cap", lambda x: x.update(mem_limit=4294967296)),
+        ]
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                altered = copy.deepcopy(service)
+                mutate(altered)
+                with self.assertRaises(AssertionError):
+                    validate_history_service(key, altered, directory)
 
     def test_archived_examples_are_exact_historical_bytes(self):
         for filename, expected in ARCHIVED.items():
@@ -111,6 +222,10 @@ def docker_config_proof():
     with tempfile.TemporaryDirectory(prefix="odisseu-compose-config-") as name:
         directory = Path(name).resolve()
         shutil.copyfile(CANONICAL, directory / "compose.yaml")
+        (directory / "prior-compose.yaml").write_bytes(baseline_reference())
+        (directory / "synthetic-history-proof").mkdir()
+        (directory / "synthetic-persisted-proof" / ".input").mkdir(parents=True)
+        (directory / "synthetic-persisted-proof" / ".output").mkdir()
         (directory / "postgres").mkdir()
         (directory / "postgres/01-init.sh").write_text("# synthetic placeholder only\n")
         (directory / ".secrets").mkdir()
@@ -121,11 +236,22 @@ def docker_config_proof():
         (directory / ".env").write_text("COMPOSE_PROJECT_NAME=wrong-synthetic-project\nCOMPOSE_PROFILES=qa\n")
         command = ["docker", "compose", "--project-name", PROJECT, "--project-directory", str(directory),
                    "--file", str(directory / "compose.yaml"), "--env-file", "/dev/null"]
-        for qa in (False, True):
-            argv = command + (["--profile", "qa"] if qa else []) + ["config", "--format", "json"]
+        prior = ["docker", "compose", "--project-name", PROJECT, "--project-directory", str(directory),
+                 "--file", str(directory / "prior-compose.yaml"), "--env-file", "/dev/null"]
+        for profiles in ([], ["qa"], ["history-replay"], ["qa", "history-replay"]):
+            args = [arg for profile in profiles for arg in ("--profile", profile)]
+            argv = command + args + ["config", "--format", "json"]
             result = subprocess.run(argv, cwd=directory, env=clean_env, check=True, capture_output=True, text=True, timeout=30)
-            validate_model(json.loads(result.stdout), qa, directory)
-            print("CANONICAL_COMPOSE_CONFIG_PASS", "qa" if qa else "default")
+            model = json.loads(result.stdout)
+            qa = "qa" in profiles
+            history = "history-replay" in profiles
+            validate_model(model, qa, directory, history)
+            if not history:
+                previous = subprocess.run(prior + args + ["config", "--format", "json"], cwd=directory,
+                                          env=clean_env, check=True, capture_output=True, text=True, timeout=30)
+                assert model == json.loads(previous.stdout), "default/qa rendered model drifted"
+            print("CANONICAL_COMPOSE_CONFIG_PASS", "+".join(profiles) or "default")
+
 
 
 if __name__ == "__main__":
