@@ -1,0 +1,30 @@
+{
+  "scope": "images-only offline silhouettes, no game/DB/WhatsApp",
+  "networkAttempts": 96,
+  "results": {
+    "hunt": {
+      "n": 20,
+      "p50": 42.65,
+      "p95": 59.31,
+      "p99": 83.58,
+      "max": 83.58,
+      "bytes": 44825
+    },
+    "trainer": {
+      "n": 20,
+      "p50": 174.14,
+      "p95": 217.63,
+      "p99": 218.01,
+      "max": 218.01,
+      "bytes": 114034
+    },
+    "raid": {
+      "n": 20,
+      "p50": 33.43,
+      "p95": 45.44,
+      "p99": 57.49,
+      "max": 57.49,
+      "bytes": 29768
+    }
+  }
+}

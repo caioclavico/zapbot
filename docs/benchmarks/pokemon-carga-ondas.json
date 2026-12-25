@@ -1,0 +1,489 @@
+{
+  "scope": "Datomic Local + bridge HTTP + Node presenter + transporte simulado",
+  "commit": "9eda014f5852b6033537dc3d542d28ba9753ce90",
+  "host": {
+    "platform": "linux",
+    "arch": "x64",
+    "cpus": 9,
+    "ram": 10451402752,
+    "node": "v24.24.0"
+  },
+  "settings": {
+    "users": 80,
+    "groups": 20,
+    "seconds": 30,
+    "maxPending": 80,
+    "rates": [
+      1,
+      3,
+      5,
+      10,
+      20
+    ],
+    "heap": 2048
+  },
+  "raidFixtures": {
+    "opened": 5,
+    "rejected": {}
+  },
+  "networkAttempts": 114,
+  "results": [
+    {
+      "warm": true,
+      "rate": 1,
+      "seconds": 10,
+      "wave": null,
+      "offered": 10,
+      "accepted": 10,
+      "complete": 10,
+      "dropped": 0,
+      "errors": {},
+      "elapsedSeconds": 9.49,
+      "completedPerSecond": 1.05,
+      "peakInFlight": 1,
+      "latencyMs": {
+        "n": 10,
+        "p50": 253.43,
+        "p95": 739.77,
+        "p99": 739.77,
+        "max": 739.77
+      },
+      "schedulerDelayMs": {
+        "n": 10,
+        "p50": 0.09,
+        "p95": 4.11,
+        "p99": 4.11,
+        "max": 4.11
+      },
+      "httpMs": {
+        "n": 24,
+        "p50": 52.07,
+        "p95": 163.69,
+        "p99": 276.19,
+        "max": 276.19
+      },
+      "imageMs": {
+        "n": 6,
+        "p50": 155.49,
+        "p95": 299.31,
+        "p99": 299.31,
+        "max": 299.31
+      },
+      "nodeEventLoopP99Ms": 21.04,
+      "resources": [
+        {
+          "jvm": {
+            "rssMb": 581.18,
+            "cpuPct": 146
+          },
+          "node": {
+            "rssMb": 87.52,
+            "cpuPct": 3.7
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 581.38,
+            "cpuPct": 143
+          },
+          "node": {
+            "rssMb": 88.85,
+            "cpuPct": 3.7
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 586.15,
+            "cpuPct": 144
+          },
+          "node": {
+            "rssMb": 99.62,
+            "cpuPct": 4.2
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 586.17,
+            "cpuPct": 142
+          },
+          "node": {
+            "rssMb": 99.66,
+            "cpuPct": 4.2
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 586.21,
+            "cpuPct": 140
+          },
+          "node": {
+            "rssMb": 104.06,
+            "cpuPct": 4.3
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 586.23,
+            "cpuPct": 138
+          },
+          "node": {
+            "rssMb": 104.16,
+            "cpuPct": 4.3
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 586.34,
+            "cpuPct": 136
+          },
+          "node": {
+            "rssMb": 107.53,
+            "cpuPct": 4.4
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 586.36,
+            "cpuPct": 134
+          },
+          "node": {
+            "rssMb": 107.53,
+            "cpuPct": 4.4
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 586.86,
+            "cpuPct": 132
+          },
+          "node": {
+            "rssMb": 116.49,
+            "cpuPct": 4.7
+          }
+        }
+      ],
+      "byCommand": {
+        "treinador": {
+          "ok": 2,
+          "errors": 0,
+          "ms": {
+            "n": 2,
+            "p50": 256.31,
+            "p95": 360.98,
+            "p99": 360.98,
+            "max": 360.98
+          }
+        },
+        "mochila": {
+          "ok": 2,
+          "errors": 0,
+          "ms": {
+            "n": 2,
+            "p50": 63.86,
+            "p95": 84.29,
+            "p99": 84.29,
+            "max": 84.29
+          }
+        },
+        "cacar": {
+          "ok": 4,
+          "errors": 0,
+          "ms": {
+            "n": 4,
+            "p50": 267.84,
+            "p95": 739.77,
+            "p99": 739.77,
+            "max": 739.77
+          }
+        },
+        "missoes": {
+          "ok": 1,
+          "errors": 0,
+          "ms": {
+            "n": 1,
+            "p50": 46.7,
+            "p95": 46.7,
+            "p99": 46.7,
+            "max": 46.7
+          }
+        },
+        "raid": {
+          "ok": 1,
+          "errors": 0,
+          "ms": {
+            "n": 1,
+            "p50": 42.72,
+            "p95": 42.72,
+            "p99": 42.72,
+            "max": 42.72
+          }
+        }
+      },
+      "counts": {
+        "captures": 0,
+        "turns": 0,
+        "hunts": 4,
+        "activeRaidReads": 0,
+        "businessBlocks": 0,
+        "messages": 10,
+        "bytes": 372916
+      }
+    },
+    {
+      "warm": false,
+      "rate": null,
+      "seconds": null,
+      "wave": 30,
+      "offered": 30,
+      "accepted": 30,
+      "complete": 27,
+      "dropped": 0,
+      "errors": {
+        "CHAT_HUNT_BUSY": 3
+      },
+      "elapsedSeconds": 1.45,
+      "completedPerSecond": 18.58,
+      "peakInFlight": 30,
+      "latencyMs": {
+        "n": 30,
+        "p50": 851.61,
+        "p95": 1435.54,
+        "p99": 1452.88,
+        "max": 1452.88
+      },
+      "schedulerDelayMs": {
+        "n": 30,
+        "p50": 1.87,
+        "p95": 2.73,
+        "p99": 2.84,
+        "max": 2.84
+      },
+      "httpMs": {
+        "n": 66,
+        "p50": 295.24,
+        "p95": 530.68,
+        "p99": 590.69,
+        "max": 590.69
+      },
+      "imageMs": {
+        "n": 12,
+        "p50": 280.26,
+        "p95": 921.32,
+        "p99": 921.32,
+        "max": 921.32
+      },
+      "nodeEventLoopP99Ms": 25.66,
+      "resources": [
+        {
+          "jvm": {
+            "rssMb": 587.59,
+            "cpuPct": 132
+          },
+          "node": {
+            "rssMb": 156.95,
+            "cpuPct": 9.2
+          }
+        }
+      ],
+      "byCommand": {
+        "treinador": {
+          "ok": 6,
+          "errors": 0,
+          "ms": {
+            "n": 6,
+            "p50": 1088.81,
+            "p95": 1295.51,
+            "p99": 1295.51,
+            "max": 1295.51
+          }
+        },
+        "mochila": {
+          "ok": 6,
+          "errors": 0,
+          "ms": {
+            "n": 6,
+            "p50": 675.61,
+            "p95": 851.61,
+            "p99": 851.61,
+            "max": 851.61
+          }
+        },
+        "cacar": {
+          "ok": 9,
+          "errors": 3,
+          "ms": {
+            "n": 12,
+            "p50": 1223.24,
+            "p95": 1452.88,
+            "p99": 1452.88,
+            "max": 1452.88
+          }
+        },
+        "missoes": {
+          "ok": 3,
+          "errors": 0,
+          "ms": {
+            "n": 3,
+            "p50": 222.93,
+            "p95": 387.02,
+            "p99": 387.02,
+            "max": 387.02
+          }
+        },
+        "raid": {
+          "ok": 3,
+          "errors": 0,
+          "ms": {
+            "n": 3,
+            "p50": 310.65,
+            "p95": 500.85,
+            "p99": 500.85,
+            "max": 500.85
+          }
+        }
+      },
+      "counts": {
+        "captures": 0,
+        "turns": 0,
+        "hunts": 6,
+        "activeRaidReads": 2,
+        "businessBlocks": 3,
+        "messages": 27,
+        "bytes": 912534
+      }
+    },
+    {
+      "warm": false,
+      "rate": null,
+      "seconds": null,
+      "wave": 80,
+      "offered": 80,
+      "accepted": 80,
+      "complete": 68,
+      "dropped": 0,
+      "errors": {
+        "CHAT_HUNT_BUSY": 12
+      },
+      "elapsedSeconds": 2.92,
+      "completedPerSecond": 23.29,
+      "peakInFlight": 80,
+      "latencyMs": {
+        "n": 80,
+        "p50": 1798.79,
+        "p95": 2848.19,
+        "p99": 2919.54,
+        "max": 2919.54
+      },
+      "schedulerDelayMs": {
+        "n": 80,
+        "p50": 3.54,
+        "p95": 6.15,
+        "p99": 6.22,
+        "max": 6.22
+      },
+      "httpMs": {
+        "n": 164,
+        "p50": 748.33,
+        "p95": 1341.96,
+        "p99": 1393.95,
+        "max": 1398.44
+      },
+      "imageMs": {
+        "n": 24,
+        "p50": 676.47,
+        "p95": 1192.53,
+        "p99": 1196.67,
+        "max": 1196.67
+      },
+      "nodeEventLoopP99Ms": 35.59,
+      "resources": [
+        {
+          "jvm": {
+            "rssMb": 588.04,
+            "cpuPct": 132
+          },
+          "node": {
+            "rssMb": 204.92,
+            "cpuPct": 15
+          }
+        },
+        {
+          "jvm": {
+            "rssMb": 588.66,
+            "cpuPct": 132
+          },
+          "node": {
+            "rssMb": 220.43,
+            "cpuPct": 19.2
+          }
+        }
+      ],
+      "byCommand": {
+        "treinador": {
+          "ok": 16,
+          "errors": 0,
+          "ms": {
+            "n": 16,
+            "p50": 1798.79,
+            "p95": 2144.3,
+            "p99": 2144.3,
+            "max": 2144.3
+          }
+        },
+        "mochila": {
+          "ok": 16,
+          "errors": 0,
+          "ms": {
+            "n": 16,
+            "p50": 1745.7,
+            "p95": 2139.51,
+            "p99": 2139.51,
+            "max": 2139.51
+          }
+        },
+        "cacar": {
+          "ok": 20,
+          "errors": 12,
+          "ms": {
+            "n": 32,
+            "p50": 2637.97,
+            "p95": 2907.58,
+            "p99": 2919.55,
+            "max": 2919.55
+          }
+        },
+        "missoes": {
+          "ok": 8,
+          "errors": 0,
+          "ms": {
+            "n": 8,
+            "p50": 523.91,
+            "p95": 1285.44,
+            "p99": 1285.44,
+            "max": 1285.44
+          }
+        },
+        "raid": {
+          "ok": 8,
+          "errors": 0,
+          "ms": {
+            "n": 8,
+            "p50": 568.52,
+            "p95": 1326.14,
+            "p99": 1326.14,
+            "max": 1326.14
+          }
+        }
+      },
+      "counts": {
+        "captures": 0,
+        "turns": 4,
+        "hunts": 4,
+        "activeRaidReads": 0,
+        "businessBlocks": 12,
+        "messages": 68,
+        "bytes": 2120993
+      }
+    }
+  ]
+}
