@@ -36,7 +36,7 @@ IMAGE = "sha256:8ffe2daf211b68d10c3e4d0f0725a81894d369b5310e7191c69d98560ee3c3b8
 CODE = {
     "a6_repair_xp_reconciliation.clj": "706a48056fcb17d190f4151aa991b2b3b10a93d82273df99a70aeafc28726056",
     "a6_repair_professor_xp_history.clj": "0b843f549c53aeb853acab5706b66ecb889b14d7bf3266b6a41774c394a98389",
-    "a6_repair_professor_xp_apply.clj": "23e2f42f288361539de62bd1bc53c7fa7ab9436db1225a08ea2ed0d7c1542506",
+    "a6_repair_professor_xp_apply.clj": "4dfad3cb469e8346e322a96e20ea129edd2550d320534ed48349925dfdc02f52",
 }
 NO_AUTHORITY = dict(snapshotAuthority=False, rollbackAuthority=False,
                     repairAuthority=False, releaseAuthority=False)
