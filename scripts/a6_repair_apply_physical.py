@@ -93,7 +93,23 @@ def _book(destination, intent):
                     baselineSha256=BASELINE, completedWindow=COMPLETED,
                     priorWindow=PRIOR, priorPhysicalReceiptSha256=PRIOR_PHYSICAL,
                     inspectionReceiptSha256=INSPECTION, originalPlanSha256=ORIGINAL_PLAN, **AUTHORITY)
+    from a6_operational_baseline import (REPAIR_APPLY_NEXT_WINDOW,REPAIR_APPLY_NEXT_BASELINE_SHA256,
+        REPAIR_APPLY_NEXT_CLAIM,REPAIR_APPLY_NEXT_INTENT_KIND,REPAIR_APPLY_NEXT_ORIGIN_SHA256,
+        REPAIR_APPLY_NEXT_PREPARE_RECORD,REPAIR_APPLY_NEXT_PREPARE_CLAIM,_repair_apply_next_evidence_pins)
+    singleton=CLAIM
     fields = set(expected) | {"liveContainers", "checkpointSha256", "generation", "startedAt", "previousJvm", "originSha256"}
+    if destination.name==REPAIR_APPLY_NEXT_WINDOW:
+        singleton=REPAIR_APPLY_NEXT_CLAIM
+        expected.update(kind=REPAIR_APPLY_NEXT_INTENT_KIND,baselineSequence=13,baselineSha256=REPAIR_APPLY_NEXT_BASELINE_SHA256,
+                        originSha256=REPAIR_APPLY_NEXT_ORIGIN_SHA256,**_repair_apply_next_evidence_pins())
+        fields=set(expected)|{"liveContainers","checkpointSha256","generation","startedAt","previousJvm","preparationSha256"}
+        prep=book.read(REPAIR_APPLY_NEXT_PREPARE_RECORD)
+        _need(type(prep) is dict and prep=={"kind":"a6-repair-apply-next-preparation-v1","window":destination.name,
+              "baselineSequence":13,"baselineSha256":REPAIR_APPLY_NEXT_BASELINE_SHA256,"generation":intent.get("generation"),
+              **_repair_apply_next_evidence_pins(),**AUTHORITY}
+              and digest(prep)==intent.get("preparationSha256")
+              and root.read(REPAIR_APPLY_NEXT_PREPARE_CLAIM)=={"window":destination.name,"claimSha256":digest(prep)},
+              "repair_physical_next_preparation_unbound")
     _need(type(intent) is dict and set(intent) == fields
           and all(intent.get(k) == v and type(intent[k]) is type(v) for k, v in expected.items())
           and type(intent["liveContainers"]) is dict and set(intent["liveContainers"]) == {"jvm", "node"}
@@ -109,13 +125,15 @@ def _book(destination, intent):
           and all(isinstance(intent[k], str) and HEX.fullmatch(intent[k])
                   for k in ("checkpointSha256", "generation", "originSha256"))
           and book.read(INTENT) == intent
-          and root.read(CLAIM)=={"window":destination.name,"intentSha256":digest(intent)},
+          and root.read(singleton)=={"window":destination.name,"intentSha256":digest(intent)},
           "repair_physical_intent_unbound")
     _time(intent["startedAt"])
     return root, book
 
 
 def _check_quiescence(intent, quiescence):
+    from a6_operational_baseline import REPAIR_APPLY_NEXT_WINDOW,REPAIR_APPLY_NEXT_INTENT_KIND,REPAIR_APPLY_NEXT_JOURNAL_PROTOCOL
+    protocol=REPAIR_APPLY_NEXT_JOURNAL_PROTOCOL if intent.get("window")==REPAIR_APPLY_NEXT_WINDOW and intent.get("kind")==REPAIR_APPLY_NEXT_INTENT_KIND else "REPAIR_APPLY_PHYSICAL_ONLY_V1"
     journal, stopped = quiescence()
     events = journal.data.get("events")
     _need(journal.data.get("windowId") == intent["window"]
@@ -125,7 +143,7 @@ def _check_quiescence(intent, quiescence):
           and journal.data.get("phaseHistory") == ["PREPARATION"] and journal.data.get("steps") == []
           and journal.data.get("binding") == {"vmHostname":VM["hostname"], "imageSha":None,
               "jvmDigest":None, "nodeDigest":None, "destination":intent["window"],
-              "v3Protocol":"REPAIR_APPLY_PHYSICAL_ONLY_V1"}
+              "v3Protocol":protocol}
           and type(events) is list and [e.get("kind") for e in events] ==
           ["repair_apply_attempt_opened", "repair_apply_node_maintenance_requested", "repair_apply_node_quiescent", "intent", "done"]
           and all(e.get("op") == "repair-apply-jvm-exit" for e in events[-2:])

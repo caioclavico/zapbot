@@ -110,6 +110,19 @@ jobs:
           done
           python3 scripts/test-a6-ci-load-jvm-artifact.py
           python3 scripts/a6_ci_load_jvm_artifact.py image-artifacts "$SOURCE_SHA"
+      - name: Reparo staged real em volume Datomic exclusivamente sintético
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          candidate_id="$(docker image inspect --format '{{.Id}}' a6-ci-image)"
+          sudo -A env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_JOB="$GITHUB_JOB" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" SOURCE_SHA="$SOURCE_SHA" \
+            A6_REPAIR_SYNTHETIC_CI=yes A6_REPAIR_TEST_IMAGE="$candidate_id" \
+            python3 scripts/test-a6-repair-linux-writer.py
       - name: Homologar helper root e rollback XP v3 em Datomic descartável
         shell: bash
         run: |

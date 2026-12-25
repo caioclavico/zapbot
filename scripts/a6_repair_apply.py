@@ -22,7 +22,12 @@ from a6_operational_baseline import (
     ACTIVE_BASELINE, WINDOW_STATE,
     _checked_seal, _completed_existing_lock, _docker_timestamp, _private_root_file,
     _historical_success_root_binding,
-    verify_active_baseline,
+    verify_active_baseline, REPAIR_APPLY_NEXT_WINDOW, REPAIR_APPLY_ABORTED_WINDOW,
+    REPAIR_APPLY_NEXT_BASELINE_SHA256, REPAIR_APPLY_NEXT_ORIGIN_SHA256,
+    REPAIR_APPLY_NEXT_ORIGIN_RECEIPT_SHA256, REPAIR_APPLY_NEXT_PROTOCOL,
+    REPAIR_APPLY_NEXT_CLAIM, REPAIR_APPLY_NEXT_PREPARE_CLAIM, REPAIR_APPLY_NEXT_PREPARE_RECORD,
+    REPAIR_APPLY_NEXT_INTENT_KIND, REPAIR_APPLY_NEXT_JOURNAL_PROTOCOL,
+    REPAIR_APPLY_NEXT_AUTHORIZATION, _repair_apply_next_prior_binding, _repair_apply_next_evidence_pins,
 )
 from a6_production_backup import MARGIN, _dir_bytes
 from a6_production_contract import DATOMIC_SOURCE, VM
@@ -100,7 +105,9 @@ def _read_journal(dest, intent):
 def _journal_binding(journal, intent):
     return journal.data.get("binding")=={
         "vmHostname":VM["hostname"],"imageSha":None,"jvmDigest":None,"nodeDigest":None,
-        "destination":intent["window"],"v3Protocol":"REPAIR_APPLY_PHYSICAL_ONLY_V1"}
+        "destination":intent["window"],"v3Protocol":(REPAIR_APPLY_NEXT_JOURNAL_PROTOCOL
+            if intent["window"]==REPAIR_APPLY_NEXT_WINDOW and intent.get("kind")==REPAIR_APPLY_NEXT_INTENT_KIND
+            else "REPAIR_APPLY_PHYSICAL_ONLY_V1")}
 
 
 def _prefix(journal, intent):
@@ -391,11 +398,14 @@ def _prior(doc):
     return state
 
 
-def _previous_jvm(prior,doc):
+def _previous_jvm(prior,doc,*,successor=False):
     from a6_rollback_replacement import original_mount
     from a6_production_contract import DATOMIC_VOLUME
-    state=_prior(prior);p=state["provenance"]
-    plan,_,_=_historical_success_root_binding(p,state)
+    if successor:
+        _repair_apply_next_prior_binding(prior);state=prior["state"]
+    else:
+        state=_prior(prior)
+    p=state["provenance"];plan,_,_=_historical_success_root_binding(p,state)
     clean_stopped(doc,"exited");original_mount(doc,DATOMIC_VOLUME)
     need(doc["Id"]==p["rollbackContainers"]["jvm"] and doc["Image"]==plan["rollbackJvmDigest"],
          "repair_apply_previous_jvm_unverified")
@@ -549,6 +559,69 @@ def _intent(window,prior,generation,started_at,previous_jvm,origin):
             "startedAt":started_at,"previousJvm":previous_jvm,**NO_AUTHORITY}
 
 
+NEXT_ORIGIN_GENERATION="24fb5572cf6670cd832a7cfdefe8f31e4cb070f9f57bd8a342e8bc11341893a1"
+NEXT_PROBE_AUTH="autorizar-prova-kernel-reparo-sucessor-a6"
+NEXT_PREFLIGHT_AUTH="verificar-preflight-reparo-sucessor-a6"
+NEXT_EXECUTE_AUTH="autorizar-aplicar-reparo-sucessor-a6"
+NEXT_RECOVER_AUTH="autorizar-verificar-reparo-sucessor-e-reabrir-a6"
+
+
+def _next_origin(prior):
+    _repair_apply_next_prior_binding(prior)
+    origin=_origin_receipt(ROOT/REPAIR_APPLY_ABORTED_WINDOW,NEXT_ORIGIN_GENERATION)
+    need(digest(origin)==REPAIR_APPLY_NEXT_ORIGIN_RECEIPT_SHA256
+         and origin.get("commitmentProtocol")==REPAIR_APPLY_NEXT_PROTOCOL
+         and origin.get("aggregate",{}).get("originSha256")==REPAIR_APPLY_NEXT_ORIGIN_SHA256,
+         "repair_apply_next_origin_unverified")
+    return origin
+
+
+def _next_preparation(prior,generation,origin):
+    _repair_apply_next_prior_binding(prior)
+    need(digest(origin)==REPAIR_APPLY_NEXT_ORIGIN_RECEIPT_SHA256
+         and generation!=NEXT_ORIGIN_GENERATION and HEX.fullmatch(generation),
+         "repair_apply_next_preparation_unverified")
+    return {"kind":"a6-repair-apply-next-preparation-v1","window":REPAIR_APPLY_NEXT_WINDOW,
+            "baselineSequence":13,"baselineSha256":REPAIR_APPLY_NEXT_BASELINE_SHA256,
+            "generation":generation,**_repair_apply_next_evidence_pins(),**NO_AUTHORITY}
+
+
+def _next_preparation_read(prior,generation,origin):
+    expected=_next_preparation(prior,generation,origin)
+    root=Book(ROOT);book=Book(ROOT/REPAIR_APPLY_NEXT_WINDOW)
+    need(root.read(REPAIR_APPLY_NEXT_PREPARE_CLAIM)=={"window":REPAIR_APPLY_NEXT_WINDOW,"claimSha256":digest(expected)}
+         and book.read(REPAIR_APPLY_NEXT_PREPARE_RECORD)==expected,"repair_apply_next_preparation_unverified")
+    return expected
+
+
+def _next_prepare(prior,generation,origin,stable):
+    expected=_next_preparation(prior,generation,origin)
+    root=Book(ROOT);dest=ROOT/REPAIR_APPLY_NEXT_WINDOW
+    need(root.read(REPAIR_APPLY_NEXT_CLAIM) is None and root.read(REPAIR_APPLY_NEXT_PREPARE_CLAIM) is None
+         and not os.path.lexists(dest) and stable() is True,"repair_apply_next_preparation_consumed")
+    root.seal(REPAIR_APPLY_NEXT_PREPARE_CLAIM,{"window":REPAIR_APPLY_NEXT_WINDOW,"claimSha256":digest(expected)})
+    dest.mkdir(mode=0o700)
+    Book(dest).seal(REPAIR_APPLY_NEXT_PREPARE_RECORD,expected)
+    return _next_preparation_read(prior,generation,origin)
+
+
+def _next_intent(prior,generation,started_at,previous_jvm,origin):
+    preparation=_next_preparation_read(prior,generation,origin)
+    state=prior["state"];p=state["provenance"];plan,_,_=_historical_success_root_binding(p,state)
+    need(type(previous_jvm) is dict and set(previous_jvm)=={"containerId","imageDigest","fingerprint"}
+         and previous_jvm["containerId"]==p["rollbackContainers"]["jvm"]
+         and previous_jvm["imageDigest"]==plan["rollbackJvmDigest"]
+         and HEX.fullmatch(str(previous_jvm["fingerprint"])), "repair_apply_previous_jvm_unverified")
+    return {"kind":REPAIR_APPLY_NEXT_INTENT_KIND,"window":REPAIR_APPLY_NEXT_WINDOW,"baselineSequence":13,
+            "baselineSha256":REPAIR_APPLY_NEXT_BASELINE_SHA256,"completedWindow":COMPLETED,
+            "priorWindow":PRIOR,"priorPhysicalReceiptSha256":PRIOR_PHYSICAL,"inspectionReceiptSha256":INSPECTION,
+            "originalPlanSha256":OLD_PLAN,"originSha256":REPAIR_APPLY_NEXT_ORIGIN_SHA256,
+            "liveContainers":{k:state[k]["containerId"] for k in ("node","jvm")},
+            "checkpointSha256":p["checkpointSha256"],"generation":generation,"startedAt":started_at,
+            "previousJvm":previous_jvm,"preparationSha256":digest(preparation),
+            **_repair_apply_next_evidence_pins(),**NO_AUTHORITY}
+
+
 def _physical_receipt(dest,intent):
     from a6_repair_apply_physical import verify_physical_receipt
     book=Book(dest);started=book.read(PHYSICAL_STARTED)
@@ -626,9 +699,16 @@ def apply_reopen_check(window,prior,live):
     """Historical root evidence only; never read or compare reopened live bytes."""
     need(WINDOW.fullmatch(window),"repair_apply_window_invalid")
     dest=ROOT/window;book=Book(dest);intent=book.read(INTENT)
-    origin=_origin_receipt(dest,intent["generation"])
-    need(intent==_intent(window,prior,intent["generation"],intent["startedAt"],intent["previousJvm"],origin)
-         and Book(ROOT).read(CLAIM)=={"window":window,"intentSha256":digest(intent)},
+    successor=window==REPAIR_APPLY_NEXT_WINDOW
+    if successor:
+        origin=_next_origin(prior)
+        expected_intent=_next_intent(prior,intent["generation"],intent["startedAt"],intent["previousJvm"],origin)
+        singleton=REPAIR_APPLY_NEXT_CLAIM
+    else:
+        origin=_origin_receipt(dest,intent["generation"])
+        expected_intent=_intent(window,prior,intent["generation"],intent["startedAt"],intent["previousJvm"],origin)
+        singleton=CLAIM
+    need(intent==expected_intent and Book(ROOT).read(singleton)=={"window":window,"intentSha256":digest(intent)},
          "repair_apply_intent_unverified")
     journal=_read_journal(dest,intent);events=_prefix(journal,intent);last=events[-1]
     need(journal.data["pending"] is None and last["kind"]=="repair_apply_runtime_reopened"
@@ -666,7 +746,7 @@ def apply_reopen_check(window,prior,live):
               "journalSha256":digest(journal.data),"physicalReceiptSha256":digest(physical) if physical else None,
               "applyReceiptSha256":digest(outcome) if outcome else None,"applied":applied,**NO_AUTHORITY}
     need(receipt==expected,"repair_apply_reopen_receipt_unverified")
-    return {"maintenanceWindow":window,"completedWindow":COMPLETED,"priorBaselineSha256":SEAL,
+    return {"maintenanceWindow":window,"completedWindow":COMPLETED,"priorBaselineSha256":REPAIR_APPLY_NEXT_BASELINE_SHA256 if successor else SEAL,
             "liveContainers":intent["liveContainers"],"intentSha256":digest(intent),
             "reopenJournalSha256":digest(journal.data),"receiptSha256":digest(receipt),
             "physicalReceiptSha256":expected["physicalReceiptSha256"],"inspectionReceiptSha256":INSPECTION,
@@ -674,7 +754,8 @@ def apply_reopen_check(window,prior,live):
             "oldPlanSha256":OLD_PLAN,"strictAuditSha256":outcome["aggregate"]["auditSha256"] if applied else None,
             "physicalBackupVerified":physical is not None,"strictAuditPass":applied,
             "nonTargetPreserved":outcome is not None,"singleMirrorCas":applied,"jvmShutdown":bool(exits),
-            "applied":applied,"noWriteVerified":no_write,**NO_AUTHORITY}
+            "applied":applied,"noWriteVerified":no_write,
+            **(_repair_apply_next_evidence_pins() if successor else {}),**NO_AUTHORITY}
 
 
 @contextmanager
@@ -724,9 +805,11 @@ def _remaining_capacity():
     return True
 
 
-def _same_protected_live(prior,verified):
+def _same_protected_live(prior,verified,*,successor=False):
+    if successor:_repair_apply_next_prior_binding(prior)
     old=prior["state"];new=verified["state"]
-    need(verified["sequence"]==SEQ and verified["baselineSha256"]==SEAL
+    need(verified["sequence"]==(13 if successor else SEQ)
+         and verified["baselineSha256"]==(REPAIR_APPLY_NEXT_BASELINE_SHA256 if successor else SEAL)
          and set(old)==set(new) and all(old[k]==new[k] for k in old if k!="persistence")
          and set(old["persistence"])==set(new["persistence"])
          and all(old["persistence"][k]["path"]==v["path"] and v["verified"] is True
@@ -752,11 +835,108 @@ def _repair_staged_holders_preflight(window,staged):
     return True
 
 
+def main_next(window,authorization,*,action):
+    from a6_operational_baseline import (reseal_repair_applied_reopened,
+        _read_completed_journal,sha256_bytes,_repair_apply_predecessor,ARCHIVE_DIR,HISTORICAL_ORIGIN)
+    from a6_repair_apply_executor import (writer_absent,preflight_live_mounts,run_guard_probe,
+        verify_guard_probe,KernelProbeRefused,ApplyRefused)
+    stage="next_authority"
+    try:
+        auth={"next-probe":NEXT_PROBE_AUTH,"next-preflight":NEXT_PREFLIGHT_AUTH,
+              "next-execute":NEXT_EXECUTE_AUTH,"next-recover":NEXT_RECOVER_AUTH}
+        need(os.geteuid()==0 and os.uname().nodename.split(".")[0]==VM["hostname"]
+             and window==REPAIR_APPLY_NEXT_WINDOW and authorization==auth[action]+":"+window+":"+REPAIR_APPLY_NEXT_BASELINE_SHA256,
+             "repair_apply_next_authorization_refused")
+        generation=CURRENT_ADMIN.resolve(strict=True)
+        need(Path(__file__).resolve(strict=True).parent==generation and HEX.fullmatch(generation.name),"repair_apply_generation_untrusted")
+        operator=pwd.getpwnam("caioclavico")
+        stage="next_locks"
+        with _completed_existing_lock(WINDOW_STATE/"a6-window.lock",operator.pw_uid,window_operator=operator) as win, \
+             _completed_existing_lock(GUARD/"announcer-resume.lock",0) as ann,_interruptible():
+            hold=github_hold();raw=_private_root_file(ACTIVE_BASELINE);prior=_checked_seal(raw)
+            seal_auth=REPAIR_APPLY_NEXT_AUTHORIZATION+":"+window+":"+REPAIR_APPLY_NEXT_BASELINE_SHA256
+            if prior.get("sequence")==14:
+                need(action=="next-recover","repair_apply_next_already_closed")
+                return reseal_repair_applied_reopened(repair_window=window,authorization=seal_auth,
+                    locks_held=lambda:win() and ann())
+            stage="next_predecessor"
+            _repair_apply_next_prior_binding(prior)
+            # The immutable v1 closure is independently revalidated, including
+            # the archived seq12 root, exact no-write outcome and both physical copies.
+            _repair_apply_predecessor(prior,ARCHIVE_DIR,HISTORICAL_ORIGIN)
+            def stable(staged=None):
+                return (win() and ann() and hold.read()=="true" and not os.path.lexists(GUARD/"recovery-pending")
+                        and CURRENT_ADMIN.resolve(strict=True)==generation and _private_root_file(ACTIVE_BASELINE)==raw
+                        and sha256_bytes(_read_completed_journal(FAILED_WINDOW,operator.pw_uid))==prior["state"]["provenance"]["checkpointSha256"]
+                        and (_repair_staged_holders_preflight(window,staged) if staged is not None else _completed_holders_preflight(allow_cold=True)))
+            stage="next_guard";need(stable() is True,"repair_apply_protected_guard")
+            origin=_next_origin(prior)
+            root=Book(ROOT);dest=ROOT/window
+            if action=="next-recover":
+                stage="next_recovery_claim";book=Book(dest);intent=book.read(INTENT)
+                need(intent==_next_intent(prior,generation.name,intent["startedAt"],intent["previousJvm"],origin)
+                     and root.read(REPAIR_APPLY_NEXT_CLAIM)=={"window":window,"intentSha256":digest(intent)},"repair_apply_claim_unverified")
+                stage="next_recovery_verify";ApplyHost(dest,intent,prior,stable).recover(generation)
+            else:
+                stage="next_live_baseline"
+                checked=verify_active_baseline(expected_topology="canonical",need_groups=True,allow_repair_only=True)
+                _same_protected_live(prior,checked,successor=True)
+                _runtime_health(_inspect,_run);_completed_holders_preflight()
+                previous=_previous_jvm(prior,_inspect(ORIGINAL),successor=True)
+                need(_inspect(ACTIVE)["Config"].get("User") in ("","0","0:0","root","root:root") and writer_absent(window),
+                     "repair_apply_writer_identity_refused")
+                stage="next_live_mounts"
+                need(preflight_live_mounts(window,{k:prior["state"][k]["containerId"] for k in ("jvm","node")},previous,stable) is True,
+                     "repair_apply_live_mounts_refused")
+                stage="next_capacity";capacity=_capacity_preflight()
+                need(stable() is True and root.read(REPAIR_APPLY_NEXT_CLAIM) is None,"repair_apply_next_consumed")
+                if action=="next-probe":
+                    stage="next_preparation"
+                    if root.read(REPAIR_APPLY_NEXT_PREPARE_CLAIM) is None:
+                        _next_prepare(prior,generation.name,origin,stable)
+                    else:
+                        # A partial preparation can never be repaired/recreated.
+                        _next_preparation_read(prior,generation.name,origin)
+                    stage="next_kernel_probe"
+                    try:need(run_guard_probe(generation,window,stable) is True,"repair_apply_kernel_probe_unverified")
+                    except KernelProbeRefused as refused:
+                        stage="next_kernel_probe_"+refused.stage;raise
+                    return {"kernelProbeVerified":True,**NO_AUTHORITY}
+                stage="next_kernel_probe";verify_guard_probe(generation)
+                _next_preparation_read(prior,generation.name,origin);book=Book(dest)
+                need(set(p.name for p in dest.iterdir())=={REPAIR_APPLY_NEXT_PREPARE_RECORD}
+                     and root.read(REPAIR_APPLY_NEXT_CLAIM) is None and stable() is True,"repair_apply_next_consumed")
+                if action=="next-preflight":
+                    return {"admitted":True,"readOnly":True,**capacity,**NO_AUTHORITY}
+                stage="next_apply_claim"
+                intent=_next_intent(prior,generation.name,time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),previous,origin)
+                root.seal(REPAIR_APPLY_NEXT_CLAIM,{"window":window,"intentSha256":digest(intent)});book.seal(INTENT,intent)
+                directory=dest/"quiescence";directory.mkdir(mode=0o700)
+                journal=WindowJournal(directory,window,{"vmHostname":VM["hostname"],"destination":window,"v3Protocol":REPAIR_APPLY_NEXT_JOURNAL_PROTOCOL})
+                journal.note("repair_apply_attempt_opened")
+                stage="next_cold_execute"
+                try:ApplyHost(dest,intent,prior,stable).perform(generation)
+                except ApplyRefused as refused:
+                    stage="next_cold_execute_"+refused.stage
+                    need(book.read(REOPEN) is not None,"repair_apply_recovery_required")
+                except Exception:
+                    need(book.read(REOPEN) is not None,"repair_apply_recovery_required")
+            stage="next_seal"
+            return reseal_repair_applied_reopened(repair_window=window,authorization=seal_auth,locks_held=stable)
+    except Exception:
+        raise ApplyGateError("repair_apply_refused_"+stage) from None
+
+
 def main(window,authorization,*,action):
+    if action in ("next-probe","next-preflight","next-execute","next-recover"):
+        return main_next(window,authorization,action=action)
+    # The explicitly named successor never enters a v1 operation.
+    if window==REPAIR_APPLY_NEXT_WINDOW:
+        raise ApplyGateError("repair_apply_refused_authority")
     from a6_operational_baseline import (reseal_repair_applied_reopened, REPAIR_APPLY_AUTHORIZATION,
                                          _read_completed_journal,sha256_bytes)
     from a6_repair_apply_physical import _prior_evidence
-    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused,run_guard_probe,verify_guard_probe,GUARD_PROBE_AUTH,KernelProbeRefused
+    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused,run_guard_probe,verify_guard_probe,GUARD_PROBE_AUTH,KernelProbeRefused,ApplyRefused
     stage="authority"
     try:
         auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH,"guard-probe":GUARD_PROBE_AUTH,"origin-successor":ORIGIN_SUCCESSOR_AUTH+":"+window+":"+OLD_ORIGIN_CLAIM_SHA,
@@ -905,6 +1085,9 @@ def main(window,authorization,*,action):
                 journal.note("repair_apply_attempt_opened")
                 stage="cold_execute"
                 try:ApplyHost(dest,intent,prior,stable).perform(generation)
+                except ApplyRefused as refused:
+                    stage="cold_execute_"+refused.stage
+                    need(book.read(REOPEN) is not None,"repair_apply_recovery_required")
                 except Exception:
                     # A verified no-write path may already have reopened.
                     # Never invoke recovery implicitly after an uncertain write.
