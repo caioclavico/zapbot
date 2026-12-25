@@ -33,10 +33,11 @@ OLD_WINDOW = "repair-0241-20261224-01"
 WINDOW = re.compile(r"repair-apply-0241-[a-z0-9][a-z0-9-]{0,44}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 IMAGE = "sha256:8ffe2daf211b68d10c3e4d0f0725a81894d369b5310e7191c69d98560ee3c3b8"
+COMMITMENT_PROTOCOL = "EAVT_TYPED_STREAM_V2"
 CODE = {
     "a6_repair_xp_reconciliation.clj": "706a48056fcb17d190f4151aa991b2b3b10a93d82273df99a70aeafc28726056",
     "a6_repair_professor_xp_history.clj": "0b843f549c53aeb853acab5706b66ecb889b14d7bf3266b6a41774c394a98389",
-    "a6_repair_professor_xp_apply.clj": "4dfad3cb469e8346e322a96e20ea129edd2550d320534ed48349925dfdc02f52",
+    "a6_repair_professor_xp_apply.clj": "e5e20a99e1a7b38af8ee720834ce04c9412fb16b98db6722baa1ef7241954bc7",
 }
 NO_AUTHORITY = dict(snapshotAuthority=False, rollbackAuthority=False,
                     repairAuthority=False, releaseAuthority=False)
@@ -296,10 +297,154 @@ def _container_mount_source(doc, item, live):
     return canonical
 
 
-def _live_mounts(window, liveContainers, previousJvm, stable, *, cold):
+STAGED_RECORD = "repair-apply-writer-created.json"
+PROOF_TARGET = "/run/odisseu-exclusive/proof"
+BOOT_PATH = Path("/proc/sys/kernel/random/boot_id")
+
+
+def _boot_id():
+    boot = BOOT_PATH.read_text(encoding="ascii").strip()
+    need(re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",boot),
+         "repair_apply_boot_refused")
+    return boot
+
+
+def _proof_bytes(boot, container_id):
+    need(_hash(container_id) and re.fullmatch(r"[0-9a-f-]{36}",boot),"repair_apply_proof_identity_refused")
+    return (f'{{:exclusive true :other-writers 0 :volume "{DATOMIC_VOLUME}" '
+            f':boot-id "{boot}" :container-id "{container_id}"}}\n').encode("ascii")
+
+
+def _env_map(values):
+    need(type(values) is list and all(type(x) is str and "=" in x for x in values),"repair_apply_created_env_refused")
+    pairs=[x.split("=",1) for x in values]
+    need(len({k for k,_ in pairs})==len(pairs) and all(k for k,_ in pairs),"repair_apply_created_env_refused")
+    return dict(pairs)
+
+
+def _created_mount_specs(host, expected):
+    need(not host.get("Binds") and not host.get("VolumesFrom"),"repair_apply_created_mount_refused")
+    specs=host.get("Mounts")
+    need(type(specs) is list and all(type(s) is dict for s in specs),"repair_apply_created_mount_refused")
+    by_target={s.get("Target"):s for s in specs}
+    need(len(by_target)==len(specs) and set(by_target)==set(expected),"repair_apply_created_mount_refused")
+    for target,(kind,path,readonly) in expected.items():
+        s=by_target[target]
+        core={"Type":kind,"Source":DATOMIC_VOLUME if kind=="volume" else path,"Target":target}
+        if kind=="volume":core["VolumeOptions"]={"NoCopy":True}
+        # Docker may omit false ReadOnly; no propagation, driver, subpath,
+        # volume creation options or unexamined bind options are admitted.
+        need(type(s.get("ReadOnly",False)) is bool and s.get("ReadOnly",False) is readonly
+             and {k:v for k,v in s.items() if k!="ReadOnly"}==core,
+             "repair_apply_created_mount_refused")
+    tmpfs=host.get("Tmpfs")
+    expected_tmpfs={"/tmp":{"rw","nosuid","nodev","size=256m","mode=1777"},
+                    "/root/.m2/repository/.meta":{"rw","nosuid","nodev","noexec","size=4m","mode=0700","uid=0","gid=0"}}
+    need(type(tmpfs) is dict and set(tmpfs)==set(expected_tmpfs),"repair_apply_created_mount_refused")
+    for target,opts in tmpfs.items():
+        need(type(opts) is str and len(opts.split(","))==len(expected_tmpfs[target])
+             and set(opts.split(","))==expected_tmpfs[target],"repair_apply_created_mount_refused")
+
+
+def _created_document(container_id, name, command, proof, source, *, probe=False):
+    """Verify actual, never-started Docker definition; no generic exclusions."""
+    need(_hash(container_id),"repair_apply_created_identity_refused")
+    p=_run(["docker","inspect","--type=container",container_id])
+    need(p.returncode==0,"repair_apply_created_identity_refused")
+    docs=json.loads(p.stdout)
+    need(type(docs) is list and len(docs)==1 and type(docs[0]) is dict,"repair_apply_created_identity_refused")
+    doc=docs[0];state=doc["State"];host=doc["HostConfig"];config=doc["Config"]
+    need(doc["Id"]==container_id and doc["Name"]=="/"+name and doc["Image"]==IMAGE
+         and state["Status"]=="created" and state["Running"] is False and state["Pid"]==0
+         and all(state.get(k) is False for k in ("Restarting","Dead","OOMKilled","Paused"))
+         and not state.get("Error") and state["StartedAt"].startswith("0001-")
+         and state["FinishedAt"].startswith("0001-") and doc["RestartCount"]==0
+         and host["RestartPolicy"]["Name"]=="no" and host["Privileged"] is False
+         and host["AutoRemove"] is True and host["ReadonlyRootfs"] is True
+         and host["CgroupnsMode"]=="host" and host["NetworkMode"]=="none"
+         and host["CapDrop"]==["ALL"] and not host.get("CapAdd")
+         and host["SecurityOpt"] in (["no-new-privileges"],["no-new-privileges:true"])
+         and not host.get("PidMode") and not host.get("Devices") and not host.get("DeviceRequests")
+         and host["Memory"]==2*2**30 and host["MemorySwap"]==2*2**30
+         and host["NanoCpus"]==2_000_000_000 and host["PidsLimit"]==256
+         and host["LogConfig"]["Type"]=="none" and config["User"]=="0:0"
+         and config["Entrypoint"]==["sh"] and config["Cmd"]==command[command.index(IMAGE)+1:],
+         "repair_apply_created_definition_refused")
+    expected={"/data/datomic-local":("bind" if probe else "volume",str(source),probe),
+              PROOF_TARGET:("bind",str(proof),True)}
+    if not probe:expected["/repair-code"]=("bind",str(proof.parent/"code"),True)
+    _created_mount_specs(host,expected)
+    p=_run(["docker","image","inspect","--format","{{json .Config.Env}}",IMAGE])
+    need(p.returncode==0,"repair_apply_created_env_refused")
+    image_env=_env_map(json.loads(p.stdout))
+    overrides=_env_map([item.removeprefix("--env=") for item in command if item.startswith("--env=")])
+    need(_env_map(config.get("Env"))=={**image_env,**overrides}
+         and config.get("WorkingDir")=="/tmp" and config.get("Healthcheck",{}).get("Test")==["NONE"],
+         "repair_apply_created_env_refused")
+    mounts=doc["Mounts"]
+    tmpfs=[m for m in mounts if m.get("Type")=="tmpfs"]
+    need(len({m.get("Destination") for m in tmpfs})==len(tmpfs)
+         and all(m.get("Destination") in host["Tmpfs"] and m.get("Source") in (None,"") and m.get("RW") is True for m in tmpfs),
+         "repair_apply_created_mount_refused")
+    actual={m["Destination"]:m for m in mounts if m.get("Type")!="tmpfs"}
+    need(len(actual)==len([m for m in mounts if m.get("Type")!="tmpfs"]) and set(actual)==set(expected),
+         "repair_apply_created_mount_refused")
+    for target,(kind,path,readonly) in expected.items():
+        m=actual[target]
+        need(m["Type"]==kind and m["Source"]==path and m["RW"] is (not readonly)
+             and _canonical_mount_source(path)==Path(path),"repair_apply_created_mount_refused")
+        if kind=="volume":need(m.get("Name")==DATOMIC_VOLUME,"repair_apply_created_mount_refused")
+    return doc
+
+
+class StagedWriter:
+    """Exact root-created identity tied to immutable write claim and proof file."""
+    def __init__(self, book, claim, command, container_id, proof):
+        self.book=book;self.claim=claim;self.command=tuple(command);self.id=container_id;self.proof=proof
+        self.name=claim["containerName"];self.boot=_boot_id()
+        doc=_created_document(container_id,self.name,self.command,proof,DATOMIC_SOURCE)
+        self.doc_sha=digest(doc)
+        self.record={"kind":"a6-repair-apply-writer-created-v1","writeClaimSha256":digest(claim),
+                     "containerId":container_id,"containerDefinitionSha256":self.doc_sha,
+                     "bootId":self.boot,"proofSha256":hashlib.sha256(_proof_bytes(self.boot,self.id)).hexdigest(),
+                     **NO_AUTHORITY}
+        need(book.read(WRITE_STARTED)==claim and book.read(STAGED_RECORD) is None,"repair_apply_created_claim_refused")
+        fd=os.open(proof,os.O_WRONLY|os.O_NOFOLLOW)
+        try:
+            st=os.fstat(fd)
+            need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o400
+                 and st.st_size==0,"repair_apply_proof_file_refused")
+            raw=_proof_bytes(self.boot,self.id)
+            need(os.write(fd,raw)==len(raw),"repair_apply_proof_file_refused")
+            os.fsync(fd)
+        finally:os.close(fd)
+        book.seal(STAGED_RECORD,self.record)
+        self.validate()
+
+    def validate(self):
+        need(self.book.read(WRITE_STARTED)==self.claim and self.book.read(STAGED_RECORD)==self.record
+             and _boot_id()==self.boot,"repair_apply_created_claim_refused")
+        fd=os.open(self.proof,os.O_RDONLY|os.O_NOFOLLOW)
+        try:
+            st=os.fstat(fd);raw=os.read(fd,4096)
+            need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o400
+                 and raw==_proof_bytes(self.boot,self.id),"repair_apply_proof_file_refused")
+        finally:os.close(fd)
+        doc=_created_document(self.id,self.name,self.command,self.proof,DATOMIC_SOURCE)
+        need(digest(doc)==self.doc_sha,"repair_apply_created_definition_refused")
+        return doc
+
+
+def _live_mounts(window, liveContainers, previousJvm, stable, *, cold, staged=None):
     """Same holder/volume admission before and during the cold interval."""
-    need(stable() is True and writer_absent(window), "repair_apply_writer_uncertain")
+    need(stable(staged) is True if staged is not None else (stable() is True and writer_absent(window)), "repair_apply_writer_uncertain")
     raw = physical._raw_documents()
+    if staged is not None:
+        need(cold and type(staged) is StagedWriter and staged.name==writer_name(window),"repair_apply_created_identity_refused")
+        own=staged.validate()
+        found=[d for d in raw if d.get("Id")==staged.id]
+        need(found==[own],"repair_apply_created_identity_refused")
+        raw=[d for d in raw if d.get("Id")!=staged.id]
     need(len({d["Name"] for d in raw}) == len(raw)
          and len({d["Id"] for d in raw}) == len(raw)
          and not any(d["Name"].lstrip("/").startswith(PREFIX) for d in raw),
@@ -367,7 +512,7 @@ def _live_mounts(window, liveContainers, previousJvm, stable, *, cold):
     physical._no_symlinks(source)
     if cold:
         _no_open_handles(source)
-    need(stable() is True, "repair_apply_cold_guard_changed")
+    need((stable(staged) if staged is not None else stable()) is True, "repair_apply_cold_guard_changed")
     return True
 
 
@@ -375,8 +520,8 @@ def preflight_live_mounts(window, liveContainers, previousJvm, stable):
     return _live_mounts(window, liveContainers, previousJvm, stable, cold=False)
 
 
-def _live_cold(window, intent, stable):
-    return _live_mounts(window, intent["liveContainers"], intent["previousJvm"], stable, cold=True)
+def _live_cold(window, intent, stable, staged=None):
+    return _live_mounts(window, intent["liveContainers"], intent["previousJvm"], stable, cold=True, staged=staged)
 
 
 def _command(name, code, mode, *, expected=None, copy=None, cold=False):
@@ -419,6 +564,118 @@ def _command(name, code, mode, *, expected=None, copy=None, cold=False):
         '"/app/modules/pokemon/domain" "/app/modules/pokemon/infrastructure"]}',
         "-M", "-e", expression, "--", *arguments,
     ]
+
+
+def _create_command(name,code,expected,proof):
+    cmd=_command(name,code,"apply",expected=expected,cold=True)
+    cmd[1]="create"
+    image_index=cmd.index(IMAGE)
+    cmd[image_index:image_index]=["--cgroupns=host","--mount=type=bind,src="+str(proof)+",dst="+PROOF_TARGET+",readonly"]
+    return cmd
+
+
+GUARD_PROBE_AUTH="autorizar-prova-kernel-isolada-reparo-a6"
+
+
+def _probe_record(generation):
+    return {"kind":"a6-repair-apply-guard-probe-v1","generation":generation.name,
+            "imageDigest":IMAGE,"bootId":_boot_id(),"codeSha256":dict(CODE),
+            "cgroupNamespace":"host","mismatchRefused":True,"exactAccepted":True,**NO_AUTHORITY}
+
+
+def verify_guard_probe(generation):
+    generation=Path(generation)
+    record=_probe_record(generation)
+    root=Book(ROOT)
+    need(root.read("repair-guard-probe-claim-"+generation.name+".json")=={"kind":"a6-repair-guard-probe-claim-v1","expectedReceiptSha256":digest(record),**NO_AUTHORITY}
+         and root.read("repair-guard-probe-"+generation.name+".json")==record,
+         "repair_apply_kernel_probe_unverified")
+    return True
+
+
+def _probe_command(name,source,proof):
+    # Use the exact resource/cgroup/rootfs settings of the writer but never
+    # mount any real volume, copy, or application code from the host.
+    expected={"status":"MIRROR_ONLY_CANDIDATE",**{k:"0"*64 for k in COMMIT_KEYS[:-1]},"preBasisTx":1}
+    cmd=_create_command("odisseu-a6-repair-apply-probe",proof.parent/"code",expected,proof)
+    cmd[cmd.index("--name")+1]=name
+    cmd=[item for item in cmd if not item.startswith("--mount=type=bind,src="+str(proof.parent/"code"))]
+    cmd[cmd.index("--mount=type=volume,src="+DATOMIC_VOLUME+",dst=/data/datomic-local,volume-nocopy")]=(
+        "--mount=type=bind,src="+str(source)+",dst=/data/datomic-local,readonly")
+    idx=cmd.index("-e")+1
+    cmd[idx]=('(require \'[odisseu.persistence.live-guard :as guard]) (let [live (= :live (guard/classify "/data/datomic-local"))] (if-not live (println "UNPROVEN") (try (guard/assert-external! "/data/datomic-local") (println "ACCEPTED") (catch clojure.lang.ExceptionInfo e (println (if (and (= "live_storage_refused" (.getMessage e)) (false? (:client-opened? (ex-data e)))) "REFUSED" "UNPROVEN")))))) (System/exit 0)')
+    return cmd[:idx+1]
+
+
+class KernelProbeRefused(ValueError):
+    SAFE=frozenset({"claim","create","definition","mismatch","accept","cleanup","receipt"})
+    def __init__(self,stage):
+        self.stage=stage if stage in self.SAFE else "unknown"
+        super().__init__(self.stage)
+
+
+def run_guard_probe(generation,window,stable):
+    stage=["claim"]
+    try:return _run_guard_probe(generation,window,stable,stage)
+    except Exception:raise KernelProbeRefused(stage[0]) from None
+
+
+def _run_guard_probe(generation,window,stable,stage):
+    generation,root,book=_scope(generation,window,stable)
+    key="repair-guard-probe-"+generation.name+".json"
+    if root.read(key) is not None:return verify_guard_probe(generation)
+    need(root.read(SINGLETON) is None and book.read(WRITE_STARTED) is None and stable() is True
+         and writer_absent(window),"repair_apply_kernel_probe_refused")
+    claim_key="repair-guard-probe-claim-"+generation.name+".json"
+    need(root.read(claim_key) is None and not any(p.is_dir() or p.is_symlink() for p in ROOT.glob("repair-guard-probe-*")),"repair_apply_kernel_probe_consumed")
+    root.seal(claim_key,{"kind":"a6-repair-guard-probe-claim-v1","expectedReceiptSha256":digest(_probe_record(generation)),**NO_AUTHORITY})
+    work=Path(tempfile.mkdtemp(prefix="repair-guard-probe-",dir=ROOT))
+    name=None
+    try:
+        source=work/(DATOMIC_VOLUME+"-synthetic")
+        source.mkdir(mode=0o700)
+        need(_disjoint(source,Path(DATOMIC_SOURCE)),"repair_apply_kernel_probe_refused")
+        for matches in (False,True):
+            name="odisseu-a6-repair-guard-probe-"+uuid.uuid4().hex
+            proof=work/("exact" if matches else "mismatch")
+            fd=os.open(proof,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
+            try:
+                need(stable() is True and writer_absent(window),"repair_apply_kernel_probe_refused")
+                stage[0]="create"
+                command=_probe_command(name,source,proof)
+                created=_run(command,timeout=30);cid=created.stdout.strip()
+                need(created.returncode==0 and _hash(cid),"repair_apply_kernel_probe_refused")
+                stage[0]="definition"
+                observed=_created_document(cid,name,command,proof,source,probe=True)
+                raw=_proof_bytes(_boot_id(),cid if matches else ("0"*64 if cid!="0"*64 else "1"*64))
+                need(os.write(fd,raw)==len(raw),"repair_apply_kernel_probe_refused");os.fsync(fd)
+                need(_created_document(cid,name,command,proof,source,probe=True)==observed and stable() is True,
+                     "repair_apply_kernel_probe_refused")
+                stage[0]="accept" if matches else "mismatch"
+                result=_run(["docker","start","-a",cid],timeout=120)
+                need(result.returncode==0 and result.stdout.splitlines()[-1:]==["ACCEPTED" if matches else "REFUSED"],
+                     "repair_apply_kernel_probe_refused")
+            finally:os.close(fd)
+            stage[0]="cleanup"
+            names=_run(["docker","ps","-a","--format","{{.Names}}"] )
+            need(names.returncode==0 and name not in names.stdout.splitlines() and stable() is True,
+                 "repair_apply_kernel_probe_refused")
+            name=None
+        stage[0]="cleanup"
+        physical._no_nested_mounts(work,physical._mountinfo());shutil.rmtree(work)
+        work=None
+        stage[0]="receipt"
+        record=_probe_record(generation)
+        need(stable() is True and root.read(claim_key)=={"kind":"a6-repair-guard-probe-claim-v1","expectedReceiptSha256":digest(record),**NO_AUTHORITY},
+             "repair_apply_kernel_probe_refused")
+        root.seal(key,record)
+        return verify_guard_probe(generation)
+    finally:
+        if name is None and work is not None and stage[0]!="cleanup":
+            try:
+                physical._no_nested_mounts(work,physical._mountinfo());shutil.rmtree(work)
+            except Exception:
+                stage[0]="cleanup";raise
 
 
 def _copy_run(generation, window, stable, *, source, mode, expected=None, cold=False):
@@ -554,6 +811,7 @@ def apply(generation, window, expected, binding, stable, *, prewrite):
     _commitment(expected)
     expected = dict(expected)
     generation, root, book = _scope(generation, window, stable)
+    verify_guard_probe(generation)
     need(book.read(WRITE_STARTED) is None and writer_absent(window)
          and not any(book.path.glob("executor-work-*"))
          and not any(book.path.glob("executor-write-*")),
@@ -567,7 +825,9 @@ def apply(generation, window, expected, binding, stable, *, prewrite):
     try:
         code = work / "code"
         _assets(generation, code)
-        command = _command(writer_name(window), code, "apply", expected=expected, cold=True)
+        proof=work/"proof"
+        fd=os.open(proof,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400);os.close(fd)
+        command = _create_command(writer_name(window), code, expected, proof)
         _live_cold(window, _binding(book, root, window, expected, binding), stable)
         need(prewrite() is True, "repair_apply_prewrite_refused")
         claim = _claim(generation, window, expected, binding)
@@ -580,7 +840,14 @@ def apply(generation, window, expected, binding, stable, *, prewrite):
         _live_cold(window, _binding(book, root, window, expected, binding), stable)
         need(prewrite() is True and stable() is True, "repair_apply_prewrite_refused")
         launched = True
-        p = _run(command, timeout=240)
+        create=_run(command,timeout=30)
+        cid=create.stdout.strip()
+        need(create.returncode==0 and _hash(cid),"repair_apply_created_identity_refused")
+        staged=StagedWriter(book,claim,command,cid,proof)
+        _live_cold(window,_binding(book,root,window,expected,binding),stable,staged=staged)
+        need(prewrite(staged) is True and stable(staged) is True,"repair_apply_prewrite_refused")
+        staged.validate()
+        p = _run(["docker","start","-a",cid], timeout=240)
         need(p.returncode == 0 and writer_absent(window), "repair_apply_writer_outcome_unverified")
         _live_cold(window, _binding(book, root, window, expected, binding), stable)
         _verified_assets(generation)

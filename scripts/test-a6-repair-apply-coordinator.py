@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from functools import partial
 import os
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -64,11 +65,17 @@ class CoordinatorTests(unittest.TestCase):
         self.fresh=a._fresh_record(self.intent,self.physical,self.aggregate)
         self.binding=a._binding(self.intent,self.physical,self.fresh)
 
-    def write_claim(self):
+    def write_claim(self,staged=True):
         self.book.seal(a.WRITE_STARTED,{"kind":"a6-repair-apply-write-started-v1",
             "window":self.window,"expected":self.aggregate,"binding":self.binding,"imageDigest":x.IMAGE,
             "generation":self.generation.name,"codeSha256":dict(x.CODE),
             "containerName":x.writer_name(self.window),**a.NO_AUTHORITY})
+
+        if staged:
+            claim=self.book.read(a.WRITE_STARTED);boot="12345678-abcd-abcd-abcd-123456789abc";cid="9"*64
+            self.book.seal(x.STAGED_RECORD,{"kind":"a6-repair-apply-writer-created-v1","writeClaimSha256":digest(claim),
+                "containerId":cid,"containerDefinitionSha256":"f"*64,"bootId":boot,
+                "proofSha256":hashlib.sha256(x._proof_bytes(boot,cid)).hexdigest(),**a.NO_AUTHORITY})
 
     def perform(self,derive,apply):
         with patch.object(self.host,"drain"),patch.object(self.host,"cold",return_value=True), \
@@ -115,6 +122,53 @@ class CoordinatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):a._origin_receipt(other,"9"*64)
             with patch.object(a,"OLD_ORIGIN_CLAIM_SHA","0"*64),self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
 
+    def test_third_resource_origin_exact_two_consumed_claims_and_one_shot(self):
+        root=Book(a.ROOT,owner=os.geteuid())
+        other=a.ROOT/"repair-apply-0241-third-fixture";other.mkdir(mode=0o700)
+        book=Book(other,owner=os.geteuid());first_gen="7"*64;second_gen="8"*64
+        first=a._origin_claim(other.name,first_gen);first_sha=digest(first)
+        (a.ROOT/"repair-seq12-origin-claim.json").unlink()
+        (a.ROOT/a.CLAIM).unlink()
+        root.seal("repair-seq12-origin-claim.json",{"window":other.name,"claimSha256":first_sha})
+        book.seal(a.ORIGIN_CLAIM,first)
+        with patch.object(a,"OLD_ORIGIN_WINDOW",other.name),patch.object(a,"OLD_ORIGIN_GENERATION",first_gen),patch.object(a,"OLD_ORIGIN_CLAIM_SHA",first_sha):
+            second=a._successor_claim(other,second_gen);second_sha=digest(second)
+            book.seal(a.ORIGIN_SUCCESSOR_CLAIM,second)
+            root.seal(a.ORIGIN_SUCCESSOR_ROOT,{"window":other.name,"claimSha256":second_sha})
+            with patch.object(a,"SECOND_ORIGIN_GENERATION",second_gen),patch.object(a,"SECOND_ORIGIN_CLAIM_SHA",second_sha),patch.object(x,"COMMITMENT_PROTOCOL","EAVT_TYPED_STREAM_V2",create=True):
+                for key,value in (("SECOND_ORIGIN_CLAIM_SHA","0"*64),("OLD_ORIGIN_CLAIM_SHA","0"*64),("SECOND_ORIGIN_GENERATION","0"*64)):
+                    with patch.object(a,key,value),self.assertRaises(ValueError):
+                        a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                for gen in (first_gen,second_gen):
+                    with self.assertRaises(ValueError):a._claim_origin_resource(other,gen,lambda:True,lambda _:True)
+                with patch.object(x,"COMMITMENT_PROTOCOL","wrong"),self.assertRaises(ValueError):
+                    a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                for name in (a.ORIGIN_RESULT,a.ORIGIN_SUCCESSOR_RESULT,a.INTENT,"executor-work-uncertain",a.ORIGIN_RESOURCE_CLAIM):
+                    book.seal(name,{"unexpected":True})
+                    with self.assertRaises(ValueError):a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                    (other/name).unlink()
+                for stable,absent in ((False,True),(True,False)):
+                    with self.assertRaises(ValueError):a._claim_origin_resource(other,self.generation.name,lambda:stable,lambda _:absent)
+                self.assertIsNone(root.read(a.ORIGIN_RESOURCE_ROOT))
+                claim=a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                self.assertEqual(book.read(a.ORIGIN_CLAIM),first)
+                self.assertEqual(book.read(a.ORIGIN_SUCCESSOR_CLAIM),second)
+                self.assertEqual(claim["commitmentProtocol"],"EAVT_TYPED_STREAM_V2")
+                self.assertEqual(root.read(a.ORIGIN_RESOURCE_ROOT),{"window":other.name,"claimSha256":digest(claim)})
+                with self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
+                with self.assertRaises(ValueError):a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                result={"kind":"a6-repair-apply-origin-resource-result-v1","claimSha256":digest(claim),
+                         "aggregate":self.old_aggregate,"commitmentProtocol":"EAVT_TYPED_STREAM_V2",**a.NO_AUTHORITY}
+                for bad in ({**result,"commitmentProtocol":"wrong"},{**result,"aggregate":self.aggregate},{**result,"releaseAuthority":True}):
+                    book.seal(a.ORIGIN_RESOURCE_RESULT,bad)
+                    with self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
+                    (other/a.ORIGIN_RESOURCE_RESULT).unlink()
+                book.seal(a.ORIGIN_RESOURCE_RESULT,result)
+                self.assertEqual(a._origin_receipt(other,self.generation.name),result)
+                with self.assertRaises(ValueError):a._origin_receipt(other,"9"*64)
+                self.assertIsNone(root.read(a.CLAIM))
+                self.assertIsNone(book.read(a.INTENT))
+
     def test_old_plan_pinned_and_new_plan_origin_distinct(self):
         self.assertEqual(a._origin_receipt(self.dest,self.generation.name),self.origin)
         self.assertNotEqual(self.aggregate["planSha256"],self.old_aggregate["planSha256"])
@@ -145,6 +199,27 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(proof["aggregate"],self.applied)
         self.assertTrue(all(proof[k] is False for k in a.NO_AUTHORITY))
 
+    def test_applied_requires_exact_staged_receipt_and_binds_history(self):
+        self.book.seal(a.FRESH,self.fresh);self.write_claim(staged=False)
+        with patch.object(self.host,"cold",return_value=True):
+            with self.assertRaises(ValueError):self.host._seal_result(self.applied,self.aggregate,self.binding)
+        self.assertIsNone(self.book.read(a.RESULT))
+        self.write_claim()
+        staged=self.book.read(x.STAGED_RECORD)
+        for key,value in (("writeClaimSha256","0"*64),("proofSha256","0"*64),("bootId","invalid"),
+                          ("containerDefinitionSha256","bad"),("releaseAuthority",0)):
+            (self.dest/x.STAGED_RECORD).unlink()
+            self.book.seal(x.STAGED_RECORD,{**staged,key:value})
+            with patch.object(self.host,"cold",return_value=True),self.assertRaises(ValueError):
+                self.host._seal_result(self.applied,self.aggregate,self.binding)
+            self.assertIsNone(self.book.read(a.RESULT))
+        (self.dest/x.STAGED_RECORD).unlink();self.book.seal(x.STAGED_RECORD,staged)
+        with patch.object(self.host,"cold",return_value=True):self.host._seal_result(self.applied,self.aggregate,self.binding)
+        self.assertEqual(a._outcome(self.book,self.intent)["stagedReceiptSha256"],digest(staged))
+        (self.dest/x.STAGED_RECORD).unlink()
+        self.book.seal(x.STAGED_RECORD,{**staged,"containerDefinitionSha256":"e"*64})
+        with self.assertRaises(ValueError):a._outcome(self.book,self.intent)
+
     def test_mismatched_writer_result_never_reopens(self):
         def wrong(*args,**kwargs):
             self.write_claim();return {**self.applied,"beforeHistoryDatomsSha256":"0"*64}
@@ -154,7 +229,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertIsNone(self.book.read(a.RESULT))
 
     def test_recovery_verifies_no_write_without_repeating(self):
-        self.book.seal(a.FRESH,self.fresh);self.write_claim()
+        self.book.seal(a.FRESH,self.fresh);self.write_claim(staged=False)
         no_write={**self.aggregate,"status":"NO_WRITE_VERIFIED"}
         with patch.object(self.host,"cold",return_value=True),patch.object(x,"writer_absent",return_value=True), \
              patch.object(x,"verify_after",return_value=no_write) as inspect,patch.object(x,"apply") as apply, \

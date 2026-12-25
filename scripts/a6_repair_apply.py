@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import json
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -55,6 +56,13 @@ OLD_ORIGIN_CLAIM_SHA="f8536d6b6e388577b34fd4cc570801188e2b1d50247c258ef6f0902866
 ORIGIN_SUCCESSOR_ROOT="repair-seq12-origin-successor-claim.json"
 ORIGIN_SUCCESSOR_CLAIM="repair-apply-origin-successor-claim.json"
 ORIGIN_SUCCESSOR_RESULT="repair-apply-origin-successor-result.json"
+ORIGIN_RESOURCE_AUTH="autorizar-derivar-origem-recursos-sucessora-a6"
+SECOND_ORIGIN_GENERATION="7bc793f7e29bda7071eb21d41544ba627898842a1a4177b9b118eef326ffa868"
+SECOND_ORIGIN_CLAIM_SHA="f23806946ae30a581ba6bfbdc93ecde0cfbf123e5f250fb16ce165d2ec3af11c"
+ORIGIN_RESOURCE_ROOT="repair-seq12-origin-resource-claim.json"
+ORIGIN_RESOURCE_CLAIM="repair-apply-origin-resource-claim.json"
+ORIGIN_RESOURCE_RESULT="repair-apply-origin-resource-result.json"
+ORIGIN_RESOURCE_PROTOCOL="EAVT_TYPED_STREAM_V2"
 PREFLIGHT_AUTH = "verificar-preflight-aplicar-reparo-a6"
 INTENT = "repair-apply-intent.json"
 PHYSICAL = "repair-apply-physical-result.json"
@@ -143,8 +151,8 @@ class ApplyHost:
         self.stable,self.inspect,self.runner=stable,inspect,runner
         self.book=Book(self.dest)
 
-    def _identity(self):
-        need(self.stable() is True and self.book.read(INTENT)==self.intent,
+    def _identity(self,staged=None):
+        need((self.stable(staged) if staged is not None else self.stable()) is True and self.book.read(INTENT)==self.intent,
              "repair_protection_changed")
         jvm,node=self.inspect(ACTIVE),self.inspect(NODE)
         previous=self.inspect(ORIGINAL)
@@ -161,7 +169,7 @@ class ApplyHost:
              and node["State"]["Running"] is True,"repair_node_identity_changed")
         return jvm,node
 
-    def quiescence(self):
+    def quiescence(self,staged=None):
         from a6_snapshot_window_host import _docker
         from a6_production_backup import _active_writer
         from a6_production_contract import DATOMIC_VOLUME
@@ -170,7 +178,7 @@ class ApplyHost:
         need([e["kind"] for e in events]==
              ["repair_apply_attempt_opened","repair_apply_node_maintenance_requested","repair_apply_node_quiescent","intent","done"]
              and journal.data["pending"] is None,"repair_quiescence_unverified")
-        jvm,_=self._identity()
+        jvm,_=self._identity(staged)
         stopped=shutdown_state(self.runner,JVM_PREFIX,ACTIVE)
         names=_docker("ps","-a","--format","{{.Names}}").splitlines()
         need(len(set(names))==len(names) and ACTIVE in names and ORIGINAL in names
@@ -321,12 +329,12 @@ class ApplyHost:
                 self.book.seal(FRESH,fresh_plan)
             need(time.monotonic()-start<=360 and self.cold(),"repair_apply_cold_budget")
             binding=_binding(self.intent,fresh,fresh_plan)
-            def write_stable():
+            def write_stable(staged=None):
                 # Before the only writer starts, verify byte-exact source
                 # against the fresh physical manifest and no other writer.
                 from a6_repair_apply_physical import MANIFEST
                 from a6_repair_physical import _tree,_manifest_bytes,_read_manifest
-                return (self.cold() and _remaining_capacity() and _manifest_bytes(_tree(Path(DATOMIC_SOURCE)))==
+                return (self.cold(staged) and _remaining_capacity() and _manifest_bytes(_tree(Path(DATOMIC_SOURCE)))==
                         _read_manifest(self.dest/MANIFEST))
             result=apply(generation,self.intent["window"],aggregate,binding,self.cold,prewrite=write_stable)
             need(writer_absent(self.intent["window"]) and self.cold(),"repair_apply_writer_uncertain")
@@ -337,17 +345,18 @@ class ApplyHost:
             if self.book.read(WRITE_STARTED) is None or self.book.read(RESULT) is not None:
                 self.reopen()
 
-    def cold(self):
-        self.quiescence()
-        return self.stable() is True
+    def cold(self,staged=None):
+        self.quiescence(staged)
+        return (self.stable(staged) if staged is not None else self.stable()) is True
 
     def _seal_result(self,result,expected,binding):
         _result_shape(result,expected)
         claim=self.book.read(WRITE_STARTED)
         _check_write_claim(claim,self.intent,expected,binding)
+        stage_hash=_staged_receipt_hash(self.book,claim,result)
         need(self.cold() and self.book.read(RESULT) is None,"repair_apply_result_refused")
         self.book.seal(RESULT,{"kind":"a6-repair-apply-result-v1","window":self.intent["window"],
-            "writeClaimSha256":digest(claim),"binding":binding,"aggregate":result,**NO_AUTHORITY})
+            "writeClaimSha256":digest(claim),"stagedReceiptSha256":stage_hash,"binding":binding,"aggregate":result,**NO_AUTHORITY})
         _outcome(self.book,self.intent)
 
     def recover(self,generation):
@@ -447,11 +456,55 @@ def _successor_claim(dest,generation):
             "currentClaim":current,**NO_AUTHORITY}
 
 
+def _second_origin_claim(dest):
+    # Validate each immutable consumed claim against incident-specific pins,
+    # not against the currently installed code or generation.
+    _old_origin_claim(dest)
+    root=Book(ROOT);book=Book(dest);second=book.read(ORIGIN_SUCCESSOR_CLAIM)
+    need(type(second) is dict and digest(second)==SECOND_ORIGIN_CLAIM_SHA
+         and second.get("previousClaimSha256")==OLD_ORIGIN_CLAIM_SHA
+         and (second.get("currentClaim") or {}).get("generation")==SECOND_ORIGIN_GENERATION
+         and root.read(ORIGIN_SUCCESSOR_ROOT)=={"window":dest.name,"claimSha256":SECOND_ORIGIN_CLAIM_SHA}
+         and book.read(ORIGIN_SUCCESSOR_RESULT) is None,
+         "repair_apply_second_origin_unverified")
+    return second
+
+
+def _resource_claim(dest,generation):
+    from a6_repair_apply_executor import COMMITMENT_PROTOCOL
+    _second_origin_claim(dest)
+    need(COMMITMENT_PROTOCOL==ORIGIN_RESOURCE_PROTOCOL and generation not in (OLD_ORIGIN_GENERATION,SECOND_ORIGIN_GENERATION),
+         "repair_apply_origin_generation_refused")
+    return {"kind":"a6-repair-apply-origin-resource-claim-v1",
+            "firstClaimSha256":OLD_ORIGIN_CLAIM_SHA,"secondClaimSha256":SECOND_ORIGIN_CLAIM_SHA,
+            "commitmentProtocol":ORIGIN_RESOURCE_PROTOCOL,
+            "currentClaim":_origin_claim(dest.name,generation),**NO_AUTHORITY}
+
+
+def _claim_origin_resource(dest,generation,stable,writer_absent):
+    book=Book(dest);root=Book(ROOT);claim=_resource_claim(dest,generation)
+    need(set(p.name for p in dest.iterdir())=={ORIGIN_CLAIM,ORIGIN_SUCCESSOR_CLAIM}
+         and root.read(CLAIM) is None and root.read(ORIGIN_RESOURCE_ROOT) is None
+         and stable() is True and writer_absent(dest.name) is True,
+         "repair_apply_origin_resource_consumed")
+    root.seal(ORIGIN_RESOURCE_ROOT,{"window":dest.name,"claimSha256":digest(claim)})
+    book.seal(ORIGIN_RESOURCE_CLAIM,claim)
+    return claim
+
+
 def _origin_receipt(dest,generation):
     from a6_repair_apply_physical import _prior_evidence
     _prior_evidence(verify_copies=True)
     book=Book(dest);root=Book(ROOT)
-    if root.read(ORIGIN_SUCCESSOR_ROOT) is not None or book.read(ORIGIN_SUCCESSOR_CLAIM) is not None:
+    protocol={}
+    if root.read(ORIGIN_RESOURCE_ROOT) is not None or book.read(ORIGIN_RESOURCE_CLAIM) is not None or book.read(ORIGIN_RESOURCE_RESULT) is not None:
+        claim=_resource_claim(dest,generation)
+        need(book.read(ORIGIN_RESOURCE_CLAIM)==claim and root.read(ORIGIN_RESOURCE_ROOT)==
+             {"window":dest.name,"claimSha256":digest(claim)},"repair_apply_origin_claim_unverified")
+        result=book.read(ORIGIN_RESOURCE_RESULT)
+        kind="a6-repair-apply-origin-resource-result-v1"
+        protocol={"commitmentProtocol":ORIGIN_RESOURCE_PROTOCOL}
+    elif root.read(ORIGIN_SUCCESSOR_ROOT) is not None or book.read(ORIGIN_SUCCESSOR_CLAIM) is not None:
         claim=_successor_claim(dest,generation)
         need(book.read(ORIGIN_SUCCESSOR_CLAIM)==claim and root.read(ORIGIN_SUCCESSOR_ROOT)==
              {"window":dest.name,"claimSha256":digest(claim)},"repair_apply_origin_claim_unverified")
@@ -466,7 +519,7 @@ def _origin_receipt(dest,generation):
     need(type(result) is dict,"repair_apply_origin_unverified")
     aggregate=_derive_shape(result["aggregate"])
     need(aggregate["planSha256"]==OLD_PLAN and result==
-         {"kind":kind,"claimSha256":digest(claim),"aggregate":aggregate,**NO_AUTHORITY},"repair_apply_origin_unverified")
+         {"kind":kind,"claimSha256":digest(claim),"aggregate":aggregate,**protocol,**NO_AUTHORITY},"repair_apply_origin_unverified")
     return result
 
 
@@ -523,10 +576,32 @@ def _check_write_claim(claim,intent,expected,binding):
         **NO_AUTHORITY},"repair_apply_write_claim_unverified")
 
 
+def _staged_receipt_hash(book,claim,aggregate):
+    """Historical root receipt, not a current Docker or kernel observation."""
+    from a6_repair_apply_executor import STAGED_RECORD,_proof_bytes
+    staged=book.read(STAGED_RECORD)
+    if staged is None:
+        need(aggregate["status"]=="NO_WRITE_VERIFIED","repair_apply_staged_receipt_missing")
+        return None
+    need(type(staged) is dict
+         and type(staged.get("containerId")) is str and HEX.fullmatch(staged["containerId"])
+         and type(staged.get("containerDefinitionSha256")) is str and HEX.fullmatch(staged["containerDefinitionSha256"])
+         and type(staged.get("bootId")) is str
+         and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",staged["bootId"])
+         and all(staged.get(k) is False for k in NO_AUTHORITY)
+         and staged=={"kind":"a6-repair-apply-writer-created-v1","writeClaimSha256":digest(claim),
+                      "containerId":staged["containerId"],"containerDefinitionSha256":staged["containerDefinitionSha256"],
+                      "bootId":staged["bootId"],
+                      "proofSha256":hashlib.sha256(_proof_bytes(staged["bootId"],staged["containerId"])).hexdigest(),
+                      **NO_AUTHORITY},"repair_apply_staged_receipt_invalid")
+    return digest(staged)
+
+
 def _outcome(book,intent):
     claim=book.read(WRITE_STARTED);result=book.read(RESULT)
     if claim is None:
-        need(result is None and book.read(RECOVERY_STARTED) is None,"repair_apply_unbound_result")
+        from a6_repair_apply_executor import STAGED_RECORD
+        need(result is None and book.read(RECOVERY_STARTED) is None and book.read(STAGED_RECORD) is None,"repair_apply_unbound_result")
         return None
     # An attempted writer, even with CLI error, may have committed. A positive
     # exact outcome proof is indispensable before reopen or any new seal.
@@ -537,8 +612,9 @@ def _outcome(book,intent):
     binding=_binding(intent,physical,fresh)
     _check_write_claim(claim,intent,expected,binding)
     aggregate=_result_shape(result["aggregate"],expected)
+    stage_hash=_staged_receipt_hash(book,claim,aggregate)
     need(result=={"kind":"a6-repair-apply-result-v1","window":intent["window"],
-         "writeClaimSha256":digest(claim),"binding":binding,"aggregate":aggregate,**NO_AUTHORITY},
+         "writeClaimSha256":digest(claim),"stagedReceiptSha256":stage_hash,"binding":binding,"aggregate":aggregate,**NO_AUTHORITY},
          "repair_apply_result_unverified")
     if aggregate["status"]=="NO_WRITE_VERIFIED":
         need(book.read(RECOVERY_STARTED)=={"kind":"a6-repair-apply-recovery-v1",
@@ -661,14 +737,30 @@ class ApplyGateError(ValueError):
     pass
 
 
+def _repair_staged_holders_preflight(window,staged):
+    from a6_repair_apply_executor import StagedWriter,writer_name
+    from a6_supervised_deploy import _volume_holders
+    from a6_container_residues import observed_retained_archive,require_exclusive_holders
+    need(type(staged) is StagedWriter and staged.name==writer_name(window),"repair_apply_created_identity_refused")
+    staged.validate()
+    rows=_volume_holders(_run,JVM_PREFIX)
+    need(rows.count((staged.name,"created"))==1 and rows.count((ACTIVE,"exited"))==1
+         and rows.count((ORIGINAL,"exited"))==1,"repair_apply_created_holders_refused")
+    rows.remove((staged.name,"created"));rows.remove((ORIGINAL,"exited"))
+    require_exclusive_holders(rows,observed_archive=observed_retained_archive(_run,JVM_PREFIX))
+    staged.validate()
+    return True
+
+
 def main(window,authorization,*,action):
     from a6_operational_baseline import (reseal_repair_applied_reopened, REPAIR_APPLY_AUTHORIZATION,
                                          _read_completed_journal,sha256_bytes)
     from a6_repair_apply_physical import _prior_evidence
-    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused
+    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused,run_guard_probe,verify_guard_probe,GUARD_PROBE_AUTH,KernelProbeRefused
     stage="authority"
     try:
-        auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH,"origin-successor":ORIGIN_SUCCESSOR_AUTH+":"+window+":"+OLD_ORIGIN_CLAIM_SHA}
+        auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH,"guard-probe":GUARD_PROBE_AUTH,"origin-successor":ORIGIN_SUCCESSOR_AUTH+":"+window+":"+OLD_ORIGIN_CLAIM_SHA,
+              "origin-resource-successor":ORIGIN_RESOURCE_AUTH+":"+window+":"+SECOND_ORIGIN_CLAIM_SHA}
         need(os.geteuid()==0 and os.uname().nodename.split(".")[0]==VM["hostname"]
              and WINDOW.fullmatch(window) and auth[action]==authorization,"repair_apply_authorization_refused")
         generation=CURRENT_ADMIN.resolve(strict=True)
@@ -684,11 +776,11 @@ def main(window,authorization,*,action):
                 return reseal_repair_applied_reopened(repair_window=window,
                     authorization=REPAIR_APPLY_AUTHORIZATION+":"+window+":"+SEAL,locks_held=lambda:win() and ann())
             _prior(prior)
-            def stable():
+            def stable(staged=None):
                 return (win() and ann() and hold.read()=="true" and not os.path.lexists(GUARD/"recovery-pending")
                         and CURRENT_ADMIN.resolve(strict=True)==generation and _private_root_file(ACTIVE_BASELINE)==raw
                         and sha256_bytes(_read_completed_journal(FAILED_WINDOW,operator.pw_uid))==prior["state"]["provenance"]["checkpointSha256"]
-                        and _completed_holders_preflight(allow_cold=True))
+                        and (_repair_staged_holders_preflight(window,staged) if staged is not None else _completed_holders_preflight(allow_cold=True)))
             stage="guard";need(stable() is True,"repair_apply_protected_guard")
             dest=ROOT/window
             if action=="recover":
@@ -713,9 +805,40 @@ def main(window,authorization,*,action):
                 stage="capacity";capacity=_capacity_preflight()
                 _prior_evidence(verify_copies=True)
                 need(stable() is True,"repair_apply_protected_guard")
+                if action=="origin-resource-successor":
+                    stage="origin_resource_claim"
+                    book=Book(dest);root=Book(ROOT)
+                    if root.read(ORIGIN_RESOURCE_ROOT) is not None:
+                        need(root.read(CLAIM) is None and book.read(INTENT) is None
+                             and set(p.name for p in dest.iterdir())=={ORIGIN_CLAIM,ORIGIN_SUCCESSOR_CLAIM,ORIGIN_RESOURCE_CLAIM,ORIGIN_RESOURCE_RESULT},
+                             "repair_apply_origin_resource_consumed")
+                        result=_origin_receipt(dest,generation.name)
+                        need(stable() is True and writer_absent(window),"repair_apply_protected_guard")
+                        return {"originVerified":True,"idempotent":True,"originSha256":result["aggregate"]["originSha256"],**NO_AUTHORITY}
+                    claim=_claim_origin_resource(dest,generation.name,stable,writer_absent)
+                    stage="origin_derivation"
+                    try:aggregate=derive(generation,window,"old",stable,cold=False)
+                    except DeriveRefused as refused:
+                        stage="origin_"+refused.stage;raise
+                    stage="origin_unproven";need(aggregate!={"status":"UNPROVEN"},"repair_apply_origin_unverified")
+                    stage="origin_output";_derive_shape(aggregate)
+                    stage="origin_plan_mismatch";need(aggregate["planSha256"]==OLD_PLAN,"repair_apply_origin_unverified")
+                    stage="origin_final_guard";_prior_evidence(verify_copies=True)
+                    need(stable() is True and writer_absent(window) and _resource_claim(dest,generation.name)==claim
+                         and root.read(ORIGIN_RESOURCE_ROOT)=={"window":window,"claimSha256":digest(claim)}
+                         and book.read(ORIGIN_RESOURCE_CLAIM)==claim and root.read(CLAIM) is None
+                         and set(p.name for p in dest.iterdir())=={ORIGIN_CLAIM,ORIGIN_SUCCESSOR_CLAIM,ORIGIN_RESOURCE_CLAIM},
+                         "repair_apply_origin_unverified")
+                    book.seal(ORIGIN_RESOURCE_RESULT,{"kind":"a6-repair-apply-origin-resource-result-v1",
+                             "claimSha256":digest(claim),"aggregate":aggregate,
+                             "commitmentProtocol":ORIGIN_RESOURCE_PROTOCOL,**NO_AUTHORITY})
+                    _origin_receipt(dest,generation.name)
+                    need(stable() is True,"repair_apply_protected_guard")
+                    return {"originVerified":True,"originSha256":aggregate["originSha256"],**NO_AUTHORITY}
                 if action=="origin-successor":
                     stage="origin_successor_claim"
                     book=Book(dest);root=Book(ROOT)
+                    need(root.read(ORIGIN_RESOURCE_ROOT) is None and book.read(ORIGIN_RESOURCE_CLAIM) is None and book.read(ORIGIN_RESOURCE_RESULT) is None,"repair_apply_origin_resource_consumed")
                     if root.read(ORIGIN_SUCCESSOR_ROOT) is not None:
                         result=_origin_receipt(dest,generation.name)
                         need(stable() is True,"repair_apply_protected_guard")
@@ -743,6 +866,8 @@ def main(window,authorization,*,action):
                     root=Book(ROOT);claim=_origin_claim(window,generation.name)
                     if os.path.lexists(dest):
                         # Retrieval only; partial/uncertain origin cannot repeat.
+                        existing=Book(dest)
+                        need(root.read(ORIGIN_RESOURCE_ROOT) is None and existing.read(ORIGIN_RESOURCE_CLAIM) is None and existing.read(ORIGIN_RESOURCE_RESULT) is None,"repair_apply_origin_resource_consumed")
                         result=_origin_receipt(dest,generation.name)
                         need(stable(),"repair_apply_protected_guard")
                         return {"originVerified":True,"idempotent":True,"originSha256":result["aggregate"]["originSha256"],**NO_AUTHORITY}
@@ -761,6 +886,13 @@ def main(window,authorization,*,action):
                     need(stable(),"repair_apply_protected_guard")
                     return {"originVerified":True,"originSha256":aggregate["originSha256"],**NO_AUTHORITY}
                 stage="origin_proof";origin=_origin_receipt(dest,generation.name)
+                if action=="guard-probe":
+                    stage="kernel_probe"
+                    try:need(run_guard_probe(generation,window,stable) is True,"repair_apply_kernel_probe_unverified")
+                    except KernelProbeRefused as refused:
+                        stage="kernel_probe_"+refused.stage;raise
+                    return {"kernelProbeVerified":True,**NO_AUTHORITY}
+                stage="kernel_probe";verify_guard_probe(generation)
                 root=Book(ROOT);book=Book(dest)
                 need(root.read(CLAIM) is None and book.read(INTENT) is None and stable(),"repair_apply_attempt_consumed")
                 if action=="preflight":
