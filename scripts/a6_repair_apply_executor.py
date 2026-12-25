@@ -315,6 +315,37 @@ def _proof_bytes(boot, container_id):
             f':boot-id "{boot}" :container-id "{container_id}"}}\n').encode("ascii")
 
 
+def _env_map(values):
+    need(type(values) is list and all(type(x) is str and "=" in x for x in values),"repair_apply_created_env_refused")
+    pairs=[x.split("=",1) for x in values]
+    need(len({k for k,_ in pairs})==len(pairs) and all(k for k,_ in pairs),"repair_apply_created_env_refused")
+    return dict(pairs)
+
+
+def _created_mount_specs(host, expected):
+    need(not host.get("Binds") and not host.get("VolumesFrom"),"repair_apply_created_mount_refused")
+    specs=host.get("Mounts")
+    need(type(specs) is list and all(type(s) is dict for s in specs),"repair_apply_created_mount_refused")
+    by_target={s.get("Target"):s for s in specs}
+    need(len(by_target)==len(specs) and set(by_target)==set(expected),"repair_apply_created_mount_refused")
+    for target,(kind,path,readonly) in expected.items():
+        s=by_target[target]
+        core={"Type":kind,"Source":DATOMIC_VOLUME if kind=="volume" else path,"Target":target}
+        if kind=="volume":core["VolumeOptions"]={"NoCopy":True}
+        # Docker may omit false ReadOnly; no propagation, driver, subpath,
+        # volume creation options or unexamined bind options are admitted.
+        need(type(s.get("ReadOnly",False)) is bool and s.get("ReadOnly",False) is readonly
+             and {k:v for k,v in s.items() if k!="ReadOnly"}==core,
+             "repair_apply_created_mount_refused")
+    tmpfs=host.get("Tmpfs")
+    expected_tmpfs={"/tmp":{"rw","nosuid","nodev","size=256m","mode=1777"},
+                    "/root/.m2/repository/.meta":{"rw","nosuid","nodev","noexec","size=4m","mode=0700","uid=0","gid=0"}}
+    need(type(tmpfs) is dict and set(tmpfs)==set(expected_tmpfs),"repair_apply_created_mount_refused")
+    for target,opts in tmpfs.items():
+        need(type(opts) is str and len(opts.split(","))==len(expected_tmpfs[target])
+             and set(opts.split(","))==expected_tmpfs[target],"repair_apply_created_mount_refused")
+
+
 def _created_document(container_id, name, command, proof, source, *, probe=False):
     """Verify actual, never-started Docker definition; no generic exclusions."""
     need(_hash(container_id),"repair_apply_created_identity_refused")
@@ -342,7 +373,19 @@ def _created_document(container_id, name, command, proof, source, *, probe=False
     expected={"/data/datomic-local":("bind" if probe else "volume",str(source),probe),
               PROOF_TARGET:("bind",str(proof),True)}
     if not probe:expected["/repair-code"]=("bind",str(proof.parent/"code"),True)
+    _created_mount_specs(host,expected)
+    p=_run(["docker","image","inspect","--format","{{json .Config.Env}}",IMAGE])
+    need(p.returncode==0,"repair_apply_created_env_refused")
+    image_env=_env_map(json.loads(p.stdout))
+    overrides=_env_map([item.removeprefix("--env=") for item in command if item.startswith("--env=")])
+    need(_env_map(config.get("Env"))=={**image_env,**overrides}
+         and config.get("WorkingDir")=="/tmp" and config.get("Healthcheck",{}).get("Test")==["NONE"],
+         "repair_apply_created_env_refused")
     mounts=doc["Mounts"]
+    tmpfs=[m for m in mounts if m.get("Type")=="tmpfs"]
+    need(len({m.get("Destination") for m in tmpfs})==len(tmpfs)
+         and all(m.get("Destination") in host["Tmpfs"] and m.get("Source") in (None,"") and m.get("RW") is True for m in tmpfs),
+         "repair_apply_created_mount_refused")
     actual={m["Destination"]:m for m in mounts if m.get("Type")!="tmpfs"}
     need(len(actual)==len([m for m in mounts if m.get("Type")!="tmpfs"]) and set(actual)==set(expected),
          "repair_apply_created_mount_refused")
@@ -564,7 +607,20 @@ def _probe_command(name,source,proof):
     return cmd[:idx+1]
 
 
+class KernelProbeRefused(ValueError):
+    SAFE=frozenset({"claim","create","definition","mismatch","accept","cleanup","receipt"})
+    def __init__(self,stage):
+        self.stage=stage if stage in self.SAFE else "unknown"
+        super().__init__(self.stage)
+
+
 def run_guard_probe(generation,window,stable):
+    stage=["claim"]
+    try:return _run_guard_probe(generation,window,stable,stage)
+    except Exception:raise KernelProbeRefused(stage[0]) from None
+
+
+def _run_guard_probe(generation,window,stable,stage):
     generation,root,book=_scope(generation,window,stable)
     key="repair-guard-probe-"+generation.name+".json"
     if root.read(key) is not None:return verify_guard_probe(generation)
@@ -585,26 +641,32 @@ def run_guard_probe(generation,window,stable):
             fd=os.open(proof,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
             try:
                 need(stable() is True and writer_absent(window),"repair_apply_kernel_probe_refused")
+                stage[0]="create"
                 command=_probe_command(name,source,proof)
                 created=_run(command,timeout=30);cid=created.stdout.strip()
                 need(created.returncode==0 and _hash(cid),"repair_apply_kernel_probe_refused")
+                stage[0]="definition"
                 observed=_created_document(cid,name,command,proof,source,probe=True)
                 raw=_proof_bytes(_boot_id(),cid if matches else ("0"*64 if cid!="0"*64 else "1"*64))
                 need(os.write(fd,raw)==len(raw),"repair_apply_kernel_probe_refused");os.fsync(fd)
                 need(_created_document(cid,name,command,proof,source,probe=True)==observed and stable() is True,
                      "repair_apply_kernel_probe_refused")
+                stage[0]="accept" if matches else "mismatch"
                 result=_run(["docker","start","-a",cid],timeout=120)
                 need(result.returncode==0 and result.stdout.splitlines()[-1:]==["ACCEPTED" if matches else "REFUSED"],
                      "repair_apply_kernel_probe_refused")
             finally:os.close(fd)
-            names=_run(["docker","ps","-a","--format","{{.Names}}"])
+            stage[0]="cleanup"
+            names=_run(["docker","ps","-a","--format","{{.Names}}"] )
             need(names.returncode==0 and name not in names.stdout.splitlines() and stable() is True,
                  "repair_apply_kernel_probe_refused")
             name=None
+        stage[0]="receipt"
         root.seal(key,_probe_record(generation))
         return verify_guard_probe(generation)
     finally:
         if name is None:
+            stage[0]="cleanup"
             physical._no_nested_mounts(work,physical._mountinfo());shutil.rmtree(work)
 
 

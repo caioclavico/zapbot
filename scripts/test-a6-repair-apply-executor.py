@@ -71,6 +71,16 @@ class ParserTests(unittest.TestCase):
             self.assertNotIn("PRIVATE DATA",str(caught.exception))
         with self.assertRaises(ValueError):ex._result(encoded({"status":"UNPROVEN","stage":"connection"}),"apply",DERIVE)
 
+    def test_probe_static_failure_stage_no_untrusted_message(self):
+        def fail(*args):
+            args[-1][0]="definition"
+            raise RuntimeError("fixture private data")
+        with patch.object(ex,"_run_guard_probe",side_effect=fail),self.assertRaises(ex.KernelProbeRefused) as caught:
+            ex.run_guard_probe(Path("/fixture"),"fixture",lambda:True)
+        self.assertEqual(caught.exception.stage,"definition")
+        self.assertEqual(str(caught.exception),"definition")
+        self.assertEqual(ex.KernelProbeRefused("PRIVATE DATA").stage,"unknown")
+
     def test_guard_probe_command_only_disjoint_readonly_fixture(self):
         path=Path("/fixture/"+ex.DATOMIC_VOLUME+"-synthetic")
         cmd=ex._probe_command("odisseu-a6-repair-guard-probe-fixture",path,Path("/fixture/proof"))
@@ -354,9 +364,18 @@ class ColdGate(unittest.TestCase):
                  "Mounts":[{"Destination":"/data/datomic-local","Type":"volume","Name":ex.DATOMIC_VOLUME,"Source":str(source),"RW":True},
                            {"Destination":"/repair-code","Type":"bind","Source":str(code),"RW":False},
                            {"Destination":ex.PROOF_TARGET,"Type":"bind","Source":str(proof),"RW":False}]}
+            env=["PATH=/fixture/bin"]
+            doc["Config"].update(Env=env+[x.removeprefix("--env=") for x in command if x.startswith("--env=")],
+                                 WorkingDir="/tmp",Healthcheck={"Test":["NONE"]})
+            doc["HostConfig"]["Mounts"]=[{"Type":"volume","Source":ex.DATOMIC_VOLUME,"Target":"/data/datomic-local","VolumeOptions":{"NoCopy":True}},
+                                          {"Type":"bind","Source":str(code),"Target":"/repair-code","ReadOnly":True},
+                                          {"Type":"bind","Source":str(proof),"Target":ex.PROOF_TARGET,"ReadOnly":True}]
+            doc["HostConfig"]["Tmpfs"]={"/tmp":"rw,nosuid,nodev,size=256m,mode=1777",
+                                       "/root/.m2/repository/.meta":"rw,nosuid,nodev,noexec,size=4m,mode=0700,uid=0,gid=0"}
             with patch.object(ex,"_run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps([doc]))) as run:
+                run.side_effect=lambda cmd: SimpleNamespace(returncode=0,stdout=json.dumps(env)) if cmd[:3]==["docker","image","inspect"] else run.return_value
                 self.assertEqual(ex._created_document(cid,name,command,proof,source),doc)
-                self.assertEqual(run.call_args.args[0],["docker","inspect","--type=container",cid])
+                self.assertEqual(run.call_args_list[0].args[0],["docker","inspect","--type=container",cid])
                 for section,field,value in [("HostConfig","CgroupnsMode","private"),("State","Running",True),
                                             ("HostConfig","CapDrop",[]),("HostConfig","Privileged",True),
                                             ("HostConfig","AutoRemove",False),("HostConfig","NetworkMode","host")]:
@@ -369,6 +388,30 @@ class ColdGate(unittest.TestCase):
                 altered=json.loads(json.dumps(doc));altered["Mounts"].append({"Destination":"/other","Type":"bind","Source":str(source),"RW":False})
                 run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
                 with self.assertRaises(ValueError):ex._created_document(cid,name,command,proof,source)
+                for field,value in [("Binds",["/data:/other"]),("VolumesFrom",["unknown"]),("Tmpfs",{"/tmp":"rw"})]:
+                    altered=json.loads(json.dumps(doc));altered["HostConfig"][field]=value
+                    run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
+                    with self.assertRaises(ValueError):ex._created_document(cid,name,command,proof,source)
+                altered=json.loads(json.dumps(doc));altered["HostConfig"]["Mounts"][0]["VolumeOptions"]["NoCopy"]=False
+                run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
+                with self.assertRaises(ValueError):ex._created_document(cid,name,command,proof,source)
+                altered=json.loads(json.dumps(doc));altered["Config"]["Env"].append("UNEXPECTED=value")
+                run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
+                with self.assertRaises(ValueError):ex._created_document(cid,name,command,proof,source)
+                probe_name="odisseu-a6-repair-guard-probe-fixture"
+                probe_cmd=ex._probe_command(probe_name,source,proof)
+                probe=json.loads(json.dumps(doc));probe["Name"]="/"+probe_name
+                probe["Config"]["Cmd"]=probe_cmd[probe_cmd.index(ex.IMAGE)+1:]
+                probe["HostConfig"]["Mounts"]=[{"Type":"bind","Source":str(source),"Target":"/data/datomic-local","ReadOnly":True},
+                                                {"Type":"bind","Source":str(proof),"Target":ex.PROOF_TARGET,"ReadOnly":True}]
+                probe["Mounts"]=[{"Type":"bind","Source":str(source),"Destination":"/data/datomic-local","RW":False},
+                                   {"Type":"bind","Source":str(proof),"Destination":ex.PROOF_TARGET,"RW":False}]
+                run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([probe]))
+                self.assertEqual(ex._created_document(cid,probe_name,probe_cmd,proof,source,probe=True),probe)
+                probe["HostConfig"]["Mounts"][0]["ReadOnly"]=False
+                run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([probe]))
+                with self.assertRaises(ValueError):ex._created_document(cid,probe_name,probe_cmd,proof,source,probe=True)
+
 
     def test_actual_metadata_volume_user_and_intersecting_bind(self):
         fixture = tempfile.TemporaryDirectory()

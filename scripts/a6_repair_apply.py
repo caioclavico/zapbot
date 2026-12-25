@@ -731,7 +731,7 @@ def main(window,authorization,*,action):
     from a6_operational_baseline import (reseal_repair_applied_reopened, REPAIR_APPLY_AUTHORIZATION,
                                          _read_completed_journal,sha256_bytes)
     from a6_repair_apply_physical import _prior_evidence
-    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused,run_guard_probe,verify_guard_probe,GUARD_PROBE_AUTH
+    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused,run_guard_probe,verify_guard_probe,GUARD_PROBE_AUTH,KernelProbeRefused
     stage="authority"
     try:
         auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH,"guard-probe":GUARD_PROBE_AUTH,"origin-successor":ORIGIN_SUCCESSOR_AUTH+":"+window+":"+OLD_ORIGIN_CLAIM_SHA,
@@ -863,7 +863,9 @@ def main(window,authorization,*,action):
                 stage="origin_proof";origin=_origin_receipt(dest,generation.name)
                 if action=="guard-probe":
                     stage="kernel_probe"
-                    need(run_guard_probe(generation,window,stable) is True,"repair_apply_kernel_probe_unverified")
+                    try:need(run_guard_probe(generation,window,stable) is True,"repair_apply_kernel_probe_unverified")
+                    except KernelProbeRefused as refused:
+                        stage="kernel_probe_"+refused.stage;raise
                     return {"kernelProbeVerified":True,**NO_AUTHORITY}
                 stage="kernel_probe";verify_guard_probe(generation)
                 root=Book(ROOT);book=Book(dest)
