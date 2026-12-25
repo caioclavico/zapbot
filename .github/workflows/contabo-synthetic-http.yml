@@ -1,0 +1,49 @@
+name: Contabo synthetic HTTP (no deploy)
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/http-fixture/**'
+      - 'src/clj/**'
+      - 'src/js/adapters/http/**'
+      - 'migrations/**'
+      - 'deps.edn'
+      - '.github/workflows/contabo-synthetic-http.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/http-fixture/**'
+      - 'src/clj/**'
+      - 'src/js/adapters/http/**'
+      - 'migrations/**'
+      - 'deps.edn'
+      - '.github/workflows/contabo-synthetic-http.yml'
+permissions:
+  contents: read
+jobs:
+  local-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install repository-pinned Clojure CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/linux-install.sh https://github.com/clojure/brew-install/releases/download/1.12.6.1673/linux-install.sh
+          chmod +x /tmp/linux-install.sh
+          sudo /tmp/linux-install.sh
+      - name: Real bridge and Node over loopback; disposable Local databases
+        run: |
+          clojure -J-Xmx1024m -Sdeps '{:aliases {:synthetic-http-test {:extra-paths ["deploy/contabo-datomic-pro/http-fixture"] :main-opts ["-m" "odisseu.staging.http-proof-test"]}}}' -M:synthetic-http-test
+      - name: Load staging composition with actual pinned Pro Client dependency (no connect)
+        run: |
+          clojure -Sdeps '{:aliases {:synthetic-http {:extra-paths ["deploy/contabo-datomic-pro/http-fixture"]}}}' -M:datomic-pro-staging:synthetic-http -e '(require (quote odisseu.staging.http-proof)) (println "SYNTHETIC_PRO_HTTP_NAMESPACE_LOAD_PASS") (shutdown-agents)'
