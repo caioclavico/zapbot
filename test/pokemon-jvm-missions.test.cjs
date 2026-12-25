@@ -192,7 +192,7 @@ test('Natal encerrado mantém resgate explícito e mostra Frambo Dourada', () =>
 test('missões sazonais exibem objetivo explícito sem alterar progresso, estado ou prêmio', () => {
   // Mesmo DTO do projetor de missões JVM: a definição do catálogo mantém
   // nome, objetivo e recompensas, acrescidos do progresso e estado.
-  const event = (id, nome, missions) => ({id, nome, status: 'active', missions});
+  const event = (id, nome, missions) => ({id, nome, status: 'active', occurrenceId: `fixture:${id}`, missions});
   const mission = (id, nome, objetivo, progresso, meta, estado, recompensas, more = {}) =>
     ({id, nome, objetivo, progresso, meta, estado, recompensas, ...more});
   const natal = event('natal-em-kanto-2026', 'Natal em Kanto', [
@@ -252,4 +252,27 @@ test('progresso competitivo é leitura explícita sem claim ou recompensa', () =
   assert.match(output, /Rivais diferentes: 2/);
   assert.match(output, /recompensas competitivas ainda não habilitadas/);
   assert.doesNotMatch(present.formatMissions({}, 'all'), /PVP COMPETITIVO/);
+});
+
+test('resgate de evento seleciona somente concluídas no evento certo, inclusive prazo de graça', () => {
+  const m = estado => ({estado, progresso: estado === 'in_progress' ? 0 : 1, meta: 1});
+  const ev = (id, status, missions, more = {}) => ({occurrenceId: id, status, missions, ...more});
+  const activePending = ev('active-pending', 'active', [m('in_progress')], {claimCommand:'virada'});
+  const claimed = ev('already-claimed', 'active', [m('rewarded')]);
+  const ready = ev('active-ready','active',[m('completed')]);
+  const grace = ev('grace','ended',[m('completed')],{claimable:true, claimCommand:'natal'});
+  const expired = ev('expired','ended',[m('completed')],{claimable:false, claimCommand:'natal'});
+  const legacy = {status:'active', missions:[m('completed')]};
+  assert.equal(present.resolveEventMissionClaim([legacy,activePending,claimed,ready],null).occurrenceId,'active-ready');
+  assert.equal(present.resolveEventMissionClaim([activePending,grace],null).occurrenceId,'grace');
+  assert.equal(present.resolveEventMissionClaim([grace,ready],null).occurrenceId,'active-ready');
+  assert.equal(present.resolveEventMissionClaim([ready,grace],'natal').occurrenceId,'grace');
+  assert.match(present.resolveEventMissionClaim([ready,activePending],'virada').message,/Ainda não há missão concluída/);
+  assert.match(present.resolveEventMissionClaim([claimed],null).message,/já foram resgatadas/);
+  assert.match(present.resolveEventMissionClaim([expired],'natal').message,/não está disponível/);
+  assert.match(present.resolveEventMissionClaim([legacy],null).message,/Nenhum evento temático/);
+  assert.match(present.formatError({code:'MISSION_NOTHING_TO_CLAIM',message:'mission_nothing_to_claim'}),/Nenhuma missão concluída/);
+  assert.doesNotMatch(present.formatError({code:'MISSION_NOTHING_TO_CLAIM',message:'mission_nothing_to_claim'}),/MISSION_NOTHING_TO_CLAIM|mission_nothing_to_claim/);
+  assert.match(present.formatMissions({events:[activePending]},'event'),/Nenhuma recompensa pendente/);
+  assert.doesNotMatch(present.formatMissions({events:[activePending]},'event'),/Resgatar:/);
 });

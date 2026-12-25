@@ -1704,20 +1704,13 @@
           (envelope-jvm pedido texto img))
         (if eventos?
           (let [selector (not-empty (normalizar-missao-token (nth resto 2 nil)))
-                ativos (filter #(if selector
-                                  (and (= selector (or (:claim-command %) (:claimCommand %))) (true? (:claimable %)))
-                                  (or (= "active" (:status %)) (true? (:available %))))
-                               (js->clj (or (.-events missoes) #js []) :keywordize-keys true))
-                ;; Preferir ocorrência temática (tem occurrence-id); legado Novo Recomeço não.
-                occ-id (some (fn [ev]
-                               (or (:occurrence-id ev) (:occurrenceId ev)))
-                             ativos)]
+                selection (.resolveEventMissionClaim jvm-present (.-events missoes) selector prefix)
+                occ-id (.-occurrenceId selection)]
             (if-not occ-id
-              (envelope-jvm pedido
-                            (str (if selector "🎁 Não há missão do evento selecionado disponível para resgatar. "
-                                           "🎉 Nenhum evento temático ativo para resgatar. ")
-                                 "Consulte `" prefix " missoes evento`."))
+              (envelope-jvm pedido (.-message selection))
               (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                      _ (when (and (.-saveId missoes) (not= (.-saveId missoes) (.-activeSaveId ativo)))
+                          (throw (erro-contrato (str "Seu save ativo mudou. Consulte `" prefix " missoes evento` e tente novamente."))))
                       op-id (.stableOperationId jvm-transport (:requestId pedido)
                                                  (str "mission-claim:event:" occ-id))
                       data (desempenho/medir! ctx "pokemon_jvm_mission_claim_event"

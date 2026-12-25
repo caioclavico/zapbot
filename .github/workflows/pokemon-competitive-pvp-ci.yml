@@ -111,6 +111,12 @@ jobs:
           (let [{:keys [fail error test]} @clojure.test/*report-counters*]
           (System/exit (if (and (= 2 test) (zero? (+ fail error))) 0 1))))"
 
+      - name: Resgate de missões sazonais, prazo e idempotência Datomic
+        run: >-
+          clojure -M -e "(require 'clojure.test 'pokemon.tests.christmas-event-test 'pokemon.tests.fase1281-thematic-store-test)
+          (let [r (clojure.test/run-tests 'pokemon.tests.christmas-event-test 'pokemon.tests.fase1281-thematic-store-test)]
+          (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"
+
       - name: Testes PvP competitivo, retrospectiva e capturas
         run: >-
           clojure -M -e "(require 'clojure.test 'pokemon.tests.competitive-pvp-test 'pokemon.tests.retrospective-datomic-test 'pokemon.tests.raid-pending-capture-test)
