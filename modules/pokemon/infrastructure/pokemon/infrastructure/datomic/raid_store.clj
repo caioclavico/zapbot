@@ -11,6 +11,7 @@
             [pokemon.domain.identities :as id]
             [pokemon.domain.ops :as ops]
             [pokemon.domain.raid :as raid]
+            [pokemon.domain.raid-capture-stats :as raid-capture-stats]
             [pokemon.domain.raid-counter-selection :as raid-counter]
             [pokemon.domain.shop :as shop]
             [pokemon.domain.raid-auto :as raid-auto]
@@ -1268,6 +1269,9 @@
             (throw (err/error :raid_capture_unavailable {:player-id player-id})))
         bola (:bola request)
         chefe (:chefe raid)
+        ;; Resolve authoritative level-1 data before rolling or debiting any
+        ;; item, even on a prospective failed attempt. Boss stats stay intact.
+        capture-template (raid-capture-stats/capture-template chefe)
         chance-base (raid/chance-captura (or (:raridade chefe) (get chefe "raridade")))
         frambo-item (capture/fruta-para-tentativa (get-in raid [:capturas player-id])
                                                 (boolean (:frambo request)))
@@ -1300,17 +1304,10 @@
         item-tx (inventory-adjust-tx db sk bola -1)
         frambo-tx (when frambo?
                     (inventory-adjust-tx db sk frambo-item -1))
+        captured-id (when sucesso? (coll/new-id-pokemon))
         add-tx (when sucesso?
-                 (let [reg (-> chefe
-                               (dissoc :id-pokemon)
-                               (assoc :nivel 1
-                                      :hp-atual (or (:hp chefe) (get chefe "hp") 50)
-                                      :status nil
-                                      :id-pokemon (coll/new-id-pokemon)
-                                      :nome (or (:nome chefe) (get chefe "nome") "Chefe")
-                                      :species (or (:species chefe) (:nome chefe)
-                                                   (get chefe "nome"))))]
-                   [(pokemon-entity-map sk reg (count colecao))]))
+                 [(pokemon-entity-map sk (assoc capture-template :id-pokemon captured-id)
+                                      (count colecao))])
         capturou? (or sucesso?
                       (boolean (get-in raid [:capturas player-id :capturou])))
         raid-pos (-> raid
@@ -1343,9 +1340,13 @@
                    :operation-receipt/player-key (id/player-key chat-id player-id)
                    :operation-receipt/save-id save-id
                    :operation-receipt/summary
-                   (pr-str {:sucesso? sucesso? :chance chance :roll roll
-                            :frambo? frambo? :frambo-item frambo-item :pointer-cleared liberar?
-                            :tentativas (inc tentativas) :victory-reward victory-reward})}]
+                   (pr-str (cond-> {:sucesso? sucesso? :chance chance :roll roll
+                                     :frambo? frambo? :frambo-item frambo-item :pointer-cleared liberar?
+                                     :tentativas (inc tentativas) :victory-reward victory-reward
+                                     :raid-id (:raid-id raid)}
+                             captured-id
+                             (assoc :pokemon-id captured-id
+                                    :stats-catalog-version raid-capture-stats/catalog-version)))}]
                  (when-let [item (get-in raid [:capturas player-id :frambo-item])]
                    [[:db/retract [:raid-capture/key cap-key] :raid-capture/frambo-item item]])
                  (when-let [n (get-in raid [:capturas player-id :frambo-tentativa])]

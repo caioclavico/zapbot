@@ -11,6 +11,8 @@ on:
       - 'deps.edn'
       - 'migrations/pokemon/**'
       - 'scripts/lib/pokemon-raid-pending-capture.cjs'
+      - 'scripts/build-raid-capture-base-stats.py'
+      - 'scripts/lib/pokemon-catalog-v1.json'
       - 'src/zapbot/pokemon/whatsapp/adapter.cljs'
       - 'test/pokemon-raid-short-reference.test.cjs'
       - '.github/workflows/pokemon-competitive-pvp-ci.yml'
@@ -22,6 +24,8 @@ on:
       - 'deps.edn'
       - 'migrations/pokemon/**'
       - 'scripts/lib/pokemon-raid-pending-capture.cjs'
+      - 'scripts/build-raid-capture-base-stats.py'
+      - 'scripts/lib/pokemon-catalog-v1.json'
       - 'src/zapbot/pokemon/whatsapp/adapter.cljs'
       - 'test/pokemon-raid-short-reference.test.cjs'
       - '.github/workflows/pokemon-competitive-pvp-ci.yml'
@@ -89,6 +93,15 @@ jobs:
             if [[ "$attempt" == 5 ]]; then exit 1; fi
             sleep $((attempt * 20))
           done
+
+      - name: Verificar fonte canônica de atributos de captura de raid
+        run: python3 scripts/build-raid-capture-base-stats.py --check
+
+      - name: Captura de chefes sem herdar atributos de combate
+        run: >-
+          clojure -M -e "(require 'clojure.test 'pokemon.tests.raid-capture-stats-test)
+          (let [r (clojure.test/run-tests 'pokemon.tests.raid-capture-stats-test)]
+          (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"
 
       - name: Testes PvP competitivo, retrospectiva e capturas
         run: >-

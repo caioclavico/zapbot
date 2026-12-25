@@ -645,3 +645,9 @@ test('Frambo Dourada no menu caçada e raid: escolha explícita, multiplicador e
   assert.match(present.formatRaidCapture({capturou: false, frambo: true, framboItem: 'fruta-dourada',
     bola: 'ultra-bola', chance: 20, tentativas: 1}), /Frambo Dourada consumida/);
 });
+
+test('raid capture without canonical species data reports no item consumed', () => {
+  const text = present.formatError({ code: 'RAID_CAPTURE_SPECIES_DATA_MISSING', details: { species: 'fixture' } });
+  assert.match(text, /Nenhuma bola ou fruta foi consumida/);
+  assert.match(text, /tentativa não foi registrada/);
+});
