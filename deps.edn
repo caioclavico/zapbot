@@ -21,7 +21,11 @@
         com.datomic/local {:mvn/version "1.0.301"}}
 
  :aliases
- {;; Smoke M1 isolado
+ {:datomic-pro-staging
+  {:extra-paths ["deploy/contabo-datomic-pro/runtime"]
+   :replace-deps {org.clojure/clojure {:mvn/version "1.12.1"}
+                  com.datomic/client-pro {:mvn/version "1.0.91"}}}
+  ;; Smoke M1 isolado
   :smoke-datomic
   {:main-opts ["-m" "odisseu.smoke.datomic-local"]
    :jvm-opts ["-Xms64m"
