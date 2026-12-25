@@ -120,7 +120,7 @@
         open (ns-resolve ns-name 'open-fixed-connection)
         hist (ns-resolve 'pokemon.infrastructure.datomic.professor-xp-history 'inspect-private)
         origin (ns-resolve ns-name 'origin)
-        row-sha (ns-resolve ns-name 'rows-sha)
+        finish (ns-resolve ns-name 'finish-stream)
         datoms d/datoms
         expected (apply-repair/derive (d/db conn))
         bad (fn [& _] (throw (ex-info "DO-NOT-EXPOSE" {:private "DO-NOT-EXPOSE"})))]
@@ -141,10 +141,10 @@
         (is (= {:status "UNPROVEN" :stage "origin"}
                (with-redefs-fn {origin bad} #(cli ["derive"]))))
         (is (= {:status "UNPROVEN" :stage "current-hash"}
-               (with-redefs-fn {row-sha bad} #(cli ["derive"]))))
-        (let [calls (atom 0) actual @row-sha]
+               (with-redefs-fn {finish bad} #(cli ["derive"]))))
+        (let [calls (atom 0) actual @finish]
           (is (= {:status "UNPROVEN" :stage "history-hash"}
-                 (with-redefs-fn {row-sha (fn [rows] (if (= 2 (swap! calls inc)) (bad) (actual rows)))}
+                 (with-redefs-fn {finish (fn [& args] (if (= 3 (swap! calls inc)) (bad) (apply actual args)))}
                    #(cli ["derive"])))))
         ;; Replace only the historical inspector result, so the explicit
         ;; full EAVT current/history scan boundaries are exercised.
@@ -160,6 +160,26 @@
                    (with-redefs-fn {hist (constantly proof)
                                     #'d/datoms (fn [& args] (if (= 2 (swap! calls inc)) (bad) (apply datoms args)))}
                      #(cli ["derive"]))))))))))
+
+(deftest stream-fails-closed-on-duplicate-reorder-shape
+  (let [scan (ns-resolve 'a6.repair-professor-xp-apply 'scan-datoms)
+        two [[1 1 "a" 3 true] [2 1 "b" 3 true]]
+        run (fn [rows kind]
+              (with-redefs [d/datoms (constantly rows) d/history identity]
+                (scan :synthetic kind 1 nil 0)))]
+    (is (= (run two :current) (run two :current)))
+    (is (not= (:sha (run two :current)) (:sha (run two :history))))
+    (is (not= (:sha (run two :current)) (:sha (run (assoc-in two [1 2] "changed") :current))))
+    (is (thrown? Exception (run (conj two (last two)) :current)))
+    (is (thrown? Exception (run (conj two (last two)) :history)))
+    (is (thrown? Exception (run [(first two) (assoc (first two) 4 false) (first two)] :history)))
+    (is (thrown? Exception (run (assoc-in two [1 2] (str (char 0xD800))) :history)))
+    (is (thrown? Exception (run (vec (reverse two)) :history)))
+    (is (thrown? Exception (run (assoc-in two [1 4] false) :current)))
+    (is (thrown? Exception (run (assoc-in two [1 4] nil) :history)))
+    (is (thrown? Exception (run (assoc-in two [1 2] {:not "scalar"}) :history)))
+    (is (thrown? Exception (run (assoc two 1 [2 1 "missing-added" 3]) :history)))
+    (is (= 2 (:count (run (assoc-in two [1 4] false) :history))))))
 
 (let [r (run-tests 'a6.test-repair-professor-xp-apply)]
   (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))
