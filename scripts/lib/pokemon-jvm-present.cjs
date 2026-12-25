@@ -1866,6 +1866,7 @@ function formatError(err) {
     RAID_AUTO_NO_ELIGIBLE_POKEMON: '💚 Nenhum Pokémon com HP cheio e golpe ofensivo para a entrada automática. Cure um Pokémon com !pk joy e tente de novo.',
     INVALID_RAID_MOVE: '❓ Use !pk raid atacar <1-4> com um golpe ofensivo.',
     RAID_CAPTURE_UNAVAILABLE: '❓ Captura indisponível (sem dano, janela expirada ou já capturou).',
+    RAID_CAPTURE_SPECIES_DATA_MISSING: '⚠️ Os dados da espécie desta raid estão indisponíveis. Nenhuma bola ou fruta foi consumida; a tentativa não foi registrada.',
     FRAMBO_ALREADY_PREPARED: '🍓 Uma fruta já está preparada para a próxima tentativa. Não é possível acumular Frambo comum e Dourada.',
     RAID_COMBATANT_LOCKED: '🚫 Não dá para trocar de Pokémon no meio do combate da raid. O combatente foi fixado na entrada.',
     RAID_NOT_CREATOR: '🚫 Só quem abriu a raid pode iniciar (quando há criador).',
