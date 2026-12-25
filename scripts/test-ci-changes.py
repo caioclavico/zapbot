@@ -163,6 +163,7 @@ class ChangeSelectionTests(unittest.TestCase):
 
     def test_pokemon_is_independent(self):
         self.assertEqual(changes.affected_services(["pokemon-service/runtime/main.cjs", "pokemon-service/Dockerfile"]), ["pokemon"])
+        self.assertEqual(changes.affected_services(["src/legacy/pokemon-service/runtime/main.cjs", "src/legacy/pokemon-service/Dockerfile"]), ["pokemon"])
 
     def test_contract_infrastructure_and_unknown_validate_both(self):
         for path in ("src/js/adapters/http/pokemon-http-client.cjs", "scripts/test-pokemon-contract.cjs", ".github/workflows/deploy.yml", "docker-compose.yml", "new-runtime.cjs"):

@@ -81,6 +81,20 @@ class SourceLayout(unittest.TestCase):
         self.assertIn('["src/cljs" "test/cljs"]', (ROOT / "shadow-cljs.edn").read_text())
         self.assertIn('COPY src/cljs ./src/cljs', (ROOT / "Dockerfile").read_text())
 
+    def test_legacy_service_is_a_separate_package_inside_src(self):
+        import json
+        package = ROOT / "src/legacy/pokemon-service"
+        self.assertFalse((ROOT / "pokemon-service").exists())
+        self.assertEqual(json.loads((package / "package.json").read_text())["name"], "zapbot-pokemon-service")
+        for name in ("package-lock.json", "shadow-cljs.edn", "Dockerfile", "Dockerfile.historical-recovery-tests", "runtime/main.cjs", "src/pokemon_service/entry.cljs", "scripts/export-historical-saves.cjs"):
+            self.assertTrue((package / name).is_file(), name)
+        workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
+        self.assertIn("working-directory: src/legacy/pokemon-service", workflow)
+        self.assertIn("pokemon) context=src/legacy/pokemon-service", workflow)
+        self.assertIn("&& 'src/legacy/pokemon-service' ||", workflow)
+        self.assertIn("/home/caiohclavico/pokemon-service", (ROOT / "scripts/deploy-entry.py").read_text())
+        self.assertIn("/home/caiohclavico/pokemon-service", (ROOT / "scripts/deploy-service.py").read_text())
+
     def test_signed_a6_code_and_writer_paths_still_materialize(self):
         import a6_post_v3_backup as audit
         from a6_writer_policy import INVENTORY

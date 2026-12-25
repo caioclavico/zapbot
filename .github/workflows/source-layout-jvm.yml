@@ -9,6 +9,10 @@ on:
       - 'deps.edn'
       - 'Dockerfile.jvm'
       - 'scripts/test-source-layout.py'
+      - 'scripts/test-env-ignore.py'
+      - '.gitignore'
+      - '.dockerignore'
+      - 'src/legacy/pokemon-service/.dockerignore'
       - '.github/workflows/source-layout-jvm.yml'
   push:
     branches: [dev]
@@ -18,6 +22,10 @@ on:
       - 'deps.edn'
       - 'Dockerfile.jvm'
       - 'scripts/test-source-layout.py'
+      - 'scripts/test-env-ignore.py'
+      - '.gitignore'
+      - '.dockerignore'
+      - 'src/legacy/pokemon-service/.dockerignore'
       - '.github/workflows/source-layout-jvm.yml'
 
 permissions:
@@ -34,6 +42,8 @@ jobs:
           persist-credentials: false
       - name: Provar layout e inventário estático
         run: python3 scripts/test-source-layout.py
+      - name: Verificar exclusão de env em contextos Docker sintéticos
+        run: python3 scripts/test-env-ignore.py --docker
       - name: Construir JVM local, sem publicação
         run: docker build --platform linux/amd64 -f Dockerfile.jvm -t odisseu-layout-proof:ci .
       - name: Verificar arquivo A6 e classpath real da imagem

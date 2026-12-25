@@ -4,7 +4,7 @@
 
 Este documento substitui o alvo de pastas externas descrito originalmente nos ADRs [001](adr-001-event-driven.md) e [002](adr-002-staging-fair-ingress.md). Esses ADRs continuam válidos quanto a filas, manutenção e eventos; seus caminhos históricos correspondem aos commits citados. Nenhuma ativação de feature ou publicação de infraestrutura é implícita neste refactor.
 
-## 1. Árvore efetivamente reorganizada (fases JVM/CLJS + JS de aplicação)
+## 1. Árvore efetivamente reorganizada (fases JVM/CLJS, JS e serviço histórico)
 
 ```
 src/
@@ -38,6 +38,9 @@ src/
     catalog/pokemon/           # leitura, caches, catálogos JSON/pack e arte
     observability/             # métricas e telemetria
     dashboard/                 # read model/handler, web/ estático
+  legacy/pokemon-service/       # pacote histórico, build independente
+    src/ runtime/ test/ scripts/ assets/
+    Dockerfile package.json package-lock.json .env.example
 
 test/
   clj/                         # testes JVM em pokemon/tests e odisseu/platform/tests
@@ -48,7 +51,6 @@ test/
 
 scripts/                       # ferramentas, operação assinada e build
   lib/                         # 14 helpers de operação + 3 interfaces compatíveis
-pokemon-service/               # serviço legado com build/contratos independentes
 migrations/ deploy/ docker/    # schema, infraestrutura e operação; não são fontes de negócio
 .github/ docs/ archive/        # CI, documentação, registros históricos
 ```
@@ -72,9 +74,11 @@ Três interfaces mínimas, sem comportamento próprio, preservam consumidores co
 - `scripts/lib/pokemon-jvm-client.cjs`: o supervisor A6 instalado usa `/app/scripts/lib/pokemon-jvm-client.cjs` em sua prova de saúde.
 - `scripts/lib/pokemon-jvm-media.cjs` e `scripts/lib/egg-cards.cjs`: o serviço histórico independente `pokemon-service` mantém esses paths para os renderizadores compartilhados. As interfaces retornam o mesmo objeto de módulo de `src/js`, não cópia.
 
-O build Node testa igualdade das três interfaces e carga real de presenter/dispatcher/dashboard na imagem. Os testes de layout proíbem outras fontes de aplicação em `scripts/lib`, verificam requires e presença do dashboard. `Dockerfile.jvm` ainda materializa os assets do dashboard no path histórico de sua imagem, sem duplicação do código no Git. Não houve alteração no serviço legado, na manutenção, release, ou no staging Pro.
+O build Node testa igualdade das três interfaces e carga real de presenter/dispatcher/dashboard na imagem. Os testes de layout proíbem outras fontes de aplicação em `scripts/lib`, verificam requires e presença do dashboard. `Dockerfile.jvm` ainda materializa os assets do dashboard no path histórico de sua imagem, sem duplicação do código no Git. Não houve alteração na lógica do serviço legado, manutenção, release ou staging Pro.
 
-**Serviço legado:** `pokemon-service/` continua uma aplicação histórica independente (37 fontes CLJS, 31 runtime files e build próprio), com usos em CI, contratos/recuperação; não foi movida nesta fase nem pode ser chamada de morta. É necessário decidir a migração para `src/cljs/pokemon_service` e `src/js/pokemon_service` ou descontinuação documentada após auditar consumidores e rollback. Não remover ou alterar o Docker context desse serviço em uma limpeza de paths.
+**Serviço legado:** `src/legacy/pokemon-service/` permanece um pacote independente (classpath/build, package.json, Dockerfile, testes e assets), mas sob a raiz única. As rotas históricas de recuperação, CI de armazenamento/contrato e exportador A6 ainda consomem esse pacote, logo não está morto. Os imports entre pacotes e contextos de build no Git foram atualizados; os paths de instalação históricos do serviço na VM e no container permanecem como estavam. Nenhuma nova publicação ou descontinuação é feita. Foram eliminadas somente duas funções privadas sem referência, `envelope-texto` e `aplicar-rank-wire!` (21 linhas); nenhuma outra namespace histórica foi removida.
+
+**Proteção de configuração:** Git ignora `.env` e variantes `.env.*` em toda a árvore, permitindo exatamente os seis templates existentes. Os contextos Docker principal e legado excluem as variantes de ambiente em qualquer diretório. Testes usam exclusivamente nomes e arquivos sintéticos (18 casos Git, dois contextos Docker), nunca conteúdo de arquivos de configuração reais. Arquivos de infra assinada, Compose, scripts de deploy instalados e o contexto Pro seguem fora desta relocação.
 
 Direção de dependência: adapters chamam aplicação/ports, domínio não importa transporte, persistência ou framework; Clojure/CLJS usam funções/protocols nas fronteiras, apenas abstrações que resolvam dependência real. Node não substitui regra de negócio de Pokémon da JVM. A entrega event-driven mantém transações Datomic e receipts como fonte de verdade; fila local e outbox pós-commit são mecanismos distintos; Kafka só se houver evidência futura. A próxima fase de arquitetura é aplicar esses limites aos módulos novos e aos casos de uso mutáveis, não mais mudar pastas por estética. A limpeza de Dockerfiles, Compose e exemplos de ambiente/arquivos operacionais é uma ação separada com inventário de paths e autorização, sem ler segredos ou mexer em ambiente ativo.
 
@@ -93,3 +97,9 @@ A aprovação deste refactor é somente estrutural em dev; feature flags, public
 - 14 módulos operacionais e os consumidores assinados A6/serviço legado continuam byte-idênticos. As 3 interfaces de compatibilidade retornam o mesmo objeto do módulo canônico, inclusive o reexport do serviço legado. Todos os `js/require` literais da aplicação CLJS e requires relativos CJS apontam para arquivos existentes.
 - 346 testes oficiais Node verdes, 2 novos testes de layout JS verdes. Suíte ampla das fontes de teste movidas: 703 testes, 697 passaram, 6 falhas de expectativas de texto/aliases antigas, reproduzidas exatamente na base #330 sem esta fase (raid ícone, `Iron Tail`, quatro fixtures de captura). Não foram mascaradas nem alteradas. Os quatro testes de benchmark inicialmente quebrados por concatenação de path foram corrigidos, confirmados verdes. Nenhum preview gerado pelos testes entra no PR.
 - Python seletor 18/18 e layout JVM 3/3 continuam verdes. `npm test` local não concluiu shadow-cljs novamente devido a DNS Maven anterior; compilação e imagens dependem de CI. As verificações de compatibilidade da imagem antiga/novo path são parte da build Node. Nenhuma execução de produção ou contato WhatsApp real.
+
+### Evidências locais do pacote legado (fase 3)
+
+- Pacote histórico realocado integralmente (189 arquivos rastreados); namespace, lockfile, Dockerfile de serviço, pacote e contratos preservados. O CI dispara para caminhos antigo e novo; exportação histórica e benchmarks seguem apontando para a fonte canônica. O inventário de paths testa a ausência da raiz antiga e a presença dos consumidores novos e instalados.
+- Suíte Node do pacote legado: 257/257 verdes. Seleção CI 18/18, layout 4/4, proteção de deploy 6/6, SSH 3/3, Compose 17/17 verdes; verificação de ambiente 2/2 (18 nomes simulados).
+- CI deverá executar CLJS/JVM e imagem real de ambos os serviços e os contextos Docker sintéticos; a verificação local não dispõe de Docker. Nenhuma produção, WhatsApp real, dados reais, Cassandra de produção ou staging Pro foi acessada.

@@ -224,8 +224,8 @@
        (when-not (str/blank? descricao-pt) (str "\n\n📜 _" descricao-pt "_"))))
 
 (def ^:private jvm-media
-  ;; Resolvido a partir de pokemon-service/target/domain.cjs → ../../scripts/...
-  (js/require "../../scripts/lib/pokemon-jvm-media.cjs"))
+  ;; Resolvido a partir de src/legacy/pokemon-service/target/domain.cjs → ../../../../scripts/...
+  (js/require "../../../../scripts/lib/pokemon-jvm-media.cjs"))
 
 (defn- enviar-cartao [contexto pokemon legenda]
   (if (:imagem pokemon)

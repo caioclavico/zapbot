@@ -5,6 +5,7 @@ on:
     branches: [feature/pokemon-storage-progression]
     paths:
       - 'pokemon-service/**'
+      - 'src/legacy/pokemon-service/**'
       - '.github/workflows/pokemon-storage-ci.yml'
   workflow_dispatch:
 
@@ -24,16 +25,16 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: pokemon-service/package-lock.json
+          cache-dependency-path: src/legacy/pokemon-service/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
       - run: npm ci
-        working-directory: pokemon-service
+        working-directory: src/legacy/pokemon-service
       - run: npm test
-        working-directory: pokemon-service
+        working-directory: src/legacy/pokemon-service
       - run: npm run test:domain
-        working-directory: pokemon-service
+        working-directory: src/legacy/pokemon-service
       - run: npm run build
-        working-directory: pokemon-service
+        working-directory: src/legacy/pokemon-service

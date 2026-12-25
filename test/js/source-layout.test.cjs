@@ -19,7 +19,7 @@ test('legacy ABI interfaces resolve to one canonical module', () => {
     assert.equal(require(legacy), require(target));
     assert.match(fs.readFileSync(legacy,'utf8'), /^'use strict';\s*\/\/ Compatibility interface only;[^\n]*\nmodule\.exports = require\('[^']+'\);\s*$/);
   }
-  assert.equal(require(path.join(root,'pokemon-service/runtime/egg-cards.cjs')),
+  assert.equal(require(path.join(root,'src/legacy/pokemon-service/runtime/egg-cards.cjs')),
                require(path.join(root,'src/js/presentation/pokemon/egg-cards.cjs')));
 });
 

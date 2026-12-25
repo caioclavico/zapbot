@@ -97,7 +97,7 @@ async function setupSchema(client) {
     `CREATE TABLE IF NOT EXISTS ${KEYSPACE}.canonical_trainer_control (capability text PRIMARY KEY, protocol_version int, state text, migration_id text, updated_at timestamp)`,
     `CREATE TABLE IF NOT EXISTS ${KEYSPACE}.canonical_trainer_backups (chat_id text, player_id text, backup_id text, source_hash text, source_json text, created_at timestamp, PRIMARY KEY ((chat_id, player_id), backup_id))`
   ]) await client.execute(ddl);
-  const schema = fs.readFileSync(path.join(__dirname, '../../scripts/cassandra/adventure-sync-v1.cql'), 'utf8')
+  const schema = fs.readFileSync(path.join(__dirname, '../../../../scripts/cassandra/adventure-sync-v1.cql'), 'utf8')
     .replaceAll('{{KEYSPACE}}', KEYSPACE).replace(/^--.*$/gm, '');
   for (const sql of schema.split(';').map(s => s.trim()).filter(Boolean)) await client.execute(sql);
   await activateCanonicalControl(client, 'adventure-birth');

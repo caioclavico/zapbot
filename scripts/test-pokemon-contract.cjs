@@ -6,8 +6,8 @@ const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
 const {createClient}=require('../src/js/adapters/http/pokemon-http-client.cjs');
-const {PokemonService,handler}=require('../pokemon-service/runtime/service.cjs');
-const {MediaStore}=require('../pokemon-service/runtime/media.cjs');
+const {PokemonService,handler}=require('../src/legacy/pokemon-service/runtime/service.cjs');
+const {MediaStore}=require('../src/legacy/pokemon-service/runtime/media.cjs');
 test('cliente ZapBot usa API, mídia binária, eventos e ack do serviço real',async t=>{
   const data={};
   const domain={registerModule:k=>{data[k]||={};},load:k=>data[k],store:async(k,v)=>{data[k]=v;},reserve:async(k,id,v)=>{if(data[k][id])return false;data[k][id]=v;return true;},isReady:()=>true,takeEffects:()=>[],command:async()=>({texto:'Olá',media:{mime:'image/png',buffer:Buffer.from('binary'),filename:'p.png'}}),stopTimers:()=>{},shutdown:async()=>{}};

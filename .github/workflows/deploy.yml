@@ -89,6 +89,7 @@ jobs:
           bash -n scripts/deploy-vm.sh scripts/load-image-vm.sh scripts/install-deploy.sh scripts/ci-ssh-deploy.sh scripts/resolve-gce-instance.sh scripts/a6-delivery.sh scripts/ci-a6-deliver.sh
           python3 scripts/test-ci-changes.py
           python3 scripts/test-source-layout.py
+          python3 scripts/test-env-ignore.py
           python3 scripts/test-ci-ssh.py
           python3 scripts/test-production-deploy-hold.py
           python3 scripts/test-a6-delivery.py
@@ -142,7 +143,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            pokemon-service/package-lock.json
+            src/legacy/pokemon-service/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -151,13 +152,13 @@ jobs:
         run: npm ci
       - name: Instalar o lockfile do serviço
         run: npm ci
-        working-directory: pokemon-service
+        working-directory: src/legacy/pokemon-service
       - run: npm test
-        working-directory: pokemon-service
+        working-directory: src/legacy/pokemon-service
       - run: npm run test:domain
-        working-directory: pokemon-service
+        working-directory: src/legacy/pokemon-service
       - run: npm run build
-        working-directory: pokemon-service
+        working-directory: src/legacy/pokemon-service
       - run: node --test scripts/test-pokemon-contract.cjs scripts/test-pokemon-domain-contract.cjs
 
   docker-validation:
@@ -185,7 +186,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$SERVICE" in
-            pokemon) context=pokemon-service ;;
+            pokemon) context=src/legacy/pokemon-service ;;
             odisseu) context=. ;;
             *) echo "unexpected validation service" >&2; exit 1 ;;
           esac
@@ -288,7 +289,7 @@ jobs:
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          context: ${{ matrix.service == 'pokemon' && 'pokemon-service' || '.' }}
+          context: ${{ matrix.service == 'pokemon' && 'src/legacy/pokemon-service' || '.' }}
           platforms: linux/amd64
           load: true
           push: false

@@ -13,7 +13,7 @@ e publicação, consulte a [janela oficial A6](docs/a6-auto-deploy.md) e o
 imagens oficiais, homologação, recuperação e arquivos históricos.
 **Não use o Compose padrão ou o Compose legado de produção para atualizar o A6.**
 
-O [serviço Pokémon HTTP extraído](pokemon-service/README.md) está preservado
+O [serviço Pokémon HTTP extraído](src/legacy/pokemon-service/README.md) está preservado
 para regressão e recuperação de dados históricos. O [relatório da migração](docs/pokemon-migration-report.md)
 descreve esse caminho anterior com Cassandra. As instruções de instalação,
 execução e persistência abaixo descrevem o **desenvolvimento legado**, não o

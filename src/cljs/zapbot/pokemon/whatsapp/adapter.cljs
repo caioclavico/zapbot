@@ -267,9 +267,6 @@
       (into [cmd] args)
       args)))
 
-(defn- envelope-texto [texto]
-  (js->clj (.envelope jvm-present nil texto) :keywordize-keys true))
-
 (defn- chat-id [message]
   (if (.-fromMe message) (.-to message) (.-from message)))
 

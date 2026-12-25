@@ -16,7 +16,7 @@ async function main(){
   if(!mode){
     const results={environment:{node:process.version,platform:process.platform,arch:process.arch},fixture:'cartão treinador com sprite SVG local, 3 warmups + 20 amostras; Cassandra fake; sem WhatsApp'};
     for(const m of ['old','new']){
-      const p=spawnSync(process.execPath,[__filename,m],{cwd:m==='old'?root:path.join(root,'pokemon-service'),encoding:'utf8',timeout:120000});
+      const p=spawnSync(process.execPath,[__filename,m],{cwd:m==='old'?root:path.join(root,'src/legacy/pokemon-service'),encoding:'utf8',timeout:120000});
       if(p.status!==0)throw Error(p.stderr||p.stdout);
       results[m]=JSON.parse(p.stdout);
     }
@@ -30,8 +30,8 @@ async function main(){
   const result={mediaBytes:buffer.length,format:info.format,width:info.width,height:info.height,sha256:createHash('sha256').update(buffer).digest('hex'),render:await measure(()=>renderer.render())};
   if(mode==='new'){
     const http=require('node:http');const fs=require('node:fs/promises');const os=require('node:os');
-    const {PokemonService,handler}=require('../pokemon-service/runtime/service.cjs');
-    const {MediaStore}=require('../pokemon-service/runtime/media.cjs');
+    const {PokemonService,handler}=require('../src/legacy/pokemon-service/runtime/service.cjs');
+    const {MediaStore}=require('../src/legacy/pokemon-service/runtime/media.cjs');
     const {createClient}=require('../src/js/adapters/http/pokemon-http-client.cjs');
     const data={};const domain={registerModule:k=>{data[k]||={};},load:k=>data[k],store:async(k,v)=>{data[k]=v;},reserve:async(k,id,v)=>{if(data[k][id])return false;data[k][id]=v;return true;},isReady:()=>true,takeEffects:()=>[],command:async()=>({texto:'treinador',media:{mime:`image/${info.format}`,buffer:await renderer.render(),filename:info.format==='jpeg'?'treinador.jpg':'treinador.png'}})};
     const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pokemon-benchmark-'));

@@ -3,8 +3,8 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const http=require('node:http');
 const {createClient}=require('../src/js/adapters/http/pokemon-http-client.cjs');
-const realDomain=require('../pokemon-service/target/domain.cjs');
-const {PokemonService,handler}=require('../pokemon-service/runtime/service.cjs');
+const realDomain=require('../src/legacy/pokemon-service/target/domain.cjs');
+const {PokemonService,handler}=require('../src/legacy/pokemon-service/runtime/service.cjs');
 
 test('cliente HTTP recebe resposta do domínio compilado real para consulta da loja',async t=>{
   // Esta consulta não grava estado de jogo. Somente recibos usam o fake abaixo.

@@ -33,24 +33,6 @@
       (throw (js/Error. (str "Mensagem sem id estável para rank/" kind))))
     (str "rank:" kind ":" sid)))
 
-(defn- aplicar-rank-wire!
-  [chats]
-  (when chats
-    (let [m (js->clj chats :keywordize-keys false)]
-      ;; wire: {chatId -> {playerId -> info}} ou lista {chatId, players[]}
-      (if (sequential? m)
-        (reset! placares
-                (into {}
-                      (map (fn [entry]
-                             [(get entry "chatId")
-                              (into {}
-                                    (map (fn [p]
-                                           [(get p "playerId")
-                                            (dissoc p "playerId")])
-                                         (get entry "players" [])))]))
-                      m))
-        (reset! placares m)))))
-
 (defn- aplicar-chat-wire!
   [cid players]
   (when players

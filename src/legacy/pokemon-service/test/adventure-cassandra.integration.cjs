@@ -32,7 +32,7 @@ async function main() {
     const sentinel = JSON.stringify({'jogador-legado':{equipe:[],ativo:0,'preservar':'valor-original'}});
     await client.execute(`INSERT INTO ${keyspace}.estado_particionado (modulo,particao,valor) VALUES (?,?,?)`,
       ['treinador','grupo-sentinel',sentinel],{prepare:true});
-    const schema = fs.readFileSync(path.join(__dirname,'../../scripts/cassandra/adventure-sync-v1.cql'),'utf8')
+    const schema = fs.readFileSync(path.join(__dirname,'../../../../scripts/cassandra/adventure-sync-v1.cql'),'utf8')
       .replaceAll('{{KEYSPACE}}',keyspace).replace(/^--.*$/gm,'');
     for (const sql of schema.split(';').map(s=>s.trim()).filter(Boolean)) await client.execute(sql);
     domain = require('../target/domain.cjs');

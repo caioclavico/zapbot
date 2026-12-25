@@ -9,7 +9,7 @@
 | Persistência (JVM) | `src/clj/pokemon/infrastructure/datomic/` | Implementa as portas em Datomic. |
 | Entrada HTTP e composição (JVM) | `src/clj/odisseu/bridge/` e a ponte HTTP do módulo | Conecta os casos de uso e o processo que atende o bot. |
 | Jogo CLJS antigo | `src/cljs/zapbot/pokemon/legacy/` | Mantém a compatibilidade de reset/benchmark, catálogo e testes históricos. A migração standalone fica separada. Não é uma implementação alternativa do jogo A6. |
-| Serviço Cassandra anterior | `pokemon-service/` | Aplicação independente com build próprio. Mantida para testes e recuperação; não mover ou remover junto com o jogo CLJS antigo. |
+| Serviço Cassandra anterior | `src/legacy/pokemon-service/` | Aplicação independente com build próprio. Mantida para testes e recuperação; não mover ou remover junto com o jogo CLJS antigo. |
 
 O caminho em produção é **router → adaptador WhatsApp → API JVM → casos de
 uso, domínio e Datomic**. Regra nova entra na JVM; texto e imagens novos entram na
