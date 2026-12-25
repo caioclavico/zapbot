@@ -1,4 +1,4 @@
-(ns odisseu.bridge.pro-runtime-test
+(ns pokemon.tests.pro-runtime-test
   (:require [clojure.test :refer [deftest is testing run-tests]]
             [clojure.java.io :as io] [datomic.client.api :as d]
             [odisseu.bridge.pro-runtime :as runtime]
@@ -179,6 +179,6 @@
                            {:maintenance-gate g :stop! #(Thread/sleep 100)} 50)))
     (is (not (gate/acquire-write! g)))))
 (defn -main [& _]
-  (let [r (run-tests 'odisseu.bridge.pro-runtime-test)]
+  (let [r (run-tests 'pokemon.tests.pro-runtime-test)]
     (shutdown-agents)
     (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1))))

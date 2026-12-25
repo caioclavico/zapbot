@@ -46,7 +46,7 @@ jobs:
           clojure -J-Xmx1024m -Sdeps '{:aliases {:synthetic-http-test {:extra-paths ["deploy/contabo-datomic-pro/http-fixture"] :main-opts ["-m" "odisseu.staging.http-proof-test"]}}}' -M:synthetic-http-test
       - name: Actual bridge and existing Local gate regression with revoked lease
         run: |
-          clojure -J-Xmx1024m -M -m odisseu.bridge.pro-runtime-test
+          clojure -J-Xmx1024m -M -m pokemon.tests.pro-runtime-test
           clojure -J-Xmx1024m -M:test-a6-maintenance-drain
       - name: Load staging composition with actual pinned Pro Client dependency (no connect)
         run: |
