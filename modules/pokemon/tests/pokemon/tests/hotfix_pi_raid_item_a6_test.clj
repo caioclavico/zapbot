@@ -1,5 +1,7 @@
 (ns pokemon.tests.hotfix-pi-raid-item-a6-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.edn :as edn]
+            [datomic.client.api :as d]
+            [clojure.test :refer [deftest is testing]]
             [pokemon.domain.egg-activity :as egg-activity]
             [pokemon.domain.eggs :as eggs]
             [pokemon.domain.raid :as raid]
@@ -141,3 +143,42 @@
     ;; Próximo revide aplica sobre o HP já persistido pós-poção (não 120 cheio).
     (is (< (:hp part-atk) hp-apos))
     (is (= (inc (:turn-index raid2)) (get-in atk [:raid :turn-index])))))
+
+
+(deftest terminal-raid-item-receipt-references-and-legacy-reader
+  (let [pids ["ash" "misty" "brock" "jessie" "james"]
+        rid "r-terminal-item"
+        actor {:operation-receipt/id "item-op" :operation-receipt/kind "raid-item"
+               :operation-receipt/player-key "c|ash" :operation-receipt/save-id "a"
+               :operation-receipt/summary (pr-str {:item-id "pocao" :derrota? true})}
+        rewards (mapv (fn [pid] {:operation-receipt/id (str "raid-reward|" rid "|" pid)
+                                 :operation-receipt/kind "raid-reward"
+                                 :operation-receipt/player-key (str "c|" pid)
+                                 :operation-receipt/save-id "a"
+                                 :operation-receipt/summary (pr-str {:outcome "derrota" :pe 3})}) pids)
+        built {:tx (into [actor] rewards)
+               :result {:derrota? true :raid {:raid-id rid :fase "derrota"}
+                        :rewards (mapv #(hash-map :player-id % :outcome :derrota) pids)}}
+        ;; Exercita o fanout item com resumos grandes sem falso banco: a
+        ;; integração Datomic real da vitória está na suíte fase126.
+        result (with-redefs-fn {#'egg-activity/activity-enabled? (constantly true)
+                             #'adventure-activity/enrich-target
+                             (fn [_ _ target] {:tx [] :result {:adventure-activity
+                                                                 {:event-id (get-in target [:opts :event-id])
+                                                                  :egg-progress (vec (repeat 3 {:egg-id (str (java.util.UUID/randomUUID)) :points 150 :goal 800}))
+                                                                  :eggs-progress (vec (repeat 3 {:egg-id (str (java.util.UUID/randomUUID)) :points 150 :goal 800}))}}})}
+                 #(adventure-activity/attach nil {:chat-id "c" :player-id "ash"} built))
+        rows (into {} (map (juxt :operation-receipt/id identity)) (:tx result))
+        stored (get rows "item-op")
+        compact (edn/read-string (:operation-receipt/summary stored))
+        read-back (fn [r] (with-redefs [d/pull (fn [_ _ [_ oid]] (get rows oid))]
+                            (adventure-activity/receipt-summary nil r)))]
+    (is (= 5 (count (get-in compact [:adventure-activity-refs-v1 :receipts]))))
+    (is (nil? (:adventure-activity compact)))
+    (is (= (:adventure-activity (:result result)) (:adventure-activity (read-back stored))))
+    (is (= {:item-id "pocao" :derrota? true} (read-back actor)))
+    (is (= (:adventure-activity (:result result))
+           (:adventure-activity (read-back (assoc actor :operation-receipt/summary
+                                                  (pr-str (assoc {:item-id "pocao"} :adventure-activity (:adventure-activity (:result result)))))))))
+    (is (thrown? Exception (read-back (assoc stored :operation-receipt/summary
+                                             (pr-str (assoc-in compact [:adventure-activity-refs-v1 :receipts 0] "other-raid-untrusted"))))))))

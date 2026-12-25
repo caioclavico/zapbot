@@ -282,6 +282,14 @@ jobs:
           (let [{:keys [fail error test]} @clojure.test/*report-counters*]
           (System/exit (if (and (= 1 test) (zero? (+ fail error))) 0 1))))"
 
+      - name: Validar recibo terminal de raid com cinco jogadores e ovos ativos
+        run: >-
+          clojure -M -e "(require 'clojure.test 'pokemon.tests.raid-capture-rewards-fase126-test)
+          (binding [clojure.test/*report-counters* (ref clojure.test/*initial-report-counters*)]
+          (clojure.test/test-vars [#'pokemon.tests.raid-capture-rewards-fase126-test/raid-terminal-cinco-jogadores-com-incubadoras-nao-estoura-recibo])
+          (let [{:keys [fail error test]} @clojure.test/*report-counters*]
+          (System/exit (if (and (= 1 test) (zero? (+ fail error))) 0 1))))"
+
       - name: Raid entrar auto — counters e revide canônico
         run: clojure -M:test-raid-counter-selection-a6
 

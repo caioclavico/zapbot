@@ -1,8 +1,13 @@
 (ns pokemon.tests.raid-capture-rewards-fase126-test
   "Fase 12.6 — captura de raide (RNG), Frambo, recompensas e capacidade."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
             [odisseu.persistence.datomic :as persistence]
             [pokemon.application.active :as active-app]
+            [pokemon.application.adventure :as adv]
+            [pokemon.domain.eggs :as eggs]
+            [pokemon.domain.identities :as id]
+            [pokemon.infrastructure.datomic.adventure-store :as adventure-store]
             [pokemon.application.bridge-reads :as reads]
             [pokemon.application.bridge-tx :as tx]
             [pokemon.application.collection :as collection]
@@ -622,3 +627,69 @@
     (is (= :raid-capture/frambo-tentativa (:db/ident (d/pull (d/db conn) '[:db/ident] :raid-capture/frambo-tentativa))))
     (is (= id (:odisseu.schema/migration-id (d/pull (d/db conn) '[:odisseu.schema/migration-id]
                                                     [:odisseu.schema/migration-id id]))))))
+
+
+(deftest raid-terminal-cinco-jogadores-com-incubadoras-nao-estoura-recibo
+  (let [s (fresh-store! "r126-terminal-five-receipts")
+        chat "fixture-terminal-five"
+        rid "fixture-terminal-five-raid-1234567890"
+        pids ["ash" "misty" "brock" "jessie" "james"]
+        agora (System/currentTimeMillis)]
+    (is (= raid/max-participantes (count pids)))
+    (doseq [pid pids]
+      (boot! s chat pid)
+      (adv/ensure-account! s chat pid)
+      ;; Fixture descartável: duas incubadoras extras permitidas, nenhuma
+      ;; concessão extra durante o combate. IDs longos como os UUID reais.
+      (let [shell (-> (adv/get-account s chat pid)
+                      (eggs/adicionar-incubadora "extra-1" :extra)
+                      (eggs/adicionar-incubadora "extra-2" :especial))]
+        (d/transact (:conn s) {:tx-data [[:db/add [:adventure-account/key (id/adventure-account-key chat pid)]
+                                         :adventure-account/state-edn (adventure-store/shell-edn shell)]]}))
+      (doseq [i (range 3)]
+        (let [eid (str "egg-" pid "-" i "-" (java.util.UUID/randomUUID))]
+          (adv/grant-egg! s chat pid {:operation-id (str "grant-" eid) :egg-id eid
+                                     :category :comum :species "pidgey" :agora agora})
+          (adv/incubate! s chat pid {:operation-id (str "inc-" eid) :egg-id eid
+                                    :incubator-id (if (zero? i) "permanente" (str "extra-" i))
+                                    :agora agora}))))
+    (open! s chat rid)
+    (doseq [pid pids]
+      (tx/join-raid! s {:chat-id chat :player-id pid :save-id "a"
+                    :fence-generation (fence s chat pid) :operation-id (str "join-" pid)
+                    :collection-index 0 :nome pid :agora-ms 2}))
+    (tx/start-raid! s {:chat-id chat :player-id "ash" :save-id "a"
+                       :fence-generation (fence s chat "ash") :operation-id "start-five" :agora-ms 4})
+    ;; Representa quatro turnos de dano já persistido e o último HP do chefe;
+    ;; o ataque terminal, todos receipts, XP, moedas, PI e ovos são reais.
+    (d/transact (:conn s) {:tx-data (into [[:db/add [:raid/id rid] :raid/hp-chefe 1]]
+                                         (map (fn [pid] [:db/add [:raid-participant/key (id/raid-participant-key rid pid)]
+                                                        :raid-participant/dano 20]) pids))})
+    (let [r (raid-app/get-raid s rid) pid (:vez r)
+          req {:chat-id chat :player-id pid :save-id "a" :fence-generation (fence s chat pid)
+               :operation-id "terminal-five-hit" :expected-turn-index (:turn-index r)
+               :move-index 0 :agora-ms 10 :rng {:raid-damage-var 15}}
+          result (tx/raid-attack! s req)
+          summary (:summary (ports/get-receipt s "terminal-five-hit"))
+          raw (:operation-receipt/summary (d/pull (d/db (:conn s)) '[*] [:operation-receipt/id "terminal-five-hit"]))
+          bytes #(alength (.getBytes (str %) "UTF-8"))]
+      (is (:venceu result))
+      (is (= "vitoria" (:fase (raid-app/get-raid s rid))))
+      (is (= 5 (count (:rewards result)) (count (:adventure-activity result))))
+      (is (> (bytes (pr-str summary)) 4096) "formato anterior não caberia em um único valor")
+      (is (< (bytes raw) 4096))
+      (is (= (:adventure-activity result) (:adventure-activity summary)))
+      (is (= 5 (count (get-in (edn/read-string raw) [:adventure-activity-refs-v1 :receipts]))))
+      (doseq [p pids]
+        (let [saved (ports/get-save s chat p "a")
+              individual (:summary (ports/get-receipt s (str "raid-reward|" rid "|" p)))]
+          (is (= 50 (:coins saved)))
+          (is (= 6 (:pe-raids saved)))
+          (is (= 1 (count (:adventure-activity individual))))
+          (is (= p (get-in individual [:adventure-activity 0 :player-id])))
+          (is (= 3 (count (get-in individual [:adventure-activity 0 :egg-progress]))))))
+      (is (:duplicate (tx/raid-attack! s req)))
+      (doseq [p pids]
+        (is (= 50 (:coins (ports/get-save s chat p "a"))))
+        (is (= 6 (:pe-raids (ports/get-save s chat p "a")))))
+      (is (= summary (:summary (ports/get-receipt s "terminal-five-hit")))))))

@@ -5599,9 +5599,12 @@
          :active-pvp-battle-id (:group/active-pvp-battle-id e)})))
 
   (get-receipt [_ operation-id]
-    (let [e (receipt-entity (d/db conn) operation-id)]
+    (let [db (d/db conn)
+          e (receipt-entity db operation-id)]
       (when (present? e)
-        (dissoc (->receipt e) :duplicate))))
+        (-> (->receipt e)
+            (assoc :summary (adventure-activity/receipt-summary db e))
+            (dissoc :duplicate)))))
 
   (claim-starter-kit! [_ writer-ctx request]
     (let [operation-id (:operation-id request)
