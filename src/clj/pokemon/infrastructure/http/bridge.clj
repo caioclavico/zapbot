@@ -326,10 +326,22 @@
                    (MessageDigest/isEqual a b))
       (throw (err/error :unauthorized {})))))
 
+(defn- legacy-xp-reconciliation-enabled? []
+  (and (= "true" (some-> (System/getenv "A6_V3_RECONCILIATION_ENABLED") str/lower-case))
+       (seq (System/getenv "A6_V3_RECONCILIATION_ALLOWED_ID"))))
+
 (defn- maintenance-control!
   [^HttpExchange ex method path qs gate token gym-audit! gym-audit-run! conn before-resume!]
   (maintenance-auth! ex token)
   (cond
+    ;; The guarded Pro instance accepts only admission controls. A6 Local
+    ;; reconciliation/audit routes must never bypass the physical lease.
+    (and (:admission-guard gate)
+         (not (contains? #{"/ops/maintenance/status" "/ops/maintenance/enter"
+                           "/ops/maintenance/freeze" "/ops/maintenance/thaw"
+                           "/ops/maintenance/resume"} path)))
+    (send-json! ex 404 {:ok false :error {:code "not_found" :message "Rota inexistente."}})
+
     (= path "/ops/maintenance/status")
     (do (require-method! ex #{"GET"}) (ok! ex (maintenance-gate/status gate)))
 
@@ -346,10 +358,7 @@
                  "/ops/maintenance/a6-v3-xp-audit"
                  "/ops/maintenance/a6-v3-xp-post-audit"
                  "/ops/maintenance/a6-v3-xp-reconcile"} path)
-    (if (and conn
-             (= "true" (some-> (System/getenv "A6_V3_RECONCILIATION_ENABLED")
-                                str/lower-case))
-             (seq (System/getenv "A6_V3_RECONCILIATION_ALLOWED_ID")))
+    (if (and conn (legacy-xp-reconciliation-enabled?))
       (locking (:lock gate)
         (let [status (maintenance-gate/status gate)
               frozen? (and (= :frozen (:phase status))
@@ -2919,7 +2928,7 @@
   [{:keys [host port token store platform-store allow-test-rng allow-private-bind
            credit-coins! score-point! platform-hooks recovery-catalog
            raid-auto-tick-enabled? maintenance-dir maintenance-token gym-audit! before-resume!
-           gym-audit-timeout-ms pokemometro-sample! pokemometro-cache-opts]
+           gym-audit-timeout-ms pokemometro-sample! pokemometro-cache-opts admission-guard require-frozen-start?]
     :or {host "127.0.0.1" port 18090 allow-test-rng false allow-private-bind false
          raid-auto-tick-enabled? false}}]
   (let [allowed (cond-> loopback-hosts
@@ -2938,7 +2947,14 @@
                          (not (str/blank? maintenance-token)))))
       (throw (ex-info "maintenance_gate_configuration_incomplete"
                       {:hint "Configure maintenance-dir e maintenance-token juntos."})))
-    (let [maintenance-gate (when maintenance-dir (maintenance-gate/create maintenance-dir))
+    (when (and (or admission-guard require-frozen-start?) (not maintenance-dir))
+      (throw (ex-info "physical_admission_requires_maintenance" {})))
+    (let [maintenance-gate (when maintenance-dir
+                             (if admission-guard
+                               (maintenance-gate/create maintenance-dir admission-guard)
+                               (maintenance-gate/create maintenance-dir)))
+          _ (when (and require-frozen-start? (not= :frozen (:phase (maintenance-gate/status maintenance-gate))))
+              (throw (ex-info "physical_admission_requires_frozen_start" {})))
           audit-timeout (max 100 (min 15000 (long (or gym-audit-timeout-ms 5000))))
           addr (InetSocketAddress. ^String host (int port))
           server (HttpServer/create addr 0)
