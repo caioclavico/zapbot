@@ -5,7 +5,7 @@
             [zapbot.armazenamento :as armazenamento]
             [zapbot.rank :as rank]))
 
-(def pending (js/require "../scripts/lib/pokemon-raid-pending-capture.cjs"))
+(def pending (js/require "../src/js/application/pokemon/pokemon-raid-pending-capture.cjs"))
 
 (deftest comando-de-captura-antiga-nao-redireciona-para-raid-nova
   (async done

@@ -33,7 +33,7 @@
             [zapbot.pokemon.whatsapp.adapter :as pokemon]
             [zapbot.rank :as rank]))
 
-(def ^:private game-info (js/require "../scripts/lib/odisseu-game-info.cjs"))
+(def ^:private game-info (js/require "../src/js/presentation/odisseu/odisseu-game-info.cjs"))
 
 (def texto-ajuda
   (ajuda/texto config/bot-name config/prefix))
@@ -41,7 +41,7 @@
 (defn- remover-acentos [s]
   (-> s (.normalize "NFD") (str/replace #"[\u0300-\u036f]" "")))
 
-(def ^:private formato-comando (js/require "../scripts/lib/odisseu-command-format.cjs"))
+(def ^:private formato-comando (js/require "../src/js/presentation/odisseu/odisseu-command-format.cjs"))
 
 (def ^:private nomes-comandos
   ;; Inclui atalhos aceitos mesmo quando não aparecem no menu geral.
@@ -66,7 +66,7 @@
 (defn- tokenizar [texto]
   (-> texto str/trim (subs (count config/prefix)) (str/split #"\s+")))
 
-(def ^:private dashboard (js/require "../scripts/lib/odisseu-dashboard.cjs"))
+(def ^:private dashboard (js/require "../src/js/dashboard/odisseu-dashboard.cjs"))
 
 (defn- despachar [message cmd args]
   (let [reconhecido? (volatile! true)]

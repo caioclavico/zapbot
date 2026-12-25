@@ -4,7 +4,7 @@
 
 Este documento substitui o alvo de pastas externas descrito originalmente nos ADRs [001](adr-001-event-driven.md) e [002](adr-002-staging-fair-ingress.md). Esses ADRs continuam válidos quanto a filas, manutenção e eventos; seus caminhos históricos correspondem aos commits citados. Nenhuma ativação de feature ou publicação de infraestrutura é implícita neste refactor.
 
-## 1. Árvore efetivamente reorganizada nesta entrega
+## 1. Árvore efetivamente reorganizada (fases JVM/CLJS + JS de aplicação)
 
 ```
 src/
@@ -24,24 +24,30 @@ src/
       cutover/ smoke/          # namespaces de manutenção/homologação preservados
     resources/                 # quatro JSON JVM, nomes de resource preservados
   cljs/
-    zapbot/                    # core, router, configurações, módulos e adapters
+    zapbot/                    # core/router, módulos e adapters CLJS
       pokemon/whatsapp/        # ingresso e apresentação/bridge
       pokemon/legacy/          # compatibilidade histórica, fora da rota A6
+  js/
+    events/dispatch/           # fila histórica, fair dispatcher, ingress
+    adapters/http/             # cliente HTTP/JVM/platform
+    adapters/ai/               # cliente IA e arquivos de histórico de conteúdo
+    adapters/whatsapp/         # allowlist e administração de grupo
+    application/pokemon/       # política e seleção de comandos/contexto
+    presentation/pokemon/      # presenter, mídia, cartas e telas de Pokémon
+    presentation/odisseu/      # formatos, info e retrospectiva
+    catalog/pokemon/           # leitura, caches, catálogos JSON/pack e arte
+    observability/             # métricas e telemetria
+    dashboard/                 # read model/handler, web/ estático
 
 test/
-  clj/                         # namespaces de teste JVM e fixtures EDN
-    pokemon/tests/
-    odisseu/platform/tests/
-  cljs/
-    zapbot/                    # testes CLJS/CLJC
-    pokemon_benchmark.cljs
+  clj/                         # testes JVM em pokemon/tests e odisseu/platform/tests
+  cljs/zapbot/                 # testes CLJS/CLJC e benchmark
+  js/                         # testes JS de aplicação e dashboard/eventos
   fixtures/                    # fixtures compartilhadas (sem dados reais)
-  *.test.cjs                   # testes Node, ainda no caminho legado
-  events/dispatch/             # testes Node do dispatcher (a migrar para test/js)
+  *.test.cjs                   # testes operacionais A6/release/boot/health
 
-scripts/                       # ferramentas, operação e CJS runtime ainda misturados
-  lib/                         # CJS ativo, próxima fase explícita
-apps/odisseu-dashboard/        # apresentação operacional Node, próxima fase
+scripts/                       # ferramentas, operação assinada e build
+  lib/                         # 14 helpers de operação + 3 interfaces compatíveis
 pokemon-service/               # serviço legado com build/contratos independentes
 migrations/ deploy/ docker/    # schema, infraestrutura e operação; não são fontes de negócio
 .github/ docs/ archive/        # CI, documentação, registros históricos
@@ -52,40 +58,27 @@ A organização atual de namespaces (`pokemon.*`, `odisseu.platform.*`, `odisseu
 ## 2. Contratos de build e proteção A6
 
 - `deps.edn`: `src/clj`, `src/clj/resources`, `test/clj`; mantém aliases e dependências (inclusive staging Pro). Os quatro JSON mantêm chaves de resource antigas; EDNs de catálogo e fixtures têm os mesmos nomes de namespace/resource.
-- `shadow-cljs.edn`: `src/cljs`, `test/cljs`; entrypoint `zapbot.core/main`, targets, require de `../scripts/lib` e `target/main.js` continuam. Build Node copia só fonte CLJS.
+- `shadow-cljs.edn`: `src/cljs`, `test/cljs`; entrypoint `zapbot.core/main`, targets, `target/main.js` permanece. Requires de aplicação apontam a `../src/js/...`, os protegidos continuam em `../scripts/lib/...`. Build Node copia fonte CLJS e pequeno subconjunto JS de arte durante o build; imagem final copia `src/js` e `scripts/lib` operacional.
 - A imagem JVM tem **ABI de paths antigos**, não cópias no repositório: `Dockerfile.jvm` materializa cada árvore canônica diretamente no destino `/app/modules/...`, `/app/apps/odisseu/src/...`, `/app/shared/...`; restaura exatamente o vetor de classpath anterior no `deps.edn` da imagem, falhando se o vetor de fonte esperado mudar. A imagem ainda inclui fixtures/testes como antes. Isso é compatibilidade do artefato, não uma segunda arquitetura de fontes. Nenhum arquivo é copiado duas vezes; nenhum symlink para código. O caminho lido por `sha256sum` no helper assinado A6 permanece `/app/modules/pokemon/infrastructure/pokemon/infrastructure/datomic/xp_reconciliation.clj`, com os mesmos bytes. O produtor do kit usa a nova fonte canônica. Os guards/inventário de writer instalados, código assinado e consumidores no container continuam nos mesmos caminhos e byte-idênticos. A alteração da ABI da imagem exigirá PR próprio, verificações de origem, rollback e autorização explícita; não rodar os scripts de manutenção diretamente sobre dados reais com os novos caminhos.
-- CI: `src/clj/**` e `test/clj/**` preservam a seleção conservadora dos dois serviços (nunca Node-only por começarem com `src/`); classes de crescimento/MT/ovos/PE e verificações de whitespace A6 incluem caminhos antigos **e** novos. Focal Pokémon acompanha ambos durante a transição. Workflow `source-layout-jvm.yml` (dev) constrói imagem AMD64 local, prova hash/carga de namespaces e resources no layout real e smoke Datomic descartável offline, sem publicação. `scripts/test-source-layout.py` valida cobertura sem duplicidade, correspondência namespace/classpath e contrato do inventário/arquivo assinado; roda também na validação geral.
+- CI: `src/clj/**`, `test/clj/**` e `src/js/**` preservam a seleção conservadora dos dois serviços (nunca Node-only por começarem com `src/`); classes de crescimento/MT/ovos/PE e verificações de whitespace A6 incluem caminhos antigos **e** novos. Focal Pokémon acompanha ambos durante a transição. Workflow `source-layout-jvm.yml` (dev) constrói imagem AMD64 local, prova hash/carga de namespaces e resources no layout real e smoke Datomic descartável offline, sem publicação. `scripts/test-source-layout.py` valida cobertura sem duplicidade, correspondência namespace/classpath e contrato do inventário/arquivo assinado; roda também na validação geral.
 - Nenhuma imagem ou container ativo, volume, HOLD, comando de publicação, configuração de produção, rollback, assinatura, schema, regra ou dado foi alterado nesta entrega. Os Dockerfiles de build da candidata foram ajustados apenas para os novos paths. O staging Pro e os probes/replay de migração ativos têm PRs próprios; nenhum arquivo de `deploy/contabo-datomic-pro` foi movido ou alterado. Futuras mudanças de empacotamento desse staging devem ser coordenadas, nunca aplicadas a uma homologação em andamento.
 
-## 3. Layout final pretendido (ainda não concluído)
+## 3. O que ainda fica fora de src (por decisão e compatibilidade)
 
-```
-src/
-  clj/                         # como na seção 1
-  cljs/
-    zapbot/                    # core/router, adapters, módulos ainda CLJS
-    pokemon_service/           # só se o legado continuar requerido após auditoria
-  js/
-    events/dispatch/            # fila histórica, fair dispatcher, ingress
-    events/delivery/            # consumidor/outbox e confirmação, fase posterior
-    adapters/whatsapp/ http/    # transporte, sessão/bridge, adapters externos
-    application/               # coordenação de casos de uso que realmente vivem no Node
-    presentation/pokemon/      # presenter, cards, renderizador
-    dashboard/                 # painel/schemas/read model, sem writes de jogo
-    catalog/ cache/             # referências estáticas/reutilização
-    pokemon_service/            # runtime legado somente se continuar requerido
+O código de aplicação principal JVM, CLJS e CJS está sob `src/`. A segunda fase mudou 47 módulos CJS, 9 arquivos JSON/pack, 5 assets web do dashboard e 92 arquivos de teste. Não ficou uma segunda implementação de qualquer módulo de aplicação. Mantêm-se **14 helpers operacionais** (sem alterações de bytes) em `scripts/lib`: gate A6 e shutdown; descoberta/bootstrap/startup; metadados de release; publicação, controle, intents e recibos do anunciador; transporte de anúncio. São o limite de operação/deploy, não domínio de jogo ou novo módulo de aplicação. A relocação desses helpers depende de revisão do kit assinado e da ABI dos scripts instalados; nenhuma ativação ou rearranjo de paths protegidos agora.
 
-test/
-  clj/ cljs/ js/ fixtures/
+Três interfaces mínimas, sem comportamento próprio, preservam consumidores concretos:
 
-deploy/ docker/ migrations/ scripts/ .github/ docs/ archive/
-```
+- `scripts/lib/pokemon-jvm-client.cjs`: o supervisor A6 instalado usa `/app/scripts/lib/pokemon-jvm-client.cjs` em sua prova de saúde.
+- `scripts/lib/pokemon-jvm-media.cjs` e `scripts/lib/egg-cards.cjs`: o serviço histórico independente `pokemon-service` mantém esses paths para os renderizadores compartilhados. As interfaces retornam o mesmo objeto de módulo de `src/js`, não cópia.
 
-Direção de dependência: adapters chamam aplicação/ports, domínio não importa transporte, persistência ou framework; Clojure/CLJS usam funções/protocols nas fronteiras, somente abstrações que resolvam dependência real. Node não substitui regra de negócio de Pokémon da JVM. A entrega event-driven mantém transações Datomic e receipts como fonte de verdade; fila local e outbox pós-commit são mecanismos diferentes, Kafka só se houver evidência futura de necessidade.
+O build Node testa igualdade das três interfaces e carga real de presenter/dispatcher/dashboard na imagem. Os testes de layout proíbem outras fontes de aplicação em `scripts/lib`, verificam requires e presença do dashboard. `Dockerfile.jvm` ainda materializa os assets do dashboard no path histórico de sua imagem, sem duplicação do código no Git. Não houve alteração no serviço legado, na manutenção, release, ou no staging Pro.
 
-**Próxima fase obrigatória do pedido de raiz única:** inventariar todos CJS ativos de `scripts/lib` e `apps/odisseu-dashboard`, separar runtime de ferramentas; mover por família para `src/js`, atualizar requires e COPY/runtime path de forma controlada; levar testes CJS a `test/js`. Não confundir wrappers operacionais (A6, backup, deploy, migrações) com módulos de aplicação. Preservar bytes e prova de consumers a cada lote. O serviço `pokemon-service` tem Dockerfile, CI, contratos e recuperação históricos próprios; auditar consumidores e decidir migração para `src` ou descontinuação documentada, **não remover porque parece legado**. A revisão do layout da imagem e dos paths assinados vem depois da homologação dos módulos, em operação separadamente autorizada.
+**Serviço legado:** `pokemon-service/` continua uma aplicação histórica independente (37 fontes CLJS, 31 runtime files e build próprio), com usos em CI, contratos/recuperação; não foi movida nesta fase nem pode ser chamada de morta. É necessário decidir a migração para `src/cljs/pokemon_service` e `src/js/pokemon_service` ou descontinuação documentada após auditar consumidores e rollback. Não remover ou alterar o Docker context desse serviço em uma limpeza de paths.
 
-## 4. Evidências locais (base dev d08538da)
+Direção de dependência: adapters chamam aplicação/ports, domínio não importa transporte, persistência ou framework; Clojure/CLJS usam funções/protocols nas fronteiras, apenas abstrações que resolvam dependência real. Node não substitui regra de negócio de Pokémon da JVM. A entrega event-driven mantém transações Datomic e receipts como fonte de verdade; fila local e outbox pós-commit são mecanismos distintos; Kafka só se houver evidência futura. A próxima fase de arquitetura é aplicar esses limites aos módulos novos e aos casos de uso mutáveis, não mais mudar pastas por estética. A limpeza de Dockerfiles, Compose e exemplos de ambiente/arquivos operacionais é uma ação separada com inventário de paths e autorização, sem ler segredos ou mexer em ambiente ativo.
+
+## 4. Evidências locais da fase JVM/CLJS (base dev d08538da)
 
 - 455 arquivos JVM/recursos/testes realocados: 445 byte-idênticos, 10 mudanças estritamente de localização de fixture/fonte em testes e smokes. A árvore do mapeamento contém exatamente os 455 paths anteriores da imagem, sem perda nem duplicação. 96 CLJS/CLJC/testes realocados: 95 idênticos, 1 docstring atualizada. Total: 551 arquivos movidos (540 idênticos). Nenhuma mudança em regra de jogo.
 - SHA256 do `xp_reconciliation.clj` original == nova fonte == payload do kit sintético: `211462602711b344de270632cfc0ace1ece8fb08cae08c263a470ab0ab2c7cde`. Manifesto do kit validado com 31 arquivos, nenhum acesso à VM. Guards de writer/deploy/post-v3/backup/supervised deploy sem alteração. 24 clientes/13 caminhos transact permanecem detectáveis no contrato.
@@ -93,3 +86,10 @@ Direção de dependência: adapters chamam aplicação/ports, domínio não impo
 - `npm ci` concluiu. CLJS local não chegou à compilação por DNS de Maven (`repo1.maven.org`, `thheller:shadow-cljs:2.28.23`). Cloud não possui Docker/Clojure CLI; compilação CLJS/JVM, imagem AMD64 e smoke real dependem dos CIs do PR, não declarar aprovados antes do resultado. Nenhum teste real de WhatsApp, Datomic Pro, deploy ou produção neste trabalho. Os smoke tests de CI usam Datomic Local sintético.
 
 A aprovação deste refactor é somente estrutural em dev; feature flags, publicação, dados e infra permanecem como estavam. Verificar CI verde, diff de paths, namespaces e imagem antes de aprovar integração.
+
+### Evidências locais da fase JS (base exata 6b0f214, #330)
+
+- 153 arquivos realocados (61 fontes/assets/recursos, 92 testes); 51 byte-idênticos, 102 alterações de paths/imports e fixture de compatibilidade. Os 9 JSON/pack e os 5 assets web foram preservados byte a byte. Total combinado: 704 arquivos reais realocados, 591 byte-idênticos. Nenhuma regra/feature alterada.
+- 14 módulos operacionais e os consumidores assinados A6/serviço legado continuam byte-idênticos. As 3 interfaces de compatibilidade retornam o mesmo objeto do módulo canônico, inclusive o reexport do serviço legado. Todos os `js/require` literais da aplicação CLJS e requires relativos CJS apontam para arquivos existentes.
+- 346 testes oficiais Node verdes, 2 novos testes de layout JS verdes. Suíte ampla das fontes de teste movidas: 703 testes, 697 passaram, 6 falhas de expectativas de texto/aliases antigas, reproduzidas exatamente na base #330 sem esta fase (raid ícone, `Iron Tail`, quatro fixtures de captura). Não foram mascaradas nem alteradas. Os quatro testes de benchmark inicialmente quebrados por concatenação de path foram corrigidos, confirmados verdes. Nenhum preview gerado pelos testes entra no PR.
+- Python seletor 18/18 e layout JVM 3/3 continuam verdes. `npm test` local não concluiu shadow-cljs novamente devido a DNS Maven anterior; compilação e imagens dependem de CI. As verificações de compatibilidade da imagem antiga/novo path são parte da build Node. Nenhuma execução de produção ou contato WhatsApp real.

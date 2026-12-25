@@ -3,9 +3,9 @@
   (:require [clojure.string :as str]
             [zapbot.config :as config]))
 
-(def ^:private ^js collector (js/require "../scripts/lib/odisseu-telemetry.cjs"))
-(def ^:private ^js groups (js/require "../scripts/lib/odisseu-telemetry-groups.cjs"))
-(def ^:private ^js identities (js/require "../scripts/lib/odisseu-telemetry-identities.cjs"))
+(def ^:private ^js collector (js/require "../src/js/observability/odisseu-telemetry.cjs"))
+(def ^:private ^js groups (js/require "../src/js/observability/odisseu-telemetry-groups.cjs"))
+(def ^:private ^js identities (js/require "../src/js/observability/odisseu-telemetry-identities.cjs"))
 (defonce ^:private group-sampling (atom nil))
 (def ^:private enabled?
   (contains? #{"1" "true" "yes"}

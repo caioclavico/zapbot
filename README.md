@@ -21,10 +21,10 @@ procedimento de deploy da produção atual.
 
 ## Código-fonte
 
-As fontes JVM e CLJS do Odisseu estão organizadas em `src/clj/` e `src/cljs/`, com
-os testes correspondentes em `test/clj/` e `test/cljs/`. O [mapa de arquitetura](docs/architecture/estrutura-repositorio.md)
-explica a próxima migração do runtime CJS para `src/js/` e o contrato de
-compatibilidade da imagem JVM com os helpers A6 existentes. O layout do Git
+As fontes de aplicação JVM, CLJS e CJS do Odisseu estão em `src/clj/`, `src/cljs/`
+e `src/js/`, com testes de negócio em `test/clj/`, `test/cljs/` e `test/js/`. O [mapa de arquitetura](docs/architecture/estrutura-repositorio.md)
+explica a compatibilidade das imagens com os helpers operacionais A6, as três
+interfaces de paths históricos e o serviço legado independente. O layout do Git
 não é autorização nem instrução de deploy.
 
 ## Funcionalidades

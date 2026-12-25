@@ -95,8 +95,8 @@ def affected_services(paths):
         # Documentation does not change either runtime. Unknown paths validate both.
         if path.startswith("docs/") or path.endswith(".md") or re.fullmatch(r"(?:.*/)?(?:README(?:\.[^/]+)?|LICENSE(?:\.[^/]+)?)", path):
             continue
-        if path.startswith(("src/clj/", "test/clj/")):
-            # Reorganized JVM/shared namespaces previously lived in paths
+        if path.startswith(("src/clj/", "test/clj/", "src/js/")):
+            # Reorganized JVM/shared namespaces and cross-runtime CJS previously lived in paths
             # selecting both runtimes. Never classify them as Node-only.
             affected.update(SERVICES)
         elif path.startswith("pokemon-service/"):

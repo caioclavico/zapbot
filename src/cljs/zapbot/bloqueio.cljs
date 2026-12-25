@@ -58,7 +58,7 @@
 (defn chat-id [message]
   (if (.-fromMe message) (.-to message) (.-from message)))
 
-(def ^:private grupo-admin (js/require "../scripts/lib/odisseu-group-admin.cjs"))
+(def ^:private grupo-admin (js/require "../src/js/adapters/whatsapp/odisseu-group-admin.cjs"))
 
 (defn- status-autorizacao [message]
   (p/let [verificacao (.inspectGroupAdmin grupo-admin message

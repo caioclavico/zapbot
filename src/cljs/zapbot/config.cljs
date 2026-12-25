@@ -128,7 +128,7 @@
       (env-flag-on? "STRICT_USER_ALLOWLIST")))
 
 (def ^:private group-allowlist-lib
-  (js/require "../scripts/lib/group-allowlist.cjs"))
+  (js/require "../src/js/adapters/whatsapp/group-allowlist.cjs"))
 
 ;; Objeto JS bruto (preserva groupSet) — não round-trip via cljs.
 (def ^:private authorized-groups-js

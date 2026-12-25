@@ -99,7 +99,7 @@
           chave "ODISSEU_TELEMETRY_HMAC_KEY"
           flag "RETROSPECTIVA_LIVE_GROUP"
           saved (mapv #(aget env %) [chave flag])
-          lib (js/require "../scripts/lib/odisseu-retrospective-live.cjs")
+          lib (js/require "../src/js/presentation/odisseu/odisseu-retrospective-live.cjs")
           event #js {:from grupo :author membro :fromMe false :type "chat" :body "mensagem privada"
                      :timestamp (js/Math.floor (/ (.now js/Date) 1000))
                      :id #js {:_serialized "evento-teste"}}]
@@ -179,8 +179,8 @@
           chave "ODISSEU_TELEMETRY_HMAC_KEY"
           flag "RETROSPECTIVA_LIVE_GROUP"
           saved (mapv #(aget env %) [chave flag])
-          lib (js/require "../scripts/lib/odisseu-retrospective-live.cjs")
-          claims (js/require "../scripts/lib/odisseu-retrospective-claims.cjs")
+          lib (js/require "../src/js/presentation/odisseu/odisseu-retrospective-live.cjs")
+          claims (js/require "../src/js/presentation/odisseu/odisseu-retrospective-claims.cjs")
           crypto (js/require "node:crypto")
           tz config/retrospectiva-timezone
           start (.parse js/Date "2026-12-06T16:00:00Z")

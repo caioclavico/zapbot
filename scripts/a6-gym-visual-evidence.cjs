@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
-const media = require('./lib/pokemon-jvm-media.cjs');
+const media = require('../src/js/presentation/pokemon/pokemon-jvm-media.cjs');
 
 const OUT = path.join(__dirname, '..', 'docs', 'evidence', 'a6-gym');
 

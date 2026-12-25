@@ -12,7 +12,7 @@ const {
   createClient,
   trustedIdentityFromMessage,
   stableOperationId
-} = require('./lib/pokemon-jvm-client.cjs');
+} = require('../src/js/adapters/http/pokemon-jvm-client.cjs');
 
 const TOKEN = process.env.ODISSEU_BRIDGE_TOKEN || 'm42-contract-token';
 const PORT = Number(process.env.ODISSEU_BRIDGE_PORT || 18092);

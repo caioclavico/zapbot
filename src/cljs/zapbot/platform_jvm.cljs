@@ -4,7 +4,7 @@
   (:require [promesa.core :as p]
             [zapbot.config :as config]))
 
-(def ^:private client-ctor (js/require "../scripts/lib/platform-jvm-client.cjs"))
+(def ^:private client-ctor (js/require "../src/js/adapters/http/platform-jvm-client.cjs"))
 
 (defonce ^:private client* (atom nil))
 

@@ -20,6 +20,6 @@ echo "==> JVM raid auto reminder fase 12.7.1"
 "${CLOJURE}" -M:test-raid-auto-reminder-fase1271
 
 echo "==> Node media raid-egg"
-node --test test/pokemon-jvm-raid-egg-reminder.test.cjs
+node --test test/js/pokemon-jvm-raid-egg-reminder.test.cjs
 
 echo "==> OK raid auto reminder fase 12.7.1"

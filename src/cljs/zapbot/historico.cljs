@@ -21,7 +21,7 @@
   (atom (or (when-not (platform/enabled?)
               (armazenamento/obter "participantes"))
             {})))
-(def ^:private ^js filas (js/require "../scripts/lib/odisseu-history-queue.cjs"))
+(def ^:private ^js filas (js/require "../src/js/events/dispatch/odisseu-history-queue.cjs"))
 (defonce ^:private ^js fila-registros (.createHistoryQueue filas))
 
 (when-not (platform/enabled?)

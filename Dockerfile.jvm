@@ -43,7 +43,8 @@ COPY src/clj/odisseu/platform/domain ./modules/platform/domain/odisseu/platform/
 COPY src/clj/odisseu/platform/application ./modules/platform/application/odisseu/platform/application
 COPY src/clj/odisseu/platform/infrastructure ./modules/platform/infrastructure/odisseu/platform/infrastructure
 COPY test/clj/odisseu/platform/tests ./modules/platform/tests/odisseu/platform/tests
-COPY apps/odisseu-dashboard ./apps/odisseu-dashboard
+COPY src/js/dashboard/web ./apps/odisseu-dashboard
+COPY test/js/dashboard/dashboard.test.cjs ./apps/odisseu-dashboard/dashboard.test.cjs
 COPY migrations ./migrations
 COPY docker/jvm-storage-entrypoint.sh /usr/local/bin/jvm-storage-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/jvm-storage-entrypoint.sh

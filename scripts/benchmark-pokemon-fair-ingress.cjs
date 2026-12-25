@@ -2,8 +2,8 @@
 // Synthetic queue/presenter only. No WhatsApp client, no Datomic connection.
 // Compare identical arrival schedule and simulated delivery delay, not bot capacity.
 const {performance} = require('node:perf_hooks');
-const {createStagingIngress} = require('./lib/events/dispatch/staging-ingress.cjs');
-const {formatHelp} = require('./lib/pokemon-jvm-present.cjs');
+const {createStagingIngress} = require('../src/js/events/dispatch/staging-ingress.cjs');
+const {formatHelp} = require('../src/js/presentation/pokemon/pokemon-jvm-present.cjs');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const percentile = (values, p) => values.length ? +(values.slice().sort((a,b)=>a-b)[Math.ceil(p*values.length)-1]).toFixed(2) : null;
 const jobsFor = (rate, seconds) => Array.from({length:rate*seconds},(_,i)=>({at:i*1000/rate,chatId:`${100+i%8}@g.us`,playerId:`${1000+i%32}@c.us`}));

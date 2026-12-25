@@ -8,8 +8,8 @@
             [zapbot.telemetria :as telemetria]
             [zapbot.retrospectiva :as retrospectiva]))
 
-(def ^:private dashboard (js/require "../scripts/lib/odisseu-dashboard.cjs"))
-(def ^:private bridge (js/require "../scripts/lib/pokemon-jvm-client.cjs"))
+(def ^:private dashboard (js/require "../src/js/dashboard/odisseu-dashboard.cjs"))
+(def ^:private bridge (js/require "../src/js/adapters/http/pokemon-jvm-client.cjs"))
 (def ^:private dashboard-version (.-version (js/require "../package.json")))
 
 (defn log! [mensagem]

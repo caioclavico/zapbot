@@ -8,8 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const {randomUUID} = require('node:crypto');
-const {createClient,trustedIdentityFromMessage,stableOperationId} = require('./lib/pokemon-jvm-client.cjs');
-const present = require('./lib/pokemon-jvm-present.cjs');
+const {createClient,trustedIdentityFromMessage,stableOperationId} = require('../src/js/adapters/http/pokemon-jvm-client.cjs');
+const present = require('../src/js/presentation/pokemon/pokemon-jvm-present.cjs');
 const root = path.resolve(__dirname,'..');
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 const round = x => Math.round(x*100)/100;
@@ -42,8 +42,8 @@ process.env.ODISSEU_SPRITE_CACHE_DIR=path.join(fixture,'sprites');
 delete process.env.ODISSEU_LOCAL_POKEMON_ART_DIR;
 // Renderizadores registram diagnósticos; stdout fica reservado ao JSON.
 console.log=(...args)=>console.error(...args);
-const media = require('./lib/pokemon-jvm-media.cjs');
-const catalog = require('./lib/pokemon-pokeapi.cjs');
+const media = require('../src/js/presentation/pokemon/pokemon-jvm-media.cjs');
+const catalog = require('../src/js/catalog/pokemon/pokemon-pokeapi.cjs');
 const cpuSample = pid => {
   try {const [rss,cpu]=execFileSync('ps',['-o','rss=,pcpu=','-p',String(pid)],{encoding:'utf8'}).trim().split(/\s+/).map(Number);return {rssMb:round(rss/1024),cpuPct:cpu};}
   catch {return null;}

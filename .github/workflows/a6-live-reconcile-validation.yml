@@ -129,10 +129,10 @@ jobs:
         run: npm run verify:media-patch
 
       - name: Media security tests
-        run: node --test test/pokemon-jvm-media-security.test.cjs
+        run: node --test test/js/pokemon-jvm-media-security.test.cjs
 
       - name: Egg / incubator PNG cards (Sharp)
-        run: node --test test/pokemon-jvm-egg-cards.test.cjs test/pokemon-jvm-joy-eggs.test.cjs
+        run: node --test test/js/pokemon-jvm-egg-cards.test.cjs test/js/pokemon-jvm-joy-eggs.test.cjs
 
       - name: Announcer, control, restart, and transport tests
         run: npm run test:release-announcer
@@ -266,8 +266,8 @@ jobs:
       - name: Node maintenance + trainer progression + trade idPokemon presenters
         run: |
           node --test test/a6-maintenance.test.cjs \
-            test/pokemon-trainer-progression-present.test.cjs \
-            test/pokemon-trade-idpokemon.test.cjs
+            test/js/pokemon-trainer-progression-present.test.cjs \
+            test/js/pokemon-trade-idpokemon.test.cjs
 
   validate-jvm-eggs:
     name: Eggs / PI / incubators on live tip
@@ -327,8 +327,8 @@ jobs:
       - name: Node egg + maintenance presenters
         run: |
           node --test test/a6-maintenance.test.cjs \
-            test/pokemon-jvm-joy-eggs.test.cjs \
-            test/pokemon-jvm-present.test.cjs test/pokemon-multigroup-unification.test.cjs
+            test/js/pokemon-jvm-joy-eggs.test.cjs \
+            test/js/pokemon-jvm-present.test.cjs test/js/pokemon-multigroup-unification.test.cjs
 
 
   validate-jvm-mt-move:
@@ -399,11 +399,11 @@ jobs:
       - name: Node MT + help + egg card presenters
         run: |
           node --test test/a6-maintenance.test.cjs \
-            test/pokemon-mt-a6.test.cjs \
-            test/pokemon-a6-ux-help-coins.test.cjs \
-            test/pokemon-jvm-present.test.cjs test/pokemon-multigroup-unification.test.cjs \
-            test/pokemon-jvm-egg-cards.test.cjs \
-            test/pokemon-jvm-joy-eggs.test.cjs
+            test/js/pokemon-mt-a6.test.cjs \
+            test/js/pokemon-a6-ux-help-coins.test.cjs \
+            test/js/pokemon-jvm-present.test.cjs test/js/pokemon-multigroup-unification.test.cjs \
+            test/js/pokemon-jvm-egg-cards.test.cjs \
+            test/js/pokemon-jvm-joy-eggs.test.cjs
 
       - name: HTTP / JVM client contracts
         run: npm run test:http
@@ -471,4 +471,4 @@ jobs:
 
       - name: Node maintenance + Pokémon presenters
         run: |
-          node --test test/a6-maintenance.test.cjs test/pokemon-jvm-present.test.cjs test/pokemon-multigroup-unification.test.cjs
+          node --test test/a6-maintenance.test.cjs test/js/pokemon-jvm-present.test.cjs test/js/pokemon-multigroup-unification.test.cjs

@@ -32,8 +32,8 @@ run() {
 run node --check scripts/test-pokemon-trade-e2e.cjs
 run npx shadow-cljs compile test
 run node target/test.js
-run node --test test/pokemon-jvm-present.test.cjs
-run node --test test/pokemon-jvm-commands.test.cjs
+run node --test test/js/pokemon-jvm-present.test.cjs
+run node --test test/js/pokemon-jvm-commands.test.cjs
 run clojure -M:test -e "(require 'clojure.test 'pokemon.tests.gym-history-a555b-test) (let [r (clojure.test/run-tests 'pokemon.tests.gym-history-a555b-test)] (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"
 run clojure -M:test -e "(require 'clojure.test 'pokemon.tests.gym-history-http-a555b-test) (let [r (clojure.test/run-tests 'pokemon.tests.gym-history-http-a555b-test)] (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"
 run clojure -M:test-m4-gym-battle

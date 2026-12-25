@@ -8,7 +8,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-CATALOG_DIR = Path(__file__).parent / 'lib'
+CATALOG_DIR = Path(__file__).resolve().parents[1] / 'src/js/catalog/pokemon'
 
 
 def compact(data):

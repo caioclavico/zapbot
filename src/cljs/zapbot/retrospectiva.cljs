@@ -7,11 +7,11 @@
             ["node:fs/promises" :as fs]
             ["node:path" :as path]))
 
-(def ^:private ^js live-lib (js/require "../scripts/lib/odisseu-retrospective-live.cjs"))
+(def ^:private ^js live-lib (js/require "../src/js/presentation/odisseu/odisseu-retrospective-live.cjs"))
 (def ^:private ^js vinculador
-  (.create (js/require "../scripts/lib/odisseu-retrospective-claims.cjs")))
+  (.create (js/require "../src/js/presentation/odisseu/odisseu-retrospective-claims.cjs")))
 (defonce ^:private live (atom nil))
-(def ^:private ^js match-lib (js/require "../scripts/lib/odisseu-retrospective-matches.cjs"))
+(def ^:private ^js match-lib (js/require "../src/js/presentation/odisseu/odisseu-retrospective-matches.cjs"))
 
 (defn- match-ledger [diretorio]
   (.createMatchLedger match-lib #js {:directory diretorio

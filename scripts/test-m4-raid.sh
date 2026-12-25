@@ -24,7 +24,7 @@ echo "==> M4.9 unit + smoke + regressões"
 "${CLOJURE}" -M:test-m4-raid
 
 echo "==> Unit Node (present + gym)"
-node --test test/pokemon-jvm-gym.test.cjs test/pokemon-jvm-present.test.cjs \
-  test/pokemon-jvm-raid.test.cjs
+node --test test/js/pokemon-jvm-gym.test.cjs test/js/pokemon-jvm-present.test.cjs \
+  test/js/pokemon-jvm-raid.test.cjs
 
 echo "==> OK M4.9"

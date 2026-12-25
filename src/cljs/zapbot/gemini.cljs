@@ -4,7 +4,7 @@
             [zapbot.config :as config]
             [zapbot.ia-identidade :as identidade]))
 
-(def ^:private transporte (js/require "../scripts/lib/ai-client.cjs"))
+(def ^:private transporte (js/require "../src/js/adapters/ai/ai-client.cjs"))
 
 (defn disponivel? []
   (or (not (str/blank? config/gemini-api-key))

@@ -27,7 +27,7 @@ echo "==> Regressão M4.2"
 "${CLOJURE}" -M:test-m4-tx
 
 echo "==> Unit Node (cliente + present + comandos simulados)"
-node --test test/pokemon-jvm-client.test.cjs test/pokemon-jvm-present.test.cjs test/pokemon-jvm-commands.test.cjs
+node --test test/js/pokemon-jvm-client.test.cjs test/js/pokemon-jvm-present.test.cjs test/js/pokemon-jvm-commands.test.cjs
 
 echo "==> Contratos Node↔JVM"
 CLOJURE_BIN="${CLOJURE}" node scripts/test-pokemon-jvm-contract.cjs

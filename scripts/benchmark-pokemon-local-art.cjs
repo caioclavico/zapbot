@@ -8,7 +8,7 @@ let attempted = 0;
 globalThis.fetch = async () => { attempted++; throw Error('network forbidden in benchmark'); };
 const originalLog = console.log;
 console.log = () => {};
-const media = require('./lib/pokemon-jvm-media.cjs');
+const media = require('../src/js/presentation/pokemon/pokemon-jvm-media.cjs');
 const x = {species:'meganium',nome:'Meganium',tipos:['grass'],hp:80,'hp-atual':68,nivel:25};
 const o = {species:'arcanine',nome:'Arcanine',tipos:['fire'],hp:120,'hp-atual':78,nivel:35,shiny:true};
 const cases = {

@@ -156,7 +156,7 @@ class ChangeSelectionTests(unittest.TestCase):
     def test_new_jvm_roots_preserve_conservative_validation(self):
         for path in ("src/clj/pokemon/domain/hunt.clj", "src/clj/odisseu/platform/application/ports.clj",
                      "src/clj/odisseu/persistence/datomic.clj", "src/clj/resources/move-mechanics.json",
-                     "test/clj/pokemon/tests/xp_equivalence_test.clj", "test/clj/odisseu/platform/tests/m70_bloqueio_admins_test.clj"):
+                     "test/clj/pokemon/tests/xp_equivalence_test.clj", "test/clj/odisseu/platform/tests/m70_bloqueio_admins_test.clj", "src/js/catalog/pokemon/pokemon-catalog-v1.json", "src/js/adapters/http/pokemon-jvm-client.cjs"):
             with self.subTest(path=path):
                 self.assertEqual(changes.affected_services([path]), ["odisseu", "pokemon"])
         self.assertEqual(changes.affected_services(["src/cljs/zapbot/core.cljs", "test/cljs/zapbot/core_test.cljs"]), ["odisseu"])
@@ -165,7 +165,7 @@ class ChangeSelectionTests(unittest.TestCase):
         self.assertEqual(changes.affected_services(["pokemon-service/runtime/main.cjs", "pokemon-service/Dockerfile"]), ["pokemon"])
 
     def test_contract_infrastructure_and_unknown_validate_both(self):
-        for path in ("scripts/lib/pokemon-http-client.cjs", "scripts/test-pokemon-contract.cjs", ".github/workflows/deploy.yml", "docker-compose.yml", "new-runtime.cjs"):
+        for path in ("src/js/adapters/http/pokemon-http-client.cjs", "scripts/test-pokemon-contract.cjs", ".github/workflows/deploy.yml", "docker-compose.yml", "new-runtime.cjs"):
             with self.subTest(path=path):
                 self.assertEqual(changes.affected_services([path]), ["odisseu", "pokemon"])
 

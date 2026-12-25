@@ -242,7 +242,7 @@ for (const slug of Object.keys(names)) {
 const json = JSON.stringify(mechanics);
 const targets = [
   path.join(root, 'src/clj/resources/move-mechanics.json'),
-  path.join(root, 'scripts/lib/move-mechanics.json')
+  path.join(root, 'src/js/catalog/pokemon/move-mechanics.json')
 ];
 for (const t of targets) fs.writeFileSync(t, json);
 
@@ -294,7 +294,7 @@ const conhecidoCoberto = (texto, mec, fx) => {
 
 const auditPaths = [
   path.join(root, 'src/clj/resources/move-effect-audit.json'),
-  path.join(root, 'scripts/lib/move-effect-audit.json')
+  path.join(root, 'src/js/catalog/pokemon/move-effect-audit.json')
 ];
 const audit = JSON.parse(fs.readFileSync(auditPaths[0], 'utf8'));
 const counts = {};

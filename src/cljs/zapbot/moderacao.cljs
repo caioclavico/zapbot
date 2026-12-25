@@ -4,7 +4,7 @@
   (:require [promesa.core :as p]
             [zapbot.config :as config]))
 
-(def ^:private grupo-admin (js/require "../scripts/lib/odisseu-group-admin.cjs"))
+(def ^:private grupo-admin (js/require "../src/js/adapters/whatsapp/odisseu-group-admin.cjs"))
 
 (defn- alvo-mencionado [message]
   (p/let [mencionados (.getMentions message)]

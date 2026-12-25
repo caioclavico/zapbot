@@ -3,7 +3,7 @@
   (:require ["node:perf_hooks" :refer [performance]]
             [zapbot.config :as config]))
 
-(def ^:private coletor (js/require "../scripts/lib/odisseu-resource-monitor.cjs"))
+(def ^:private coletor (js/require "../src/js/observability/odisseu-resource-monitor.cjs"))
 (defonce ^:private monitor (atom nil))
 
 (defn- registrar! [dados]

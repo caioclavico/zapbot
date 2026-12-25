@@ -16,7 +16,7 @@ export GITLIBS="${GITLIBS:-${ROOT}/.tools/gitlibs}"
 mkdir -p "${CLJ_CONFIG}" "${GITLIBS}" "${ROOT}/.datomic-local/multigroup-a6"
 
 echo "==> Node multigroup presentation/PNG"
-node --test test/pokemon-multigroup-unification.test.cjs
+node --test test/js/pokemon-multigroup-unification.test.cjs
 
 echo "==> JVM multigroup unification a6"
 "${CLOJURE}" -M:test-multigroup-unification-a6

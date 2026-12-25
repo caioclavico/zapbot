@@ -5,7 +5,7 @@
             [zapbot.gemini :as gemini]))
 
 (def ^:private history-store
-  (.createStore (js/require "../scripts/lib/ai-content-history-file.cjs")
+  (.createStore (js/require "../src/js/adapters/ai/ai-content-history-file.cjs")
                 #js {:filePath config/ai-content-history-path
                      :windowSize config/ai-content-history-window}))
 (defonce ^:private historico
@@ -40,7 +40,7 @@
                 true))))
 
 (defonce ^:private engine
-  (.createService (js/require "../scripts/lib/ai-content-generator.cjs")
+  (.createService (js/require "../src/js/adapters/ai/ai-content-generator.cjs")
     #js {:generate (fn [prompt max-output-tokens]
                      (gemini/gerar-texto-detalhado prompt max-output-tokens))
          :loadHistory carregar-historico!

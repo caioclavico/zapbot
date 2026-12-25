@@ -79,7 +79,7 @@ else
 fi
 
 if grep -q 'POKEMON_JVM_ALLOW_DOCKER_HOST: "true"' docker-compose.odisseu-core.yml \
-   && grep -q 'odisseu-jvm' scripts/lib/pokemon-jvm-client.cjs \
+   && grep -q 'odisseu-jvm' src/js/adapters/http/pokemon-jvm-client.cjs \
    && grep -q 'allowDockerJvmHost' src/cljs/zapbot/pokemon/whatsapp/adapter.cljs; then
   ok "M9.5.2 Docker JVM URL allowlist"
 else

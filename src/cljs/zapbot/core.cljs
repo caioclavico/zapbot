@@ -501,7 +501,7 @@
 
 (defn- on-message [message]
   (when config/pokemon-fair-ingress-staging?
-    (.noteArrival (js/require "../scripts/lib/events/dispatch/staging-ingress.cjs") message))
+    (.noteArrival (js/require "../src/js/events/dispatch/staging-ingress.cjs") message))
   (telemetria/recebido! message)
   (let [prefixado? (str/starts-with? (str/trim (router/texto-comando (or (.-body message) ""))) config/prefix)
         despachar (fn [is-group?]
@@ -650,7 +650,7 @@
 
 (defn- probe-jvm-health []
   (try
-    (let [jvm (js/require "../scripts/lib/pokemon-jvm-client.cjs")
+    (let [jvm (js/require "../src/js/adapters/http/pokemon-jvm-client.cjs")
           client (.createClient jvm
                                 #js {:baseUrl config/pokemon-jvm-url
                                      :token (or config/pokemon-jvm-token "")

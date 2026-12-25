@@ -32,7 +32,7 @@ async function main(){
     const http=require('node:http');const fs=require('node:fs/promises');const os=require('node:os');
     const {PokemonService,handler}=require('../pokemon-service/runtime/service.cjs');
     const {MediaStore}=require('../pokemon-service/runtime/media.cjs');
-    const {createClient}=require('./lib/pokemon-http-client.cjs');
+    const {createClient}=require('../src/js/adapters/http/pokemon-http-client.cjs');
     const data={};const domain={registerModule:k=>{data[k]||={};},load:k=>data[k],store:async(k,v)=>{data[k]=v;},reserve:async(k,id,v)=>{if(data[k][id])return false;data[k][id]=v;return true;},isReady:()=>true,takeEffects:()=>[],command:async()=>({texto:'treinador',media:{mime:`image/${info.format}`,buffer:await renderer.render(),filename:info.format==='jpeg'?'treinador.jpg':'treinador.png'}})};
     const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pokemon-benchmark-'));
     const service=new PokemonService({domain,media:new MediaStore(dir),logger:()=>{}});

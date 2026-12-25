@@ -587,8 +587,8 @@
 
 (deftest raid-ataque-ab-usa-o-mesmo-golpe-e-so-renderiza-a-variante-com-imagem
   (async done
-    (let [media (js/require "../scripts/lib/pokemon-jvm-media.cjs")
-          present (js/require "../scripts/lib/pokemon-jvm-present.cjs")
+    (let [media (js/require "../src/js/presentation/pokemon/pokemon-jvm-media.cjs")
+          present (js/require "../src/js/presentation/pokemon/pokemon-jvm-present.cjs")
           orig-render (.-renderRaidBattleCard media)
           orig-egg (.-renderEggGrantCard media)
           orig-egg? (.-shouldRenderEggGrant present)
@@ -831,7 +831,7 @@
 (deftest item-evolutivo-chega-pelo-comando-whatsapp
   (async done
     (let [respostas (atom []) leituras (atom []) renders (atom [])
-          media (js/require "../scripts/lib/pokemon-jvm-media.cjs")
+          media (js/require "../src/js/presentation/pokemon/pokemon-jvm-media.cjs")
           render-original (.-renderTeamGrid media)
           original @http/cliente-jvm
           original-config http/jvm-configurado?

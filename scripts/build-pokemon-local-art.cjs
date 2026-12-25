@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const sharp = require('sharp');
-const { sha256, ITEM_MAX_BYTES, PACK_MAX_BYTES, VARIANTS } = require('./lib/pokemon-local-art.cjs');
+const { sha256, ITEM_MAX_BYTES, PACK_MAX_BYTES, VARIANTS } = require('../src/js/catalog/pokemon/pokemon-local-art.cjs');
 const png = Buffer.from('89504e470d0a1a0a','hex');
 
 async function encode(file, front) {

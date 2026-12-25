@@ -3,7 +3,7 @@
 // CPU-only microbenchmark; no WhatsApp, Datomic, network, disk or production IDs.
 // This measures hook overhead, not end-to-end bot latency or VM saturation.
 const {performance} = require('node:perf_hooks');
-const {createTelemetry} = require('./lib/odisseu-telemetry.cjs');
+const {createTelemetry} = require('../src/js/observability/odisseu-telemetry.cjs');
 
 const budget = Number(process.argv[2] || 100_000);
 const iterations = Number.isSafeInteger(budget) ? Math.max(10_000,Math.min(1_000_000,budget)) : 100_000;

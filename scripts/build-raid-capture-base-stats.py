@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "src/clj/pokemon/domain/data"
-SOURCE = ROOT / "scripts/lib/pokemon-catalog-v1.json"
+SOURCE = ROOT / "src/js/catalog/pokemon/pokemon-catalog-v1.json"
 BOSSES = DATA / "raid_boss_catalog.edn"
 OUT = DATA / "raid_capture_base_stats_v1.edn"
 KEYS = ("hp", "ataque", "defesa", "atq-esp", "def-esp", "veloc")
