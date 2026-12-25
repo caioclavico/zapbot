@@ -84,7 +84,7 @@ async function main() {
       if (s.includes('[odisseu-bridge] up')) events.push('jvm-ready');
     };
     jvm.stdout.on('data', out); jvm.stderr.on('data', out);
-    const {createClient} = require('./lib/platform-jvm-client.cjs');
+    const {createClient} = require('../src/js/adapters/http/platform-jvm-client.cjs');
     const client = createClient({baseUrl, token:TOKEN});
     try {
       const until = Date.now() + 60000;
@@ -274,7 +274,7 @@ async function worker(args) {
   const [mode,baseUrl,token,key,marker,claimant] = args;
   const fs = require('node:fs');
   const {EventEmitter} = require('node:events');
-  const {createClient} = require('./lib/platform-jvm-client.cjs');
+  const {createClient} = require('../src/js/adapters/http/platform-jvm-client.cjs');
   const {createReleaseTransport} = require('./lib/whatsapp-release-transport.cjs');
   const platform = createClient({baseUrl,token});
   const client = new EventEmitter();

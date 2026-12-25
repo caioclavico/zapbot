@@ -100,3 +100,5 @@ Executado em clone cloud descartável, Node v24, sem inicializar WhatsApp, VM ou
 ## Seguimento
 
 O [ADR 002 — piloto de ingresso justo em staging](adr-002-staging-fair-ingress.md) detalha a primeira integração limitada, provas de entrega e bloqueios para comandos mutáveis. Não autoriza ativação em produção.
+
+**Atualização de paths:** os namespaces JVM/CLJS foram transferidos para a raiz `src/` no refactor documentado em [estrutura-repositorio.md](estrutura-repositorio.md). Os paths anteriores neste ADR são históricos; a decisão sobre eventos e manutenção continua válida.

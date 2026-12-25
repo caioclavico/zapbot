@@ -13,11 +13,19 @@ e publicação, consulte a [janela oficial A6](docs/a6-auto-deploy.md) e o
 imagens oficiais, homologação, recuperação e arquivos históricos.
 **Não use o Compose padrão ou o Compose legado de produção para atualizar o A6.**
 
-O [serviço Pokémon HTTP extraído](pokemon-service/README.md) está preservado
+O [serviço Pokémon HTTP extraído](src/legacy/pokemon-service/README.md) está preservado
 para regressão e recuperação de dados históricos. O [relatório da migração](docs/pokemon-migration-report.md)
 descreve esse caminho anterior com Cassandra. As instruções de instalação,
 execução e persistência abaixo descrevem o **desenvolvimento legado**, não o
 procedimento de deploy da produção atual.
+
+## Código-fonte
+
+As fontes de aplicação JVM, CLJS e CJS do Odisseu estão em `src/clj/`, `src/cljs/`
+e `src/js/`, com testes de negócio em `test/clj/`, `test/cljs/` e `test/js/`. O [mapa de arquitetura](docs/architecture/estrutura-repositorio.md)
+explica a compatibilidade das imagens com os helpers operacionais A6, as três
+interfaces de paths históricos e o serviço legado independente. O layout do Git
+não é autorização nem instrução de deploy.
 
 ## Funcionalidades
 

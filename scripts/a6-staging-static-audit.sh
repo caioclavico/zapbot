@@ -119,7 +119,7 @@ done
 
 # --- Migration chain 025–030 present + listed in installer ---
 MIG_DIR="$ROOT/migrations/pokemon"
-SCHEMA_CLJ="$ROOT/modules/pokemon/infrastructure/pokemon/infrastructure/datomic/schema.clj"
+SCHEMA_CLJ="$ROOT/src/clj/pokemon/infrastructure/datomic/schema.clj"
 MIG_LIST="025-save-slot-metadata.edn
 026-battle-idle.edn
 027-bag-daily.edn

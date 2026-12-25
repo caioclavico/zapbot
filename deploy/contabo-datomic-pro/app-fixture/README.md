@@ -32,9 +32,16 @@ Reprodução local na raiz do repositório (somente memória, Datomic Local):
 clojure -Sdeps '{:aliases {:synthetic-app-test {:extra-paths ["deploy/contabo-datomic-pro/app-fixture"] :main-opts ["-m" "odisseu.staging.application-probe-test"]}}}' -M:synthetic-app-test
 ```
 
-Resultado local: 2 testes / 9 assertions, zero falhas/erros. O namespace de
+Resultado local: 4 testes / 22 assertions, zero falhas/erros. O namespace de
 produção do fixture também carregou no classpath da distribuição Pro oficial,
-sem conexão. Isso não comprova o teste remoto Client-Pro do port real.
+sem conexão. Isso não comprova o teste remoto completo do port real. Na Contabo, o banco
+sintético separado e o Peer responderam, mas a primeira instalação de schema
+foi recusada antes de qualquer escrita. Diagnóstico Client-Pro em leitura
+confirmou que pull inexistente retorna {} (Local retorna nil); os dois checks
+de existência do schema agora exigem a identidade solicitada e recusam formato
+inesperado. O teste adicional usa a implementação Local real com ausência
+representada por {}. O diagnóstico remoto confirmou with-db/with hipotético
+para schema-meta sem mudança de basis; a execução integral ainda é gate.
 
 ## Gate operacional (NÃO executado)
 Após revisão e autorização específica, provisionar somente o banco novo

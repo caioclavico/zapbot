@@ -7,11 +7,15 @@ target/
 .wwebjs_auth_a6_staging/
 .wwebjs_cache/
 data/
+# Do not track live environment files in any directory.
 .env
-.env.staging
-.env.odisseu-core
-.env.a6-staging
-.env.*.local
+.env.*
+# Only the audited, versioned example templates are exceptions.
+!/.env.example
+!/.env.staging.example
+!/.env.odisseu-core.example
+!/.env.a6-staging.example
+!/src/legacy/pokemon-service/.env.example
 *.log
 .nrepl-port
 .clj-kondo/*
@@ -37,5 +41,9 @@ artifacts/**/*.log
 artifacts/**/local-only/
 
 # Catálogo estático de chefes (Fase 12.7) — exception to data/
-!modules/pokemon/domain/pokemon/domain/data/
-!modules/pokemon/domain/pokemon/domain/data/raid_boss_catalog.edn
+!src/clj/pokemon/domain/data/
+!src/clj/pokemon/domain/data/raid_boss_catalog.edn
+
+# Python test/build cache (never source)
+__pycache__/
+*.py[cod]

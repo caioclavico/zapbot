@@ -14,12 +14,12 @@ COPY scripts/patch-whatsapp-media.js ./scripts/patch-whatsapp-media.js
 RUN npm ci
 COPY assets/pokemon-silhouettes/index.json ./assets/pokemon-silhouettes/index.json
 COPY scripts/build-pokemon-local-art.cjs scripts/fetch-pokemon-local-art.sh ./scripts/
-COPY scripts/lib/pokemon-local-art.cjs scripts/lib/pokemon-silhouettes.cjs ./scripts/lib/
+COPY src/js/catalog/pokemon/pokemon-local-art.cjs src/js/catalog/pokemon/pokemon-silhouettes.cjs ./src/js/catalog/pokemon/
 RUN sh scripts/fetch-pokemon-local-art.sh /app/assets/pokemon-silhouettes/index.json /app/pokemon-local-art
 COPY CHANGELOG.md ./
 COPY scripts/lib/odisseu-release-info.cjs ./scripts/lib/odisseu-release-info.cjs
 COPY shadow-cljs.edn ./
-COPY src ./src
+COPY src/cljs ./src/cljs
 RUN npm run build && npm prune --omit=dev
 
 FROM node:22.23.4-bookworm-slim@sha256:aaa4b5baf1ecff3b283486bb1f90405cdda225a3e6f79660d2c559fa510a7292
@@ -63,8 +63,11 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/target/main.js ./target/main.js
 COPY package*.json CHANGELOG.md ./
 COPY assets ./assets
-COPY apps/odisseu-dashboard ./apps/odisseu-dashboard
+COPY src/js ./src/js
 COPY scripts/lib ./scripts/lib
+# The installed supervisor requires the legacy client path; the implementation
+# exists only under src/js. Assert compatibility resolves to the same module.
+RUN node -e 'const fs=require("fs"); const pairs=[["pokemon-jvm-client.cjs","adapters/http/pokemon-jvm-client.cjs"],["pokemon-jvm-media.cjs","presentation/pokemon/pokemon-jvm-media.cjs"],["egg-cards.cjs","presentation/pokemon/egg-cards.cjs"]]; for(const [old,canonical] of pairs) if(require("./scripts/lib/"+old)!==require("./src/js/"+canonical)) process.exit(1); require("./src/js/events/dispatch/fair-dispatcher.cjs"); require("./src/js/dashboard/odisseu-dashboard.cjs"); require("./src/js/presentation/pokemon/pokemon-jvm-present.cjs"); if(!fs.existsSync("src/js/dashboard/web/admin.html")) process.exit(1)'
 COPY scripts/verify-pokemon-silhouettes.cjs ./scripts/verify-pokemon-silhouettes.cjs
 RUN node scripts/verify-pokemon-silhouettes.cjs ./assets/pokemon-silhouettes
 # O drain de produção tem de viajar com a imagem. Falha o build se sumir

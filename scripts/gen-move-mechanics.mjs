@@ -61,8 +61,8 @@ const LIMPAR_ESTAGIOS = new Set(['haze', 'clear-smog']);
 const LIMPAR_VOLATIL = new Set(['rapid-spin', 'mortal-spin']);
 const VENENO_GRAVE = new Set(['toxic', 'toxic-thread', 'poison-fang']);
 
-const names = JSON.parse(fs.readFileSync(path.join(root, 'modules/pokemon/domain/move-names-ptbr.json'), 'utf8'));
-const effects = JSON.parse(fs.readFileSync(path.join(root, 'modules/pokemon/domain/move-effects.json'), 'utf8'));
+const names = JSON.parse(fs.readFileSync(path.join(root, 'src/clj/resources/move-names-ptbr.json'), 'utf8'));
+const effects = JSON.parse(fs.readFileSync(path.join(root, 'src/clj/resources/move-effects.json'), 'utf8'));
 const moves = readCsv('moves.csv');
 const metaRows = readCsv('move_meta.csv');
 const statRows = readCsv('move_meta_stat_changes.csv');
@@ -241,8 +241,8 @@ for (const slug of Object.keys(names)) {
 
 const json = JSON.stringify(mechanics);
 const targets = [
-  path.join(root, 'modules/pokemon/domain/move-mechanics.json'),
-  path.join(root, 'scripts/lib/move-mechanics.json')
+  path.join(root, 'src/clj/resources/move-mechanics.json'),
+  path.join(root, 'src/js/catalog/pokemon/move-mechanics.json')
 ];
 for (const t of targets) fs.writeFileSync(t, json);
 
@@ -293,8 +293,8 @@ const conhecidoCoberto = (texto, mec, fx) => {
 };
 
 const auditPaths = [
-  path.join(root, 'modules/pokemon/domain/move-effect-audit.json'),
-  path.join(root, 'scripts/lib/move-effect-audit.json')
+  path.join(root, 'src/clj/resources/move-effect-audit.json'),
+  path.join(root, 'src/js/catalog/pokemon/move-effect-audit.json')
 ];
 const audit = JSON.parse(fs.readFileSync(auditPaths[0], 'utf8'));
 const counts = {};

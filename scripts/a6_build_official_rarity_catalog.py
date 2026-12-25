@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "modules/pokemon/domain/pokemon/domain/data/official_rarity_catalog.edn"
+OUT = ROOT / "src/clj/pokemon/domain/data/official_rarity_catalog.edn"
 TOTAL = 1025
 CSV_BASE = "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv"
 CATALOG_VERSION = "official-rarity-catalog-v1"

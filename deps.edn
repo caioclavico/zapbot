@@ -1,15 +1,4 @@
-{:paths ["apps/odisseu/src"
-         "shared/persistence/src"
-         "shared/config/src"
-         "shared/observability/src"
-         "modules/pokemon/domain"
-         "modules/pokemon/application"
-         "modules/pokemon/infrastructure"
-         "modules/pokemon/tests"
-         "modules/platform/domain"
-         "modules/platform/application"
-         "modules/platform/infrastructure"
-         "modules/platform/tests"]
+{:paths ["src/clj" "src/clj/resources" "test/clj"]
 
  ;; Host canônico do Maven Central, usado também no CI.
  :mvn/repos {"central" {:url "https://repo.maven.apache.org/maven2/"}}

@@ -15,7 +15,7 @@ const W = 1080;
 const H = 1080;
 const OUT_DIRS = [
   path.join(__dirname, '..', 'assets'),
-  path.join(__dirname, '..', 'pokemon-service', 'assets')
+  path.join(__dirname, '..', 'src/legacy/pokemon-service', 'assets')
 ];
 
 function eggSvg() {

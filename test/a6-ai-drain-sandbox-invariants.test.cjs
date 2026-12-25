@@ -28,7 +28,7 @@ test('drain de produção está presente e idêntico ao da imagem ativa', () => 
 });
 
 test('o runtime não volta a desligar o sandbox do Chromium', () => {
-  const core = fs.readFileSync(path.join(root, 'src/zapbot/core.cljs'), 'utf8');
+  const core = fs.readFileSync(path.join(root, 'src/cljs/zapbot/core.cljs'), 'utf8');
   const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
   assert.equal(core.includes('--no-sandbox'), false);
   assert.equal(core.includes('--disable-setuid-sandbox'), false);

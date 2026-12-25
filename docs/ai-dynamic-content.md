@@ -85,7 +85,7 @@ Produção consultada só para leitura. Container de produção não foi recriad
 - Ligação já presente em `03a3dc7` foi mantida e completada com os hunks de encerramento em `core.cljs`, `parar!` em `lembretes.cljs` e `close!` em `platform_jvm.cljs`. `pokemon_http.cljs` já referenciava o gate nessa base e não foi reescrito.
 - `!piada [assunto]` e `!curiosidade [assunto]` passam por `zapbot.conteudo-dinamico`, com histórico em `/app/data/ai-content-history.json`. Gemini/Groq e o status de boot existente foram preservados; entrou `gerar-texto-detalhado`.
 - Puppeteer ficou só com `--disable-quic` e `--disable-features=Quic`, mais as flags opcionais de GPU/baixo recurso. O teste `core_test.cljs` acompanha essa lista.
-- Compose de exemplo com `user: "1000:1000"`, `cap_drop: [ALL]`, `no-new-privileges` e o seccomp: `docker-compose.yml`, o serviço `odisseu-node` de `docker-compose.odisseu-core.yml` e `docker-compose.release-a6-cutover.example.yml`. `docker-compose.production.yml` não foi editado.
+- Compose de exemplo com `user: "1000:1000"`, `cap_drop: [ALL]`, `no-new-privileges` e o seccomp: `docker-compose.yml`, o serviço `odisseu-node` de `docker-compose.odisseu-core.yml` e [modelo histórico de corte A6](../archive/docker/a6-cutover-overlay.yml.txt). `docker-compose.production.yml` não foi editado.
 
 ## Testes
 

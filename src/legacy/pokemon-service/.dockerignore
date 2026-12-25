@@ -1,0 +1,11 @@
+node_modules
+.shadow-cljs
+target
+.git
+# Environment files are not needed in the image build context.
+.env
+.env.*
+**/.env
+**/.env.*
+data
+*.log

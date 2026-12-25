@@ -43,3 +43,5 @@ Na rajada a FIFO chegou a 160 outstanding, 8 ativos; piloto 12 outstanding, 2 at
 - Expandir o outbox Datomic durável e os contratos de evento pós-commit; ordenar consumidores, preservar receipt/fence e confirmação de entrega. Separar workers de mídia e lookup somente após essa prova.
 - Expor métricas agregadas do `snapshot` (aceitos, recusas, idade, profundidade, latência), sem IDs/PII nem duplicar a telemetria de transporte. Nesta versão snapshot é diagnóstico local do piloto/teste, não publicado como novo indicador de produção.
 - Testar rollback da flag via drain/restart controlado com cliente de teste e conta/grupos explícitos, CI verde, provar que a manutenção bloqueia novas operações e espera aceitas. No presente PR não foi realizado esse teste operacional nem deploy. Flag não é alterada na VM. Kafka continua opcional futuro, sem novo broker/cache.
+
+**Atualização de paths:** os namespaces JVM/CLJS foram transferidos para a raiz `src/` no refactor documentado em [estrutura-repositorio.md](estrutura-repositorio.md). Os paths anteriores neste ADR são históricos; a decisão sobre eventos e manutenção continua válida.

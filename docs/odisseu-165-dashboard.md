@@ -64,8 +64,7 @@ reconstitui períodos anteriores à ativação.
 
 ## Homologação e migração
 
-Use `deploy/dashboard/compose.staging.example.yml` em **ambiente separado** e em conjunto
-com o processo oficial de laboratório. Antes de subir, valide nomes, imagem por digest,
+O [modelo histórico de overlay do dashboard](../archive/docker/dashboard-staging-overlay.yml.txt) foi arquivado em formato de referência, sem alteração dos bytes. Para reproduzir o laboratório antigo, recupere o arquivo no caminho original `deploy/dashboard/compose.staging.example.yml` em um checkout isolado e autorizado; não é a receita para o novo Contabo. Use **ambiente separado** em conjunto com o processo oficial de laboratório. Antes de subir, valide nomes, imagem por digest,
 volumes e mounts de staging, sem reaproveitar diretório de sessão WhatsApp live. Não
 aplique este overlay na VM produtiva. Na promoção, incorpore as opções ao processo oficial
 com hold, backup quiescente, restore auditado, homologação e rollback. Nunca altere o

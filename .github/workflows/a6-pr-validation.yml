@@ -66,21 +66,21 @@ jobs:
       - name: Retrospectiva (importador offline e separação por ano)
         run: python3 -B scripts/test-importar-retrospectiva.py
       - name: Hotfix PI / raid isolation (present + scoped routing)
-        run: node --test test/pokemon-hotfix-pi-raid-isolation.test.cjs test/pokemon-hotfix-potion-http-contract.test.cjs
+        run: node --test test/js/pokemon-hotfix-pi-raid-isolation.test.cjs test/js/pokemon-hotfix-potion-http-contract.test.cjs
       - name: Unificação multigrupo A6 (emoji, descrições, PNG 960x540)
         run: npm run test:multigroup-a6
       - name: Identificação e permissões de admin no WhatsApp
-        run: node --test test/odisseu-group-admin.test.cjs
+        run: node --test test/js/odisseu-group-admin.test.cjs
       - name: Precisão e apresentação de combate
-        run: node --test test/pokemon-jvm-move-accuracy.test.cjs test/pokemon-jvm-battle-ui.test.cjs test/pokemon-jvm-present.test.cjs test/pokemon-item-eligibility.test.cjs test/pokemon-jvm-raid.test.cjs test/pokemon-local-art.test.cjs test/pokemon-sprite-cache.test.cjs test/pokemon-jvm-media-security.test.cjs test/pokemon-silhouettes.test.cjs test/pokemon-a6-sprite-placeholder.test.cjs
+        run: node --test test/js/pokemon-jvm-move-accuracy.test.cjs test/js/pokemon-jvm-battle-ui.test.cjs test/js/pokemon-jvm-present.test.cjs test/js/pokemon-item-eligibility.test.cjs test/js/pokemon-jvm-raid.test.cjs test/js/pokemon-local-art.test.cjs test/js/pokemon-sprite-cache.test.cjs test/js/pokemon-jvm-media-security.test.cjs test/js/pokemon-silhouettes.test.cjs test/js/pokemon-a6-sprite-placeholder.test.cjs
       - name: Cartão e seleção de personagem do treinador
-        run: node --test test/pokemon-trainer-character.test.cjs test/pokemon-trainer-character-menu.test.cjs
+        run: node --test test/js/pokemon-trainer-character.test.cjs test/js/pokemon-trainer-character-menu.test.cjs
       - name: Loja compacta e detalhes de itens
-        run: node --test test/pokemon-jvm-shop.test.cjs test/pokemon-a6-ux-help-coins.test.cjs
+        run: node --test test/js/pokemon-jvm-shop.test.cjs test/js/pokemon-a6-ux-help-coins.test.cjs
       - name: Progressive XP v3 — presenter/compatibilidade
-        run: node --test test/pokemon-a6-progressive-xp-v3.test.cjs
+        run: node --test test/js/pokemon-a6-progressive-xp-v3.test.cjs
       - name: PNG de chocagem e entrega automática
-        run: node --test test/pokemon-jvm-hatch-card.test.cjs test/pokemon-jvm-auto-hatch-delivery.test.cjs test/pokemon-jvm-egg-cards.test.cjs test/pokemon-jvm-joy-eggs.test.cjs
+        run: node --test test/js/pokemon-jvm-hatch-card.test.cjs test/js/pokemon-jvm-auto-hatch-delivery.test.cjs test/js/pokemon-jvm-egg-cards.test.cjs test/js/pokemon-jvm-joy-eggs.test.cjs
       - run: npm run test:http
       - run: npm run build
 
@@ -128,6 +128,8 @@ jobs:
             scripts/a6-hold-recovery.sh scripts/a6-provision-admin.sh docker/jvm-storage-entrypoint.sh
           python3 scripts/check-container-inventory.py
           python3 scripts/test-ci-changes.py
+          python3 scripts/test-source-layout.py
+          python3 scripts/test-env-ignore.py
           python3 scripts/test-ci-ssh.py
           python3 scripts/test-production-deploy-hold.py
           python3 scripts/test-a6-delivery.py

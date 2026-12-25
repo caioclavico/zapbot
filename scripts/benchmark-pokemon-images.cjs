@@ -41,7 +41,7 @@ async function formats(file) {
 async function main() {
   if(process.argv[2]==='--worker') { console.log(JSON.stringify(await worker(path.resolve(process.argv[3])))); return; }
   if(process.argv[2]==='--formats') { console.log(JSON.stringify(await formats(path.resolve(process.argv[3])))); return; }
-  const after=path.join(root,'pokemon-service/target/benchmark.cjs');
+  const after=path.join(root,'src/legacy/pokemon-service/target/benchmark.cjs');
   const before=process.argv[2]==='--before' && process.argv[3] ? path.resolve(process.argv[3]) : null;
   const report={environment:{node:process.version,platform:process.platform,arch:process.arch,sharp:sharp.versions.sharp},
     method:'Same real renderers and local 475px SVG artwork; separate processes; cold once, 3 warmups + 20 samples; no network/DB/WhatsApp'};

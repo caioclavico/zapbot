@@ -1,0 +1,58 @@
+name: Layout de fontes JVM (dev, sem deploy)
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'src/clj/**'
+      - 'test/clj/**'
+      - 'deps.edn'
+      - 'Dockerfile.jvm'
+      - 'scripts/test-source-layout.py'
+      - 'scripts/test-env-ignore.py'
+      - '.gitignore'
+      - '.dockerignore'
+      - 'src/legacy/pokemon-service/.dockerignore'
+      - '.github/workflows/source-layout-jvm.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'src/clj/**'
+      - 'test/clj/**'
+      - 'deps.edn'
+      - 'Dockerfile.jvm'
+      - 'scripts/test-source-layout.py'
+      - 'scripts/test-env-ignore.py'
+      - '.gitignore'
+      - '.dockerignore'
+      - 'src/legacy/pokemon-service/.dockerignore'
+      - '.github/workflows/source-layout-jvm.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  source-layout:
+    name: Imagem JVM AMD64 e ABI do kit A6 (somente fixture)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Provar layout e inventário estático
+        run: python3 scripts/test-source-layout.py
+      - name: Verificar exclusão de env em contextos Docker sintéticos
+        run: python3 scripts/test-env-ignore.py --docker
+      - name: Construir JVM local, sem publicação
+        run: docker build --platform linux/amd64 -f Dockerfile.jvm -t odisseu-layout-proof:ci .
+      - name: Verificar arquivo A6 e classpath real da imagem
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=$(sha256sum src/clj/pokemon/infrastructure/datomic/xp_reconciliation.clj | cut -d' ' -f1)
+          actual=$(docker run --rm --network=none --entrypoint sha256sum odisseu-layout-proof:ci /app/modules/pokemon/infrastructure/pokemon/infrastructure/datomic/xp_reconciliation.clj | cut -d' ' -f1)
+          test "$expected" = "$actual"
+          docker run --rm --network=none --entrypoint clojure odisseu-layout-proof:ci -M -e '(require (quote odisseu.bridge.http-server) (quote odisseu.platform.infrastructure.datomic.store) (quote pokemon.recovery) (quote pokemon.domain.move-effects) (quote pokemon.tests.xp-equivalence-test)) (assert (clojure.java.io/resource "move-mechanics.json")) (assert (clojure.java.io/resource "pokemon/tests/fixtures/legacy_xp.edn")) (println "SOURCE_LAYOUT_IMAGE_ABI_OK") (shutdown-agents)'
+      - name: Smoke Datomic local descartável da imagem
+        run: docker run --rm --network=none --entrypoint clojure odisseu-layout-proof:ci -M:smoke-datomic

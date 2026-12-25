@@ -7,7 +7,7 @@
  * Uso: node scripts/test-pokemon-jvm-contract.cjs
  */
 const { spawn } = require('node:child_process');
-const { createClient } = require('./lib/pokemon-jvm-client.cjs');
+const { createClient } = require('../src/js/adapters/http/pokemon-jvm-client.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 

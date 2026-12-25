@@ -5,6 +5,10 @@ target
 .wwebjs_cache
 data
 .git
+# Environment files are not needed in the image build context.
 .env
+.env.*
+**/.env
+**/.env.*
 *.log
 npm-debug.log*

@@ -82,7 +82,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('csv',type=Path)
     parser.add_argument('revision')
-    parser.add_argument('--out',type=Path,default=Path(__file__).parent/'lib/pokemon-catalog-v1.json')
+    parser.add_argument('--out',type=Path,default=Path(__file__).resolve().parents[1]/'src/js/catalog/pokemon/pokemon-catalog-v1.json')
     args=parser.parse_args()
     data=build(args.csv,args.revision)
     args.out.write_text(json.dumps(data,ensure_ascii=False,separators=(',',':'))+'\n',encoding='utf-8')

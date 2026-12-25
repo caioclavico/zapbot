@@ -28,4 +28,4 @@ echo "==> M7.7 JVM smoke (sem Cassandra)"
 echo "==> shadow-cljs compile app"
 npx shadow-cljs compile app
 
-echo "==> M7.7 OK (prova Node de Client: ver test/zapbot/armazenamento_test.cljs)"
+echo "==> M7.7 OK (prova Node de Client: ver test/cljs/zapbot/armazenamento_test.cljs)"

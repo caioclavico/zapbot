@@ -8,26 +8,30 @@ on:
     paths:
       - 'modules/pokemon/**'
       - 'shared/persistence/**'
+      - 'src/clj/**'
+      - 'test/clj/**'
       - 'deps.edn'
       - 'migrations/pokemon/**'
-      - 'scripts/lib/pokemon-raid-pending-capture.cjs'
+      - 'src/js/application/pokemon/pokemon-raid-pending-capture.cjs'
       - 'scripts/build-raid-capture-base-stats.py'
-      - 'scripts/lib/pokemon-catalog-v1.json'
-      - 'src/zapbot/pokemon/whatsapp/adapter.cljs'
-      - 'test/pokemon-raid-short-reference.test.cjs'
+      - 'src/js/catalog/pokemon/pokemon-catalog-v1.json'
+      - 'src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'
+      - 'test/js/pokemon-raid-short-reference.test.cjs'
       - '.github/workflows/pokemon-competitive-pvp-ci.yml'
   push:
     branches: [dev]
     paths:
       - 'modules/pokemon/**'
       - 'shared/persistence/**'
+      - 'src/clj/**'
+      - 'test/clj/**'
       - 'deps.edn'
       - 'migrations/pokemon/**'
-      - 'scripts/lib/pokemon-raid-pending-capture.cjs'
+      - 'src/js/application/pokemon/pokemon-raid-pending-capture.cjs'
       - 'scripts/build-raid-capture-base-stats.py'
-      - 'scripts/lib/pokemon-catalog-v1.json'
-      - 'src/zapbot/pokemon/whatsapp/adapter.cljs'
-      - 'test/pokemon-raid-short-reference.test.cjs'
+      - 'src/js/catalog/pokemon/pokemon-catalog-v1.json'
+      - 'src/cljs/zapbot/pokemon/whatsapp/adapter.cljs'
+      - 'test/js/pokemon-raid-short-reference.test.cjs'
       - '.github/workflows/pokemon-competitive-pvp-ci.yml'
 
 permissions:
@@ -73,7 +77,7 @@ jobs:
           node-version: '22'
 
       - name: Seletor curto contextual de captura
-        run: node --test test/pokemon-raid-short-reference.test.cjs
+        run: node --test test/js/pokemon-raid-short-reference.test.cjs
 
       - name: Instalar Clojure CLI 1.12.6.1673
         shell: bash
