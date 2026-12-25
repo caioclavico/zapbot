@@ -62,10 +62,20 @@
   "Creates a gate. A persisted draining/quiescent/frozen state survives JVM restart.
    In-memory counters reset on restart — quiescence after crash requires a fresh
    enter/freeze cycle and receipt/journal reconciliation, never a presumed zero."
-  [dir]
-  (when-not (and (string? dir) (not (str/blank? dir)))
-    (throw (ex-info "maintenance_dir_required" {})))
-  {:dir dir
+  ([dir] (create dir nil))
+  ([dir admission-guard] (create dir admission-guard nil))
+  ([dir admission-guard resume-admission-guard]
+   (when-not (and (string? dir) (not (str/blank? dir)))
+     (throw (ex-info "maintenance_dir_required" {})))
+   (when-not (or (nil? admission-guard) (fn? admission-guard))
+     (throw (ex-info "invalid_admission_guard" {})))
+   (when-not (or (nil? resume-admission-guard)
+                 (and admission-guard (fn? resume-admission-guard)))
+     (throw (ex-info "invalid_resume_admission_guard" {})))
+   {:dir dir
+   :admission-guard admission-guard
+   :resume-admission-guard resume-admission-guard
+   :admission-revoked (atom false)
    :lock (Object.)
    :state (atom (load-state dir))
    :active-writes (atom 0)
@@ -76,7 +86,32 @@
    :rejected-writes (atom 0)
    :admitted-reads (atom 0)
    :completed-reads (atom 0)
-   :rejected-reads (atom 0)})
+   :rejected-reads (atom 0)}))
+
+(defn- admission-valid?
+  "Only the opt-in bridge uses the trusted, non-blocking physical-lease
+   observation. A single false or exception latches closed for this JVM.
+   This never substitutes for externally fencing old in-flight writers."
+  [gate]
+  (if-let [guard (:admission-guard gate)]
+    (if @(:admission-revoked gate)
+      false
+      (if (try (true? (guard)) (catch Throwable _ false))
+        true
+        (do (reset! (:admission-revoked gate) true) false)))
+    true))
+
+(defn revoke-admission!
+  "Permanently close the opt-in physical admission guard for this JVM.
+   Does not complete or release any existing request or physical lease."
+  [gate]
+  (when-not (:admission-guard gate)
+    (throw (ex-info "physical_admission_guard_required" {})))
+  ;; Publish intent immediately even if a concurrent resume currently holds
+  ;; the gate lock while verifying read-only prerequisites. The lock barrier
+  ;; then waits for already-admitted operations to be accounted for.
+  (reset! (:admission-revoked gate) true)
+  (locking (:lock gate) true))
 
 (defn- accounting [gate]
   {:active-writes @(:active-writes gate)
@@ -93,7 +128,11 @@
 
 (defn status [gate]
   (locking (:lock gate)
-    (merge @(:state gate) (accounting gate))))
+    (let [result (merge @(:state gate) (accounting gate))]
+      (if (:admission-guard gate)
+        (assoc result :physical-admission-valid? (admission-valid? gate)
+                      :physical-admission-revoked? @(:admission-revoked gate))
+        result))))
 
 (defn mutation-request?
   "Fail-closed classifier: unknown methods/paths are treated as mutations."
@@ -147,7 +186,7 @@
    so enter! cannot race past an in-flight admission."
   [gate]
   (locking (:lock gate)
-    (if (= :open (:phase @(:state gate)))
+    (if (and (= :open (:phase @(:state gate))) (admission-valid? gate))
       (do (swap! (:admitted-writes gate) inc)
           (swap! (:active-writes gate) inc)
           true)
@@ -159,7 +198,7 @@
   [gate]
   (locking (:lock gate)
     (let [phase (:phase @(:state gate))]
-      (if (contains? #{:open :draining :quiescent} phase)
+      (if (and (contains? #{:open :draining :quiescent} phase) (admission-valid? gate))
         (do (swap! (:admitted-reads gate) inc)
             (swap! (:active-reads gate) inc)
             true)
@@ -210,7 +249,8 @@
 
 (defn writes-allowed?
   [gate]
-  (= :open (:phase (status gate))))
+  (locking (:lock gate)
+    (and (= :open (:phase @(:state gate))) (admission-valid? gate))))
 
 (defn ticks-allowed?
   "New scheduler ticks only while open. In-flight admitted ticks may finish."
@@ -280,7 +320,8 @@
           reads @(:active-reads gate)]
       (when-not (and (= :frozen phase)
                      (zero? writes)
-                     (zero? reads))
+                     (zero? reads)
+                     (admission-valid? gate))
         (throw (ex-info "maintenance_thaw_requires_frozen"
                         {:phase phase
                          :active-writes writes
@@ -294,7 +335,9 @@
 
 (defn resume!
   "Reopen only from quiescent or frozen with zero in-flight writes.
-   An optional trusted in-process check runs under the gate lock before opening."
+   An optional trusted in-process check runs under the gate lock before opening.
+   A guarded runtime may seal that check's returned witness with an additional
+   exact final observation; a monotonic but different witness is not admission."
   ([gate] (resume! gate nil))
   ([gate before-resume!]
    (locking (:lock gate)
@@ -303,8 +346,24 @@
        (when-not (and (contains? #{:quiescent :frozen} phase) (zero? active))
          (throw (ex-info "maintenance_resume_requires_quiescence"
                          {:phase phase :active-requests active :active-writes active})))
-       (when before-resume! (before-resume!))
-       (let [next (persist! (:dir gate)
-                            {:phase :open :resumed-at (now-iso)})]
-         (reset! (:state gate) next)
-         next)))))
+       (when (:admission-guard gate)
+         (when-not (and (zero? @(:active-reads gate)) (admission-valid? gate))
+           (throw (ex-info "physical_admission_refused" {}))))
+       (let [seal (when before-resume! (before-resume!))]
+         (if-let [resume-guard (:resume-admission-guard gate)]
+           ;; The runtime's trusted seal checker makes the final observation.
+           ;; Do not call the ordinary monotonic guard again: a newer basis
+           ;; would bypass the exact schema/receipt inspection just completed.
+           ;; An observed newer valid witness may be re-inspected on retry;
+           ;; an actual revoked lease remains latched by the runtime guard.
+           (when-not (and (some? seal)
+                          (not @(:admission-revoked gate))
+                          (try (true? (resume-guard seal)) (catch Throwable _ false))
+                          (not @(:admission-revoked gate)))
+             (throw (ex-info "physical_resume_admission_refused" {})))
+           (when-not (admission-valid? gate)
+             (throw (ex-info "physical_admission_refused" {}))))
+         (let [next (persist! (:dir gate)
+                              {:phase :open :resumed-at (now-iso)})]
+           (reset! (:state gate) next)
+           next))))))

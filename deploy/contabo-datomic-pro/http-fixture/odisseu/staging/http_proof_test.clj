@@ -10,7 +10,7 @@
     (d/create-database c {:db-name "pokemon"})
     (d/create-database c {:db-name "platform"})
     [c (d/connect c {:db-name "pokemon"}) (d/connect c {:db-name "platform"})]))
-(defn- tmp-dir [] (.toFile (Files/createTempDirectory "pro-http-proof-" (make-array java.nio.file.attribute.FileAttribute 0))))
+(defn- tmp-dir [] (.getCanonicalFile (.toFile (Files/createTempDirectory "pro-http-proof-" (make-array java.nio.file.attribute.FileAttribute 0)))))
 (deftest actual-bridge-node-synthetic-restart
   (let [[c pconn platconn] (fresh) dir (tmp-dir)
         token (io/file dir "token") maint (io/file dir "maintenance")]
