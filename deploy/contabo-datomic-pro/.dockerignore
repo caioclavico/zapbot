@@ -1,0 +1,7 @@
+**
+!.build/
+!.build/datomic-pro-1.0.7745/
+!.build/datomic-pro-1.0.7745/**
+!runtime/
+!runtime/**
+!Dockerfile
