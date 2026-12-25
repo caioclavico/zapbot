@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import json
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -352,9 +353,10 @@ class ApplyHost:
         _result_shape(result,expected)
         claim=self.book.read(WRITE_STARTED)
         _check_write_claim(claim,self.intent,expected,binding)
+        stage_hash=_staged_receipt_hash(self.book,claim,result)
         need(self.cold() and self.book.read(RESULT) is None,"repair_apply_result_refused")
         self.book.seal(RESULT,{"kind":"a6-repair-apply-result-v1","window":self.intent["window"],
-            "writeClaimSha256":digest(claim),"binding":binding,"aggregate":result,**NO_AUTHORITY})
+            "writeClaimSha256":digest(claim),"stagedReceiptSha256":stage_hash,"binding":binding,"aggregate":result,**NO_AUTHORITY})
         _outcome(self.book,self.intent)
 
     def recover(self,generation):
@@ -574,10 +576,32 @@ def _check_write_claim(claim,intent,expected,binding):
         **NO_AUTHORITY},"repair_apply_write_claim_unverified")
 
 
+def _staged_receipt_hash(book,claim,aggregate):
+    """Historical root receipt, not a current Docker or kernel observation."""
+    from a6_repair_apply_executor import STAGED_RECORD,_proof_bytes
+    staged=book.read(STAGED_RECORD)
+    if staged is None:
+        need(aggregate["status"]=="NO_WRITE_VERIFIED","repair_apply_staged_receipt_missing")
+        return None
+    need(type(staged) is dict
+         and type(staged.get("containerId")) is str and HEX.fullmatch(staged["containerId"])
+         and type(staged.get("containerDefinitionSha256")) is str and HEX.fullmatch(staged["containerDefinitionSha256"])
+         and type(staged.get("bootId")) is str
+         and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",staged["bootId"])
+         and all(staged.get(k) is False for k in NO_AUTHORITY)
+         and staged=={"kind":"a6-repair-apply-writer-created-v1","writeClaimSha256":digest(claim),
+                      "containerId":staged["containerId"],"containerDefinitionSha256":staged["containerDefinitionSha256"],
+                      "bootId":staged["bootId"],
+                      "proofSha256":hashlib.sha256(_proof_bytes(staged["bootId"],staged["containerId"])).hexdigest(),
+                      **NO_AUTHORITY},"repair_apply_staged_receipt_invalid")
+    return digest(staged)
+
+
 def _outcome(book,intent):
     claim=book.read(WRITE_STARTED);result=book.read(RESULT)
     if claim is None:
-        need(result is None and book.read(RECOVERY_STARTED) is None,"repair_apply_unbound_result")
+        from a6_repair_apply_executor import STAGED_RECORD
+        need(result is None and book.read(RECOVERY_STARTED) is None and book.read(STAGED_RECORD) is None,"repair_apply_unbound_result")
         return None
     # An attempted writer, even with CLI error, may have committed. A positive
     # exact outcome proof is indispensable before reopen or any new seal.
@@ -588,8 +612,9 @@ def _outcome(book,intent):
     binding=_binding(intent,physical,fresh)
     _check_write_claim(claim,intent,expected,binding)
     aggregate=_result_shape(result["aggregate"],expected)
+    stage_hash=_staged_receipt_hash(book,claim,aggregate)
     need(result=={"kind":"a6-repair-apply-result-v1","window":intent["window"],
-         "writeClaimSha256":digest(claim),"binding":binding,"aggregate":aggregate,**NO_AUTHORITY},
+         "writeClaimSha256":digest(claim),"stagedReceiptSha256":stage_hash,"binding":binding,"aggregate":aggregate,**NO_AUTHORITY},
          "repair_apply_result_unverified")
     if aggregate["status"]=="NO_WRITE_VERIFIED":
         need(book.read(RECOVERY_STARTED)=={"kind":"a6-repair-apply-recovery-v1",

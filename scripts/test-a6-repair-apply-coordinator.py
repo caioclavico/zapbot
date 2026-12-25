@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from functools import partial
 import os
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -64,11 +65,17 @@ class CoordinatorTests(unittest.TestCase):
         self.fresh=a._fresh_record(self.intent,self.physical,self.aggregate)
         self.binding=a._binding(self.intent,self.physical,self.fresh)
 
-    def write_claim(self):
+    def write_claim(self,staged=True):
         self.book.seal(a.WRITE_STARTED,{"kind":"a6-repair-apply-write-started-v1",
             "window":self.window,"expected":self.aggregate,"binding":self.binding,"imageDigest":x.IMAGE,
             "generation":self.generation.name,"codeSha256":dict(x.CODE),
             "containerName":x.writer_name(self.window),**a.NO_AUTHORITY})
+
+        if staged:
+            claim=self.book.read(a.WRITE_STARTED);boot="12345678-abcd-abcd-abcd-123456789abc";cid="9"*64
+            self.book.seal(x.STAGED_RECORD,{"kind":"a6-repair-apply-writer-created-v1","writeClaimSha256":digest(claim),
+                "containerId":cid,"containerDefinitionSha256":"f"*64,"bootId":boot,
+                "proofSha256":hashlib.sha256(x._proof_bytes(boot,cid)).hexdigest(),**a.NO_AUTHORITY})
 
     def perform(self,derive,apply):
         with patch.object(self.host,"drain"),patch.object(self.host,"cold",return_value=True), \
@@ -192,6 +199,27 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(proof["aggregate"],self.applied)
         self.assertTrue(all(proof[k] is False for k in a.NO_AUTHORITY))
 
+    def test_applied_requires_exact_staged_receipt_and_binds_history(self):
+        self.book.seal(a.FRESH,self.fresh);self.write_claim(staged=False)
+        with patch.object(self.host,"cold",return_value=True):
+            with self.assertRaises(ValueError):self.host._seal_result(self.applied,self.aggregate,self.binding)
+        self.assertIsNone(self.book.read(a.RESULT))
+        self.write_claim()
+        staged=self.book.read(x.STAGED_RECORD)
+        for key,value in (("writeClaimSha256","0"*64),("proofSha256","0"*64),("bootId","invalid"),
+                          ("containerDefinitionSha256","bad"),("releaseAuthority",0)):
+            (self.dest/x.STAGED_RECORD).unlink()
+            self.book.seal(x.STAGED_RECORD,{**staged,key:value})
+            with patch.object(self.host,"cold",return_value=True),self.assertRaises(ValueError):
+                self.host._seal_result(self.applied,self.aggregate,self.binding)
+            self.assertIsNone(self.book.read(a.RESULT))
+        (self.dest/x.STAGED_RECORD).unlink();self.book.seal(x.STAGED_RECORD,staged)
+        with patch.object(self.host,"cold",return_value=True):self.host._seal_result(self.applied,self.aggregate,self.binding)
+        self.assertEqual(a._outcome(self.book,self.intent)["stagedReceiptSha256"],digest(staged))
+        (self.dest/x.STAGED_RECORD).unlink()
+        self.book.seal(x.STAGED_RECORD,{**staged,"containerDefinitionSha256":"e"*64})
+        with self.assertRaises(ValueError):a._outcome(self.book,self.intent)
+
     def test_mismatched_writer_result_never_reopens(self):
         def wrong(*args,**kwargs):
             self.write_claim();return {**self.applied,"beforeHistoryDatomsSha256":"0"*64}
@@ -201,7 +229,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertIsNone(self.book.read(a.RESULT))
 
     def test_recovery_verifies_no_write_without_repeating(self):
-        self.book.seal(a.FRESH,self.fresh);self.write_claim()
+        self.book.seal(a.FRESH,self.fresh);self.write_claim(staged=False)
         no_write={**self.aggregate,"status":"NO_WRITE_VERIFIED"}
         with patch.object(self.host,"cold",return_value=True),patch.object(x,"writer_absent",return_value=True), \
              patch.object(x,"verify_after",return_value=no_write) as inspect,patch.object(x,"apply") as apply, \
