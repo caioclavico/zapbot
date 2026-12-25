@@ -71,6 +71,24 @@ class ParserTests(unittest.TestCase):
             self.assertNotIn("PRIVATE DATA",str(caught.exception))
         with self.assertRaises(ValueError):ex._result(encoded({"status":"UNPROVEN","stage":"connection"}),"apply",DERIVE)
 
+    def test_guard_probe_command_only_disjoint_readonly_fixture(self):
+        path=Path("/fixture/"+ex.DATOMIC_VOLUME+"-synthetic")
+        cmd=ex._probe_command("odisseu-a6-repair-guard-probe-fixture",path,Path("/fixture/proof"))
+        self.assertEqual(cmd[:2],["docker","create"])
+        self.assertIn("--cgroupns=host",cmd)
+        self.assertIn("--mount=type=bind,src="+str(path)+",dst=/data/datomic-local,readonly",cmd)
+        self.assertIn("--mount=type=bind,src=/fixture/proof,dst=/run/odisseu-exclusive/proof,readonly",cmd)
+        self.assertEqual(len([x for x in cmd if x.startswith("--mount=")]),2)
+        self.assertNotIn("type=volume", " ".join(cmd))
+        self.assertNotIn("persistence/client", " ".join(cmd))
+        self.assertIn("guard/assert-external!", " ".join(cmd))
+        self.assertIn("--network=none",cmd)
+        self.assertIn("--cap-drop=ALL",cmd)
+        raw=ex._proof_bytes("12345678-1234-1234-1234-123456789abc","a"*64)
+        self.assertIn(b":other-writers 0",raw)
+        self.assertIn(b":exclusive true",raw)
+        self.assertIn(b":container-id \""+b"a"*64+b"\"",raw)
+
     def test_commands_exact_mount_and_constraints(self):
         name=ex.writer_name("repair-apply-0241-fixture")
         cmd=ex._command(name,Path("/fixture-admin/code"),"apply",expected=DERIVE,cold=True)
@@ -162,8 +180,10 @@ class Fixtures(unittest.TestCase):
         self.stack.enter_context(patch.object(ex.physical,"_mountinfo",return_value="fixture"))
         self.stack.enter_context(patch.object(ex.physical,"_no_nested_mounts"))
         self.run=self.stack.enter_context(patch.object(ex,"_run"))
-        self.stable=lambda:True
-        self.prewrite=lambda:True
+        self.stable=lambda *args:True
+        self.prewrite=lambda *args:True
+        self.stack.enter_context(patch.object(ex,"verify_guard_probe",return_value=True))
+        self.staged=self.stack.enter_context(patch.object(ex,"StagedWriter"))
 
     def test_apply_claim_before_single_start_and_no_repeat(self):
         def observe_launch(cmd,timeout):
@@ -173,8 +193,13 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(claim["expected"],DERIVE)
             self.assertEqual(claim["containerName"],ex.writer_name(self.window))
             self.assertTrue(all(claim[k] is False for k in ex.NO_AUTHORITY))
-            self.assertIn("--mount=type=volume,src="+ex.DATOMIC_VOLUME+
-                          ",dst=/data/datomic-local,volume-nocopy",cmd)
+            if cmd[1]=="create":
+                self.assertIn("--mount=type=volume,src="+ex.DATOMIC_VOLUME+
+                              ",dst=/data/datomic-local,volume-nocopy",cmd)
+                self.assertIn("--cgroupns=host",cmd)
+                self.assertEqual(timeout,30)
+                return SimpleNamespace(returncode=0,stdout="9"*64)
+            self.assertEqual(cmd,["docker","start","-a","9"*64])
             self.assertEqual(timeout,240)
             return SimpleNamespace(returncode=0,stdout=encoded(APPLIED))
         self.run.side_effect=observe_launch
@@ -182,6 +207,16 @@ class Fixtures(unittest.TestCase):
         self.assertFalse(any(self.dest.glob("executor-work-*")))
         with self.assertRaises(ValueError):
             ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(self.run.call_count,2)
+
+    def test_invalid_staged_identity_never_starts(self):
+        self.run.return_value=SimpleNamespace(returncode=0,stdout="9"*64)
+        self.staged.return_value.validate.side_effect=ValueError("synthetic")
+        with self.assertRaises(ValueError):ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
+        self.assertEqual(self.run.call_count,1)
+        self.assertEqual(self.run.call_args.args[0][1],"create")
+        self.assertIsNotNone(self.book.read(ex.WRITE_STARTED))
+        with self.assertRaises(ValueError):ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
         self.assertEqual(self.run.call_count,1)
 
     def test_mismatched_binding_refuses_before_claim(self):
@@ -193,15 +228,18 @@ class Fixtures(unittest.TestCase):
 
     def test_prewrite_checks_before_claim_and_before_launch_not_after_actual_write(self):
         calls=[]
-        def prewrite():
+        def prewrite(*args):
             calls.append(True)
             return True
         def writer(cmd,timeout):
-            self.assertEqual(len(calls),3)
+            if cmd[1]=="create":
+                self.assertEqual(len(calls),3)
+                return SimpleNamespace(returncode=0,stdout="9"*64)
+            self.assertEqual(len(calls),4)
             return SimpleNamespace(returncode=0,stdout=encoded(APPLIED))
         self.run.side_effect=writer
         ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=prewrite)
-        self.assertEqual(len(calls),3)
+        self.assertEqual(len(calls),4)
 
     def test_changed_preimage_refuses_before_claim(self):
         with self.assertRaises(ValueError):
@@ -220,12 +258,12 @@ class Fixtures(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_unproven_claim_consumed(self):
-        self.run.return_value=SimpleNamespace(returncode=0,stdout=encoded({"status":"UNPROVEN"}))
+        self.run.side_effect=[SimpleNamespace(returncode=0,stdout="9"*64),SimpleNamespace(returncode=0,stdout=encoded({"status":"UNPROVEN"}))]
         self.assertEqual(ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite),
                          {"status":"UNPROVEN"})
         with self.assertRaises(ValueError):
             ex.apply(self.generation,self.window,DERIVE,self.binding,self.stable,prewrite=self.prewrite)
-        self.assertEqual(self.run.call_count,1)
+        self.assertEqual(self.run.call_count,2)
 
     def test_timeout_and_uncertain_writer_preserve_work_and_no_retry(self):
         def timeout(*args,**kw):
@@ -299,6 +337,39 @@ class Fixtures(unittest.TestCase):
 
 
 class ColdGate(unittest.TestCase):
+    def test_created_writer_config_and_exact_root_proof_mount(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve(strict=True);source=root/"data";source.mkdir()
+            code=root/"code";code.mkdir();proof=root/"proof";proof.touch()
+            name=ex.writer_name("repair-apply-0241-fixture");cid="a"*64
+            command=ex._create_command(name,code,DERIVE,proof)
+            doc={"Id":cid,"Name":"/"+name,"Image":ex.IMAGE,"RestartCount":0,
+                 "State":{"Status":"created","Running":False,"Pid":0,"Restarting":False,"Dead":False,
+                          "OOMKilled":False,"Paused":False,"Error":"","StartedAt":"0001-safe","FinishedAt":"0001-safe"},
+                 "HostConfig":{"RestartPolicy":{"Name":"no"},"Privileged":False,"AutoRemove":True,
+                               "ReadonlyRootfs":True,"CgroupnsMode":"host","NetworkMode":"none","CapDrop":["ALL"],
+                               "SecurityOpt":["no-new-privileges:true"],"Memory":2*2**30,"MemorySwap":2*2**30,
+                               "NanoCpus":2_000_000_000,"PidsLimit":256,"LogConfig":{"Type":"none"}},
+                 "Config":{"User":"0:0","Entrypoint":["sh"],"Cmd":command[command.index(ex.IMAGE)+1:]},
+                 "Mounts":[{"Destination":"/data/datomic-local","Type":"volume","Name":ex.DATOMIC_VOLUME,"Source":str(source),"RW":True},
+                           {"Destination":"/repair-code","Type":"bind","Source":str(code),"RW":False},
+                           {"Destination":ex.PROOF_TARGET,"Type":"bind","Source":str(proof),"RW":False}]}
+            with patch.object(ex,"_run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps([doc]))) as run:
+                self.assertEqual(ex._created_document(cid,name,command,proof,source),doc)
+                self.assertEqual(run.call_args.args[0],["docker","inspect","--type=container",cid])
+                for section,field,value in [("HostConfig","CgroupnsMode","private"),("State","Running",True),
+                                            ("HostConfig","CapDrop",[]),("HostConfig","Privileged",True),
+                                            ("HostConfig","AutoRemove",False),("HostConfig","NetworkMode","host")]:
+                    altered=json.loads(json.dumps(doc));altered[section][field]=value
+                    run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
+                    with self.assertRaises(ValueError):ex._created_document(cid,name,command,proof,source)
+                altered=json.loads(json.dumps(doc));altered["Mounts"][-1]["RW"]=True
+                run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
+                with self.assertRaises(ValueError):ex._created_document(cid,name,command,proof,source)
+                altered=json.loads(json.dumps(doc));altered["Mounts"].append({"Destination":"/other","Type":"bind","Source":str(source),"RW":False})
+                run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
+                with self.assertRaises(ValueError):ex._created_document(cid,name,command,proof,source)
+
     def test_actual_metadata_volume_user_and_intersecting_bind(self):
         fixture = tempfile.TemporaryDirectory()
         self.addCleanup(fixture.cleanup)

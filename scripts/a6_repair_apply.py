@@ -143,8 +143,8 @@ class ApplyHost:
         self.stable,self.inspect,self.runner=stable,inspect,runner
         self.book=Book(self.dest)
 
-    def _identity(self):
-        need(self.stable() is True and self.book.read(INTENT)==self.intent,
+    def _identity(self,staged=None):
+        need((self.stable(staged) if staged is not None else self.stable()) is True and self.book.read(INTENT)==self.intent,
              "repair_protection_changed")
         jvm,node=self.inspect(ACTIVE),self.inspect(NODE)
         previous=self.inspect(ORIGINAL)
@@ -161,7 +161,7 @@ class ApplyHost:
              and node["State"]["Running"] is True,"repair_node_identity_changed")
         return jvm,node
 
-    def quiescence(self):
+    def quiescence(self,staged=None):
         from a6_snapshot_window_host import _docker
         from a6_production_backup import _active_writer
         from a6_production_contract import DATOMIC_VOLUME
@@ -170,7 +170,7 @@ class ApplyHost:
         need([e["kind"] for e in events]==
              ["repair_apply_attempt_opened","repair_apply_node_maintenance_requested","repair_apply_node_quiescent","intent","done"]
              and journal.data["pending"] is None,"repair_quiescence_unverified")
-        jvm,_=self._identity()
+        jvm,_=self._identity(staged)
         stopped=shutdown_state(self.runner,JVM_PREFIX,ACTIVE)
         names=_docker("ps","-a","--format","{{.Names}}").splitlines()
         need(len(set(names))==len(names) and ACTIVE in names and ORIGINAL in names
@@ -321,12 +321,12 @@ class ApplyHost:
                 self.book.seal(FRESH,fresh_plan)
             need(time.monotonic()-start<=360 and self.cold(),"repair_apply_cold_budget")
             binding=_binding(self.intent,fresh,fresh_plan)
-            def write_stable():
+            def write_stable(staged=None):
                 # Before the only writer starts, verify byte-exact source
                 # against the fresh physical manifest and no other writer.
                 from a6_repair_apply_physical import MANIFEST
                 from a6_repair_physical import _tree,_manifest_bytes,_read_manifest
-                return (self.cold() and _remaining_capacity() and _manifest_bytes(_tree(Path(DATOMIC_SOURCE)))==
+                return (self.cold(staged) and _remaining_capacity() and _manifest_bytes(_tree(Path(DATOMIC_SOURCE)))==
                         _read_manifest(self.dest/MANIFEST))
             result=apply(generation,self.intent["window"],aggregate,binding,self.cold,prewrite=write_stable)
             need(writer_absent(self.intent["window"]) and self.cold(),"repair_apply_writer_uncertain")
@@ -337,9 +337,9 @@ class ApplyHost:
             if self.book.read(WRITE_STARTED) is None or self.book.read(RESULT) is not None:
                 self.reopen()
 
-    def cold(self):
-        self.quiescence()
-        return self.stable() is True
+    def cold(self,staged=None):
+        self.quiescence(staged)
+        return (self.stable(staged) if staged is not None else self.stable()) is True
 
     def _seal_result(self,result,expected,binding):
         _result_shape(result,expected)
@@ -661,14 +661,29 @@ class ApplyGateError(ValueError):
     pass
 
 
+def _repair_staged_holders_preflight(window,staged):
+    from a6_repair_apply_executor import StagedWriter,writer_name
+    from a6_supervised_deploy import _volume_holders
+    from a6_container_residues import observed_retained_archive,require_exclusive_holders
+    need(type(staged) is StagedWriter and staged.name==writer_name(window),"repair_apply_created_identity_refused")
+    staged.validate()
+    rows=_volume_holders(_run,JVM_PREFIX)
+    need(rows.count((staged.name,"created"))==1 and rows.count((ACTIVE,"exited"))==1
+         and rows.count((ORIGINAL,"exited"))==1,"repair_apply_created_holders_refused")
+    rows.remove((staged.name,"created"));rows.remove((ORIGINAL,"exited"))
+    require_exclusive_holders(rows,observed_archive=observed_retained_archive(_run,JVM_PREFIX))
+    staged.validate()
+    return True
+
+
 def main(window,authorization,*,action):
     from a6_operational_baseline import (reseal_repair_applied_reopened, REPAIR_APPLY_AUTHORIZATION,
                                          _read_completed_journal,sha256_bytes)
     from a6_repair_apply_physical import _prior_evidence
-    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused
+    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused,run_guard_probe,verify_guard_probe,GUARD_PROBE_AUTH
     stage="authority"
     try:
-        auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH,"origin-successor":ORIGIN_SUCCESSOR_AUTH+":"+window+":"+OLD_ORIGIN_CLAIM_SHA}
+        auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH,"guard-probe":GUARD_PROBE_AUTH,"origin-successor":ORIGIN_SUCCESSOR_AUTH+":"+window+":"+OLD_ORIGIN_CLAIM_SHA}
         need(os.geteuid()==0 and os.uname().nodename.split(".")[0]==VM["hostname"]
              and WINDOW.fullmatch(window) and auth[action]==authorization,"repair_apply_authorization_refused")
         generation=CURRENT_ADMIN.resolve(strict=True)
@@ -684,11 +699,11 @@ def main(window,authorization,*,action):
                 return reseal_repair_applied_reopened(repair_window=window,
                     authorization=REPAIR_APPLY_AUTHORIZATION+":"+window+":"+SEAL,locks_held=lambda:win() and ann())
             _prior(prior)
-            def stable():
+            def stable(staged=None):
                 return (win() and ann() and hold.read()=="true" and not os.path.lexists(GUARD/"recovery-pending")
                         and CURRENT_ADMIN.resolve(strict=True)==generation and _private_root_file(ACTIVE_BASELINE)==raw
                         and sha256_bytes(_read_completed_journal(FAILED_WINDOW,operator.pw_uid))==prior["state"]["provenance"]["checkpointSha256"]
-                        and _completed_holders_preflight(allow_cold=True))
+                        and (_repair_staged_holders_preflight(window,staged) if staged is not None else _completed_holders_preflight(allow_cold=True)))
             stage="guard";need(stable() is True,"repair_apply_protected_guard")
             dest=ROOT/window
             if action=="recover":
@@ -761,6 +776,11 @@ def main(window,authorization,*,action):
                     need(stable(),"repair_apply_protected_guard")
                     return {"originVerified":True,"originSha256":aggregate["originSha256"],**NO_AUTHORITY}
                 stage="origin_proof";origin=_origin_receipt(dest,generation.name)
+                if action=="guard-probe":
+                    stage="kernel_probe"
+                    need(run_guard_probe(generation,window,stable) is True,"repair_apply_kernel_probe_unverified")
+                    return {"kernelProbeVerified":True,**NO_AUTHORITY}
+                stage="kernel_probe";verify_guard_probe(generation)
                 root=Book(ROOT);book=Book(dest)
                 need(root.read(CLAIM) is None and book.read(INTENT) is None and stable(),"repair_apply_attempt_consumed")
                 if action=="preflight":

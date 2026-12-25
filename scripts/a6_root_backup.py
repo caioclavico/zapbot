@@ -384,7 +384,7 @@ def cli(argv=None):
             os.umask(old)
         print(json.dumps(result))
         return 0
-    repair_apply_actions={"--repair-apply-origin":"origin","--repair-apply-origin-successor":"origin-successor","--repair-apply-preflight":"preflight",
+    repair_apply_actions={"--repair-apply-origin":"origin","--repair-apply-origin-successor":"origin-successor","--repair-apply-guard-probe":"guard-probe","--repair-apply-preflight":"preflight",
                           "--repair-apply-execute":"execute","--repair-apply-recover":"recover"}
     if len(args)==3 and args[0] in repair_apply_actions:
         from a6_repair_apply import main as apply_main, ApplyGateError
