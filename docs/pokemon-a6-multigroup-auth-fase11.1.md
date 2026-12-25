@@ -96,7 +96,7 @@ npm run build  # shadow-cljs release :app
 
 ## 4. Config de produção / piloto (somente confirmado)
 
-Trecho alinhado a `.env.a6-cutover-rc.example` — **não aplicar** sem GO de recreate:
+Trecho alinhado a [modelo de ambiente RC arquivado](../archive/config/a6-cutover-rc.env.example.txt) — **não aplicar** sem GO de recreate:
 
 ```bash
 ALLOW_ALL_GROUPS=false

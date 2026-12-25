@@ -5,6 +5,10 @@ on:
     paths:
       - 'deploy/contabo-datomic-pro/**'
       - 'docs/odisseu-container-inventory.md'
+      - 'archive/docker/*overlay.yml.txt'
+      - 'archive/config/*.env.example.txt'
+      - '.gitignore'
+      - 'scripts/test-env-ignore.py'
       - 'scripts/test-canonical-compose.py'
       - 'scripts/check-container-inventory.py'
       - '.github/workflows/canonical-compose.yml'
@@ -17,6 +21,10 @@ on:
     paths:
       - 'deploy/contabo-datomic-pro/**'
       - 'docs/odisseu-container-inventory.md'
+      - 'archive/docker/*overlay.yml.txt'
+      - 'archive/config/*.env.example.txt'
+      - '.gitignore'
+      - 'scripts/test-env-ignore.py'
       - 'scripts/test-canonical-compose.py'
       - 'scripts/check-container-inventory.py'
       - '.github/workflows/canonical-compose.yml'
@@ -35,4 +43,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify canonical and QA Compose models (no containers)
-        run: python3 -B scripts/test-canonical-compose.py --docker
+        run: |
+          python3 -B scripts/test-env-ignore.py
+          python3 -B scripts/test-canonical-compose.py --docker

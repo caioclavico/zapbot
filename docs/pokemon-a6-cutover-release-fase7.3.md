@@ -129,7 +129,7 @@ Logs: `/tmp/a6-rc-tests/*.log` (host local).
 | --- | --- |
 | Piloto (literal comprovado RO Core, Fase 7.2) | `120363427684548487@g.us` |
 | Deduzido de hash? | **Não** — ID veio de `printenv DEV_GROUP_ID` |
-| Template | `.env.a6-cutover-rc.example` |
+| Template | [modelo de ambiente RC arquivado](../archive/config/a6-cutover-rc.env.example.txt) |
 | `ALLOW_ALL_GROUPS` | `false` |
 | `POKEMON_RAID_AUTO_TICK` | `false` |
 | `ODISSEU_BRIDGE_RAID_AUTO_TICK` | `false` |
@@ -172,6 +172,6 @@ Carregar imagens na VM Core via `docker save | ssh … docker load` **somente ap
 | Item | Path / valor |
 | --- | --- |
 | Relatório | `docs/pokemon-a6-cutover-release-fase7.3.md` |
-| Env allowlist | `.env.a6-cutover-rc.example` |
+| Env allowlist | [modelo de ambiente RC arquivado](../archive/config/a6-cutover-rc.env.example.txt) |
 | Commit RC | `f0065de6e4b9b72ac2cc145be9db98e9e81faf5a` |
 | Tags | `a6-cutover-20261101T134329Z-f0065de6e4b9-amd64` |

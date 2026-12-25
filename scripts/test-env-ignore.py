@@ -16,9 +16,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY = "src/legacy/pokemon-service"
 EXAMPLES = (".env.example", ".env.staging.example", ".env.odisseu-core.example",
-            ".env.a6-staging.example", ".env.a6-cutover-rc.example", f"{LEGACY}/.env.example")
+            ".env.a6-staging.example", f"{LEGACY}/.env.example")
 IGNORED = (".env", ".env.local", ".env.production", ".env.staging", ".env.secret",
-           ".env.example.bak", "nested/.env", "nested/.env.example", "nested/deep/.env.local",
+           ".env.example.bak", ".env.a6-cutover-rc.example", "nested/.env", "nested/.env.example", "nested/deep/.env.local",
            f"{LEGACY}/.env", f"{LEGACY}/.env.production", "pokemon-service/.env.example")
 
 
@@ -33,6 +33,12 @@ class EnvironmentIgnoreTests(unittest.TestCase):
                     # check-ignore works with synthetic names, no secret contents.
                     result = subprocess.run(["git", "-C", str(directory), "check-ignore", "-q", "--no-index", path]).returncode
                     self.assertEqual(result, 1 if path in EXAMPLES else 0)
+
+    def test_only_exact_templates_are_tracked(self):
+        # Names only. Never read tracked or untracked environment contents.
+        tracked = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z"]).decode().split("\0")
+        found = {p for p in tracked if Path(p).name == ".env" or Path(p).name.startswith(".env.")}
+        self.assertEqual(found, set(EXAMPLES))
 
     def test_docker_rules_cover_nested_variants_in_both_contexts(self):
         for directory in (ROOT, ROOT / LEGACY):

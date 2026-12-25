@@ -16,13 +16,14 @@ PROJECT = "odisseu-contabo-synthetic"
 SERVICES = {"postgres", "transactor", "bootstrap", "peer"}
 SECRETS = {"pg_admin", "datomic_password", "pg_cert", "pg_key", "pg_ca", "peer_access", "peer_secret"}
 LEGACY = {
-    "deploy/dashboard/compose.staging.example.yml",
     "docker-compose.a6-ai-drain-sandbox.overlay.yml",
     "docker-compose.a6-staging.yml", "docker-compose.odisseu-core.yml",
-    "docker-compose.production.yml", "docker-compose.release-a6-cutover.example.yml",
+    "docker-compose.production.yml",
     "docker-compose.release-battle-idle.yml", "docker-compose.staging.yml",
     "docker-compose.yml",
 }
+ARCHIVED = {'archive/docker/a6-cutover-overlay.yml.txt': 'e659a10f73306c6b896635988e9c2767e17ad430', 'archive/docker/dashboard-staging-overlay.yml.txt': '7a96840db484bee1420d359c405a47a0c14420c8', 'archive/config/a6-cutover-rc.env.example.txt': '9e15712c258f947469fb57b144e81613cf4e4de6'}
+
 
 def validate_model(model, qa, directory):
     """Validate Docker Compose's rendered JSON, not just YAML spelling."""
@@ -83,6 +84,12 @@ class CanonicalComposeTests(unittest.TestCase):
         found = {p for p in tracked if re.fullmatch(r"(?:docker-)?compose(?:\..*)?\.ya?ml", Path(p).name)}
         self.assertEqual(found, LEGACY | {str(CANONICAL.relative_to(ROOT))})
         subprocess.run(["python3", str(ROOT / "scripts/check-container-inventory.py")], check=True)
+
+    def test_archived_examples_are_exact_historical_bytes(self):
+        for filename, expected in ARCHIVED.items():
+            with self.subTest(filename=filename):
+                actual = subprocess.check_output(["git", "-C", str(ROOT), "hash-object", filename], text=True).strip()
+                self.assertEqual(actual, expected)
 
     def test_installation_selects_canonical_path_without_ambient_environment(self):
         shell = (CANONICAL.parent / "homologate.sh").read_text()
