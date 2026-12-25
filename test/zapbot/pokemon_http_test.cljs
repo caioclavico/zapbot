@@ -1155,11 +1155,11 @@
                        :from "grupo@g.us" :author "ash@c.us"
                        :reply (fn [& _] (p/resolved nil))}
           missions #js {:daily #js {} :weekly #js {}
-                        :events #js [#js {:id "festival-dragoes" :status "active" :occurrenceId "outra"}
+                        :events #js [#js {:id "festival-dragoes" :status "active" :occurrenceId "outra" :missions #js [#js {:estado "in_progress"}]}
                                      #js {:id "natal-em-kanto-2026" :status "ended" :claimable true :claimCommand "natal"
-                                          :occurrenceId "grupo:g:natal-em-kanto-2026:seasonal"}
+                                          :occurrenceId "grupo:g:natal-em-kanto-2026:seasonal" :missions #js [#js {:estado "completed"}]}
                                      #js {:id "festival-da-virada-2026-2027" :status "active" :claimable true :claimCommand "virada"
-                                          :occurrenceId "grupo:g:festival-da-virada-2026-2027:seasonal"}]}
+                                          :occurrenceId "grupo:g:festival-da-virada-2026-2027:seasonal" :missions #js [#js {:estado "completed"}]}]}
           client (clj->js {:getMissions (fn [_] (p/resolved missions))
                           :getActiveSave (fn [_] (p/resolved #js {:activeSaveId "a" :fenceGeneration 7}))
                           :claimEventMissions (fn [body]
@@ -1175,6 +1175,50 @@
                         (is (= "grupo:g:natal-em-kanto-2026:seasonal" (:occurrenceId (first @chamados))))
                         (is (= "grupo:g:festival-da-virada-2026-2027:seasonal" (:occurrenceId (second @chamados))))
                         (is (= "a" (:saveId (first @chamados)))))))
+          (p/catch (fn [erro] (is false (str erro))))
+          (p/finally (fn []
+                       (set! http/jvm-configurado? jvm?)
+                       (reset! http/cliente-jvm original)
+                       (done)))))))
+
+(deftest resgate-evento-nao-chama-core-sem-missao-concluida-e-seleciona-grace
+  (async done
+    (let [original @http/cliente-jvm
+          jvm? http/jvm-configurado?
+          chamados (atom []) envios (atom [])
+          event (fn [oid cmd status claimable estado]
+                  {:occurrenceId oid :claimCommand cmd :status status :claimable claimable
+                   :missions [{:id "m" :estado estado}]})
+          pendente (event "active" "virada" "active" false "in_progress")
+          anterior (event "grace" "natal" "ended" true "completed")
+          state (atom [pendente])
+          active-save (atom "a")
+          message (fn [id] #js {:id #js {:_serialized id} :from "grupo@g.us" :author "ash@c.us"
+                                :mentionedIds #js []
+                                :reply (fn [text & _] (swap! envios conj text) (p/resolved nil))})
+          client #js {:getMissions (fn [_] (p/resolved (clj->js {:saveId "a" :events @state})))
+                       :getActiveSave (fn [_] (p/resolved #js {:activeSaveId @active-save :fenceGeneration 7}))
+                       :claimEventMissions (fn [body]
+                                             (swap! chamados conj (js->clj body :keywordize-keys true))
+                                             (p/resolved #js {:ids #js ["m"] :items #js []}))}]
+      (set! http/jvm-configurado? (fn [] true))
+      (reset! http/cliente-jvm client)
+      (-> (isolado!
+           (fn []
+             (p/let [_ (http/executar (message "pendente") "pokemon" "missoes evento resgatar")
+                     _ (is (empty? @chamados))
+                     _ (reset! state [pendente anterior])
+                     _ (http/executar (message "grace") "pokemon" "missoes evento resgatar")
+                     _ (is (= "grace" (:occurrenceId (first @chamados))))
+                     _ (http/executar (message "selected") "pokemon" "missoes evento resgatar virada")
+                     _ (is (= 1 (count @chamados)))
+                     _ (reset! active-save "b")
+                     _ (http/executar (message "changed-save") "pokemon" "missoes evento resgatar natal")]
+               (is (= 1 (count @chamados)))
+               (is (some #(re-find #"Ainda não há missão concluída" (str %)) @envios))
+               (is (some #(re-find #"save ativo mudou" (str %)) @envios))
+               (is (= "a" (:saveId (first @chamados))))
+               (is (= 7 (:fenceGeneration (first @chamados)))))))
           (p/catch (fn [erro] (is false (str erro))))
           (p/finally (fn []
                        (set! http/jvm-configurado? jvm?)

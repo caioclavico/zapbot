@@ -80,23 +80,9 @@ atual. Confirmar projeto/volumes dedicados ausentes antes do primeiro uso:
 ```sh
 # como root ou sessão sudo autorizada
 cd /opt/odisseu-contabo-staging
-./prepare-build.sh
-./init-secrets.sh
-docker compose config --quiet
-docker compose build transactor
-docker compose up -d postgres transactor bootstrap peer
-docker compose ps --all
-# bootstrap precisa terminar com código 0; PostgreSQL healthy; Peer running.
-# Confirmação sem acessar logs que possam conter segredos:
-docker compose exec -T peer curl --silent --fail --insecure https://127.0.0.1:8998/health >/dev/null
-docker compose --profile qa run --rm --no-deps smoke
-# teste durabilidade apenas do ambiente fictício:
-docker compose stop peer transactor
-docker compose up -d transactor peer
-# aguardar 2xx do /health interno, então:
-docker compose --profile qa run --rm --no-deps smoke smoke-restart
+./homologate.sh
 ```
-O segundo smoke exige estado anterior já persistido, relê o histórico e não
+O script é inicialização única: exige Docker dedicado vazio, verifica TLS PostgreSQL, usa tarefas desacopladas e saída por código de término, retém evidências e não repete uma escrita incerta. Em falha, mantém volumes e segredos, para apenas Peer/transactor e exige diagnóstico. O segundo smoke exige estado anterior já persistido, relê o histórico e não
 concede recompensa nem envia mensagem. O próprio smoke nunca faz delete.
 Não usar `docker compose down -v`, reset, restore ou limpar volumes.
 Para preparar uma nova infraestrutura real, são etapas separadas: backup
@@ -120,3 +106,27 @@ Fontes oficiais: [Datomic Pro releases](https://docs.datomic.com/releases-pro.ht
 [Client getting started](https://docs.datomic.com/operation/client-getting-started.html),
 [PostgreSQL Docker](https://hub.docker.com/_/postgres),
 [Temurin Docker](https://hub.docker.com/_/eclipse-temurin).
+
+## Evidência de homologação real (25/12/2026)
+Ambiente novo dedicado Contabo: Ubuntu 24.04 LTS amd64, 6 vCPU, 12 GB RAM,
+200 GB SSD, Docker 29.10.2 / Compose 5.8.1. Chave SSH independente verificada,
+usuário não-root com sudo, somente porta SSH publicada. Não houve acesso à
+produção ou dados de jogadores.
+
+- Primeiro transactor recusou parâmetros JDBC; PostgreSQL role/TLS/tabela
+  estavam corretos. A URL JDBC direta com `sslmode=verify-full` e CA privada
+  passou em conexão/SELECT real, e o transactor passou a operar sem reinícios
+  com quatro conexões TLS. Não houve relaxamento da validação.
+- Bootstrap desacoplado terminou com código 0; health do Peer Server passou.
+  `logging: none` permaneceu, mas anexar Compose às tarefas causou espera
+  indevida; tarefas posteriores usaram início desacoplado + espera limitada.
+- Antes de qualquer nova escrita, uma consulta Client-Pro verificou o valor
+  sintético final 2 e histórico exato de assert/retract/novo assert. Portanto
+  a escrita não foi repetida. Após parar e iniciar os mesmos transactor/Peer,
+  a prova somente leitura terminou com código 0, e o encerramento reportou
+  `SYNTHETIC_STAGING_PASS` (última etapa 1m32,7s). PostgreSQL healthy,
+  transactor/Peer running; redes internas, nenhuma porta publicada.
+- Prova referente à execução sintética com a correção de URL e tarefas detached;
+  o script consolidado inclui as mesmas etapas e guardas para instalação nova.
+  Não é evidência de desempenho do jogo, integração integral do bridge,
+  restauração de backup fora do host, migração ou prontidão de produção.

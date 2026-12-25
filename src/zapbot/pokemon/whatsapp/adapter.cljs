@@ -37,6 +37,8 @@
 (defonce ^:private relogio-eventos (atom nil))
 (defonce ^:private consultando-eventos? (atom false))
 (defonce ^:private filas (atom {}))
+(def ^:private staging-ingress-lib (js/require "../scripts/lib/events/dispatch/staging-ingress.cjs"))
+(defonce ^:private staging-ingress (delay (.createStagingIngress staging-ingress-lib)))
 ;; Remoção de golpe com janela de cancelamento (espelha master; estado só no Node).
 (defonce ^:private remocoes-pendentes (atom {}))
 (def ^:private segundos-remover-golpe 30)
@@ -355,6 +357,36 @@
     (swap! filas assoc cid atual)
     (p/finally atual #(when (identical? atual (get @filas cid)) (swap! filas dissoc cid)))))
 
+(defn- enfileirar-comando! [message comando argumentos acao ctx]
+  (let [cid (chat-id message)]
+    (if (and config/pokemon-fair-ingress-staging?
+             (.eligible staging-ingress-lib
+                        #js {:enabled true
+                             :staging (= "staging" config/app-env)
+                             :strictUsers config/staging-strict-user-allowlist?
+                             :jvm (jvm-configurado?)
+                             :command comando :args argumentos
+                             :chatId cid :playerId (.-author message)
+                             :fromMe (.-fromMe message) :requestId (serializar-id (.-id message))}))
+      (let [ingress @staging-ingress
+            anterior (get @filas cid (p/resolved nil))
+            resultado (.submit ingress
+                               #js {:chatId cid :playerId (.-author message)
+                                    :submittedAt (.arrivalAt staging-ingress-lib message)
+                                    :previous #(desempenho/medir! ctx "pokemon_fila_http" (fn [] anterior))
+                                    :run acao})]
+        (if (.-accepted resultado)
+          (let [atual (.-completion resultado)]
+            ;; The same FIFO tail is used by every legacy command and outbox
+            ;; event. No second queue owns ordering; reserve synchronously.
+            (swap! filas assoc cid atual)
+            (p/finally atual #(when (identical? atual (get @filas cid)) (swap! filas dissoc cid))))
+          (.notifyBusy ingress cid
+                       #(enfileirar! cid
+                                      (fn [] (.reply message "⏳ Fila de consultas Pokémon cheia ou tempo de admissão excedido. Comandos de consulta recusados não foram executados; tente novamente mais tarde."))
+                                      ctx))))
+      (enfileirar! cid acao ctx))))
+
 (defn- erro-contrato [texto]
   (doto (js/Error. texto) (aset "code" "INVALID_RESPONSE")))
 
@@ -419,7 +451,12 @@
         enviar-texto #(when-not (str/blank? text)
                         (desempenho/medir! ctx "pokemon_envio_whatsapp" (fn [] (enviar text opcoes))))]
     (if (= "text" type)
-      (p/resolved (enviar-texto))
+      ;; `resolved` wraps a Promise as a value in Promesa 12; it does
+      ;; not wait for Message.reply. Opt-in staging must await real delivery
+      ;; for ALL shared FIFO paths, including outbox and legacy commands.
+      (if config/pokemon-fair-ingress-staging?
+        (p/promise (enviar-texto))
+        (p/resolved (enviar-texto)))
       (-> (p/let [b64 (if (and (string? base64) (not (str/blank? base64)))
                        base64
                        (desempenho/codificar-base64!
@@ -1667,20 +1704,13 @@
           (envelope-jvm pedido texto img))
         (if eventos?
           (let [selector (not-empty (normalizar-missao-token (nth resto 2 nil)))
-                ativos (filter #(if selector
-                                  (and (= selector (or (:claim-command %) (:claimCommand %))) (true? (:claimable %)))
-                                  (or (= "active" (:status %)) (true? (:available %))))
-                               (js->clj (or (.-events missoes) #js []) :keywordize-keys true))
-                ;; Preferir ocorrência temática (tem occurrence-id); legado Novo Recomeço não.
-                occ-id (some (fn [ev]
-                               (or (:occurrence-id ev) (:occurrenceId ev)))
-                             ativos)]
+                selection (.resolveEventMissionClaim jvm-present (.-events missoes) selector prefix)
+                occ-id (.-occurrenceId selection)]
             (if-not occ-id
-              (envelope-jvm pedido
-                            (str (if selector "🎁 Não há missão do evento selecionado disponível para resgatar. "
-                                           "🎉 Nenhum evento temático ativo para resgatar. ")
-                                 "Consulte `" prefix " missoes evento`."))
+              (envelope-jvm pedido (.-message selection))
               (p/let [ativo (.getActiveSave jvm #js {:chatId chat-id :playerId player-id})
+                      _ (when (and (.-saveId missoes) (not= (.-saveId missoes) (.-activeSaveId ativo)))
+                          (throw (erro-contrato (str "Seu save ativo mudou. Consulte `" prefix " missoes evento` e tente novamente."))))
                       op-id (.stableOperationId jvm-transport (:requestId pedido)
                                                  (str "mission-claim:event:" occ-id))
                       data (desempenho/medir! ctx "pokemon_jvm_mission_claim_event"
@@ -4251,8 +4281,8 @@
 (defn executar [message comando argumentos]
   (let [ctx (desempenho/contexto-de message)
         argumentos (or argumentos "")]
-    (enfileirar!
-     (chat-id message)
+    (enfileirar-comando!
+     message comando argumentos
      (fn []
        (if (jvm-configurado?)
          ;; Adaptador JVM: fail-closed; sem fallback Cassandra/legado em falha.

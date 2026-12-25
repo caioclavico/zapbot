@@ -294,3 +294,26 @@
     (with-redefs [events/thematic-events-enabled? (constantly true)]
       (is (nil? (:started (tick s "chat" (+ start hour)))))
       (is (= 1 (count (ports/list-pokemon-outbox s 20)))))))
+
+(deftest resgate-incompleto-e-premiado-nao-concede-outro-premio
+  (with-redefs [events/thematic-events-enabled? (constantly true)]
+    (let [{s :store :keys [conn]} (foundation/fresh)
+          _ (schedule-future! s "chat")
+          oid (:started (tick s "chat" start))
+          at (+ start hour)
+          sk [:save/key "chat|ash|a"]]
+      (binding [ts/*claim-clock* (constantly at)]
+        (is (false? (:claimable (christmas s "ash" at))))
+        (is (= :mission_nothing_to_claim (errors #(claim s "ash" "a" "nothing-fixture" oid))))
+        (is (nil? (ports/get-receipt s "nothing-fixture")))
+        ;; Fixture sintética: somente participação completada.
+        (d/transact conn {:tx-data [[:db/add sk :save/missoes-eventos-edn
+                                     (pr-str {"thematic" {oid {"progresso" {"natal-raid" 1}}}})]]})
+        (is (true? (:claimable (christmas s "ash" at))))
+        (is (= ["natal-raid"] (:ids (claim s "ash" "a" "claim-one-fixture" oid))))
+        (is (:duplicate (claim s "ash" "a" "claim-one-fixture" oid)))
+        (is (false? (:claimable (christmas s "ash" at))))
+        (is (= :mission_nothing_to_claim (errors #(claim s "ash" "a" "claim-twice-fixture" oid))))
+        (is (nil? (ports/get-receipt s "claim-twice-fixture"))))
+      (binding [ts/*claim-clock* (constantly (+ finish (* 24 hour)))]
+        (is (= :mission_period_conflict (errors #(claim s "ash" "a" "claim-expired-fixture" oid))))))))

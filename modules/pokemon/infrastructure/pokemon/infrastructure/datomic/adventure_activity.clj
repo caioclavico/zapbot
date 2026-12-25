@@ -7,7 +7,9 @@
             [pokemon.domain.battle :as battle]
             [pokemon.domain.egg-activity :as egg-activity]
             [pokemon.domain.eggs :as eggs]
+            [pokemon.domain.errors :as err]
             [pokemon.domain.identities :as id]
+            [pokemon.domain.raid :as raid]
             [pokemon.infrastructure.datomic.adventure-store :as adventure-store]))
 
 (defn- read-edn [s] (when s (edn/read-string s)))
@@ -247,6 +249,34 @@
       :activity-opts opts
       :ensure-tx? (not exists?)})))
 
+(def ^:private activity-refs-key :adventure-activity-refs-v1)
+
+(defn receipt-summary
+  "Reidrata o recibo terminal novo pelos recibos individuais imutáveis.
+   Recibos históricos inline permanecem legíveis sem migração."
+  [db receipt]
+  (let [summary (read-edn (:operation-receipt/summary receipt))]
+    (if-let [{:keys [raid-id receipts]} (get summary activity-refs-key)]
+      (let [actor (id/parse-player-key (:operation-receipt/player-key receipt))
+            valid? (and (#{"raid-attack" "raid-item"} (:operation-receipt/kind receipt))
+                        (string? raid-id) (vector? receipts) (<= 1 (count receipts) raid/max-participantes)
+                        (= (count receipts) (count (distinct receipts))))]
+        (when-not valid? (throw (err/error :receipt_payload_mismatch {})))
+        (assoc (dissoc summary activity-refs-key) :adventure-activity
+               (mapv (fn [receipt-id]
+                       (let [row (d/pull db '[*] [:operation-receipt/id receipt-id])
+                             player (when-let [pk (:operation-receipt/player-key row)] (id/parse-player-key pk))
+                             activities (:adventure-activity (read-edn (:operation-receipt/summary row)))
+                             activity (first activities)]
+                         (when-not (and (= "raid-reward" (:operation-receipt/kind row))
+                                        (= (:chat-id actor) (:chat-id player))
+                                        (= receipt-id (str "raid-reward|" raid-id "|" (:player-id player)))
+                                        (= 1 (count activities))
+                                        (= (:player-id player) (:player-id activity)))
+                           (throw (err/error :receipt_payload_mismatch {})))
+                         activity)) receipts)))
+      summary)))
+
 (defn attach
   "Anexa PI/ovos à TX para todos os alvos detectados. Não altera 036/037."
   [db writer built]
@@ -270,8 +300,26 @@
                                   summaries)
               extra-tx (mapcat :tx enrichments)
               summary0 (read-edn (:operation-receipt/summary receipt))
-              summary (assoc (or summary0 {})
-                             :adventure-activity summaries)]
+              ;; Terminal multiplayer: o recibo por jogador já contém seu
+              ;; resumo integral. A lista de referências é limitada pela raid
+              ;; (máximo 5); nunca serializar o fanout no recibo do atacante.
+              raid-reward-rows (filter #(and (map? %) (= "raid-reward" (:operation-receipt/kind %))) (:tx built))
+              reward-by-player (into {} (map (juxt :operation-receipt/player-key identity)) raid-reward-rows)
+              terminal? (and (#{"raid-attack" "raid-item"} (:operation-receipt/kind receipt))
+                             (seq (:rewards (:result built))))
+              refs (when terminal?
+                     (mapv (fn [target]
+                             (let [rid (get-in built [:result :raid :raid-id])
+                                   pid (:player-id target)
+                                   row (get reward-by-player (id/player-key chat-id pid))
+                                   receipt-id (:operation-receipt/id row)]
+                               (when-not (= receipt-id (str "raid-reward|" rid "|" pid))
+                                 (throw (err/error :receipt_payload_mismatch {})))
+                               receipt-id)) targets))
+              summary (if terminal?
+                        (assoc (or summary0 {}) activity-refs-key
+                               {:raid-id (get-in built [:result :raid :raid-id]) :receipts refs})
+                        (assoc (or summary0 {}) :adventure-activity summaries))]
           (-> built
               (update :tx #(into (mapv (fn [item]
                                          (cond
