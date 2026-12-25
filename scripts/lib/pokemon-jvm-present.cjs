@@ -1746,7 +1746,8 @@ function formatError(err) {
     })(),
     INVALID_GIFT_TARGET: '🎁 Marque um amigo válido: !presente @amigo.',
     GIFT_TARGET_CHANGED: '🎁 O save do destinatário mudou durante o envio. Confira e tente novamente.',
-    MISSION_PERIOD_CONFLICT: '📋 O período de missões mudou. Consulte !missoes e tente novamente.',
+    MISSION_PERIOD_CONFLICT: '📋 O período de missões mudou. Consulte !pk missoes e tente novamente.',
+    MISSION_NOTHING_TO_CLAIM: '🎁 Nenhuma missão concluída disponível para resgatar neste momento. Pode já ter sido resgatada. Consulte `!pk missoes evento` para conferir o progresso.',
     ECONOMY_UNRELIABLE:
       '💰 Moedas deste save de recuperação ainda não são confiáveis (saldo histórico pendente). '
       + 'A capacidade Pokémon é só informativa — compra de expansão bloqueada até a economia ser reconciliada.',
@@ -5032,6 +5033,31 @@ function formatMissionRewards(mission) {
   return parts.length ? `🎁 ${parts.join(' + ')}` : null;
 }
 
+// A consulta é apenas indicação. O Core revalida elegibilidade, janela,
+// save/fence e idempotência ao gravar; isto nunca concede um prêmio localmente.
+function resolveEventMissionClaim(events, selector, prefix = '!pk') {
+  const all = Array.isArray(events) ? events : [];
+  const id = e => e.occurrenceId || e['occurrence-id'];
+  const command = e => e.claimCommand || e['claim-command'];
+  const active = e => e.status === 'active' || (!e.status && e.available === true);
+  const eligible = all.filter(e => e && id(e) && (active(e) || e.claimable === true)
+    && (!selector || selector === command(e)));
+  const ready = eligible.filter(e => (e.missions || []).some(m => m && m.estado === 'completed'));
+  // Preserva a preferência pelo evento ativo, mas permite resgate sazonal
+  // anterior quando não há outro prêmio pronto. Nunca escolhe legado sem ID.
+  const chosen = ready.find(active) || ready[0];
+  if (chosen) return { occurrenceId: id(chosen) };
+  const hint = `Consulte \`${prefix} missoes evento\` para acompanhar o progresso.`;
+  if (!eligible.length) return {message: (selector
+    ? '🎁 O evento selecionado não está disponível para resgate. '
+    : '🎉 Nenhum evento temático disponível para resgate no momento. ') + hint};
+  const missions = eligible.flatMap(e => e.missions || []).filter(Boolean);
+  if (missions.length && missions.every(m => m.estado === 'rewarded')) {
+    return {message: '✅ Todas as missões disponíveis deste evento já foram resgatadas. ' + hint};
+  }
+  return {message: '🎯 Ainda não há missão concluída esperando resgate. Complete um dos objetivos do evento. ' + hint};
+}
+
 function formatMissionEventList(events, prefix) {
   const active = (events || []).filter((e) => e && (e.status === 'active' || e.available || e.claimable));
   if (!active.length) return '🎉 Nenhum evento de missões ativo no momento.';
@@ -5062,7 +5088,11 @@ function formatMissionEventList(events, prefix) {
     }
     lines.push('');
   }
-  lines.push(`Resgatar: \`${prefix} missoes evento resgatar\``);
+  if (resolveEventMissionClaim(active, null, prefix).occurrenceId) {
+    lines.push(`Resgatar: \`${prefix} missoes evento resgatar\``);
+  } else {
+    lines.push('🎯 Nenhuma recompensa pendente de resgate agora.');
+  }
   lines.push(`Resumo: \`${prefix} missoes\``);
   return lines.join('\n');
 }
@@ -6760,6 +6790,7 @@ module.exports = {
   formatActivate,
   formatReceipt,
   formatError,
+  resolveEventMissionClaim,
   formatUnavailable,
   formatFriendship: d => `💛 ${d && d.species ? d.species : 'Pokémon'}: ${d && d.value != null ? d.value : 70}/255 — ${d && d.label ? d.label : 'ainda se conhecendo'}`,
   formatAchievements,
