@@ -223,6 +223,73 @@
     (is (thrown? Exception (runtime/quiesce-and-stop!
                            {:maintenance-gate g :stop! #(Thread/sleep 100)} 50)))
     (is (not (gate/acquire-write! g)))))
+(deftest final-resume-witness-must-equal-just-inspected-bases
+  (let [[pconn qconn] (dbs)
+        c (config (tmp))
+        calls (atom 0) armed? (atom false)]
+    (frozen! (:maintenance-dir c))
+    (trainer/bootstrap! (pokemon/make-store pconn))
+    (platform/make-store qconn)
+    (let [before [(:t (d/db pconn)) (:t (d/db qconn))]
+          evidence (atom (assoc (proof c)
+                                :pokemon-db-basis (first before)
+                                :platform-db-basis (second before)))
+          ;; Frozen HTTP resume observations: initial guard, inspected witness,
+          ;; after-inspection witness, FINAL admission. Advance only at final.
+          auth (reify runtime/PhysicalLeasePort
+                 (observation [_]
+                   (when (and @armed? (= 4 (swap! calls inc)))
+                     (swap! evidence update :pokemon-db-basis inc))
+                   @evidence))]
+      (with-redefs-fn
+        {#'runtime/connect-pro! (fn [& _] [pconn qconn])
+         #'runtime/validate-db-identity! (fn [& _] nil)}
+        #(let [http (runtime/start! c auth)
+               mg (:maintenance-gate http)
+               resume (fn [] (call http "POST" "/ops/maintenance/resume"
+                                   "X-A6-Maintenance-Token" (:maintenance-token c) nil))]
+           (try
+             (reset! armed? true)
+             (is (>= (resume) 400))
+             (reset! armed? false)
+             (is (= 4 @calls))
+             (is (= :frozen (:phase (gate/status mg))))
+             (is (not (gate/acquire-write! mg)))
+             (is (= before [(:t (d/db pconn)) (:t (d/db qconn))]))
+             ;; Independent native observer can now attest a freshly inspected
+             ;; new basis (synthetic transaction is solely on disposable Local).
+             (d/transact pconn {:tx-data [{:db/ident :synthetic.resume-proof/advance}]})
+             (let [updated (:t (d/db pconn))]
+               (is (> updated (first before)))
+               (swap! evidence assoc :pokemon-db-basis updated)
+               (is (= 200 (resume)))
+               (is (= :open (:phase (gate/status mg))))
+               (is (gate/acquire-write! mg))
+               (gate/release-write! mg)
+               (is (= [updated (second before)] [(:t (d/db pconn)) (:t (d/db qconn))])))
+             (finally (bridge/stop! http))))))))
+(deftest sealed-final-resume-still-loses-to-concurrent-revocation
+  (let [entered (promise) release (promise)
+        g (gate/create (tmp) (constantly true)
+                       (fn [seal]
+                         (deliver entered true)
+                         @release
+                         (= seal [1000 1000])))]
+    (gate/enter! g 1000) (gate/freeze! g)
+    (let [resume (future (try (gate/resume! g (constantly [1000 1000]))
+                              :unexpected-open (catch Exception _ :refused)))]
+      (is (= true (deref entered 1000 :timeout)))
+      (let [revoke (future (gate/revoke-admission! g))]
+        (loop [n 100]
+          (when (and (pos? n) (not @(:admission-revoked g)))
+            (Thread/sleep 5) (recur (dec n))))
+        (is (true? @(:admission-revoked g)))
+        (deliver release true)
+        (is (= :refused (deref resume 1000 :timeout)))
+        (is (= true (deref revoke 1000 :timeout)))
+        (is (= :frozen (:phase (gate/status g))))
+        (is (not (gate/acquire-read! g)))
+        (is (not (gate/acquire-write! g)))))))
 (defn -main [& _]
   (let [r (run-tests 'pokemon.tests.pro-runtime-test)]
     (shutdown-agents)

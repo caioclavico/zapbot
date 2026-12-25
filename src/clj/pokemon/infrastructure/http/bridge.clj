@@ -2928,7 +2928,7 @@
   [{:keys [host port token store platform-store allow-test-rng allow-private-bind
            credit-coins! score-point! platform-hooks recovery-catalog
            raid-auto-tick-enabled? maintenance-dir maintenance-token gym-audit! before-resume!
-           gym-audit-timeout-ms pokemometro-sample! pokemometro-cache-opts admission-guard require-frozen-start?]
+           gym-audit-timeout-ms pokemometro-sample! pokemometro-cache-opts admission-guard resume-admission-guard require-frozen-start?]
     :or {host "127.0.0.1" port 18090 allow-test-rng false allow-private-bind false
          raid-auto-tick-enabled? false}}]
   (let [allowed (cond-> loopback-hosts
@@ -2947,11 +2947,14 @@
                          (not (str/blank? maintenance-token)))))
       (throw (ex-info "maintenance_gate_configuration_incomplete"
                       {:hint "Configure maintenance-dir e maintenance-token juntos."})))
-    (when (and (or admission-guard require-frozen-start?) (not maintenance-dir))
+    (when (and (or admission-guard resume-admission-guard require-frozen-start?) (not maintenance-dir))
       (throw (ex-info "physical_admission_requires_maintenance" {})))
+    (when (and resume-admission-guard
+               (not (and admission-guard (fn? before-resume!))))
+      (throw (ex-info "physical_resume_requires_preflight" {})))
     (let [maintenance-gate (when maintenance-dir
                              (if admission-guard
-                               (maintenance-gate/create maintenance-dir admission-guard)
+                               (maintenance-gate/create maintenance-dir admission-guard resume-admission-guard)
                                (maintenance-gate/create maintenance-dir)))
           _ (when (and require-frozen-start? (not= :frozen (:phase (maintenance-gate/status maintenance-gate))))
               (throw (ex-info "physical_admission_requires_frozen_start" {})))

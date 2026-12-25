@@ -47,8 +47,11 @@ exato de recibos de migração Pokémon são verificados, não aplicados.
 A observação v2 deve vincular as bases do Peer nativo às identidades exatas;
 a bridge compara nome/ID completo no conn e no valor DB observado, e usa
 somente a base t do valor DB fresco, nunca t potencialmente cacheado no conn.
-As mesmas bases são verificadas novamente antes de abrir, sem mudança de
-identidade e sem rebaixamento de testemunha. O store da plataforma é criado
+As mesmas bases são verificadas novamente pela observação final sob o lock,
+imediatamente antes de persistir a abertura. Se uma testemunha monotônica
+avançar entre o fim da inspeção e essa observação final, a bridge permanece
+congelada até nova inspeção independente. Revogação ou regressão continua
+inadmissível para essa instância, sem mudança de identidade. O store da plataforma é criado
 somente após verificação do schema, sem a
 transação incondicional do bootstrap. Isso não substitui paridade completa
 de migração, verificação de dados opacos, histórico nem prova externa de

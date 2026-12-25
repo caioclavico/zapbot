@@ -211,7 +211,11 @@
                       (inspect-dbs! config witness pconn qconn)
                       (let [after (guard :observation)]
                         (need (and after (= (native-bases witness) (native-bases after)))
-                              :pro_native_basis_changed_during_inspection)))]
+                              :pro_native_basis_changed_during_inspection)
+                        (native-bases witness)))
+          resume-guard (fn [seal]
+                         (let [fresh (guard :observation)]
+                           (and fresh (= seal (native-bases fresh)))))]
       (inspect!)
       (frozen-marker! (:maintenance-dir config))
       (let [http (bridge/start! {:host "127.0.0.1" :port 0 :token (:token config)
@@ -221,7 +225,8 @@
                                  :raid-auto-tick-enabled? false
                                  :maintenance-dir (:maintenance-dir config)
                                  :maintenance-token (:maintenance-token config)
-                                 :admission-guard guard :require-frozen-start? true :before-resume! inspect!})]
+                                 :admission-guard guard :resume-admission-guard resume-guard
+                                 :require-frozen-start? true :before-resume! inspect!})]
         (try
           (need (and (= :frozen (:phase (gate/status (:maintenance-gate http)))) (guard))
                 :pro_runtime_initial_admission_refused)
