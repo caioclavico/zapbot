@@ -113,5 +113,53 @@
                   (assoc good 5 "9007199254740992") (conj good "extra")]]
       (is (thrown? Exception (parse args))))))
 
+(deftest derive-cli-static-stage-faults
+  (let [{:keys [conn]} (seed)
+        ns-name 'a6.repair-professor-xp-apply
+        cli (ns-resolve ns-name 'derive-cli)
+        open (ns-resolve ns-name 'open-fixed-connection)
+        hist (ns-resolve 'pokemon.infrastructure.datomic.professor-xp-history 'inspect-private)
+        origin (ns-resolve ns-name 'origin)
+        row-sha (ns-resolve ns-name 'rows-sha)
+        datoms d/datoms
+        expected (apply-repair/derive (d/db conn))
+        bad (fn [& _] (throw (ex-info "DO-NOT-EXPOSE" {:private "DO-NOT-EXPOSE"})))]
+    (is (= {:status "UNPROVEN" :stage "cli"} (cli ["derive" "extra"])))
+    (is (= {:status "UNPROVEN" :stage "connection"}
+           (with-redefs-fn {open bad} #(cli ["derive"]))))
+    (is (= {:status "UNPROVEN" :stage "db-value"}
+           (with-redefs-fn {open (constantly conn) #'d/db bad} #(cli ["derive"]))))
+    (with-redefs-fn
+      {open (constantly conn)}
+      (fn []
+        (is (= expected (cli ["derive"])))
+        (is (= {:status "UNPROVEN" :stage "historical-plan"}
+               (with-redefs-fn {hist bad} #(cli ["derive"]))))
+        (is (= {:status "UNPROVEN" :stage "resource-failure"}
+               (with-redefs-fn {hist (fn [& _] (throw (OutOfMemoryError. "DO-NOT-EXPOSE")))}
+                 #(cli ["derive"]))))
+        (is (= {:status "UNPROVEN" :stage "origin"}
+               (with-redefs-fn {origin bad} #(cli ["derive"]))))
+        (is (= {:status "UNPROVEN" :stage "current-hash"}
+               (with-redefs-fn {row-sha bad} #(cli ["derive"]))))
+        (let [calls (atom 0) actual @row-sha]
+          (is (= {:status "UNPROVEN" :stage "history-hash"}
+                 (with-redefs-fn {row-sha (fn [rows] (if (= 2 (swap! calls inc)) (bad) (actual rows)))}
+                   #(cli ["derive"])))))
+        ;; Replace only the historical inspector result, so the explicit
+        ;; full EAVT current/history scan boundaries are exercised.
+        (let [proof (hist (d/db conn) "abb8955f-7ebe-4084-a634-fd74cfa9bf62" "abb8955f-7ebe-4084-a634-fd74cfa9bf62")]
+          (is (= {:status "UNPROVEN" :stage "row-metadata"}
+                 (with-redefs-fn {hist (constantly proof) #'d/pull bad} #(cli ["derive"]))))
+          (is (= {:status "UNPROVEN" :stage "plan-shape"}
+                 (with-redefs-fn {hist (constantly (assoc proof :plan []))} #(cli ["derive"]))))
+          (is (= {:status "UNPROVEN" :stage "current-scan"}
+                 (with-redefs-fn {hist (constantly proof) #'d/datoms bad} #(cli ["derive"]))))
+          (let [calls (atom 0)]
+            (is (= {:status "UNPROVEN" :stage "history-scan"}
+                   (with-redefs-fn {hist (constantly proof)
+                                    #'d/datoms (fn [& args] (if (= 2 (swap! calls inc)) (bad) (apply datoms args)))}
+                     #(cli ["derive"]))))))))))
+
 (let [r (run-tests 'a6.test-repair-professor-xp-apply)]
   (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))

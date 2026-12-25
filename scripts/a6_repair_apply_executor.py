@@ -36,7 +36,7 @@ IMAGE = "sha256:8ffe2daf211b68d10c3e4d0f0725a81894d369b5310e7191c69d98560ee3c3b8
 CODE = {
     "a6_repair_xp_reconciliation.clj": "706a48056fcb17d190f4151aa991b2b3b10a93d82273df99a70aeafc28726056",
     "a6_repair_professor_xp_history.clj": "0b843f549c53aeb853acab5706b66ecb889b14d7bf3266b6a41774c394a98389",
-    "a6_repair_professor_xp_apply.clj": "23e2f42f288361539de62bd1bc53c7fa7ab9436db1225a08ea2ed0d7c1542506",
+    "a6_repair_professor_xp_apply.clj": "4dfad3cb469e8346e322a96e20ea129edd2550d320534ed48349925dfdc02f52",
 }
 NO_AUTHORITY = dict(snapshotAuthority=False, rollbackAuthority=False,
                     repairAuthority=False, releaseAuthority=False)
@@ -72,6 +72,21 @@ def _commitment(aggregate):
     return _expected({k: aggregate[k] for k in COMMIT_KEYS})
 
 
+DERIVE_STAGES = frozenset({"cli", "connection", "db-value", "historical-plan", "current-scan",
+                           "history-scan", "row-metadata", "plan-shape", "origin", "current-hash",
+                           "history-hash", "resource-failure"})
+
+
+class DeriveRefused(ValueError):
+    """Only static host/CLJ stage labels, never original exceptions."""
+    SAFE = frozenset(s.replace("-", "_") for s in DERIVE_STAGES) | {
+        "process", "postproof", "assets", "output", "unproven"}
+
+    def __init__(self, stage):
+        self.stage = stage if stage in self.SAFE else "output"
+        super().__init__(self.stage)
+
+
 def _result(raw, mode, expected=None):
     need(type(raw) is str and 0 < len(raw) <= 64 * 1024,
          "repair_apply_output_refused")
@@ -93,6 +108,8 @@ def _result(raw, mode, expected=None):
         # for another write. The one-shot claim stays consumed.
         return value
     if mode == "derive":
+        if set(value) == {"status", "stage"} and value["status"] == "UNPROVEN" and type(value["stage"]) is str and value["stage"] in DERIVE_STAGES:
+            raise DeriveRefused(value["stage"].replace("-", "_"))
         _commitment(value)
         return value
     before = _commitment(expected)
@@ -438,12 +455,30 @@ def _copy_run(generation, window, stable, *, source, mode, expected=None, cold=F
         command = _command(name, code, mode, expected=expected, copy=data, cold=cold)
         need(stable() is True and writer_absent(window), "repair_apply_guard_changed")
         launched = True
-        p = _run(command, timeout=240)
-        need(p.returncode == 0 and writer_absent(window) and stable() is True
-             and physical._tree(source) == files,
-             "repair_apply_copy_process_refused")
-        _verified_assets(generation)
-        return _result(p.stdout, mode, expected)
+        try:
+            p = _run(command, timeout=240)
+            need(p.returncode == 0, "repair_apply_copy_process_refused")
+        except Exception:
+            if mode == "derive": raise DeriveRefused("process") from None
+            raise
+        try:
+            need(writer_absent(window) and stable() is True and physical._tree(source) == files,
+                 "repair_apply_copy_process_refused")
+        except Exception:
+            if mode == "derive": raise DeriveRefused("postproof") from None
+            raise
+        try:
+            _verified_assets(generation)
+        except Exception:
+            if mode == "derive": raise DeriveRefused("assets") from None
+            raise
+        try:
+            return _result(p.stdout, mode, expected)
+        except DeriveRefused:
+            raise
+        except Exception:
+            if mode == "derive": raise DeriveRefused("output") from None
+            raise
     finally:
         # No cleanup of potentially mounted bind or uncertain process.
         if not launched or writer_absent(window):

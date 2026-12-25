@@ -20,6 +20,13 @@
 (def ^:private pre-keys #{:originSha256 :planSha256 :currentDatomsSha256 :historyDatomsSha256 :preBasisTx})
 (def ^:private authority-mode "APPLY_EXACT_PROFESSOR_MIRROR_V1")
 
+;; Only the typed derive CLI binds this observer; normal derive, apply and
+;; verify-after retain their existing data and failure contract.
+(def ^:dynamic ^:private *derive-stage* nil)
+(defn- stage! [stage]
+  (when *derive-stage* (vreset! *derive-stage* stage))
+  nil)
+
 (defn- need! [ok] (when-not ok (throw (ex-info "repair evidence refused" {:code :repair-evidence-refused}))))
 (defn- hash? [v] (and (string? v) (re-matches hash-re v)))
 (defn- tx? [v] (and (integer? v) (<= 1 v safe-max)))
@@ -48,11 +55,16 @@
   (conj (row4 [e a v tx]) added))
 
 (defn- rows [db]
-  (let [current (vec (d/datoms db {:index :eavt :limit -1}))
+  (let [_ (stage! "current-scan")
+        current (vec (d/datoms db {:index :eavt :limit -1}))
+        _ (stage! "history-scan")
         historical (vec (d/datoms (d/history db) {:index :eavt :limit -1}))
+        _ (stage! "current-scan")
         cur (into #{} (map #(do (need! (true? (nth % 4)))
                                  (row4 (mapv (fn [i] (nth % i)) (range 4))))) current)
+        _ (stage! "history-scan")
         hist (into #{} (map #(row5 (mapv (fn [i] (nth % i)) (range 5)))) historical)
+        _ (stage! "row-metadata")
         instant-attr (:db/id (d/pull db '[:db/id] :db/txInstant))
         mirror-attr (:db/id (d/pull db '[:db/id] :pokemon/xp))
         txs (filter #(= instant-attr (second %)) cur)
@@ -97,16 +109,24 @@
 (defn- derive-private [db]
   ;; Same exact inspector algorithm and original plan hash, never independently
   ;; infer a candidate from its visible mirror fields.
-  (let [{:keys [audit plan planSha256]} (#'history/inspect-private db historical-id historical-id)
+  (let [_ (stage! "historical-plan")
+        {:keys [audit plan planSha256]} (#'history/inspect-private db historical-id historical-id)
         original (rows db)
+        _ (stage! "plan-shape")
         [op eid attr old new] (last plan)
         _ (need! (and (= op :db/cas) (= attr :pokemon/xp) (not= old new)
                       (every? #(and (= 5 (count %)) (= :db/cas (first %))) plan)
                       (= 1 (count (filter #(not= (nth % 3) (nth % 4)) plan)))))
-        commitments {:originSha256 (origin db plan)
+        _ (stage! "origin")
+        origin-sha (origin db plan)
+        _ (stage! "current-hash")
+        current-sha (rows-sha (:current original))
+        _ (stage! "history-hash")
+        history-sha (rows-sha (:history original))
+        commitments {:originSha256 origin-sha
                      :planSha256 planSha256
-                     :currentDatomsSha256 (rows-sha (:current original))
-                     :historyDatomsSha256 (rows-sha (:history original))
+                     :currentDatomsSha256 current-sha
+                     :historyDatomsSha256 history-sha
                      :preBasisTx (:basis original)}]
     {:commitments commitments :audit audit :plan plan :rows original :target eid :old old :new new}))
 
@@ -223,13 +243,26 @@
         _ (need! (contains? (set (d/list-databases client {})) "core"))]
     (d/connect client {:db-name "core"})))
 
+(defn- derive-cli [args]
+  (let [stage (volatile! "cli")]
+    (binding [*derive-stage* stage]
+      (try
+        (need! (= :derive (:mode (cli-args args))))
+        (stage! "connection")
+        (let [conn (open-fixed-connection)]
+          (stage! "db-value")
+          (assoc (:commitments (derive-private (d/db conn))) :status "MIRROR_ONLY_CANDIDATE"))
+        (catch OutOfMemoryError _ {:status "UNPROVEN" :stage "resource-failure"})
+        (catch Throwable _ {:status "UNPROVEN" :stage @stage})))))
+
 (defn -main [& args]
-  (let [result (try
-                 (let [{:keys [mode expected]} (cli-args args)
-                       conn (open-fixed-connection)]
-                   (case mode
-                     :derive (derive (d/db conn))
-                     :apply (apply-exact! conn authority-mode expected)
-                     :verify-after (verify-after (d/db conn) expected)))
-                 (catch Throwable _ {:status "UNPROVEN"}))]
+  (let [result (if (= "derive" (first args))
+                 (derive-cli args)
+                 (try
+                   (let [{:keys [mode expected]} (cli-args args)
+                         conn (open-fixed-connection)]
+                     (case mode
+                       :apply (apply-exact! conn authority-mode expected)
+                       :verify-after (verify-after (d/db conn) expected)))
+                   (catch Throwable _ {:status "UNPROVEN"})))]
     (println (json/write-str result))))

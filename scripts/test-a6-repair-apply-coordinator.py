@@ -79,6 +79,42 @@ class CoordinatorTests(unittest.TestCase):
             except Exception as exc:return exc,reopen.call_count,writer.call_count
             return None,reopen.call_count,writer.call_count
 
+    def test_origin_successor_one_shot_consumed_old_and_exact_result(self):
+        # Synthetic root books only. Never touch the actual incident receipts.
+        root=Book(a.ROOT,owner=os.geteuid())
+        other=a.ROOT/"repair-apply-0241-successor-fixture";other.mkdir(mode=0o700)
+        book=Book(other,owner=os.geteuid());old_generation="7"*64
+        old=a._origin_claim(other.name,old_generation)
+        old_sha=digest(old)
+        (a.ROOT/"repair-seq12-origin-claim.json").unlink()
+        (a.ROOT/a.CLAIM).unlink()
+        root.seal("repair-seq12-origin-claim.json",{"window":other.name,"claimSha256":old_sha})
+        book.seal(a.ORIGIN_CLAIM,old)
+        with patch.object(a,"OLD_ORIGIN_WINDOW",other.name),patch.object(a,"OLD_ORIGIN_GENERATION",old_generation),patch.object(a,"OLD_ORIGIN_CLAIM_SHA",old_sha):
+            with self.assertRaises(ValueError):a._claim_origin_successor(other,self.generation.name,lambda:False,lambda _:True)
+            self.assertIsNone(root.read(a.ORIGIN_SUCCESSOR_ROOT))
+            self.assertIsNone(book.read(a.ORIGIN_SUCCESSOR_CLAIM))
+            book.seal(a.ORIGIN_RESULT,{"unexpected":True})
+            with self.assertRaises(ValueError):a._claim_origin_successor(other,self.generation.name,lambda:True,lambda _:True)
+            (other/a.ORIGIN_RESULT).unlink()
+            claim=a._claim_origin_successor(other,self.generation.name,lambda:True,lambda _:True)
+            self.assertEqual(book.read(a.ORIGIN_CLAIM),old)
+            self.assertEqual(root.read("repair-seq12-origin-claim.json"),{"window":other.name,"claimSha256":old_sha})
+            with self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
+            with self.assertRaises(ValueError):a._claim_origin_successor(other,self.generation.name,lambda:True,lambda _:True)
+            bad={"kind":"a6-repair-apply-origin-successor-result-v1","claimSha256":digest(claim),"aggregate":self.aggregate,**a.NO_AUTHORITY}
+            book.seal(a.ORIGIN_SUCCESSOR_RESULT,bad)
+            with self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
+            (other/a.ORIGIN_SUCCESSOR_RESULT).unlink()
+            result={**bad,"aggregate":self.old_aggregate}
+            book.seal(a.ORIGIN_SUCCESSOR_RESULT,result)
+            self.assertEqual(a._origin_receipt(other,self.generation.name),result)
+            self.assertIsNone(root.read(a.CLAIM))
+            self.assertIsNone(book.read(a.INTENT))
+            self.assertTrue(all(result[k] is False for k in a.NO_AUTHORITY))
+            with self.assertRaises(ValueError):a._origin_receipt(other,"9"*64)
+            with patch.object(a,"OLD_ORIGIN_CLAIM_SHA","0"*64),self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
+
     def test_old_plan_pinned_and_new_plan_origin_distinct(self):
         self.assertEqual(a._origin_receipt(self.dest,self.generation.name),self.origin)
         self.assertNotEqual(self.aggregate["planSha256"],self.old_aggregate["planSha256"])

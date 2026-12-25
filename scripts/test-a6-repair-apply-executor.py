@@ -60,6 +60,17 @@ class ParserTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ex._result(" "*65537,"derive")
 
+    def test_derive_diagnostic_stage_allowlist(self):
+        for stage in ex.DERIVE_STAGES:
+            with self.assertRaises(ex.DeriveRefused) as caught:
+                ex._result(encoded({"status":"UNPROVEN","stage":stage}),"derive")
+            self.assertEqual(caught.exception.stage,stage.replace("-","_"))
+        for raw in ({"status":"UNPROVEN","stage":"PRIVATE DATA"},
+                    {"status":"UNPROVEN","stage":"connection","extra":"PRIVATE DATA"}):
+            with self.assertRaises(ValueError) as caught:ex._result(encoded(raw),"derive")
+            self.assertNotIn("PRIVATE DATA",str(caught.exception))
+        with self.assertRaises(ValueError):ex._result(encoded({"status":"UNPROVEN","stage":"connection"}),"apply",DERIVE)
+
     def test_commands_exact_mount_and_constraints(self):
         name=ex.writer_name("repair-apply-0241-fixture")
         cmd=ex._command(name,Path("/fixture-admin/code"),"apply",expected=DERIVE,cold=True)
