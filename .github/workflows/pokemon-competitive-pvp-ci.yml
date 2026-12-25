@@ -103,6 +103,14 @@ jobs:
           (let [r (clojure.test/run-tests 'pokemon.tests.raid-capture-stats-test)]
           (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"
 
+      - name: Recibo terminal de raid, cinco jogadores e reinício seguro
+        run: >-
+          clojure -M -e "(require 'clojure.test 'pokemon.tests.raid-capture-rewards-fase126-test 'pokemon.tests.hotfix-pi-raid-item-a6-test)
+          (binding [clojure.test/*report-counters* (ref clojure.test/*initial-report-counters*)]
+          (clojure.test/test-vars [#'pokemon.tests.raid-capture-rewards-fase126-test/raid-terminal-cinco-jogadores-com-incubadoras-nao-estoura-recibo #'pokemon.tests.hotfix-pi-raid-item-a6-test/terminal-raid-item-receipt-references-and-legacy-reader])
+          (let [{:keys [fail error test]} @clojure.test/*report-counters*]
+          (System/exit (if (and (= 2 test) (zero? (+ fail error))) 0 1))))"
+
       - name: Testes PvP competitivo, retrospectiva e capturas
         run: >-
           clojure -M -e "(require 'clojure.test 'pokemon.tests.competitive-pvp-test 'pokemon.tests.retrospective-datomic-test 'pokemon.tests.raid-pending-capture-test)
