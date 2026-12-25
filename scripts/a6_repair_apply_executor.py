@@ -33,10 +33,11 @@ OLD_WINDOW = "repair-0241-20261224-01"
 WINDOW = re.compile(r"repair-apply-0241-[a-z0-9][a-z0-9-]{0,44}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 IMAGE = "sha256:8ffe2daf211b68d10c3e4d0f0725a81894d369b5310e7191c69d98560ee3c3b8"
+COMMITMENT_PROTOCOL = "EAVT_TYPED_STREAM_V2"
 CODE = {
     "a6_repair_xp_reconciliation.clj": "706a48056fcb17d190f4151aa991b2b3b10a93d82273df99a70aeafc28726056",
     "a6_repair_professor_xp_history.clj": "0b843f549c53aeb853acab5706b66ecb889b14d7bf3266b6a41774c394a98389",
-    "a6_repair_professor_xp_apply.clj": "4dfad3cb469e8346e322a96e20ea129edd2550d320534ed48349925dfdc02f52",
+    "a6_repair_professor_xp_apply.clj": "e5e20a99e1a7b38af8ee720834ce04c9412fb16b98db6722baa1ef7241954bc7",
 }
 NO_AUTHORITY = dict(snapshotAuthority=False, rollbackAuthority=False,
                     repairAuthority=False, releaseAuthority=False)
