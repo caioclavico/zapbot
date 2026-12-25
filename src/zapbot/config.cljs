@@ -147,6 +147,17 @@
 (def allowed-groups-config-error?
   (not (boolean (.-ok authorized-groups-js))))
 
+;; Piloto restrito a staging com grupos explícitos (até oito), remetentes
+;; autorizados e sem modo all-groups. A produção nunca ativa essa flag.
+(def pokemon-fair-ingress-staging?
+  (and (= "staging" app-env)
+       staging-strict-user-allowlist?
+       (seq staging-allowed-users)
+       (not allow-all-groups?)
+       (not allowed-groups-config-error?)
+       (<= 1 (count allowed-group-ids) 8)
+       (env-flag-on? "POKEMON_FAIR_INGRESS_STAGING")))
+
 (when (and staging-like? allowed-groups-config-error?)
   (js/console.error "[config] ALLOWED_GROUP_IDS/DEV_GROUP_ID inválido(s) — fail-closed:"
                     (pr-str (js->clj (.-invalid authorized-groups-js)))))
