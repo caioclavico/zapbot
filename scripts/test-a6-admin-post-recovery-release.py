@@ -1625,6 +1625,7 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
             git("add",path);git("commit","-m",text)
             return git("rev-parse","HEAD")
         git("init","-b","master")
+        commit("src/zapbot/core.cljs","runtime prehistory")
         obsolete=commit("src/zapbot/core.cljs","runtime A")
         candidate=commit("src/zapbot/core.cljs","runtime B")
         git("checkout","-b","unrelated")
@@ -1636,27 +1637,97 @@ class AdminPostRecoverySuiteTests(unittest.TestCase):
         self.assertEqual(tree,lineage.runtime_tree_sha256(repo,candidate))
         self.assertEqual(len(compat),34);self.assertEqual(compat[0],head)
         self.assertEqual(compat[-1],candidate)
-        self.assertNotIn(candidate,lineage.compatible_runtime_releases(repo,head,max_commits=32)[1])
+        limited=lineage.compatible_runtime_releases(repo,head,max_commits=32)[1]
+        self.assertEqual(len(limited),32)
+        self.assertEqual(limited[-1],candidate)
+        self.assertEqual(lineage.compatible_runtime_releases(repo,head,max_commits=1)[1],[head])
         self.assertNotIn(obsolete,compat);self.assertNotIn(unrelated,compat)
         with self.assertRaisesRegex(lineage.LineageError,"candidate_not_ancestor"):
             lineage.verify_runtime_preserved(repo,unrelated,head)
         for bad in (0,-1,65,True,32.5,"64",None):
             with self.assertRaisesRegex(lineage.LineageError,"history_bound_invalid"):
                 lineage.compatible_runtime_releases(repo,head,max_commits=bad)
-        # Same unchanged runtime but outside the bounded signed history is
-        # ineligible, even though its standalone ancestry proof remains valid.
+        # Reserve one slot without exceeding the signed 64-revision bound.
         for i in range(31):
             head=commit("scripts/a6_operational_baseline.py",f"additional admin {i}")
         _,compat=lineage.compatible_runtime_releases(repo,head)
         self.assertEqual(len(compat),64);self.assertEqual(compat[0],head)
-        self.assertNotIn(candidate,compat)
+        self.assertEqual(compat[-1],candidate)
+        self.assertNotIn(obsolete,compat)
+        self.assertNotIn(unrelated,compat)
+        self.assertEqual(compat,lineage.compatible_runtime_releases(repo,head)[1])
         self.assertTrue(lineage.verify_runtime_preserved(repo,candidate,head)["valid"])
+        # The 128th first-parent row qualifies, the 129th never does.
+        for i in range(63):
+            head=commit("scripts/a6_operational_baseline.py",f"bounded admin {i}")
+        _,compat=lineage.compatible_runtime_releases(repo,head)
+        self.assertEqual(len(compat),64)
+        self.assertEqual(compat[-1],candidate)
+        last_eligible=head
+        # The same 129-depth fetch used by the ephemeral signer retains just
+        # enough parent history to prove the 128th boundary deterministically.
+        shallow_repo=repo.parent/"shallow-signer-lineage"
+        git("clone","--depth",str(lineage.MAX_RUNTIME_BOUNDARY_HISTORY+1),
+            repo.as_uri(),str(shallow_repo))
+        self.assertEqual(subprocess.check_output(["git","rev-parse","--is-shallow-repository"],
+                         cwd=shallow_repo,text=True).strip(),"true")
+        self.assertEqual(lineage.compatible_runtime_releases(shallow_repo,last_eligible),
+                         (tree,compat))
+        truncated_repo=repo.parent/"truncated-signer-lineage"
+        git("clone","--depth","64",repo.as_uri(),str(truncated_repo))
+        self.assertNotIn(candidate,lineage.compatible_runtime_releases(truncated_repo,last_eligible)[1])
+        head=commit("scripts/a6_operational_baseline.py","beyond boundary")
+        _,compat=lineage.compatible_runtime_releases(repo,head)
+        self.assertEqual(len(compat),64)
+        self.assertEqual(compat[:2],[head,last_eligible])
+        self.assertNotIn(candidate,compat)
         # A non-administrative path changes eligibility even where the runtime
         # tree hash itself is unchanged, and old compatible SHAs never bypass it.
+        git("reset","--hard",candidate)
         changed=commit("scripts/unknown-entry.py","non-admin path change")
         _,compat=lineage.compatible_runtime_releases(repo,changed)
         self.assertEqual(compat,[changed])
         self.assertEqual(lineage.runtime_tree_sha256(repo,changed),tree)
+
+    def test_05c_first_parent_runtime_boundary_not_side_commit(self):
+        repo=Path(self.tmp.name)/"merged-git-lineage"
+        repo.mkdir(mode=0o755)
+        git_env={**os.environ,"GIT_AUTHOR_NAME":"Fixture","GIT_AUTHOR_EMAIL":"fixture@example.test",
+                 "GIT_COMMITTER_NAME":"Fixture","GIT_COMMITTER_EMAIL":"fixture@example.test"}
+        def git(*args):
+            return subprocess.run(["git",*args],cwd=repo,env=git_env,check=True,
+                                  capture_output=True,text=True).stdout.strip()
+        def commit(path,text):
+            f=repo/path;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(text,encoding="utf-8")
+            git("add",path);git("commit","-m",text)
+            return git("rev-parse","HEAD")
+        git("init","-b","master")
+        old=commit("src/runtime.cljs","old runtime")
+        git("checkout","-b","feature")
+        side_runtime=commit("src/runtime.cljs","new runtime")
+        git("checkout","master")
+        commit("docs/master.md","before integration")
+        git("merge","--no-ff","-m","runtime integration","feature")
+        boundary=git("rev-parse","HEAD")
+        self.assertNotEqual(boundary,side_runtime)
+        self.assertEqual(lineage._recent_runtime_boundary(repo,boundary),boundary)
+        for i in range(40):
+            git("checkout","-b",f"admin-{i}")
+            commit("scripts/a6_fixture.py",f"side admin {i}")
+            git("checkout","master")
+            git("merge","--no-ff","-m",f"admin integration {i}",f"admin-{i}")
+        head=git("rev-parse","HEAD")
+        _,compat=lineage.compatible_runtime_releases(repo,head)
+        self.assertEqual(len(compat),64)
+        self.assertEqual(compat[0],head)
+        self.assertEqual(compat[-1],boundary)
+        self.assertNotIn(old,compat)
+        self.assertNotIn(side_runtime,compat)
+        self.assertTrue(lineage.verify_runtime_preserved(repo,boundary,head)["valid"])
+        changed=commit("scripts/unknown-entry.py","invalid nonadmin drift")
+        _,compat=lineage.compatible_runtime_releases(repo,changed)
+        self.assertEqual(compat,[changed])
+        self.assertNotIn(boundary,compat)
 
     def test_06_build_admin_bundle_embeds_runtime_tree_and_validates_strictly(self):
         from a6_build_admin_bundle import build

@@ -179,6 +179,38 @@ def verify_runtime_preserved(repo_root: Path, candidate_sha: str, head_sha: str)
 # Use that same bound in the deterministic kit; ancestry, exact runtime tree
 # and administrative-only path checks still run independently for every SHA.
 MAX_COMPATIBLE_HISTORY = 64
+MAX_RUNTIME_BOUNDARY_HISTORY = 128
+
+
+def _recent_runtime_boundary(repo_root: Path, head_sha: str) -> str | None:
+    """Bound runtime release discovery to checked first-parent rows only."""
+    raw = _git(repo_root, ["rev-list", "--first-parent", "--parents",
+                           f"--max-count={MAX_RUNTIME_BOUNDARY_HISTORY}", head_sha])
+    rows = [line.split() for line in raw.splitlines() if line.strip()]
+    if (not rows or len(rows) > MAX_RUNTIME_BOUNDARY_HISTORY
+            or any(not row or any(not SHA_RE.fullmatch(value) for value in row) for row in rows)
+            or rows[0][0] != head_sha or len({row[0] for row in rows}) != len(rows)
+            or any(len(row) < 2 or row[1] != following[0]
+                   for row, following in zip(rows, rows[1:]))):
+        raise LineageError("lineage_boundary_observation_invalid")
+    # A shallow root does not prove its actual parent/tree transition.
+    if len(rows[-1]) == 1:
+        shallow = _git(repo_root, ["rev-parse", "--is-shallow-repository"]).strip()
+        if shallow not in ("true", "false"):
+            raise LineageError("lineage_boundary_observation_invalid")
+        if shallow == "true":
+            return None
+    rev_range = [head_sha]
+    if len(rows[-1]) > 1:
+        # Exclude the oldest checked row's parent, not the checked row itself.
+        rev_range.append("^" + rows[-1][1])
+    boundary = _git(repo_root, ["rev-list", "--first-parent", "--max-count=1",
+                                *rev_range, "--", *RUNTIME_PATHS]).strip()
+    if not boundary:
+        return None
+    if not SHA_RE.fullmatch(boundary) or boundary not in {row[0] for row in rows}:
+        raise LineageError("lineage_boundary_observation_invalid")
+    return boundary
 
 
 def compatible_runtime_releases(repo_root: Path, head_sha: str, *, max_commits: int = MAX_COMPATIBLE_HISTORY) -> tuple[str, list[str]]:
@@ -198,6 +230,20 @@ def compatible_runtime_releases(repo_root: Path, head_sha: str, *, max_commits: 
         compatible.append(candidate)
     if not compatible or compatible[0] != head_sha:
         raise LineageError("lineage_head_self_check_failed")
+    # Reserve at most one final slot for the independently verified runtime
+    # boundary, retaining HEAD first and the same signed cardinality.
+    if max_commits > 1:
+        boundary = _recent_runtime_boundary(repo_root, head_sha)
+        if boundary is not None and boundary not in compatible:
+            try:
+                verify_runtime_preserved(repo_root, boundary, head_sha)
+            except LineageError:
+                pass
+            else:
+                if len(compatible) == max_commits:
+                    compatible[-1] = boundary
+                else:
+                    compatible.append(boundary)
     return head_tree, compatible
 
 
