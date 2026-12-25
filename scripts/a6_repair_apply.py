@@ -48,6 +48,13 @@ OLD_PLAN="0cc415869a24b882e3441b12a87ae14b677da47f1657061e79b44831ab125a88"
 AUTH = "autorizar-aplicar-reparo-mirror-a6"
 RECOVER_AUTH = "autorizar-verificar-reparo-e-reabrir-a6"
 ORIGIN_AUTH="autorizar-derivar-origem-reparo-a6"
+ORIGIN_SUCCESSOR_AUTH="autorizar-derivar-origem-sucessora-a6"
+OLD_ORIGIN_WINDOW="repair-apply-0241-20261224-01"
+OLD_ORIGIN_GENERATION="d96c4ce7dff2ae3496331681c5088247d0f1f70a1c70172f099a8cc3baee7867"
+OLD_ORIGIN_CLAIM_SHA="f8536d6b6e388577b34fd4cc570801188e2b1d50247c258ef6f09028660fa23c"
+ORIGIN_SUCCESSOR_ROOT="repair-seq12-origin-successor-claim.json"
+ORIGIN_SUCCESSOR_CLAIM="repair-apply-origin-successor-claim.json"
+ORIGIN_SUCCESSOR_RESULT="repair-apply-origin-successor-result.json"
 PREFLIGHT_AUTH = "verificar-preflight-aplicar-reparo-a6"
 INTENT = "repair-apply-intent.json"
 PHYSICAL = "repair-apply-physical-result.json"
@@ -423,19 +430,55 @@ def _origin_claim(window,generation):
             "imageDigest":IMAGE,**NO_AUTHORITY}
 
 
+def _old_origin_claim(dest):
+    book=Book(dest);root=Book(ROOT);old=book.read(ORIGIN_CLAIM)
+    need(dest.name==OLD_ORIGIN_WINDOW and type(old) is dict and old.get("generation")==OLD_ORIGIN_GENERATION
+         and digest(old)==OLD_ORIGIN_CLAIM_SHA and root.read("repair-seq12-origin-claim.json")==
+         {"window":dest.name,"claimSha256":OLD_ORIGIN_CLAIM_SHA}
+         and book.read(ORIGIN_RESULT) is None,"repair_apply_old_origin_unverified")
+    return old
+
+
+def _successor_claim(dest,generation):
+    _old_origin_claim(dest)
+    current=_origin_claim(dest.name,generation)
+    need(generation!=OLD_ORIGIN_GENERATION,"repair_apply_origin_generation_refused")
+    return {"kind":"a6-repair-apply-origin-successor-claim-v1","previousClaimSha256":OLD_ORIGIN_CLAIM_SHA,
+            "currentClaim":current,**NO_AUTHORITY}
+
+
 def _origin_receipt(dest,generation):
     from a6_repair_apply_physical import _prior_evidence
     _prior_evidence(verify_copies=True)
-    book=Book(dest)
-    claim=_origin_claim(dest.name,generation)
-    need(book.read(ORIGIN_CLAIM)==claim and Book(ROOT).read("repair-seq12-origin-claim.json")==
-         {"window":dest.name,"claimSha256":digest(claim)},"repair_apply_origin_claim_unverified")
-    result=book.read(ORIGIN_RESULT)
+    book=Book(dest);root=Book(ROOT)
+    if root.read(ORIGIN_SUCCESSOR_ROOT) is not None or book.read(ORIGIN_SUCCESSOR_CLAIM) is not None:
+        claim=_successor_claim(dest,generation)
+        need(book.read(ORIGIN_SUCCESSOR_CLAIM)==claim and root.read(ORIGIN_SUCCESSOR_ROOT)==
+             {"window":dest.name,"claimSha256":digest(claim)},"repair_apply_origin_claim_unverified")
+        result=book.read(ORIGIN_SUCCESSOR_RESULT)
+        kind="a6-repair-apply-origin-successor-result-v1"
+    else:
+        claim=_origin_claim(dest.name,generation)
+        need(book.read(ORIGIN_CLAIM)==claim and root.read("repair-seq12-origin-claim.json")==
+             {"window":dest.name,"claimSha256":digest(claim)},"repair_apply_origin_claim_unverified")
+        result=book.read(ORIGIN_RESULT)
+        kind="a6-repair-apply-origin-result-v1"
+    need(type(result) is dict,"repair_apply_origin_unverified")
     aggregate=_derive_shape(result["aggregate"])
     need(aggregate["planSha256"]==OLD_PLAN and result==
-         {"kind":"a6-repair-apply-origin-result-v1","claimSha256":digest(claim),
-          "aggregate":aggregate,**NO_AUTHORITY},"repair_apply_origin_unverified")
+         {"kind":kind,"claimSha256":digest(claim),"aggregate":aggregate,**NO_AUTHORITY},"repair_apply_origin_unverified")
     return result
+
+
+def _claim_origin_successor(dest,generation,stable,writer_absent):
+    # The original attempt contained exactly the consumed origin claim.
+    book=Book(dest);root=Book(ROOT);claim=_successor_claim(dest,generation)
+    need(set(p.name for p in dest.iterdir())=={ORIGIN_CLAIM}
+         and root.read(CLAIM) is None and root.read(ORIGIN_SUCCESSOR_ROOT) is None
+         and stable() is True and writer_absent(dest.name),"repair_apply_origin_successor_consumed")
+    root.seal(ORIGIN_SUCCESSOR_ROOT,{"window":dest.name,"claimSha256":digest(claim)})
+    book.seal(ORIGIN_SUCCESSOR_CLAIM,claim)
+    return claim
 
 
 def _intent(window,prior,generation,started_at,previous_jvm,origin):
@@ -622,10 +665,10 @@ def main(window,authorization,*,action):
     from a6_operational_baseline import (reseal_repair_applied_reopened, REPAIR_APPLY_AUTHORIZATION,
                                          _read_completed_journal,sha256_bytes)
     from a6_repair_apply_physical import _prior_evidence
-    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts
+    from a6_repair_apply_executor import derive,writer_absent,preflight_live_mounts,DeriveRefused
     stage="authority"
     try:
-        auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH}
+        auth={"origin":ORIGIN_AUTH,"preflight":PREFLIGHT_AUTH,"execute":AUTH,"recover":RECOVER_AUTH,"origin-successor":ORIGIN_SUCCESSOR_AUTH+":"+window+":"+OLD_ORIGIN_CLAIM_SHA}
         need(os.geteuid()==0 and os.uname().nodename.split(".")[0]==VM["hostname"]
              and WINDOW.fullmatch(window) and auth[action]==authorization,"repair_apply_authorization_refused")
         generation=CURRENT_ADMIN.resolve(strict=True)
@@ -670,6 +713,30 @@ def main(window,authorization,*,action):
                 stage="capacity";capacity=_capacity_preflight()
                 _prior_evidence(verify_copies=True)
                 need(stable() is True,"repair_apply_protected_guard")
+                if action=="origin-successor":
+                    stage="origin_successor_claim"
+                    book=Book(dest);root=Book(ROOT)
+                    if root.read(ORIGIN_SUCCESSOR_ROOT) is not None:
+                        result=_origin_receipt(dest,generation.name)
+                        need(stable() is True,"repair_apply_protected_guard")
+                        return {"originVerified":True,"idempotent":True,"originSha256":result["aggregate"]["originSha256"],**NO_AUTHORITY}
+                    claim=_claim_origin_successor(dest,generation.name,stable,writer_absent)
+                    stage="origin_derivation"
+                    try: aggregate=derive(generation,window,"old",stable,cold=False)
+                    except DeriveRefused as refused:
+                        stage="origin_"+refused.stage;raise
+                    stage="origin_unproven";need(aggregate!={"status":"UNPROVEN"},"repair_apply_origin_unverified")
+                    stage="origin_output";_derive_shape(aggregate)
+                    stage="origin_plan_mismatch";need(aggregate["planSha256"]==OLD_PLAN,"repair_apply_origin_unverified")
+                    stage="origin_final_guard";_prior_evidence(verify_copies=True)
+                    need(stable() is True and writer_absent(window) and _successor_claim(dest,generation.name)==claim
+                         and root.read(CLAIM) is None and set(p.name for p in dest.iterdir())=={ORIGIN_CLAIM,ORIGIN_SUCCESSOR_CLAIM},
+                         "repair_apply_origin_unverified")
+                    book.seal(ORIGIN_SUCCESSOR_RESULT,{"kind":"a6-repair-apply-origin-successor-result-v1",
+                              "claimSha256":digest(claim),"aggregate":aggregate,**NO_AUTHORITY})
+                    _origin_receipt(dest,generation.name)
+                    need(stable() is True,"repair_apply_protected_guard")
+                    return {"originVerified":True,"originSha256":aggregate["originSha256"],**NO_AUTHORITY}
                 if action=="origin":
                     stage="origin_claim"
                     if not os.path.lexists(ROOT):ROOT.mkdir(mode=0o700)
