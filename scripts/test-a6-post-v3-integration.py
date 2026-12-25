@@ -44,7 +44,7 @@ class AuthenticatedRestoreTest(unittest.TestCase):
         self.code = self.root / "code"
         self.code.mkdir(mode=0o755)
         shutil.copyfile(ROOT / "scripts/a6_post_v3_restore_audit.clj", self.code / post.CODE_FILES[0])
-        shutil.copyfile(ROOT / "modules/pokemon/infrastructure/pokemon/infrastructure/datomic/xp_reconciliation.clj",
+        shutil.copyfile(ROOT / "src/clj/pokemon/infrastructure/datomic/xp_reconciliation.clj",
                         self.code / post.CODE_FILES[1])
         for item in self.code.iterdir():
             item.chmod(0o644)

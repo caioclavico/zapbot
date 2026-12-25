@@ -20,6 +20,6 @@ echo "==> JVM raid fase 12 (domínio + JSON)"
 "${CLOJURE}" -M:test-raid-fase12
 
 echo "==> Node present/media fase 12"
-node --test test/pokemon-jvm-raid-fase12.test.cjs test/pokemon-jvm-raid-lobby.test.cjs test/pokemon-jvm-raid.test.cjs
+node --test test/js/pokemon-jvm-raid-fase12.test.cjs test/js/pokemon-jvm-raid-lobby.test.cjs test/js/pokemon-jvm-raid.test.cjs
 
 echo "==> OK raid fase 12"

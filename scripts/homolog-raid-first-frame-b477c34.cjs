@@ -10,8 +10,8 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 const sharp = require('sharp');
-const present = require('../scripts/lib/pokemon-jvm-present.cjs');
-const media = require('../scripts/lib/pokemon-jvm-media.cjs');
+const present = require('../src/js/presentation/pokemon/pokemon-jvm-present.cjs');
+const media = require('../src/js/presentation/pokemon/pokemon-jvm-media.cjs');
 
 const OUT = path.join(__dirname, '..', 'docs', 'previews', 'raid-first-frame', 'homolog-b477c34');
 fs.mkdirSync(OUT, { recursive: true });

@@ -95,8 +95,8 @@ echo "cassandra_9042_listeners=${CASS_LISTEN:-0}" | tee -a "${OUT}"
 echo "cassandra_9043_listeners=${CASS_STAGING:-0}" | tee -a "${OUT}"
 echo "nota: bootstrap Node não abre Cassandra (PLATFORM_ADAPTER=datomic + POKEMON_ADAPTER=jvm)." | tee -a "${OUT}"
 
-if [[ ! -f target/main.js ]] || [[ src/zapbot/core.cljs -nt target/main.js ]] \
-   || [[ src/zapbot/config.cljs -nt target/main.js ]]; then
+if [[ ! -f target/main.js ]] || [[ src/cljs/zapbot/core.cljs -nt target/main.js ]] \
+   || [[ src/cljs/zapbot/config.cljs -nt target/main.js ]]; then
   echo "==> npm run build" | tee -a "${OUT}"
   npm run build >>"${REPORT_DIR}/build-bootstrap-${STAMP}.log" 2>&1
 fi

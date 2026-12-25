@@ -12,11 +12,11 @@ const COMPOSE = path.join(ROOT, 'docker-compose.a6-staging.yml');
 const ENV_EX = path.join(ROOT, '.env.a6-staging.example');
 const SCHEMA = path.join(
   ROOT,
-  'modules/pokemon/infrastructure/pokemon/infrastructure/datomic/schema.clj'
+  'src/clj/pokemon/infrastructure/datomic/schema.clj'
 );
 const HTTP_SERVER = path.join(
   ROOT,
-  'apps/odisseu/src/odisseu/bridge/http_server.clj'
+  'src/clj/odisseu/bridge/http_server.clj'
 );
 
 describe('A6 isolated staging — arquivos de stack', () => {
@@ -96,7 +96,7 @@ describe('A6 isolated staging — schemas e guardrail storage', () => {
 describe('A6 isolated staging — política chat fail-closed (código)', () => {
   it('chat-autorizado? documentado: allow-all default false; bootstrap nega; multi-grupo', () => {
     const cfg = fs.readFileSync(
-      path.join(ROOT, 'src/zapbot/config.cljs'),
+      path.join(ROOT, 'src/cljs/zapbot/config.cljs'),
       'utf8'
     );
     assert.match(cfg, /allow-all-groups\?/);

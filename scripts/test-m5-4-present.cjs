@@ -8,7 +8,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const present = require('./lib/pokemon-jvm-present.cjs');
+const present = require('../src/js/presentation/pokemon/pokemon-jvm-present.cjs');
 
 function fail(msg) {
   console.error('FAIL:', msg);

@@ -23,7 +23,7 @@ echo "==> M4.11 unit + smoke + regressões"
 "${CLOJURE}" -M:test-m4-shop
 
 echo "==> Unit Node (loja + regressões present)"
-node --test test/pokemon-jvm-shop.test.cjs test/pokemon-jvm-joy-eggs.test.cjs \
-  test/pokemon-jvm-present.test.cjs
+node --test test/js/pokemon-jvm-shop.test.cjs test/js/pokemon-jvm-joy-eggs.test.cjs \
+  test/js/pokemon-jvm-present.test.cjs
 
 echo "==> OK M4.11"

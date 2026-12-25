@@ -14,7 +14,7 @@ OUT="${REPORT_DIR}/audit-$(date -u +%Y%m%dT%H%M%SZ).txt"
   grep -n 'ports\|mem_limit\|healthcheck\|POKEMON_SERVICE\|ODISSEU_BRIDGE' docker-compose.staging.yml || true
   echo
   echo "## Config guards (produção força legacy)"
-  grep -n 'jvm-adapter-envs\|pokemon-adapter\|APP_ENV' src/zapbot/config.cljs || true
+  grep -n 'jvm-adapter-envs\|pokemon-adapter\|APP_ENV' src/cljs/zapbot/config.cljs || true
   echo
   echo "## Host resources"
   sysctl -n hw.memsize hw.ncpu 2>/dev/null || true

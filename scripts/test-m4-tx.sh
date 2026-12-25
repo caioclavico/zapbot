@@ -34,7 +34,7 @@ echo "==> Smoke M4.2 tx"
 "${CLOJURE}" -M:test-m4-tx
 
 echo "==> Unit Node cliente JVM"
-node --test test/pokemon-jvm-client.test.cjs
+node --test test/js/pokemon-jvm-client.test.cjs
 
 echo "==> Contrato M4.1 (leituras)"
 CLOJURE_BIN="${CLOJURE}" node scripts/test-pokemon-jvm-contract.cjs

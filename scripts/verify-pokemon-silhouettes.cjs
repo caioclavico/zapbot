@@ -3,7 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { createSilhouetteStore, resolveId } = require('./lib/pokemon-silhouettes.cjs');
+const { createSilhouetteStore, resolveId } = require('../src/js/catalog/pokemon/pokemon-silhouettes.cjs');
 
 async function verify(dir, manifest) {
   assert.equal(manifest.schema,1);

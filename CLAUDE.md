@@ -47,7 +47,7 @@ O `Dockerfile` é pensado para ARM64 (ex.: Oracle Cloud Free Tier) e usa o Chrom
 
 ### Cada comando é seu próprio namespace
 
-O build `:app` entra por `zapbot.core`. O comando Pokémon ao vivo é `zapbot.pokemon.whatsapp.adapter`: ele compõe o WhatsApp e chama a JVM. As regras de batalha, captura, raid, economia e saves ficam em `modules/pokemon/{domain,application,infrastructure}`. `scripts/lib` apresenta o recibo no Node. `pokemon-service/` continua sendo o serviço Cassandra separado, compilado pelo próprio `shadow-cljs.edn`, e não é o caminho ao vivo do A6.
+O build `:app` entra por `zapbot.core`. O comando Pokémon ao vivo é `zapbot.pokemon.whatsapp.adapter`: ele compõe o WhatsApp e chama a JVM. As regras de batalha, captura, raid, economia e saves ficam em `modules/pokemon/{domain,application,infrastructure}`. `scripts/lib` apresenta o recibo no Node. `src/legacy/pokemon-service/` continua sendo o serviço Cassandra separado, compilado pelo próprio `shadow-cljs.edn`, e não é o caminho ao vivo do A6.
 
 `src/zapbot/pokemon/legacy/` é o motor antigo de compatibilidade. Ele ainda alimenta os builds `:resetar-pokemon` e `:benchmark`, a suíte `npm test` e o terceiro catálogo de nomes em `golpes.cljs`. O alvo `:migrar-estado` é preservado separadamente. `zapbot.core` e `zapbot.router` não o carregam. Não apagar esse diretório enquanto esses builds, testes ou o catálogo existirem. A tabela de compatibilidade deve ser removida só depois de substituir esses consumidores. Veja [as fronteiras Pokémon](docs/pokemon-code-boundaries.md).
 

@@ -78,7 +78,7 @@ class ProductionDeployHoldTests(unittest.TestCase):
         self.assertLess(root, service)
         self.assertLess(service, tests)
         self.assertIn("package-lock.json", body)
-        self.assertIn("pokemon-service/package-lock.json", body)
+        self.assertIn("src/legacy/pokemon-service/package-lock.json", body)
         self.assertNotIn("omit", body)
 
     def test_check_is_not_a_deploy_and_live_apply_stays_disabled(self):

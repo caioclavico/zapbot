@@ -23,7 +23,7 @@ echo "==> Smoke JVM (odisseu.smoke.m4-bridge)"
 "${CLOJURE}" -M:test-m4-bridge
 
 echo "==> Testes unitários do cliente Node"
-node --test test/pokemon-jvm-client.test.cjs
+node --test test/js/pokemon-jvm-client.test.cjs
 
 echo "==> Contrato e2e Node ↔ JVM (com seed fictício)"
 CLOJURE_BIN="${CLOJURE}" node scripts/test-pokemon-jvm-contract.cjs

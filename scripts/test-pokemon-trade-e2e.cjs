@@ -6,7 +6,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createClient, stableOperationId } = require('./lib/pokemon-jvm-client.cjs');
+const { createClient, stableOperationId } = require('../src/js/adapters/http/pokemon-jvm-client.cjs');
 
 const root = path.resolve(__dirname, '..');
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'odisseu-trade-e2e-'));

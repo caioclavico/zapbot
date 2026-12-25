@@ -4,8 +4,8 @@
 /**
  * Regenera o catálogo versionado de MT (learnset level-up ofensivo).
  * Fonte: PokéAPI. Saídas:
- *  - modules/pokemon/domain/pokemon/domain/data/mt_learnset_v1.edn (JVM)
- *  - scripts/lib/data/mt-learnset-v1.json (Node)
+ *  - src/clj/pokemon/domain/data/mt_learnset_v1.edn (JVM)
+ *  - src/js/catalog/pokemon/mt-learnset-v1.json (Node)
  *
  * Uso: node scripts/generate-mt-learnset.cjs
  */
@@ -138,10 +138,10 @@ async function main() {
     species
   };
 
-  const jsonPath = path.join(__dirname, 'lib/mt-learnset-v1.json');
+  const jsonPath = path.join(__dirname, '../src/js/catalog/pokemon/mt-learnset-v1.json');
   const ednPath = path.join(
     __dirname,
-    '../modules/pokemon/domain/pokemon/domain/data/mt_learnset_v1.edn'
+    '../src/clj/pokemon/domain/data/mt_learnset_v1.edn'
   );
   fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
   fs.writeFileSync(jsonPath, JSON.stringify(catalog));

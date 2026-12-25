@@ -20,6 +20,6 @@ echo "==> JVM raid lobby fase 2"
 "${CLOJURE}" -M:test-raid-lobby-fase2
 
 echo "==> Node present lobby"
-node --test test/pokemon-jvm-raid-lobby.test.cjs
+node --test test/js/pokemon-jvm-raid-lobby.test.cjs
 
 echo "==> OK raid lobby fase 2"

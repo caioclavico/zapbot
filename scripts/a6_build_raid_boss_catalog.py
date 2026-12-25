@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenera modules/pokemon/domain/pokemon/domain/data/raid_boss_catalog.edn
+"""Regenera src/clj/pokemon/domain/data/raid_boss_catalog.edn
 
 Fonte: CSVs oficiais do PokeAPI (data/v2/csv). Stats suavizados com o mesmo
 fator do legado (MEDIA=75, FATOR=0.5). Não cria lista fixa de raids — o domínio
@@ -15,7 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "modules/pokemon/domain/pokemon/domain/data/raid_boss_catalog.edn"
+OUT = ROOT / "src/clj/pokemon/domain/data/raid_boss_catalog.edn"
 TOTAL = 1025
 MEDIA = 75.0
 FATOR = 0.5

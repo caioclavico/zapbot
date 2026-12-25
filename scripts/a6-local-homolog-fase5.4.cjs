@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const http = require('node:http');
 const { createClient, stableOperationId } =
-  require('../scripts/lib/pokemon-jvm-client.cjs');
+  require('../src/js/adapters/http/pokemon-jvm-client.cjs');
 
 const JVM_URL = process.env.A6_JVM_URL || 'http://127.0.0.1:18091';
 const NODE_URL = process.env.A6_NODE_URL || 'http://127.0.0.1:3002';

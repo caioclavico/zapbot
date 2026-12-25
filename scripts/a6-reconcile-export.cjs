@@ -17,7 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const cassandra = require('cassandra-driver');
-const {toEdn} = require('../pokemon-service/scripts/export-historical-saves.cjs');
+const {toEdn} = require('../src/legacy/pokemon-service/scripts/export-historical-saves.cjs');
 
 const READ_CONSISTENCY = cassandra.types.consistencies.localOne;
 const object = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);

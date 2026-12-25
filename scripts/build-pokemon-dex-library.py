@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).parent / 'lib'
+ROOT = Path(__file__).resolve().parents[1] / 'src/js/catalog/pokemon'
 
 
 def build(src, revision, catalog_path):

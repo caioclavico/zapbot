@@ -22,6 +22,6 @@ echo "==> M9.6 unit + smoke HTTP"
 "${CLOJURE}" -M:test-m9-6-onboarding
 
 echo "==> Unit Node (presenters menu/onboarding)"
-node --test test/pokemon-jvm-present.test.cjs
+node --test test/js/pokemon-jvm-present.test.cjs
 
 echo "==> OK M9.6"
