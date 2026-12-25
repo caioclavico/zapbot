@@ -96,3 +96,7 @@ Executado em clone cloud descartável, Node v24, sem inicializar WhatsApp, VM ou
 - Comparação direta `cmp` confirmou a implementação de história byte a byte; wrapper exporta o mesmo módulo. O Dockerfile copia todo `scripts/lib` no estágio final, e o require CLJS não mudou.
 - `npm ci` concluído. `npm run build` local bloqueado pela resolução DNS de Maven (`repo1.maven.org`, artefato `thheller:shadow-cljs:2.28.23`), não por erro compilador identificado. A compilação CLJS e validação da imagem ainda dependem do CI; não afirmar build verde até seu resultado. Não contornar a proteção de produção.
 - Não executamos benchmark #319 antes/depois porque o dispatcher novo não está ligado ao entrypoint de mensagens; medir módulo isolado como throughput do bot seria enganoso.
+
+## Seguimento
+
+O [ADR 002 — piloto de ingresso justo em staging](adr-002-staging-fair-ingress.md) detalha a primeira integração limitada, provas de entrega e bloqueios para comandos mutáveis. Não autoriza ativação em produção.

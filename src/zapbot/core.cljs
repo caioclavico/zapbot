@@ -448,7 +448,8 @@
     (adedonha/capturar-resposta! message)
     ;; Aguarda a fila do histórico: assim !pk bug sempre encontra exatamente
     ;; a mensagem anterior, mesmo quando os eventos chegam muito próximos.
-    (-> (p/resolved (telemetria/medir! "history" #(desempenho/medir! ctx "historico" (fn [] (historico/registrar! message)))))
+    (-> ((if config/pokemon-fair-ingress-staging? p/promise p/resolved)
+         (telemetria/medir! "history" #(desempenho/medir! ctx "historico" (fn [] (historico/registrar! message)))))
         (p/then (fn [_] (telemetria/medir! "dispatch" #(desempenho/medir! ctx "processamento" (fn [] (router/processar message))))))
         (p/then (fn [resposta]
                   (desempenho/medir! ctx "envio"
@@ -499,6 +500,8 @@
                      (js/console.error "Erro ao processar mensagem:" (clj->js (err-diag err)))))))))
 
 (defn- on-message [message]
+  (when config/pokemon-fair-ingress-staging?
+    (.noteArrival (js/require "../scripts/lib/events/dispatch/staging-ingress.cjs") message))
   (telemetria/recebido! message)
   (let [prefixado? (str/starts-with? (str/trim (router/texto-comando (or (.-body message) ""))) config/prefix)
         despachar (fn [is-group?]

@@ -155,3 +155,10 @@ Cada etapa exige: inventário de consumidores e paths; testes existentes + regre
 - Testes junto à responsabilidade no módulo e contratos cross-runtime em suíte dedicada; fixtures sintéticos isolados. Benchmark não é teste determinístico de performance CI; resultados brutos e condições em docs, invariantes verificáveis em testes.
 - ADRs numerados em `docs/architecture`; runbooks operacionais e relatórios históricos não misturados com arquitetura proposta. Sem segredos, PII ou estados reais nas fixtures/logs.
 - Publicação atual: PR draft para dev; nenhuma aprovação de merge ou produção é implícita na aprovação de arquitetura.
+
+### Fase 2: arquivos efetivamente acrescentados
+
+- `scripts/lib/events/dispatch/staging-ingress.cjs`: adaptador staging entre o dispatcher de aplicação já isolado e a FIFO única do WhatsApp.
+- `test/events/dispatch/staging-ingress.test.cjs` e `test/zapbot/staging_fair_ingress_test.cljs`: testes de fronteira e entrada real do router.
+- `scripts/benchmark-pokemon-fair-ingress.cjs`: ensaio sintético da admissão, separado de `benchmark-pokemon-load.cjs` (#319).
+- `docs/architecture/adr-002-staging-fair-ingress.md`: decisão, resultados e limites. `src/zapbot/core.cljs` e `src/zapbot/pokemon/whatsapp/adapter.cljs` ganham conexões mínimas opt-in, sem migrar namespaces/paths existentes. Não há mudança de módulos Datomic, Docker, CI/CD ou deploy.
