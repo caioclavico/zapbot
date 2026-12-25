@@ -60,15 +60,29 @@
    :db/unique      :db.unique/identity
    :db/doc         "Id de migration já aplicada (ex.: pokemon/001-trainer-saves)"})
 
+(defn- exact-pull-present?
+  "Local pode representar ausência como nil; Pro retorna {}. Apenas o valor
+   exato solicitado comprova existência; resultados inesperados falham fechados."
+  [result attr expected]
+  (cond
+    (nil? result) false
+    (and (map? result) (empty? result)) false
+    (and (map? result) (= expected (get result attr))) true
+    :else (throw (ex-info "schema_identity_unconfirmed" {}))))
+
 (defn- applied?
   [db migration-id]
-  (some? (d/pull db '[:odisseu.schema/migration-id]
-                 [:odisseu.schema/migration-id migration-id])))
+  (exact-pull-present?
+   (d/pull db '[:odisseu.schema/migration-id]
+           [:odisseu.schema/migration-id migration-id])
+   :odisseu.schema/migration-id migration-id))
 
 (defn- ensure-meta!
   [conn]
   (let [db (d/db conn)]
-    (when-not (d/pull db '[:db/ident] :odisseu.schema/migration-id)
+    (when-not (exact-pull-present?
+               (d/pull db '[:db/ident] :odisseu.schema/migration-id)
+               :db/ident :odisseu.schema/migration-id)
       (d/transact conn {:tx-data [schema-meta-attr]}))))
 
 (defn- install-one! [conn path]
