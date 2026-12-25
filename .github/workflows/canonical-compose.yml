@@ -1,0 +1,48 @@
+name: Canonical Compose configuration
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/**'
+      - 'docs/odisseu-container-inventory.md'
+      - 'archive/docker/*overlay.yml.txt'
+      - 'archive/config/*.env.example.txt'
+      - '.gitignore'
+      - 'scripts/test-env-ignore.py'
+      - 'scripts/test-canonical-compose.py'
+      - 'scripts/check-container-inventory.py'
+      - '.github/workflows/canonical-compose.yml'
+      - '**/compose*.yml'
+      - '**/compose*.yaml'
+      - '**/docker-compose*.yml'
+      - '**/docker-compose*.yaml'
+  push:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/**'
+      - 'docs/odisseu-container-inventory.md'
+      - 'archive/docker/*overlay.yml.txt'
+      - 'archive/config/*.env.example.txt'
+      - '.gitignore'
+      - 'scripts/test-env-ignore.py'
+      - 'scripts/test-canonical-compose.py'
+      - 'scripts/check-container-inventory.py'
+      - '.github/workflows/canonical-compose.yml'
+      - '**/compose*.yml'
+      - '**/compose*.yaml'
+      - '**/docker-compose*.yml'
+      - '**/docker-compose*.yaml'
+permissions:
+  contents: read
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - name: Verify canonical and QA Compose models (no containers)
+        run: |
+          python3 -B scripts/test-env-ignore.py
+          python3 -B scripts/test-canonical-compose.py --docker

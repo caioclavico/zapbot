@@ -1,3 +1,5 @@
+# Canonical Compose for the new Datomic Pro architecture.
+# Synthetic-only: application/WhatsApp services are deliberately not enabled.
 name: odisseu-contabo-synthetic
 services:
   postgres:

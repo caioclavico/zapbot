@@ -112,7 +112,7 @@ POKEMON_RAID_AUTO_TICK=false
 ODISSEU_BRIDGE_RAID_AUTO_TICK=false
 ```
 
-Overlay YAML: `docker-compose.release-a6-cutover.example.yml` (força `ALLOW_ALL_GROUPS=false` e ticks OFF).
+Overlay YAML: [modelo histórico de corte A6](../archive/docker/a6-cutover-overlay.yml.txt) (força `ALLOW_ALL_GROUPS=false` e ticks OFF).
 
 ### 2.3 Validação obrigatória antes do GO
 
@@ -215,7 +215,7 @@ Qualquer falha → **NO-GO**.
 
 - [ ] Commit/tree A6 reconciliado escolhido e registrado (`git rev-parse HEAD`)  
 - [ ] Build JVM+Node com stamp+git; anotar `Id=sha256:…`  
-- [ ] Overlay corte a partir de `docker-compose.release-a6-cutover.example.yml` (sem `ALLOW_ALL=true`)  
+- [ ] Overlay corte a partir de [modelo histórico de corte A6](../archive/docker/a6-cutover-overlay.yml.txt) (sem `ALLOW_ALL=true`)
 - [ ] `.env` de corte com allowlist preenchida manualmente  
 - [ ] Volume destino A6 preparado (recomendado: novo a partir do T0)  
 - [ ] Script `a6-cutover-t0-prep.sh` na VM  
@@ -260,6 +260,6 @@ Qualquer falha → **NO-GO**.
 | --- | --- |
 | Este relatório | `docs/pokemon-a6-cutover-prep-fase7.2.md` |
 | Script T0 | `scripts/a6-cutover-t0-prep.sh` |
-| Overlay exemplo | `docker-compose.release-a6-cutover.example.yml` |
+| Overlay exemplo | [modelo histórico de corte A6](../archive/docker/a6-cutover-overlay.yml.txt) |
 | Preflight 7.1 | `docs/pokemon-a6-cutover-preflight-fase7.1.md` |
 | Integridade 7 | `docs/pokemon-a6-save-integrity-fase7.md` |

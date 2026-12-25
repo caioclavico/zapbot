@@ -4,6 +4,22 @@
 Não lê arquivos, dados, sessões de WhatsApp ou credenciais da VM GCP/Hostinger.
 Nenhum DNS, domínio ou publicação de portas. O bridge existente continua Datomic Local.
 
+## Compose canônico
+
+Este `compose.yaml` é a única definição de infraestrutura da arquitetura nova.
+O perfil explícito `qa` contém a tarefa de prova; não há serviço Node/JVM de jogo
+nem perfil de produção enquanto o adaptador da aplicação não estiver homologado.
+A futura composição do jogo deverá ampliar este mesmo arquivo, sem habilitar o
+runtime nesta etapa. O projeto `odisseu-contabo-synthetic` e seus recursos são
+exclusivos da prova; não usá-los para dados reais. Veja a
+[lista de receitas históricas e condições de aposentadoria](../../docs/odisseu-container-inventory.md).
+
+O script de homologação usa caminho de arquivo e diretório absolutos, nome fixo
+do projeto e `--env-file /dev/null`, recusando seletores Compose ambientes e
+endpoints Docker remotos. Não existe configuração genérica de produção via
+variável de ambiente. A validação de CI é somente `docker compose config` sobre
+uma cópia da receita num diretório temporário com segredos fictícios.
+
 ## Arquitetura
 
 ```
