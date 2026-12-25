@@ -533,7 +533,7 @@ def _verified_git_repo(repo_root: Path | None, workflow_head_sha: str, *, truste
         )
         _need(init_res.returncode == 0, "ephemeral_git_init_failed")
         fetch_res = subprocess.run(
-            ["git", "fetch", "--quiet", "--no-tags", "--depth=64", REPO_HTTPS_URL, workflow_head_sha],
+            ["git", "fetch", "--quiet", "--no-tags", f"--depth={lineage.MAX_RUNTIME_BOUNDARY_HISTORY + 1}", REPO_HTTPS_URL, workflow_head_sha],
             cwd=str(bare), env=git_env, capture_output=True, text=True, check=False, timeout=60,
         )
         _need(fetch_res.returncode == 0, "ephemeral_git_fetch_failed")
