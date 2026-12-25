@@ -346,6 +346,33 @@ def _created_mount_specs(host, expected):
              and set(opts.split(","))==expected_tmpfs[target],"repair_apply_created_mount_refused")
 
 
+
+def _canonical_inspect_document(doc):
+    """Docker's top-level Mounts is an unordered map projection in inspect.
+
+    Preserve each entire entry and every other field (including the ordered
+    HostConfig.Mounts and Config.Cmd). Never collapse duplicate destinations.
+    """
+    need(type(doc) is dict and type(doc.get("Mounts")) is list and bool(doc["Mounts"])
+         and all(type(item) is dict and type(item.get("Destination")) is str
+                 and item["Destination"].startswith("/")
+                 and item.get("Type") in ("bind","volume","tmpfs")
+                 and type(item.get("RW")) is bool
+                 and (type(item.get("Source")) is str or
+                      (item["Type"]=="tmpfs" and item.get("Source") is None))
+                 for item in doc["Mounts"]),
+         "repair_apply_created_mount_refused")
+    mounts=doc["Mounts"]
+    need(len({item["Destination"] for item in mounts})==len(mounts),
+         "repair_apply_created_mount_refused")
+    # Do not mutate the Docker observation used by other checks.
+    return {**doc,"Mounts":sorted(mounts,key=lambda item:item["Destination"])}
+
+
+def _inspect_digest(doc):
+    return digest(_canonical_inspect_document(doc))
+
+
 def _created_document(container_id, name, command, proof, source, *, probe=False):
     """Verify actual, never-started Docker definition; no generic exclusions."""
     need(_hash(container_id),"repair_apply_created_identity_refused")
@@ -382,6 +409,7 @@ def _created_document(container_id, name, command, proof, source, *, probe=False
     need(_env_map(config.get("Env"))=={**image_env,**overrides}
          and config.get("WorkingDir")=="/tmp" and config.get("Healthcheck",{}).get("Test")==["NONE"],
          "repair_apply_created_env_refused")
+    _canonical_inspect_document(doc)
     mounts=doc["Mounts"]
     tmpfs=[m for m in mounts if m.get("Type")=="tmpfs"]
     need(len({m.get("Destination") for m in tmpfs})==len(tmpfs)
@@ -422,7 +450,7 @@ class StagedWriter:
         self.name=claim["containerName"];self.boot=_boot_id()
         stage[0]="staged_definition"
         doc=_created_document(container_id,self.name,self.command,proof,DATOMIC_SOURCE)
-        self.doc_sha=digest(doc)
+        self.doc_sha=_inspect_digest(doc)
         self.record={"kind":"a6-repair-apply-writer-created-v1","writeClaimSha256":digest(claim),
                      "containerId":container_id,"containerDefinitionSha256":self.doc_sha,
                      "bootId":self.boot,"proofSha256":hashlib.sha256(_proof_bytes(self.boot,self.id)).hexdigest(),
@@ -454,7 +482,7 @@ class StagedWriter:
                  and raw==_proof_bytes(self.boot,self.id),"repair_apply_proof_file_refused")
         finally:os.close(fd)
         doc=_created_document(self.id,self.name,self.command,self.proof,DATOMIC_SOURCE)
-        need(digest(doc)==self.doc_sha,"repair_apply_created_definition_refused")
+        need(_inspect_digest(doc)==self.doc_sha,"repair_apply_created_definition_refused")
         return doc
 
 
@@ -466,7 +494,8 @@ def _live_mounts(window, liveContainers, previousJvm, stable, *, cold, staged=No
         need(cold and type(staged) is StagedWriter and staged.name==writer_name(window),"repair_apply_created_identity_refused")
         own=staged.validate()
         found=[d for d in raw if d.get("Id")==staged.id]
-        need(found==[own],"repair_apply_created_identity_refused")
+        need(len(found)==1 and _inspect_digest(found[0])==_inspect_digest(own),
+             "repair_apply_created_identity_refused")
         raw=[d for d in raw if d.get("Id")!=staged.id]
     need(len({d["Name"] for d in raw}) == len(raw)
          and len({d["Id"] for d in raw}) == len(raw)
@@ -684,7 +713,8 @@ def _run_guard_probe(generation,window,stable,stage):
                 observed=_created_document(cid,name,command,proof,source,probe=True)
                 raw=_proof_bytes(_boot_id(),cid if matches else ("0"*64 if cid!="0"*64 else "1"*64))
                 need(os.write(fd,raw)==len(raw),"repair_apply_kernel_probe_refused");os.fsync(fd)
-                need(_created_document(cid,name,command,proof,source,probe=True)==observed and stable() is True,
+                need(_inspect_digest(_created_document(cid,name,command,proof,source,probe=True))==_inspect_digest(observed)
+                     and stable() is True,
                      "repair_apply_kernel_probe_refused")
                 stage[0]="accept" if matches else "mismatch"
                 result=_run(["docker","start","-a",cid],timeout=120)

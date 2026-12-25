@@ -440,19 +440,51 @@ class ColdGate(unittest.TestCase):
                                                    st_nlink=st.st_nlink,st_size=st.st_size)
                         stack.enter_context(patch.object(ex.os,"open",side_effect=root_open))
                         stack.enter_context(patch.object(ex.os,"fstat",side_effect=root_fstat))
+                    # Moby returns top-level MountPoints as unordered map
+                    # projection; successive actual inspect JSON arrays vary.
+                    reversed_doc=json.loads(json.dumps(doc))
+                    reversed_doc["Mounts"].reverse()
+                    inspections=iter((doc,reversed_doc,doc,reversed_doc))
+                    def reordered_inspect(cmd):
+                        if cmd[:3]==["docker","image","inspect"]:
+                            return SimpleNamespace(returncode=0,stdout=json.dumps(env))
+                        return SimpleNamespace(returncode=0,stdout=json.dumps([next(inspections)]))
+                    run.side_effect=reordered_inspect
                     staged=ex.StagedWriter(book,claim,command,cid,proof)
                     self.assertEqual(staged.command,tuple(command))
                     self.assertEqual(staged.validate(),doc)
-                    self.assertEqual(staged.validate(),doc)
+                    self.assertEqual(staged.validate(),reversed_doc)
+                    run.side_effect=lambda cmd: SimpleNamespace(returncode=0,stdout=json.dumps(env)) if cmd[:3]==["docker","image","inspect"] else run.return_value
                     self.assertEqual(proof.read_bytes(),ex._proof_bytes(boot,cid))
                     self.assertEqual(proof.stat().st_mode & 0o777,0o400)
                     record=book.read(ex.STAGED_RECORD)
-                    self.assertEqual(record["containerDefinitionSha256"],digest(doc))
+                    self.assertEqual(record["containerDefinitionSha256"],ex._inspect_digest(doc))
+                    self.assertEqual(ex._inspect_digest(doc),ex._inspect_digest(reversed_doc))
+                    self.assertNotEqual(doc,reversed_doc)
                     self.assertEqual(record["writeClaimSha256"],digest(claim))
                     self.assertTrue(all(record[k] is False for k in ex.NO_AUTHORITY))
                     altered=json.loads(json.dumps(doc));altered["Config"]["Cmd"][-1]="different"
                     run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([altered]))
                     with self.assertRaises(ValueError):staged.validate()
+                    # Structural order is the ONLY permitted drift. Changes
+                    # even to otherwise-unchecked mount metadata must differ.
+                    for mutation in ("key","value","host-order","duplicate","malformed","bool-int"):
+                        changed=json.loads(json.dumps(reversed_doc))
+                        if mutation=="key":
+                            changed["Mounts"][0]["NewKey"]="fixture"
+                        elif mutation=="value":
+                            changed["Mounts"][0]["Propagation"]="unexpected"
+                        elif mutation=="host-order":
+                            changed["HostConfig"]["Mounts"].reverse()
+                        elif mutation=="duplicate":
+                            changed["Mounts"].append(changed["Mounts"][0])
+                        elif mutation=="bool-int":
+                            changed["State"]["Pid"]=False
+                        else:
+                            changed["Mounts"].append({"Type":"tmpfs"})
+                        run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([changed]))
+                        with self.subTest(mutation=mutation),self.assertRaises(ValueError):
+                            staged.validate()
                     run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([doc]))
                     self.assertEqual(staged.validate(),doc)
                     with self.assertRaises(ex.ApplyRefused) as refused:
@@ -490,7 +522,17 @@ class ColdGate(unittest.TestCase):
                 probe["Mounts"]=[{"Type":"bind","Source":str(source),"Destination":"/data/datomic-local","RW":False},
                                    {"Type":"bind","Source":str(proof),"Destination":ex.PROOF_TARGET,"RW":False}]
                 run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([probe]))
-                self.assertEqual(ex._created_document(cid,probe_name,probe_cmd,proof,source,probe=True),probe)
+                observed=ex._created_document(cid,probe_name,probe_cmd,proof,source,probe=True)
+                self.assertEqual(observed,probe)
+                reordered_probe=json.loads(json.dumps(probe));reordered_probe["Mounts"].reverse()
+                run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([reordered_probe]))
+                observed_again=ex._created_document(cid,probe_name,probe_cmd,proof,source,probe=True)
+                self.assertNotEqual(observed,observed_again)
+                self.assertEqual(ex._inspect_digest(observed),ex._inspect_digest(observed_again))
+                reordered_probe["Mounts"][0]["Propagation"]="unexpected"
+                run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([reordered_probe]))
+                self.assertNotEqual(ex._inspect_digest(observed),ex._inspect_digest(
+                    ex._created_document(cid,probe_name,probe_cmd,proof,source,probe=True)))
                 probe["HostConfig"]["Mounts"][0]["ReadOnly"]=False
                 run.return_value=SimpleNamespace(returncode=0,stdout=json.dumps([probe]))
                 with self.assertRaises(ValueError):ex._created_document(cid,probe_name,probe_cmd,proof,source,probe=True)
@@ -535,6 +577,30 @@ class ColdGate(unittest.TestCase):
             handles=stack.enter_context(patch.object(ex,"_no_open_handles"))
             ex._live_cold(window,intent,lambda:True)
             handles.assert_called_once_with(Path(source))
+            # Bulk inventory and independently loaded staged definition can
+            # differ ONLY by the proven top-level mount array ordering.
+            staged=object.__new__(ex.StagedWriter)
+            staged.name=ex.writer_name(window);staged.id="f"*64
+            own={"Id":staged.id,"Name":"/"+staged.name,
+                 "State":{"Running":False,"Status":"created"},
+                 "Mounts":[{"Destination":"/repair-code","Type":"bind","Source":str(unrelated),"RW":False},
+                           {"Destination":"/data/datomic-local","Type":"volume","Source":source,"RW":True}]}
+            reordered=json.loads(json.dumps(own));reordered["Mounts"].reverse()
+            with patch.object(staged,"validate",return_value=own):
+                raw.return_value=[vm,node,previous,reordered]
+                self.assertTrue(ex._live_cold(window,intent,lambda staged=None:True,staged=staged))
+                for mutation in ("changed","duplicate","malformed"):
+                    changed=json.loads(json.dumps(reordered))
+                    if mutation=="changed":
+                        changed["Mounts"][0]["RW"]=False
+                    elif mutation=="duplicate":
+                        changed["Mounts"].append(changed["Mounts"][0])
+                    else:
+                        changed["Mounts"].append(None)
+                    raw.return_value=[vm,node,previous,changed]
+                    with self.subTest(mutation=mutation),self.assertRaises(ValueError):
+                        ex._live_cold(window,intent,lambda staged=None:True,staged=staged)
+            raw.return_value=[vm,node,previous]
             vm["Config"]["User"]="1000:1000"
             with self.assertRaises(ValueError):
                 ex._live_cold(window,intent,lambda:True)
