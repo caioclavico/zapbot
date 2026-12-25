@@ -661,13 +661,21 @@ def _run_guard_probe(generation,window,stable,stage):
             need(names.returncode==0 and name not in names.stdout.splitlines() and stable() is True,
                  "repair_apply_kernel_probe_refused")
             name=None
+        stage[0]="cleanup"
+        physical._no_nested_mounts(work,physical._mountinfo());shutil.rmtree(work)
+        work=None
         stage[0]="receipt"
-        root.seal(key,_probe_record(generation))
+        record=_probe_record(generation)
+        need(stable() is True and root.read(claim_key)=={"kind":"a6-repair-guard-probe-claim-v1","expectedReceiptSha256":digest(record),**NO_AUTHORITY},
+             "repair_apply_kernel_probe_refused")
+        root.seal(key,record)
         return verify_guard_probe(generation)
     finally:
-        if name is None:
-            stage[0]="cleanup"
-            physical._no_nested_mounts(work,physical._mountinfo());shutil.rmtree(work)
+        if name is None and work is not None and stage[0]!="cleanup":
+            try:
+                physical._no_nested_mounts(work,physical._mountinfo());shutil.rmtree(work)
+            except Exception:
+                stage[0]="cleanup";raise
 
 
 def _copy_run(generation, window, stable, *, source, mode, expected=None, cold=False):
