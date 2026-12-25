@@ -115,6 +115,53 @@ class CoordinatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):a._origin_receipt(other,"9"*64)
             with patch.object(a,"OLD_ORIGIN_CLAIM_SHA","0"*64),self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
 
+    def test_third_resource_origin_exact_two_consumed_claims_and_one_shot(self):
+        root=Book(a.ROOT,owner=os.geteuid())
+        other=a.ROOT/"repair-apply-0241-third-fixture";other.mkdir(mode=0o700)
+        book=Book(other,owner=os.geteuid());first_gen="7"*64;second_gen="8"*64
+        first=a._origin_claim(other.name,first_gen);first_sha=digest(first)
+        (a.ROOT/"repair-seq12-origin-claim.json").unlink()
+        (a.ROOT/a.CLAIM).unlink()
+        root.seal("repair-seq12-origin-claim.json",{"window":other.name,"claimSha256":first_sha})
+        book.seal(a.ORIGIN_CLAIM,first)
+        with patch.object(a,"OLD_ORIGIN_WINDOW",other.name),patch.object(a,"OLD_ORIGIN_GENERATION",first_gen),patch.object(a,"OLD_ORIGIN_CLAIM_SHA",first_sha):
+            second=a._successor_claim(other,second_gen);second_sha=digest(second)
+            book.seal(a.ORIGIN_SUCCESSOR_CLAIM,second)
+            root.seal(a.ORIGIN_SUCCESSOR_ROOT,{"window":other.name,"claimSha256":second_sha})
+            with patch.object(a,"SECOND_ORIGIN_GENERATION",second_gen),patch.object(a,"SECOND_ORIGIN_CLAIM_SHA",second_sha),patch.object(x,"COMMITMENT_PROTOCOL","EAVT_TYPED_STREAM_V2",create=True):
+                for key,value in (("SECOND_ORIGIN_CLAIM_SHA","0"*64),("OLD_ORIGIN_CLAIM_SHA","0"*64),("SECOND_ORIGIN_GENERATION","0"*64)):
+                    with patch.object(a,key,value),self.assertRaises(ValueError):
+                        a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                for gen in (first_gen,second_gen):
+                    with self.assertRaises(ValueError):a._claim_origin_resource(other,gen,lambda:True,lambda _:True)
+                with patch.object(x,"COMMITMENT_PROTOCOL","wrong"),self.assertRaises(ValueError):
+                    a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                for name in (a.ORIGIN_RESULT,a.ORIGIN_SUCCESSOR_RESULT,a.INTENT,"executor-work-uncertain",a.ORIGIN_RESOURCE_CLAIM):
+                    book.seal(name,{"unexpected":True})
+                    with self.assertRaises(ValueError):a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                    (other/name).unlink()
+                for stable,absent in ((False,True),(True,False)):
+                    with self.assertRaises(ValueError):a._claim_origin_resource(other,self.generation.name,lambda:stable,lambda _:absent)
+                self.assertIsNone(root.read(a.ORIGIN_RESOURCE_ROOT))
+                claim=a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                self.assertEqual(book.read(a.ORIGIN_CLAIM),first)
+                self.assertEqual(book.read(a.ORIGIN_SUCCESSOR_CLAIM),second)
+                self.assertEqual(claim["commitmentProtocol"],"EAVT_TYPED_STREAM_V2")
+                self.assertEqual(root.read(a.ORIGIN_RESOURCE_ROOT),{"window":other.name,"claimSha256":digest(claim)})
+                with self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
+                with self.assertRaises(ValueError):a._claim_origin_resource(other,self.generation.name,lambda:True,lambda _:True)
+                result={"kind":"a6-repair-apply-origin-resource-result-v1","claimSha256":digest(claim),
+                         "aggregate":self.old_aggregate,"commitmentProtocol":"EAVT_TYPED_STREAM_V2",**a.NO_AUTHORITY}
+                for bad in ({**result,"commitmentProtocol":"wrong"},{**result,"aggregate":self.aggregate},{**result,"releaseAuthority":True}):
+                    book.seal(a.ORIGIN_RESOURCE_RESULT,bad)
+                    with self.assertRaises(ValueError):a._origin_receipt(other,self.generation.name)
+                    (other/a.ORIGIN_RESOURCE_RESULT).unlink()
+                book.seal(a.ORIGIN_RESOURCE_RESULT,result)
+                self.assertEqual(a._origin_receipt(other,self.generation.name),result)
+                with self.assertRaises(ValueError):a._origin_receipt(other,"9"*64)
+                self.assertIsNone(root.read(a.CLAIM))
+                self.assertIsNone(book.read(a.INTENT))
+
     def test_old_plan_pinned_and_new_plan_origin_distinct(self):
         self.assertEqual(a._origin_receipt(self.dest,self.generation.name),self.origin)
         self.assertNotEqual(self.aggregate["planSha256"],self.old_aggregate["planSha256"])
