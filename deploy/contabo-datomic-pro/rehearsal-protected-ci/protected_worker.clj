@@ -7,6 +7,8 @@
 (require '[odisseu.rehearsal.export-plan :as src] '[odisseu.rehearsal.import-frames :as frames]
          '[odisseu.rehearsal.index-commitment :as idx] '[odisseu.rehearsal.streaming-peer :as peer])
 (def protected-names #{"odisseu-rehearsal-core" "odisseu-rehearsal-platform"})
+(def worker-phase (atom "load"))
+(defn worker-phase! [p] (reset! worker-phase p))
 (defn req [ok] (peer/need ok))
 (defn within? [row lo hi] (<= lo (nth row 3) hi))
 (defn read-line! [^DataInputStream in]
@@ -28,6 +30,7 @@
   (let [parts (str/split (read-line! in) #"\t" -1)] (req (and (= (inc fields) (count parts)) (= command (first parts)))) (vec (rest parts))))
 
 (defn validate-contract! [contract]
+  (worker-phase! "contract-shape")
   (let [{:keys [target sibling witness expected]} contract
         n #{:name :id :basis}]
     (req (and (= #{:target :sibling :witness :expected :authority :opaque-policy} (set (keys contract)))
@@ -36,14 +39,18 @@
               (= protected-names #{(:name target) (:name sibling)})
               (not= (:id target) (:id sibling)) (peer/hex? (:bootstrap-sha256 target))
               (= #{:bootstrap :current :history} (set (keys witness)))))
+    (worker-phase! "contract-targets")
     (doseq [x [target sibling]]
       (req (and (string? (:id x)) (str/starts-with? (:id x) (str (:name x) "-"))
                 (re-matches #"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}" (:id x)) (peer/positive? (:basis x)))))
+    (worker-phase! "contract-index-witness")
     (doseq [x [(:current witness) (:history witness)]]
       (req (and (= #{:format :count :sha256} (set (keys x))) (= "odisseu-index-source-order-v1" (:format x))
                 (peer/eid? (:count x)) (peer/hex? (:sha256 x)))))
     (req (<= (:count (:current witness)) (:count (:history witness))))
+    (worker-phase! "contract-bootstrap-schema")
     (#'frames/valid-schema! (:bootstrap witness))
+    (worker-phase! "contract-open-stream")
     (peer/open-stream (:bootstrap witness) expected)
     contract))
 (defn sql-uri [name secret ro?]
@@ -69,42 +76,59 @@
                                (req (= (get-in bootstrap [:cards id]) (get-in target-schema [:cards t]))) [id t])))]
     (req (and (seq mapping) (= (count mapping) (count (set (vals mapping)))))) mapping))
 (defn stream-only! [contract in out]
+  (worker-phase! "typed-open-stream")
   (loop [state (peer/open-stream (get-in contract [:witness :bootstrap]) (:expected contract))
          native 0 projected 0 opaque {}]
     (if (= (:count state) (get-in contract [:expected :transaction-count]))
-      (do (req (= -1 (.read ^DataInputStream in))) (req (peer/complete-stream! state))
+      (do (worker-phase! "typed-stream-end")
+          (req (= -1 (.read ^DataInputStream in))) (req (peer/complete-stream! state))
+          (worker-phase! "typed-history-count")
           (req (= projected (get-in contract [:witness :history :count])))
           (emit! out "TYPED_PASS" native projected
                  (get opaque :compressed 0) (get opaque :structured 0)
                  (get opaque :numeric-candidate 0) (get opaque :unclassified-string 0)))
-      (let [{next-state :state tx :tx} (peer/inspect-private-rehearsal-frame! state (peer/read-frame in))]
+      (let [_ (worker-phase! "typed-frame")
+            {next-state :state tx :tx} (peer/inspect-private-rehearsal-frame! state (peer/read-frame in))]
         (recur next-state (+ native (:native-datoms tx)) (+ projected (:projected-history-count tx))
                (merge-with + opaque (:opaque-counts tx)))))))
 (defn replay! [contract in out secret]
+  (worker-phase! "replay-catalog")
   (assert-names! secret)
+  (worker-phase! "replay-connect")
   (let [conn ((f "datomic.api" "connect") (sql-uri (get-in contract [:target :name]) secret false))]
     (try
-      (let [sibling (sibling-basis contract secret)
+      (let [_ (worker-phase! "replay-sibling-basis")
+            sibling (sibling-basis contract secret)
+            _ (worker-phase! "replay-target-basis")
             _ (exact-db! conn (:target contract) (get-in contract [:target :basis]))
-            genesis (pristine! conn) _ (req (= (get-in contract [:target :bootstrap-sha256]) (second (:current genesis))))
+            _ (worker-phase! "replay-pristine")
+            genesis (pristine! conn)
+            _ (worker-phase! "replay-bootstrap-digest")
+            _ (req (= (get-in contract [:target :bootstrap-sha256]) (second (:current genesis))))
+            _ (worker-phase! "replay-system-map")
             system (system-map conn (get-in contract [:witness :bootstrap]))]
+        (worker-phase! "replay-map-init")
         (emit! out "INIT" (:basis genesis) (sha genesis) sibling (pair-text system))
         (req (= ["ready"] (reply in "MAP_READY" 1)))
         (loop [state (peer/open-stream (get-in contract [:witness :bootstrap]) (:expected contract))]
           (if (= (:count state) (get-in contract [:expected :transaction-count]))
-            (do (req (= -1 (.read ^DataInputStream in))) (req (peer/complete-stream! state))
+            (do (worker-phase! "replay-end") (req (= -1 (.read ^DataInputStream in))) (req (peer/complete-stream! state))
                 (req (and (= sibling (sibling-basis contract secret)) (do (assert-names! secret) true)))
                 (emit! out "REPLAY_DONE" (db-basis ((f "datomic.api" "db") conn))))
-            (let [{next-state :state tx :tx} (peer/inspect-private-rehearsal-frame! state (peer/read-frame in))
+            (let [_ (worker-phase! "replay-frame")
+                  {next-state :state tx :tx} (peer/inspect-private-rehearsal-frame! state (peer/read-frame in))
                   _ (emit! out "LOOKUP" (ids-text (:needed tx)))
                   known (pairs (first (reply in "MAP" 1)))
+                  _ (worker-phase! "replay-plan")
                   plan (peer/plan tx known (db-basis ((f "datomic.api" "db") conn)))
                   _ (emit! out "PENDING" (:count state) (:t tx) (:source-tx tx) (:frame-sha256 tx) (:report-sha256 plan)
                            (ids-text (:allocation-ids plan)) (:before-target-t plan))
                   pending (first (reply in "GO" 1))
+                  _ (worker-phase! "replay-native-transaction")
                   _ (exact-db! conn (:target contract) (:before-target-t plan))
                   result (peer/apply-native! conn plan pending)
                   _ (exact-db! conn (:target contract) (:target-t result))
+                  _ (worker-phase! "replay-confirm")
                   _ (emit! out "ACCEPT" (:pending-sha256 result) (:target-t result) (:target-tx result) (:report-sha256 result) (pair-text (:allocations result)))
                   _ (req (peer/hex? (first (reply in "ACK" 1))))]
               (recur next-state)))))
@@ -143,17 +167,21 @@
                     _ (req (every? #(= e (first %)) normalized))]
                 (recur (idx/add-entity state normalized))))))))))
 (defn verify! [contract in out secret]
+  (worker-phase! "verify-target-catalog")
   (req (do (assert-names! secret) true))
   (let [conn ((f "datomic.api" "connect") (sql-uri (get-in contract [:target :name]) secret true))]
     (try
-      (let [db ((f "datomic.api" "db") conn) expected (:expected contract)
+      (let [_ (worker-phase! "verify-target-id")
+            db ((f "datomic.api" "db") conn) expected (:expected contract)
             _ (req (= (.id db) (get-in contract [:target :id])))
+            _ (worker-phase! "verify-genesis")
             [genesis-basis genesis-sha target-basis sibling] (reply in "VERIFY_INIT" 4)
             genesis-basis (number genesis-basis) target-basis (number target-basis) sibling (number sibling)
             genesis-db ((f "datomic.api" "as-of") db genesis-basis)
             adapter (peer-adapter conn)
             genesis {:basis genesis-basis :log (log-proof ((:log-page adapter) nil (inc genesis-basis) -1)) :current (raw-snapshot ((:all adapter) genesis-db))}
             _ (req (and (= genesis-basis (get-in contract [:target :basis])) (= (second (:current genesis)) (get-in contract [:target :bootstrap-sha256])) (= genesis-sha (sha genesis)) (= target-basis (db-basis db)) (= sibling (sibling-basis contract secret))))
+            _ (worker-phase! "verify-native-transaction-log")
             result (loop [state (peer/open-stream (get-in contract [:witness :bootstrap]) expected) first-tx nil last-tx nil target-first nil target-last nil]
                      (if (= (:count state) (:transaction-count expected))
                        (do (req (peer/complete-stream! state)) {:schema (:schema state) :first-tx first-tx :last-tx last-tx :target-first target-first :target-last target-last})
@@ -171,7 +199,9 @@
             ;; Independent native log count confirms no extra txs between target genesis and final basis.
             actual-count (reduce (fn [n _] (inc n)) 0 ((f "datomic.api" "tx-range") ((f "datomic.api" "log") conn) (inc genesis-basis) (inc target-basis)))]
         (req (= actual-count (:transaction-count expected)))
+        (worker-phase! "verify-current-index")
         (verify-index! db (:schema result) (:first-tx result) (:last-tx result) in out (get-in contract [:witness :current]) "current")
+        (worker-phase! "verify-history-index")
         (verify-index! ((f "datomic.api" "history") db) (:schema result) (:first-tx result) (:last-tx result) in out (get-in contract [:witness :history]) "history")
         (req (= -1 (.read ^DataInputStream in)))
         (req (and (= target-basis (db-basis (exact-db! conn (:target contract) target-basis))) (= sibling (sibling-basis contract secret))
@@ -180,13 +210,16 @@
       (finally ((f "datomic.api" "release") conn)))))
 
 (defn prepare-contract! [contract ^bytes raw]
+  (worker-phase! "prepare-schema-size")
   (req (<= 1 (alength raw) 32768))
   (let [decoder (doto (.newDecoder StandardCharsets/UTF_8) (.onMalformedInput CodingErrorAction/REPORT) (.onUnmappableCharacter CodingErrorAction/REPORT))
         reader (PushbackReader. (StringReader. (str (.decode decoder (ByteBuffer/wrap raw)))))
         options {:eof ::end :default (fn [& _] (req false))}
         schema (edn/read options reader)]
+    (worker-phase! "prepare-schema-edn")
     (req (= ::end (edn/read options reader)))
     (#'frames/valid-schema! schema)
+    (worker-phase! "prepare-schema-hash")
     (req (and (Arrays/equals raw ^bytes (#'src/utf8 (#'src/canonical-schema schema)))
               (= (peer/sha raw) (get-in contract [:expected :bootstrap-sha256]))))
     (validate-contract! (assoc-in contract [:witness :bootstrap] schema))))
