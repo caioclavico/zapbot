@@ -231,3 +231,30 @@ VPS ou dados reais.
 5. Prova autenticada de conclusão da importação, storage/IDs/bases alvo,
    origem congelada/fechada, fencing físico e aprovação de cutover. Nunca
    converter status sintético em lease de produção.
+
+### Ensaio CI: destino SQL sintético real, sem autoridade operacional
+
+`test_persisted_frames.clj` gera seis transações em Local `:mem` com
+atributos definidos progressivamente, referência, substituição e retração,
+com compromissos independentes EAVT atual/histórico e `as-of` cada t. O
+harness Python cifra o frame exato AES-GCM v1, testa adulteração tardia,
+autentica a totalidade e reconstrói os frames antes do processo Peer. Só
+há nomes e valores artificiais fixos; nenhum arquivo de origem externo.
+O artefato temporário de teste não é uma assinatura de origem/autoridade.
+
+No runner efêmero usa o Compose já canônico PostgreSQL/TLS/transactor,
+perfil base, projeto e armazenamento inéditos, a versão oficial fixada pelo
+`prepare-build.sh`, DB exclusivamente `odisseu-synthetic-rehearsal-core`.
+O importador usa **o mesmo tradutor Peer nativo de #333**, instala o schema
+progressivo, preserva `txInstant`, resolve `tempids` e IDs de transações e
+refs por mapa bijetivo. O callback de auditoria grava a intenção única
+com fsync antes de cada transação, e o aceite só após multiset normalizado
+exato e releitura do log nativo e basis. Uma exceção/queda retém checkpoint
+pendente; não há retry nem caminho de recuperação/escrita alternativa.
+A leitura independente em outro processo Peer com URI read-only e output
+RO confronta log persistido, atual/histórico, cada `as-of` e mapa, além de
+hash dos frames e recibos. Nenhum dado externo, nenhuma VPS, WhatsApp ou
+publicação; o runner é descartável. Prova de integração somente quando
+este CI focal concluir verde. A fixture permanece limitada a seis txs;
+streaming v2, mapeamento completo de semântica opaca e prova real
+operacional continuam pendentes. Não há autoridade de migração ou deploy.

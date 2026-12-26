@@ -1,0 +1,41 @@
+name: Contabo framed synthetic SQL replay (no deploy)
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-foundation/**'
+      - 'deploy/contabo-datomic-pro/synthetic-persisted-proof/**'
+      - '.github/workflows/contabo-framed-sql-fixture.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-foundation/**'
+      - 'deploy/contabo-datomic-pro/synthetic-persisted-proof/**'
+      - '.github/workflows/contabo-framed-sql-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  fresh-synthetic-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install repository-pinned Clojure CLI and cryptography
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/linux-install.sh https://github.com/clojure/brew-install/releases/download/1.12.6.1673/linux-install.sh
+          chmod +x /tmp/linux-install.sh
+          sudo /tmp/linux-install.sh
+          python3 -m venv "$RUNNER_TEMP/rehearsal-venv"
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -m pip install --only-binary :all: cryptography==50.0.0
+      - name: Local to encrypted frames to persisted SQL, fresh readonly verification
+        run: bash deploy/contabo-datomic-pro/rehearsal-foundation/ci-persisted-frames.sh
