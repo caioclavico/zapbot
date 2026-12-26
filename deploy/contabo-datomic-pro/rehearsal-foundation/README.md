@@ -164,7 +164,7 @@ durável, sem disponibilizar um executor de `transact`.
 - `import_stream.py`: contrato sintético independente e estrito vincula
   espécie de DB core/platform, digest identidade/prova de fonte/kernel,
   bootstrap e compromissos log/current/history, first-t/end-exclusive,
-  contagens e bytes, e o nome/escopo de storage sintético separado. A
+  contagens e bytes, e o nome/escopo de storage sintético separado e digest da identidade exata do alvo. A
   representação canônica inteira entra no AAD por `Scope.source_id`
   (SHA256 contrato), com cursor de **bytes**, 0 até o tamanho dos registros
   enquadrados. O cursor de fragmento não é continuidade de tx. Chave

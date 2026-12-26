@@ -53,6 +53,7 @@ class Contract:
     projected_history_count: int
     target_db: str
     target_storage: str
+    target_identity_sha256: str
 
 
 def contract_bytes(c):
@@ -61,7 +62,8 @@ def contract_bytes(c):
     need(c.db_kind in TARGETS and c.target_db == TARGETS[c.db_kind]
          and c.target_storage == "synthetic-rehearsal-isolated")
     need(all(hexsha(getattr(c, k)) for k in ("source_identity_sha256", "source_proof_sha256",
-              "source_kernel_sha256", "bootstrap_sha256", "log_sha256", "current_sha256", "history_sha256")))
+              "source_kernel_sha256", "bootstrap_sha256", "log_sha256", "current_sha256", "history_sha256",
+              "target_identity_sha256")))
     nums = (c.first_t, c.end_exclusive, c.transaction_count, c.canonical_bytes,
             c.native_datoms, c.projected_history_count)
     need(all(type(x) is int and 0 < x < 2**63 for x in nums))

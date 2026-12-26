@@ -18,7 +18,7 @@ def fixture():
     raw = b"".join(struct.pack(">q", len(r)) + r for r in rows)
     c = s.Contract("synthetic-import-"+"a"*32, "core", "1"*64, "2"*64, "3"*64, "4"*64,
                    h(raw), "5"*64, "6"*64, 10, 16, 2, sum(map(len, rows)), 2, 2,
-                   s.TARGETS["core"], "synthetic-rehearsal-isolated")
+                   s.TARGETS["core"], "synthetic-rehearsal-isolated", "d"*64)
     key = bytes(range(32))  # deterministic test key, never used for real encryption
     # Deliberately split the length header and a record across chunks.
     offsets = (0, 3, 11, 25, len(raw))
@@ -45,7 +45,7 @@ class StreamTests(unittest.TestCase):
         for bad in (replace(c, db_kind="platform", target_db=s.TARGETS["platform"]),
                     replace(c, source_proof_sha256="9"*64),
                     replace(c, bootstrap_sha256="9"*64),
-                    replace(c, history_sha256="9"*64),
+                    replace(c, history_sha256="9"*64), replace(c, target_identity_sha256="9"*64),
                     replace(c, target_db="odisseu-pokemon"), replace(c, first_t=9)):
             with self.assertRaises(s.Refused):
                 s.verify_envelope(bad,b.manifest,b.chunks.__getitem__,key)

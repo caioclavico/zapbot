@@ -82,5 +82,14 @@ class JournalTests(unittest.TestCase):
         with self.assertRaises(j.Refused): self.open()
 
 
+    def test_pending_allocation_tamper_same_process_refused(self):
+        with self.open(True) as x:
+            x.begin_observation(0,10,1000,self.h,self.r,(1000,1001),72)
+            x.db.execute("UPDATE pending SET expected_ids='[1000,1009]'")
+            with self.assertRaises(j.Refused):
+                x.accept_observation(0,10,1000,self.h,self.r,{1000:2000,1009:2009},1000,2000)
+            self.assertIsNone(x.lookup(1000))
+
+
 if __name__ == "__main__":
     unittest.main()

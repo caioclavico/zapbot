@@ -81,7 +81,8 @@ class Journal:
         self.contract_sha = hashlib.sha256(contract_bytes(contract)).hexdigest()
         self.system = system_rows(system_map)
         self.system_sha = hashlib.sha256(canonical(self.system).encode()).hexdigest()
-        need(uint(genesis_basis) and hexsha(target_identity_sha))
+        need(uint(genesis_basis) and hexsha(target_identity_sha) and target_identity_sha==contract.target_identity_sha256)
+        self.genesis_basis=genesis_basis
         self.target_identity_sha=target_identity_sha
         self.local_pending=None
         self.path = private_parent(path)
@@ -177,6 +178,7 @@ class Journal:
              and all(uint(x) for x in expected_ids) and tuple(sorted(set(expected_ids))) == expected_ids
              and source_tx in expected_ids)
         with self._atomic():
+            self._verify_durable(self.genesis_basis)
             next_seq,last_t,last_tx,last_target_t=self._meta()
             need(self.db.execute("SELECT 1 FROM pending").fetchone() is None)
             need(seq==next_seq and before_target_t==last_target_t
@@ -187,7 +189,7 @@ class Journal:
             need(all(self.lookup(e) is None for e in expected_ids))
             self.db.execute("INSERT INTO pending VALUES (1,?,?,?,?,?,?,?)",
                             (seq,source_t,source_tx,frame_sha,expected_report_sha,canonical(expected_ids),before_target_t))
-        self.local_pending=(seq,source_t,source_tx,frame_sha,expected_report_sha)
+        self.local_pending=(seq,source_t,source_tx,frame_sha,expected_report_sha,canonical(expected_ids),before_target_t)
         return "SYNTHETIC_PENDING_NO_AUTHORITY"
 
     def accept_observation(self, seq, source_t, source_tx, frame_sha, report_sha, allocations, target_t, target_tx):
@@ -199,9 +201,10 @@ class Journal:
              and len(set(allocations.values()))==len(allocations)
              and allocations.get(source_tx)==target_tx)
         with self._atomic():
+            self._verify_durable(self.genesis_basis)
             pending=self.db.execute("SELECT seq,source_t,source_tx,frame_sha,expected_report_sha,expected_ids,before_target_t FROM pending WHERE id=1").fetchone()
-            need(self.local_pending==(seq,source_t,source_tx,frame_sha,report_sha)
-                 and pending is not None and pending[:5]==self.local_pending
+            need(pending is not None and pending==self.local_pending
+                 and pending[:5]==(seq,source_t,source_tx,frame_sha,report_sha)
                  and json.loads(pending[5])==sorted(allocations) and target_t>pending[6]
                  and self._meta()[0]==seq and self._meta()[3]==pending[6])
             try:
@@ -220,6 +223,7 @@ class Journal:
 
     def complete(self):
         with self._atomic():
+            self._verify_durable(self.genesis_basis)
             next_seq,last_t,_,last_target=self._meta()
             need(self.db.execute("SELECT 1 FROM pending").fetchone() is None and
                  next_seq==self.contract.transaction_count and last_t==self.contract.end_exclusive-1)
