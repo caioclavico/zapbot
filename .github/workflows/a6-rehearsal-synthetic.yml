@@ -1,0 +1,38 @@
+name: A6 synthetic aggregate pinned image
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-aggregate-ci/**'
+      - '.github/workflows/a6-rehearsal-synthetic.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  pinned-jvm-synthetic:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/a6-streaming-synthetic-pinned-image'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Verify artifact guard negatives offline
+        run: python3 -B deploy/contabo-datomic-pro/rehearsal-aggregate-ci/test-artifact-guard.py
+      - name: Download and verify exact public historical JVM artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B deploy/contabo-datomic-pro/rehearsal-aggregate-ci/fetch-pinned-artifact.py
+      - name: Load and verify exact AMD64 image
+        run: python3 -B deploy/contabo-datomic-pro/rehearsal-aggregate-ci/load-pinned-image.py
+      - name: Isolated synthetic-only two-bank aggregate and durable stage proof
+        env:
+          A6_EXACT_IMAGE_SYNTHETIC_CI: "yes"
+        run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_BASE_REF,GITHUB_HEAD_REF,A6_EXACT_IMAGE_SYNTHETIC_CI python3 -I -B deploy/contabo-datomic-pro/rehearsal-aggregate-ci/test-exact-image-staged-linux.py
