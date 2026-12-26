@@ -3,6 +3,7 @@
             [clojure.java.io :as io]
             [datomic.client.api :as d]
             [odisseu.staging.http-proof :as p]
+            [odisseu.persistence.datomic :as persistence]
             [pokemon.infrastructure.http.maintenance-gate :as gate])
   (:import [java.nio.file Files]))
 (defn- fresh []
@@ -45,6 +46,16 @@
     (is (nil? (#'p/read-marker dir)))
     (spit (io/file dir ".fixture-broken.tmp") "interrupted")
     (is (thrown? Exception (#'p/run-mode! "initial" pconn platconn dir token maint)))
+    (is (= before [(:t (d/db pconn)) (:t (d/db platconn))]))))
+(deftest package-fails-before-marker-or-mutation
+  (let [[_ pconn platconn] (fresh) dir (tmp-dir)
+        before [(:t (d/db pconn)) (:t (d/db platconn))]]
+    (with-redefs [persistence/project-root (fn [] (throw (ex-info "missing deps.edn" {})))]
+      (is (thrown? Exception (#'p/run-mode! "initial" pconn platconn dir "unused" "unused"))))
+    (with-redefs [persistence/read-edn-resource (constantly nil)]
+      (is (thrown? Exception (#'p/run-mode! "initial" pconn platconn dir "unused" "unused"))))
+    (is (nil? (#'p/read-marker dir)))
+    (is (not (.exists (io/file dir "bridge-fixture.lock"))))
     (is (= before [(:t (d/db pconn)) (:t (d/db platconn))]))))
 (defn -main [& _]
   (let [r (run-tests 'odisseu.staging.http-proof-test)]

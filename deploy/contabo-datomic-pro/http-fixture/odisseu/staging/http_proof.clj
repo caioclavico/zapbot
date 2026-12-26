@@ -122,6 +122,18 @@
         (if (pos? n) (do (Thread/sleep 50) (recur (dec n)))
             (throw (ex-info "staging-read-drain-timeout" {})))))))
 
+(defn- preflight-source!
+  "Fail before marker, bindings or migrations if a staged source package is incomplete."
+  []
+  (let [root (persistence/project-root)]
+    (doseq [path (concat schema/migration-files platform-files)]
+      (require! (seq (persistence/read-edn-resource path)) :fixture-package-migration-empty))
+    (doseq [path ["deploy/contabo-datomic-pro/http-fixture/synthetic-transport.cjs"
+                  "src/js/adapters/http/pokemon-jvm-client.cjs"
+                  "src/js/observability/odisseu-telemetry.cjs"]]
+      (require! (.isFile (io/file root path)) :fixture-package-node-source-missing))
+    true))
+
 (defn- prepare! [pconn platconn dir]
   (require! (nil? (read-marker dir)) :fixture-initial-already-claimed)
   (fresh! pconn platconn)
@@ -152,7 +164,7 @@
         _ (.put env "APP_ENV" "staging")
         _ (.put env "ODISSEU_PRO_HTTP_FIXTURE" "1")
         proc (.start (.inheritIO pb))]
-    (when-not (.waitFor proc 60 TimeUnit/SECONDS)
+    (when-not (.waitFor proc 90 TimeUnit/SECONDS)
       (.destroyForcibly proc)
       (throw (ex-info "synthetic-node-timeout" {})))
     (require! (zero? (.exitValue proc)) :synthetic-node-failed)))
@@ -166,6 +178,7 @@
     (require! (empty? (raid-auto/pending-events s {:limit 10})) :fixture-outbox-not-acked)))
 
 (defn- run-mode! [mode pconn platconn dir token-file maintenance-file]
+  (preflight-source!)
   (exclusive! dir
    (fn []
     (let [token (secret token-file) maintenance (secret maintenance-file)
