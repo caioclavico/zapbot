@@ -231,6 +231,62 @@ def run_fixture():
     require(ex.physical._tree(source) == before_files, "fixture_live_seed_diverged")
     ex.physical._copy(seed, dest / "restore-isolated", before_files)
 
+    # Independently inspect the reopened persistent synthetic seed's native
+    # migration019 log and history, not the aggregate's own calculation.
+    # The storage backend may emit 0 or 1 extra copy; the executor's strict
+    # duplicate-shape and history-count validation itself is never changed.
+    observer = temp / "native-duplicate-observer"
+    ex.physical._copy(seed, observer, before_files)
+    duplicate_script = Path(__file__).with_name("test-a6-repair-linux-native-duplicate.clj").resolve(strict=True)
+    observed = docker("run", "--rm", "--pull=never", "--network=none", "--cap-drop=ALL",
+                      "--security-opt=no-new-privileges", "--memory=2g", "--memory-swap=2g",
+                      "--cpus=1.0", "--pids-limit=256", "--user=0:0", "--no-healthcheck",
+                      "--log-driver=none", "--name", "a6-repair-linux-duplicate-" + token,
+                      "--mount=type=bind,src=" + str(observer) + ",dst=/synthetic-observer",
+                      "--mount=type=bind,src=" + str(node_data) + ",dst=/data/datomic-local,readonly",
+                      "--mount=type=bind,src=" + str(duplicate_script) + ",dst=/fixture-duplicate.clj,readonly",
+                      "--entrypoint=clojure", image, "-J-Xms64m", "-J-Xmx1280m",
+                      "-M", "/fixture-duplicate.clj", timeout=240)
+    native_marker = observed.splitlines()[-1:]
+    require(native_marker in (["SYNTHETIC_NATIVE_MIGRATION019_DUPLICATE_COUNT=0"],
+                              ["SYNTHETIC_NATIVE_MIGRATION019_DUPLICATE_COUNT=1"]),
+            "fixture_native_migration019_observer_refused")
+    native_duplicate_count = int(native_marker[0][-1])
+    require(not docker("ps", "-aq") and ex.physical._tree(seed) == before_files,
+            "fixture_native_observer_changed_seed")
+    print(native_marker[0])
+
+    # Rehearsal aggregate on a separate *synthetic* retained pair. The only
+    # seams are fixed incident paths/image and coordinator authorization;
+    # actual Docker flags (including implicit VOLUME mask), Local filesystem
+    # open, independent fresh persistent tmpfs bootstrap, page scans and wire are real.
+    import a6_rehearsal_aggregate_host as rehearsal
+    ex.physical._copy(seed, dest / "data", before_files)
+    for asset in rehearsal.CODE:
+        shutil.copyfile(Path(__file__).resolve().parent / asset, generation / asset)
+        (generation / asset).chmod(0o400)
+    with patch.object(rehearsal.physical, "REPAIR_ROOT", root), \
+         patch.object(rehearsal, "WINDOW", window), \
+         patch.object(rehearsal, "DATOMIC_SOURCE", str(source)), \
+         patch.object(rehearsal, "IMAGE", image):
+        agg = rehearsal._run_copy(generation, dest / "restore-isolated", lambda: True)
+        # _run_copy has already validated the exact finite wire contract.
+        # Emit only its allowlisted static refusal category, never raw output.
+        if agg["status"] == "refused":
+            raise AssertionError("fixture_rehearsal_aggregate_refused_" + agg["reason"])
+        require(agg["status"] == "aggregate-only", "fixture_rehearsal_aggregate_status")
+        require(agg["bootstrapMatches"] is True, "fixture_rehearsal_aggregate_bootstrap")
+        require(agg["indexes"]["historyCountMatches"] is True, "fixture_rehearsal_aggregate_history_count")
+        require(agg["duplicateControls"] == native_duplicate_count, "fixture_rehearsal_aggregate_duplicate_control_count")
+        require(all(agg[k] is False for k in ("sourceIdentityVerified","indexEquivalenceVerified",
+                                             "opaqueSemanticsVerified","exportAuthority","releaseAuthority")),
+                "fixture_rehearsal_aggregate_authority")
+    require(ex.physical._tree(seed) == before_files and ex.physical._tree(source) == before_files
+            and ex.physical._tree(dest/"data") == before_files and
+            ex.physical._tree(dest/"restore-isolated") == before_files and not docker("ps", "-aq"),
+            "fixture_rehearsal_changed_source")
+    print("SYNTHETIC_LINUX_REHEARSAL_AGGREGATE_VERIFIED")
+
     # Real holder metadata. The fixed names are safe only after the empty
     # inventory check above on a hosted local runner. These dummy processes
     # do not open Datomic or run the bot; they reproduce stopped/running

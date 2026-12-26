@@ -384,6 +384,31 @@ def cli(argv=None):
             os.umask(old)
         print(json.dumps(result))
         return 0
+    if len(args) == 3 and args[0] in ("--repair02-rehearsal-aggregate-preflight", "--repair02-rehearsal-aggregate"):
+        # Root incident-only private-copy observation; no sudoers expansion.
+        from a6_rehearsal_aggregate_host import main as aggregate_main
+        old = os.umask(0o077)
+        try:
+            result = aggregate_main(args[1], args[2], preflight=args[0].endswith("-preflight"))
+        except Exception as exc:
+            reasons={"rehearsal_aggregate_authorization_refused","rehearsal_aggregate_generation_refused",
+                     "rehearsal_aggregate_baseline_refused","rehearsal_aggregate_closure_refused",
+                     "rehearsal_aggregate_runtime_refused","rehearsal_aggregate_plan_refused",
+                     "rehearsal_aggregate_physical_refused","rehearsal_aggregate_source_refused",
+                     "rehearsal_aggregate_guard_refused","rehearsal_aggregate_assets_refused",
+                     "rehearsal_aggregate_context_refused","rehearsal_aggregate_mount_inventory_refused",
+                     "rehearsal_aggregate_retained_mount_refused","rehearsal_aggregate_prior_uncertain",
+                     "rehearsal_aggregate_attempt_consumed","rehearsal_aggregate_receipt_refused",
+                     "rehearsal_aggregate_copy_refused","rehearsal_aggregate_image_refused",
+                     "rehearsal_aggregate_capacity_refused",
+                     "rehearsal_aggregate_process_refused","rehearsal_aggregate_output_refused"}
+            code=str(exc)
+            print("backup_admin_blocked "+(code if code in reasons else "rehearsal_aggregate_refused"),file=sys.stderr)
+            return 2
+        finally:
+            os.umask(old)
+        print(json.dumps(result))
+        return 0
     repair_apply_actions={"--repair-apply-origin":"origin","--repair-apply-origin-successor":"origin-successor","--repair-apply-origin-resource-successor":"origin-resource-successor","--repair-apply-guard-probe":"guard-probe","--repair-apply-preflight":"preflight",
                           "--repair-apply-execute":"execute","--repair-apply-recover":"recover",
                           "--repair-apply-next-probe":"next-probe","--repair-apply-next-preflight":"next-preflight",
