@@ -399,16 +399,21 @@ def execute(plan,plan_sha):
     else: need(False)
     guard()
     tx=create("rehearsal-transactor");start("rehearsal-transactor");guard()
+    # Bind the advertised private hostname to this exact container endpoint.
+    tx_ip=docker("inspect","-f","{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",tx)
+    need(re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}",tx_ip) is not None)
+    need({line.split()[0] for line in docker("exec",tx,"getent","ahostsv4","rehearsal-transactor").splitlines()}=={tx_ip})
     # SQL catalog listing alone does not establish transactor readiness.
     # Observe the exact dedicated listener before any one-shot create.
     for _ in range(60):
         guard()
         try:
-            docker("exec",tx,"/bin/bash","-c","</dev/tcp/127.0.0.1/4334",timeout=3)
+            docker("exec",tx,"/bin/bash","-c","</dev/tcp/rehearsal-transactor/4334",timeout=3)
             break
         except (ValueError,subprocess.SubprocessError):
             time.sleep(2)
     else:need(False)
+    docker("exec",tx,"/bin/sh","-c","grep -Fxq 'host=rehearsal-transactor' /tmp/rehearsal-transactor.properties && grep -Fxq 'port=4334' /tmp/rehearsal-transactor.properties")
     guard()
     def job(service):
         cid=create(service);start(service);before=baseline[service]

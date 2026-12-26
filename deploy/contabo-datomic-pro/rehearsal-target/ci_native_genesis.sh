@@ -56,14 +56,26 @@ sql_check=$(docker exec -u postgres "$pg" psql -X -At -v ON_ERROR_STOP=1 -U post
 [[ $sql_check == t && $(docker exec -u postgres "$pg" psql -X -At -v ON_ERROR_STOP=1 -U postgres -d odisseu_rehearsal -c 'SHOW ssl') == on ]]
 echo SYNTHETIC_REHEARSAL_PG_TLS_ROLE_PASS
 tx=$(create rehearsal-transactor);docker start "$tx" >/dev/null
+# Resolve the advertised service only to the exact dedicated endpoint,
+# never loopback/host/public IP, and verify nonsecret bind properties.
+tx_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$tx")
+[[ $tx_ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && $(docker exec "$tx" getent ahostsv4 rehearsal-transactor | awk '{print $1}' | sort -u) == "$tx_ip" ]]
 # A pre-ready SQL catalog can list names before the transactor accepts
 # transactions. Wait on its exact dedicated private listener, no extra writes.
 for i in $(seq 1 60); do
-  if timeout 3 docker exec "$tx" /bin/bash -c '</dev/tcp/127.0.0.1/4334' >/dev/null 2>&1; then break; fi
+  if timeout 3 docker exec "$tx" /bin/bash -c '</dev/tcp/rehearsal-transactor/4334' >/dev/null 2>&1; then break; fi
   [[ $(docker inspect -f '{{.State.Running}}' "$tx") == true ]]
   sleep 2
 done
-timeout 3 docker exec "$tx" /bin/bash -c '</dev/tcp/127.0.0.1/4334' >/dev/null 2>&1
+if ! timeout 3 docker exec "$tx" /bin/bash -c '</dev/tcp/rehearsal-transactor/4334' >/dev/null 2>&1; then
+  echo SYNTHETIC_REHEARSAL_TRANSACTOR_LISTENER_REFUSED
+  docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$tx"
+  if docker exec "$tx" getent hosts rehearsal-transactor >/dev/null 2>&1; then echo SYNTHETIC_REHEARSAL_TRANSACTOR_DNS_PASS; fi
+  # Coarse static exception classes only, never transactor logs/properties.
+  docker exec "$tx" /bin/sh -c 'find /tmp/datomic-log -type f -name "*.log" -exec grep -hoE "(java\.sql\.[A-Za-z]+Exception|javax\.net\.ssl\.[A-Za-z]+Exception|java\.net\.[A-Za-z]+Exception)" {} + | sort -u | head -10' 2>/dev/null || :
+  exit 2
+fi
+docker exec "$tx" /bin/sh -c "grep -Fxq 'host=rehearsal-transactor' /tmp/rehearsal-transactor.properties && grep -Fxq 'port=4334' /tmp/rehearsal-transactor.properties"
 echo SYNTHETIC_REHEARSAL_TRANSACTOR_LISTENER_PASS
 job(){
   local serv=$1 id

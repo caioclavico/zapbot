@@ -41,12 +41,13 @@ class Tests(unittest.TestCase):
                 if "up" in args:created_roles.add(args[-1])
                 return ids[args[-1]] if "ps" in args else ""
             if args[0]=="inspect":
+                if "IPAddress" in args[-2]:return "172.21.0.3"
                 if "Health" in args[-2]: return "healthy"
                 if "Running" in args[-2]:return "true"
                 if "OOMKilled" in args[-2]:return "exited false 0"
                 return "created"
             if args[0]=="start":started.add(args[1]);return args[1]
-            if args[0]=="exec":return ""
+            if args[0]=="exec":return "172.21.0.3 STREAM rehearsal-transactor" if "getent" in args else ""
             if args[0]=="wait":finished.add(args[1]);return "0"
             if args[0]=="logs":return created
             raise AssertionError(args)
