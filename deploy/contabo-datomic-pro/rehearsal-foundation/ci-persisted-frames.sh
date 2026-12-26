@@ -2,6 +2,8 @@
 # ONLY on hosted disposable CI runner. No actual deploy/prod storage or source.
 set -euo pipefail
 umask 077
+mode=${1:-v1}
+[[ $# -le 1 && ( $mode == v1 || $mode == v2 ) ]]
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${CI:-} == true && $(uname -m) == x86_64 ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
 [[ ${GITHUB_EVENT_NAME:-} == pull_request || ${GITHUB_EVENT_NAME:-} == push ]]
@@ -33,9 +35,11 @@ finish() {
 trap finish EXIT
 mkdir -m700 "$stage/input" "$stage/output" "$stage/journal-negative"
 clojure -J-Xmx256m -M deploy/contabo-datomic-pro/rehearsal-foundation/test_persisted_frames.clj journal-test "$stage/journal-negative" "$(id -u)"
-clojure -J-Xmx1024m -M deploy/contabo-datomic-pro/rehearsal-foundation/test_persisted_frames.clj generate "$stage/input" "$(id -u)" > "$stage/input/metadata.txt"
-"$RUNNER_TEMP/rehearsal-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-foundation/test_persisted_wire.py "$stage/input"
-sudo chown -R 10001:10001 "$stage/input" "$stage/output"
+if [[ $mode == v1 ]]; then
+  clojure -J-Xmx1024m -M deploy/contabo-datomic-pro/rehearsal-foundation/test_persisted_frames.clj generate "$stage/input" "$(id -u)" > "$stage/input/metadata.txt"
+  "$RUNNER_TEMP/rehearsal-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-foundation/test_persisted_wire.py "$stage/input"
+  sudo chown -R 10001:10001 "$stage/input" "$stage/output"
+fi
 # Whole stack and all secrets belong to the disposable runner. Existing data is refused.
 cd "$root/deploy/contabo-datomic-pro"
 [[ ! -e .secrets && ! -e .build ]]
@@ -86,6 +90,11 @@ run_job() {
   }
   docker logs "$id" 2>&1 | grep -Fx "$marker"
 }
-run_job replay rw SYNTHETIC_ENCRYPTED_FRAME_SQL_REPLAY_PASS
-# Fresh process, same persisted SQL storage, output mounted read-only.
-run_job verify ro SYNTHETIC_ENCRYPTED_FRAME_SQL_READONLY_VERIFY_PASS
+if [[ $mode == v2 ]]; then
+  cd "$root"
+  "$RUNNER_TEMP/rehearsal-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-foundation/test_v2_sql_bridge.py "$root" "$stage" "$image" "$network"
+else
+  run_job replay rw SYNTHETIC_ENCRYPTED_FRAME_SQL_REPLAY_PASS
+  # Fresh process, same persisted SQL storage, output mounted read-only.
+  run_job verify ro SYNTHETIC_ENCRYPTED_FRAME_SQL_READONLY_VERIFY_PASS
+fi

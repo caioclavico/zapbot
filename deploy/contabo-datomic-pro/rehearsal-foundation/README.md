@@ -258,3 +258,28 @@ publicação; o runner é descartável. Prova de integração somente quando
 este CI focal concluir verde. A fixture permanece limitada a seis txs;
 streaming v2, mapeamento completo de semântica opaca e prova real
 operacional continuam pendentes. Não há autoridade de migração ou deploy.
+
+### Handoff v2 → replay SQL sintético (sem arquivo de frames aberto)
+
+A matriz de CI mantém o ensaio v1 independente e executa outro runner inédito
+para v2. O mesmo fixture Local de seis transações usa o produtor nativo de
+frames e a camada criptografada v2, com chave efêmera, checkpoints fsync,
+envelope X25519/Ed25519 para destinatário sintético e leitor autenticado em
+duas passagens antes de transmitir frames por stdin ao Peer. Nenhum arquivo
+com transações em aberto é gravado: em disco somente spool/manifesto/envelope
+cifrados, hashes/contadores, schema bootstrap sintético e recibos privados
+sintéticos. O witness de origem contém compromissos **independentes** do
+índice atual, histórico e cada as-of, não os deriva do log exportado; o
+bootstrap nativo e o hash de schema do decoder são compromissos distintos.
+
+O destino recebe no máximo 16 MiB de frames em memória, verifica integralmente
+o decoder tipado e compromisso da fonte antes da primeira escrita, usa mesmo
+tradutor e journal nativo de #345, compara a paridade de índices mapeados com
+os hashes independentes; novo processo Peer read-only recebe novamente o
+mesmo stream autenticado e verifica o SQL persistido e journal. Chaves do
+ensaio não são persistidas. A igualdade de índices do **fixture** não prova
+paridade de fonte real, nem resolve valores opacos, mapeamento em escala,
+retomada de importação incerta, custódia operacional ou fencing. A execução
+continua restrita a runner GitHub hospedado descartável, sem portas públicas,
+VPS, dados reais, WhatsApp, deploy ou autoridade de publicação. Não declare
+homologação até o CI específico v2 efetivamente passar.

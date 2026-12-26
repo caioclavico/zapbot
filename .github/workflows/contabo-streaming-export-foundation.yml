@@ -1,0 +1,45 @@
+name: Contabo streaming export foundation (synthetic only)
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-streaming-export/**'
+      - '.github/workflows/contabo-streaming-export-foundation.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-streaming-export/**'
+      - '.github/workflows/contabo-streaming-export-foundation.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-stream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install repository-pinned Clojure CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/linux-install.sh https://github.com/clojure/brew-install/releases/download/1.12.6.1673/linux-install.sh
+          chmod +x /tmp/linux-install.sh
+          sudo /tmp/linux-install.sh
+      - name: Real synthetic Local ordered frames and resume
+        run: clojure -J-Xmx1280m -M deploy/contabo-datomic-pro/rehearsal-streaming-export/test-a6-native-frames.clj
+      - name: Authenticated bounded spool and cross-language resume
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/streaming-venv"
+          "$RUNNER_TEMP/streaming-venv/bin/python" -m pip install --only-binary :all: cryptography==50.0.0
+          "$RUNNER_TEMP/streaming-venv/bin/python" -B -m unittest discover -s deploy/contabo-datomic-pro/rehearsal-streaming-export -p "test_*.py"
+          "$RUNNER_TEMP/streaming-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-streaming-export/test_native_pipe_spool.py
+          "$RUNNER_TEMP/streaming-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-streaming-export/test_actual_handoff.py
