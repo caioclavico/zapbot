@@ -271,7 +271,7 @@ def validate_container(c,service,project,plan,image_cfg,network_id):
                             POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256")
         need("POSTGRES_PASSWORD" not in env and "POSTGRES_HOST_AUTH_METHOD" not in env)
         hc=cfg["Healthcheck"]
-        need(hc["Test"]==["CMD-SHELL","pg_isready -U postgres -d odisseu_rehearsal"] and hc["Interval"]==10000000000
+        need(hc["Test"]==["CMD-SHELL","pg_isready -h 127.0.0.1 -U postgres -d odisseu_rehearsal"] and hc["Interval"]==10000000000
              and hc["Timeout"]==5000000000 and hc["Retries"]==12 and not hc.get("StartPeriod") and not hc.get("StartInterval")
              and set(hc)<={"Test","Interval","Timeout","Retries","StartPeriod","StartInterval"})
         need(not host.get("Tmpfs") and not host.get("CapDrop") and host["ReadonlyRootfs"] is False)
@@ -399,6 +399,17 @@ def execute(plan,plan_sha):
     else: need(False)
     guard()
     tx=create("rehearsal-transactor");start("rehearsal-transactor");guard()
+    # SQL catalog listing alone does not establish transactor readiness.
+    # Observe the exact dedicated listener before any one-shot create.
+    for _ in range(60):
+        guard()
+        try:
+            docker("exec",tx,"/bin/bash","-c","</dev/tcp/127.0.0.1/4334",timeout=3)
+            break
+        except (ValueError,subprocess.SubprocessError):
+            time.sleep(2)
+    else:need(False)
+    guard()
     def job(service):
         cid=create(service);start(service);before=baseline[service]
         need(docker("wait",cid,timeout=240)=="0" and docker("inspect","-f","{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}",cid)=="exited false 0")

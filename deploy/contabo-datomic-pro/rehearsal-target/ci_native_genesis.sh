@@ -50,11 +50,36 @@ for i in $(seq 1 90); do
   sleep 2
 done
 [[ $(docker inspect -f '{{.State.Health.Status}}' "$pg") == healthy ]]
+# Prove fixture SQL role/KVS privileges and TLS before starting transactor;
+# no password or secret read, output exactly boolean confirmations.
+sql_check=$(docker exec -u postgres "$pg" psql -X -At -v ON_ERROR_STOP=1 -U postgres -d odisseu_rehearsal -c "SELECT (NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication) AND has_database_privilege(rolname, 'odisseu_rehearsal','CONNECT') AND has_table_privilege(rolname,'public.datomic_kvs','SELECT') AND has_table_privilege(rolname,'public.datomic_kvs','INSERT') AND has_table_privilege(rolname,'public.datomic_kvs','UPDATE') AND has_table_privilege(rolname,'public.datomic_kvs','DELETE') FROM pg_roles WHERE rolname='datomic_rehearsal'")
+[[ $sql_check == t && $(docker exec -u postgres "$pg" psql -X -At -v ON_ERROR_STOP=1 -U postgres -d odisseu_rehearsal -c 'SHOW ssl') == on ]]
+echo SYNTHETIC_REHEARSAL_PG_TLS_ROLE_PASS
 tx=$(create rehearsal-transactor);docker start "$tx" >/dev/null
+# A pre-ready SQL catalog can list names before the transactor accepts
+# transactions. Wait on its exact dedicated private listener, no extra writes.
+for i in $(seq 1 60); do
+  if timeout 3 docker exec "$tx" /bin/bash -c '</dev/tcp/127.0.0.1/4334' >/dev/null 2>&1; then break; fi
+  [[ $(docker inspect -f '{{.State.Running}}' "$tx") == true ]]
+  sleep 2
+done
+timeout 3 docker exec "$tx" /bin/bash -c '</dev/tcp/127.0.0.1/4334' >/dev/null 2>&1
+echo SYNTHETIC_REHEARSAL_TRANSACTOR_LISTENER_PASS
 job(){
   local serv=$1 id
   id=$(create "$serv");docker start "$id" >/dev/null
-  [[ $(timeout 240 docker wait "$id") == 0 && $(docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$id") == 'exited false 0' ]]
+  local rc=0
+  rc=$(timeout 240 docker wait "$id") || rc=timeout
+  if [[ $rc != 0 || $(docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$id") != 'exited false 0' ]]; then
+    echo "SYNTHETIC_REHEARSAL_JOB_REFUSED $serv"
+    docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$id"
+    docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$tx"
+    docker logs "$id" 2>&1 | grep -E '^REHEARSAL_TARGET_REFUSED [a-z-]+ [A-Za-z0-9._-]{1,100}$' || :
+    # A Clojure compile/load failure occurs before the static catch; show
+    # only classification (never raw exception/log content).
+    if docker logs "$id" 2>&1 | grep -q 'Syntax error'; then echo SYNTHETIC_REHEARSAL_CLOJURE_COMPILE_REFUSED; fi
+    return 2
+  fi
   docker logs "$id" 2>&1 | grep -E '^REHEARSAL_GENESIS [A-Za-z0-9._:-]+ [A-Za-z0-9._:-]+ [0-9]+ [a-f0-9]{64} 272 0$' > "$stage/$serv.txt"
 }
 job rehearsal-bootstrap

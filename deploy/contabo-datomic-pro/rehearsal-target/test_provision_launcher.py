@@ -46,6 +46,7 @@ class Tests(unittest.TestCase):
                 if "OOMKilled" in args[-2]:return "exited false 0"
                 return "created"
             if args[0]=="start":started.add(args[1]);return args[1]
+            if args[0]=="exec":return ""
             if args[0]=="wait":finished.add(args[1]);return "0"
             if args[0]=="logs":return created
             raise AssertionError(args)

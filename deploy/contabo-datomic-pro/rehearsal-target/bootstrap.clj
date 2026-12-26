@@ -2,6 +2,8 @@
 (require '[clojure.string :as str] '[datomic.api :as d])
 (import '[java.security MessageDigest] '[java.nio.charset StandardCharsets])
 (def names ["odisseu-rehearsal-core" "odisseu-rehearsal-platform"])
+(def stage (atom "admission"))
+(defn phase! [s] (reset! stage s))
 (defn need [ok] (when-not ok (throw (ex-info "rehearsal-target-refused" {}))))
 (defn secret [name]
   (let [s (str/trim (slurp (str "/run/secrets/rehearsal_" name)))]
@@ -14,25 +16,31 @@
 (defn list-names! [] (vec (d/get-database-names (uri "*" false))))
 (defn sha [s] (format "%064x" (BigInteger. 1 (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s StandardCharsets/UTF_8)))))
 (defn read-genesis [name]
+  (phase! "native-connect")
   (let [conn (d/connect (uri name true))]
     (try
+      (phase! "native-db")
       (let [db (d/db conn) id (.id ^datomic.Database db) basis (d/basis-t db)
             rows (mapv #(mapv (fn [i] (nth % i)) (range 5)) (take 273 (d/datoms db :eavt)))
             log (vec (take 2 (d/tx-range (d/log conn) nil nil)))]
+        (phase! "native-bootstrap-namespaces")
         (let [ident-id (some (fn [[e _ v _ _]] (when (= v :db/ident) e)) rows)
               idents (for [[_ a v _ _] rows :when (= a ident-id)] v)]
           (need (= {"db.tuple" 1 "db.part" 3 "db.type" 16 "db.cardinality" 2 "db.excise" 3
                     "fressian" 1 "db.lang" 2 "db.alter" 1 "db.sys" 2 "db.unique" 2 "db.fn" 2
                     "db" 21 "db.attr" 1 "db.install" 4 "db.bootstrap" 1 "db.entity" 2}
                    (frequencies (map namespace idents)))))
+        (phase! "native-identity-basis-count-log")
         (need (and (str/starts-with? id (str name "-")) (pos? basis) (= 272 (count rows)) (empty? log)))
         ;; Full identity is public metadata of isolated rehearsal only, not source data.
         {:name name :id id :basis basis :bootstrap_sha256 (sha (pr-str (vec (sort-by pr-str rows))))
          :datoms 272 :log_count 0})
       (finally (d/release conn)))))
 (defn observe! []
+  (phase! "native-list")
   (let [xs (list-names!)] (need (and (= (set names) (set xs)) (= 2 (count xs)))))
   (let [r (mapv read-genesis names)]
+    (phase! "native-distinct")
     (need (= 2 (count (set (map :id r)))))
     ;; A fixed, strictly validated public evidence grammar, no URI or raw rows.
     (doseq [{:keys [name id basis bootstrap_sha256 datoms log_count]} r]
@@ -40,12 +48,15 @@
       (println "REHEARSAL_GENESIS" name id basis bootstrap_sha256 datoms log_count))))
 (defn bootstrap! []
   ;; Poll only read-only listing while transactor starts, no repeated create.
+  (phase! "bootstrap-list-ready")
   (loop [tries 60]
     (let [xs (try (list-names!) (catch Exception _ ::unavailable))]
       (if (= xs ::unavailable)
         (do (need (pos? tries)) (Thread/sleep 2000) (recur (dec tries)))
         (need (empty? xs)))))
-  (doseq [name names] (need (true? (d/create-database (uri name false)))))
+  (doseq [name names]
+    (phase! (if (= name (first names)) "bootstrap-create-core" "bootstrap-create-platform"))
+    (need (true? (d/create-database (uri name false)))))
   (observe!))
 (try
   (need (= "REHEARSAL_TARGET_EXACT_ADMISSION_V1" (str/trim (slurp "/run/rehearsal-admission"))))
@@ -61,4 +72,8 @@
              @(promise))
     (need false))
   (System/exit 0)
-  (catch Throwable _ (println "REHEARSAL_TARGET_REFUSED") (System/exit 2)))
+  (catch Throwable e
+    ;; Only static phase and Java exception class. Never print message, URI,
+    ;; credentials, stack trace, database rows or arbitrary error data.
+    (println "REHEARSAL_TARGET_REFUSED" @stage (.getName (class e)))
+    (System/exit 2)))
