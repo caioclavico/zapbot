@@ -1,4 +1,4 @@
-(ns odisseu.host-witness-test
+(ns pokemon.tests.host-witness-test
   (:require [clojure.test :refer [deftest is testing run-tests]]
             [odisseu.bridge.host-witness :as w]
             [odisseu.bridge.pro-runtime :as r]
