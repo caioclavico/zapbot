@@ -18,10 +18,10 @@ def hx(c):
 def container(role, cid, netids, storage_id, running=False):
     env = ["LANG=C", "ODISSEU_WHATSAPP_ENABLED=false"]
     mounts = [{"Type": "bind", "Source": str(t.PRODUCTION_ROOT / "secrets" / k),
-               "Destination": "/run/secrets/" + k, "RW": False}
+               "Destination": "/run/secrets/" + k, "RW": False, "Propagation": "rprivate"}
               for k in t.ROLE_SECRETS[role]]
     mounts += [{"Type": "bind", "Source": str(t.PRODUCTION_ROOT / x[0]),
-                "Destination": target, "RW": x[1]} for target, x in t.ROLE_EXTRA_BINDS[role].items()]
+                "Destination": target, "RW": x[1], "Propagation": "rprivate"} for target, x in t.ROLE_EXTRA_BINDS[role].items()]
     if role == "postgres":
         mounts += [{"Type": "volume", "Name": storage_id, "Source": t.volume_path(storage_id),
                     "Destination": "/var/lib/postgresql/data", "RW": True}]
@@ -31,6 +31,7 @@ def container(role, cid, netids, storage_id, running=False):
                            "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}, "PublishAllPorts": False,
                            "NetworkMode": "fixture-net", "PidMode": "", "IpcMode": "private", "UTSMode": "",
                            "VolumesFrom": [], "Devices": [], "DeviceRequests": [], "Links": [],
+                           "DeviceCgroupRules": [], "Sysctls": {}, "Runtime": "runc",
                            "RestartPolicy": {"Name": "no"}, "Memory": 1024**3,
                            "NanoCpus": 1000000000, "PidsLimit": 128, "Tmpfs": {"/tmp": "size=256m"}},
             "Mounts": mounts,
@@ -86,7 +87,7 @@ class TopologyTests(unittest.TestCase):
         foreign["Id"] = hx("6")
         foreign["NetworkSettings"]["Networks"] = {"other": {"NetworkID": hx("7"), "EndpointID": ""}}
         foreign["Mounts"] = [{"Type": "bind", "Source": "/opt/isolated-synthetic-fixture/a",
-                              "Destination": "/data", "RW": True}]
+                              "Destination": "/data", "RW": True, "Propagation": "rprivate"}]
         snapshot["containers"].append(foreign)
         self.assertEqual(t.verify_topology(plan, receipt, snapshot, "prepared")["status"], "TOPOLOGY_VERIFIED_NO_AUTHORITY")
 
@@ -96,6 +97,9 @@ class TopologyTests(unittest.TestCase):
         attacks = [
             lambda c: update(c, "HostConfig", "Privileged", True),
             lambda c: update(c, "HostConfig", "CapAdd", ["SYS_ADMIN"]),
+            lambda c: update(c, "HostConfig", "Runtime", "untrusted"),
+            lambda c: update(c, "HostConfig", "DeviceCgroupRules", ["a *:* rwm"]),
+            lambda c: c["Mounts"][0].update(Propagation="rshared"),
             lambda c: update(c, "HostConfig", "PortBindings", {"8998/tcp": [{"HostPort": "8998"}]}),
             lambda c: update(c, "HostConfig", "RestartPolicy", {"Name": "always"}),
             lambda c: update(c, "HostConfig", "VolumesFrom", ["other"]),
@@ -120,7 +124,7 @@ class TopologyTests(unittest.TestCase):
             t.verify_topology(plan, receipt, snapshot, "prepared")
         foreign["NetworkSettings"]["Networks"] = {"other": {"NetworkID": hx("7"), "EndpointID": ""}}
         # Same protected root parent mount is still refused even when stopped.
-        foreign["Mounts"] = [{"Type": "bind", "Source": "/opt", "Destination": "/outside", "RW": False}]
+        foreign["Mounts"] = [{"Type": "bind", "Source": "/opt", "Destination": "/outside", "RW": False, "Propagation": "rprivate"}]
         with self.assertRaises(t.TopologyRefused):
             t.verify_topology(plan, receipt, snapshot, "prepared")
         foreign["Mounts"] = []

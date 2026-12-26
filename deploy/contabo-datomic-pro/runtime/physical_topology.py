@@ -98,7 +98,7 @@ def volume_path(name):
 
 def _safe_caps(caps):
     need(isinstance(caps, list) and all(isinstance(x, str) for x in caps))
-    return not ({x.upper() for x in caps} & DANGEROUS_CAPS)
+    return not ({x.upper().removeprefix("CAP_") for x in caps} & DANGEROUS_CAPS)
 
 
 def _env_keys(env, role):
@@ -135,6 +135,7 @@ def _normalized_mounts(container, role, storage_id):
         need(type(m["RW"]) is bool)
         if typ == "bind":
             source = canonical_path(m["Source"])
+            need(m["Propagation"] in {"rprivate", "private"})
             if target.startswith("/run/secrets/"):
                 key = PurePosixPath(target).name
                 need(key in expected_secrets and target == "/run/secrets/" + key
@@ -180,7 +181,8 @@ def _role(container, role, plan, networks, phase):
          not str(host["NetworkMode"]).startswith("container:"))
     need(all(host[k] != "host" and not str(host[k]).startswith("container:") for k in ("PidMode", "IpcMode", "UTSMode")))
     need(not host["VolumesFrom"])
-    need(not host["Devices"] and not host["DeviceRequests"] and not host["Links"])
+    need(not host["Devices"] and not host["DeviceRequests"] and not host["Links"]
+         and not host["DeviceCgroupRules"] and not host["Sysctls"] and host["Runtime"] in {"", "runc"})
     need(host["RestartPolicy"]["Name"] in {"", "no"})
     need(type(host["Memory"]) is int and host["Memory"] > 0
          and type(host["NanoCpus"]) is int and host["NanoCpus"] > 0
@@ -215,7 +217,8 @@ def _foreign(container, protected_networks, storage_id, volumes):
     need(host["NetworkMode"] != "host" and not str(host["NetworkMode"]).startswith("container:"))
     need(all(host[k] != "host" and not str(host[k]).startswith("container:") for k in ("PidMode", "IpcMode", "UTSMode")))
     need(not host["VolumesFrom"])
-    need(not host["Devices"] and not host["DeviceRequests"])
+    need(not host["Devices"] and not host["DeviceRequests"] and not host["DeviceCgroupRules"]
+         and not host["Sysctls"] and host["Runtime"] in {"", "runc"})
     need(not any("unconfined" in x for x in host["SecurityOpt"] or []))
     for m in container["Mounts"]:
         typ = m["Type"]
@@ -223,6 +226,7 @@ def _foreign(container, protected_networks, storage_id, volumes):
             need(m["Name"] != storage_id and m["Name"] in volumes and m["Source"] == volume_path(m["Name"]))
         elif typ == "bind":
             src = str(canonical_path(m["Source"]))
+            need(m["Propagation"] in {"rprivate", "private"})
             need(not any(overlaps(src, str(p)) for p in (PRODUCTION_ROOT, PurePosixPath("/run"),
                        PurePosixPath("/var/run"), PurePosixPath("/var/lib/docker"), PurePosixPath("/proc"),
                        PurePosixPath("/sys"), PurePosixPath("/dev"))))
@@ -420,5 +424,5 @@ def verify_local_preflight(plan, phase):
         witness = continuity(first_snapshot)
         need(first == second and witness == continuity(second_snapshot) and read_root_claim() == receipt)
         return dict(first, observed_twice=True, continuity_sha256=witness)
-    except (ClaimRefused, OSError, TypeError, ValueError):
+    except (ClaimRefused, OSError, TypeError, ValueError, KeyError, AttributeError):
         raise TopologyRefused("physical_topology_refused") from None

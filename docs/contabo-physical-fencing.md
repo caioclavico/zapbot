@@ -88,10 +88,12 @@ sem holders extras ativos **ou parados** com redes, mounts ou credenciais
 sobrepostos. O leitor nativo permanece parado nestas observações estáveis.
 Escopo explícito `prepared` (peer/writer parados) ou `active` (peer/writer
 exatos ativos). Exige dois inventários locais coerentes e revalidação do
-claim, retornando apenas `TOPOLOGY_VERIFIED_NO_AUTHORITY`.
+claim, incluindo PID/StartedAt/RestartCount e endpoints das duas observações, retornando apenas `TOPOLOGY_VERIFIED_NO_AUTHORITY`.
 
-O adaptador futuro root usa somente `container ls`, `container inspect` e
-`network inspect` por IDs completos, endpoint Unix local fixo e prazo limitado;
+O adaptador futuro root usa somente `container ls`, `container inspect`, `network inspect`,
+`volume ls/inspect` (driver local sem opções e mountpoint canônico) e
+`info --format DockerRootDir` com raiz de dados fixa, IDs completos,
+endpoint Unix local e saída/prazo limitados;
 sem comandos de alteração. Não há CLI. Nenhum valor de ambiente, segredo,
 identificador privado ou log bruto é retornado. Configurações reais jamais
 foram consultadas neste incremento. Testes usam metadados sintéticos e
