@@ -26,9 +26,18 @@
         pairs (for [[e a v _ _] rows :when (= a ident-id)] [e v])
         idents (into {} pairs)
         by-ident (set/map-invert idents)]
-    (need (and ident-id (= :db/ident (idents ident-id))
-               (every? (fn [[e v]] (and (keyword? v) (= v (idents e)))) pairs)
-               (= (count idents) (count by-ident))))
+    ;; Separate static failure categories to locate the exact invariant
+    ;; without logging native values or relaxing any existing check.
+    (phase! "native-bootstrap-ident-id-present")
+    (need ident-id)
+    (phase! "native-bootstrap-ident-self")
+    (need (= :db/ident (idents ident-id)))
+    (phase! "native-bootstrap-ident-keyword")
+    (need (every? (fn [[_ v]] (keyword? v)) pairs))
+    (phase! "native-bootstrap-ident-consistency")
+    (need (every? (fn [[e v]] (= v (idents e))) pairs))
+    (phase! "native-bootstrap-ident-bijection")
+    (need (= (count idents) (count by-ident)))
     idents))
 (defn read-genesis [name]
   (phase! "native-connect")
