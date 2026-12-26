@@ -1,0 +1,20 @@
+;; Explicit synthetic source seam. The candidate's -main remains disabled.
+(require '[datomic.client.api :as d])
+(load-file "/audit-code/a6_rehearsal_export_plan.clj")
+(load-file "/audit-code/a6_rehearsal_aggregate.clj")
+(load-file "/audit-code/a6_rehearsal_dual_aggregate.clj")
+(require '[a6.rehearsal-dual-aggregate :as dual])
+(try
+  (let [path (java.io.File. "/audit-storage")
+        _ (assert (and (.isDirectory path) (= "/audit-storage" (.getCanonicalPath path))))
+        client (d/client {:server-type :datomic-local :system "synthetic-image-ci" :storage-dir "/audit-storage"})
+        _ (assert (= #{"core" "platform"} (set (d/list-databases client {}))))
+        sources (mapv #(d/connect client {:db-name %}) ["core" "platform"])
+        before (mapv d/db sources)
+        _ (assert (= [520 520] (mapv :t before)))
+        final (dual/staged-wire-source client)]
+    (assert (= :aggregate-only (:status final)))
+    (assert (= before (mapv d/db sources))))
+  (catch Throwable _ (println "SYNTHETIC_IMAGE_OBSERVER_REFUSED") (shutdown-agents) (System/exit 2)))
+(shutdown-agents)
+(System/exit 0)
