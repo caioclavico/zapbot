@@ -245,12 +245,17 @@ def run_fixture():
          patch.object(rehearsal, "DATOMIC_SOURCE", str(source)), \
          patch.object(rehearsal, "IMAGE", image):
         agg = rehearsal._run_copy(generation, dest / "restore-isolated", lambda: True)
-        require(agg["status"] == "aggregate-only" and agg["bootstrapMatches"] is True
-                and agg["indexes"]["historyCountMatches"] is True
-                and agg["duplicateControls"] == 1
-                and all(agg[k] is False for k in ("sourceIdentityVerified","indexEquivalenceVerified",
-                                                 "opaqueSemanticsVerified","exportAuthority","releaseAuthority")),
-                "fixture_rehearsal_aggregate_refused")
+        # _run_copy has already validated the exact finite wire contract.
+        # Emit only its allowlisted static refusal category, never raw output.
+        if agg["status"] == "refused":
+            raise AssertionError("fixture_rehearsal_aggregate_refused_" + agg["reason"])
+        require(agg["status"] == "aggregate-only", "fixture_rehearsal_aggregate_status")
+        require(agg["bootstrapMatches"] is True, "fixture_rehearsal_aggregate_bootstrap")
+        require(agg["indexes"]["historyCountMatches"] is True, "fixture_rehearsal_aggregate_history_count")
+        require(agg["duplicateControls"] == 1, "fixture_rehearsal_aggregate_duplicate_control_count")
+        require(all(agg[k] is False for k in ("sourceIdentityVerified","indexEquivalenceVerified",
+                                             "opaqueSemanticsVerified","exportAuthority","releaseAuthority")),
+                "fixture_rehearsal_aggregate_authority")
     require(ex.physical._tree(seed) == before_files and ex.physical._tree(source) == before_files
             and ex.physical._tree(dest/"data") == before_files and
             ex.physical._tree(dest/"restore-isolated") == before_files and not docker("ps", "-aq"),
