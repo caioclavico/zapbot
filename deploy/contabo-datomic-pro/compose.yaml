@@ -152,11 +152,107 @@ services:
         read_only: true
         bind: {create_host_path: false}
   # END opt-in synthetic history proof
+  # BEGIN real-rehearsal target candidate (NOT operational).
+  # The root-only launcher must commit an exclusive admission first.
+  # Profile selection alone cannot supply the private admission or secrets.
+  rehearsal-postgres:
+    profiles: [rehearsal-target]
+    image: postgres:17.12-bookworm@sha256:c971265bf9c7e0a53d124a8d1d08ec8ced4d51476eba8ae119301a925f8b83f5
+    entrypoint: ["/bin/sh", "/rehearsal-code/postgres-entry.sh"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: odisseu_rehearsal
+      POSTGRES_PASSWORD_FILE: /run/secrets/rehearsal_pg_admin
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - rehearsal_pg:/var/lib/postgresql/data
+      - type: bind
+        source: ./rehearsal-target
+        target: /rehearsal-code
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./rehearsal-target/postgres-init.sh
+        target: /docker-entrypoint-initdb.d/01-rehearsal.sh
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /opt/odisseu-contabo-rehearsal/private/admission
+        target: /run/rehearsal-admission
+        read_only: true
+        bind: {create_host_path: false}
+    secrets: [rehearsal_pg_admin, rehearsal_datomic_password, rehearsal_pg_cert, rehearsal_pg_key]
+    networks: [rehearsal_storage]
+    restart: "no"
+    mem_limit: 2g
+    cpus: 1.5
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d odisseu_rehearsal"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    pids_limit: 256
+    security_opt: [no-new-privileges:true]
+    logging: {driver: none}
+  rehearsal-transactor: &rehearsal-pro
+    profiles: [rehearsal-target]
+    image: odisseu-datomic-pro-staging:1.0.7745
+    user: "10001:10001"
+    entrypoint: ["/bin/sh", "/rehearsal-code/pro-entry.sh"]
+    command: [transactor]
+    volumes:
+      - type: bind
+        source: ./rehearsal-target
+        target: /rehearsal-code
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /opt/odisseu-contabo-rehearsal/private/admission
+        target: /run/rehearsal-admission
+        read_only: true
+        bind: {create_host_path: false}
+    secrets: [rehearsal_datomic_password, rehearsal_pg_ca]
+    networks: [rehearsal_storage]
+    restart: "no"
+    read_only: true
+    tmpfs: ["/tmp:size=512m,mode=1777,nosuid,nodev"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 3g
+    cpus: 2.0
+    pids_limit: 256
+    logging: {driver: none}
+  rehearsal-bootstrap:
+    <<: *rehearsal-pro
+    command: [bootstrap]
+    logging: {driver: json-file, options: {max-size: "64k", max-file: "1"}}
+    mem_limit: 2g
+    cpus: 1.5
+  rehearsal-verify:
+    <<: *rehearsal-pro
+    command: [verify]
+    logging: {driver: json-file, options: {max-size: "64k", max-file: "1"}}
+    mem_limit: 2g
+    cpus: 1.5
+  rehearsal-peer:
+    <<: *rehearsal-pro
+    command: [peer]
+    secrets: [rehearsal_datomic_password, rehearsal_pg_ca, rehearsal_peer_access, rehearsal_peer_secret]
+    mem_limit: 2g
+    cpus: 1.5
+  # END real-rehearsal target candidate
 networks:
   storage: {internal: true}
   clients: {internal: true}
+  # BEGIN opt-in rehearsal network
+  rehearsal_storage: {internal: true}
+  # END opt-in rehearsal network
 volumes:
   staging_pg: {}
+  # BEGIN opt-in rehearsal volume
+  rehearsal_pg: {}
+  # END opt-in rehearsal volume
 secrets:
   pg_admin: {file: .secrets/pg_admin}
   datomic_password: {file: .secrets/datomic_password}
@@ -165,3 +261,12 @@ secrets:
   pg_ca: {file: .secrets/pg_ca}
   peer_access: {file: .secrets/peer_access}
   peer_secret: {file: .secrets/peer_secret}
+  # BEGIN opt-in rehearsal secrets
+  rehearsal_pg_admin: {file: /opt/odisseu-contabo-rehearsal/private/secrets/pg_admin}
+  rehearsal_datomic_password: {file: /opt/odisseu-contabo-rehearsal/private/secrets/datomic_password}
+  rehearsal_pg_cert: {file: /opt/odisseu-contabo-rehearsal/private/secrets/pg_cert}
+  rehearsal_pg_key: {file: /opt/odisseu-contabo-rehearsal/private/secrets/pg_key}
+  rehearsal_pg_ca: {file: /opt/odisseu-contabo-rehearsal/private/secrets/pg_ca}
+  rehearsal_peer_access: {file: /opt/odisseu-contabo-rehearsal/private/secrets/peer_access}
+  rehearsal_peer_secret: {file: /opt/odisseu-contabo-rehearsal/private/secrets/peer_secret}
+  # END opt-in rehearsal secrets

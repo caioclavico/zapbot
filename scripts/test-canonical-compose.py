@@ -22,6 +22,14 @@ HISTORY_SERVICES = {"synthetic-history-replay", "synthetic-history-verify"}
 BASELINE_COMPOSE_SHA256 = "f38c6e3ff6aea93d8b4842f3e2019066f94c39750b2f6cd2a324d0e5b9084b34"
 HISTORY_BEGIN = b"  # BEGIN opt-in synthetic history proof\n"
 HISTORY_END = b"  # END opt-in synthetic history proof\n"
+REHEARSAL_BLOCKS = (
+    (b"  # BEGIN real-rehearsal target candidate (NOT operational).\n", b"  # END real-rehearsal target candidate\n"),
+    (b"  # BEGIN opt-in rehearsal network\n", b"  # END opt-in rehearsal network\n"),
+    (b"  # BEGIN opt-in rehearsal volume\n", b"  # END opt-in rehearsal volume\n"),
+    (b"  # BEGIN opt-in rehearsal secrets\n", b"  # END opt-in rehearsal secrets\n"),
+)
+REHEARSAL_SERVICES = {"rehearsal-postgres","rehearsal-transactor","rehearsal-bootstrap","rehearsal-verify","rehearsal-peer"}
+REHEARSAL_SECRETS = {"rehearsal_pg_admin","rehearsal_datomic_password","rehearsal_pg_cert","rehearsal_pg_key","rehearsal_pg_ca","rehearsal_peer_access","rehearsal_peer_secret"}
 SECRETS = {"pg_admin", "datomic_password", "pg_cert", "pg_key", "pg_ca", "peer_access", "peer_secret"}
 LEGACY = {
     "docker-compose.a6-ai-drain-sandbox.overlay.yml",
@@ -35,10 +43,14 @@ ARCHIVED = {'archive/docker/a6-cutover-overlay.yml.txt': 'e659a10f73306c6b896635
 
 def baseline_reference():
     raw = CANONICAL.read_bytes()
-    assert raw.count(HISTORY_BEGIN) == raw.count(HISTORY_END) == 1
-    start = raw.index(HISTORY_BEGIN)
-    end = raw.index(HISTORY_END, start) + len(HISTORY_END)
-    reference = raw[:start] + raw[end:]
+    reference = raw
+    # Deliberately retain the historical exact-byte SHA. Only the explicit
+    # separately tested opt-in blocks may be removed to recover the baseline.
+    for begin,end in ((HISTORY_BEGIN,HISTORY_END),*REHEARSAL_BLOCKS):
+        assert reference.count(begin) == reference.count(end) == 1
+        start=reference.index(begin)
+        stop=reference.index(end,start)+len(end)
+        reference=reference[:start]+reference[stop:]
     assert hashlib.sha256(reference).hexdigest() == BASELINE_COMPOSE_SHA256
     return reference
 
@@ -144,6 +156,10 @@ class CanonicalComposeTests(unittest.TestCase):
     def test_prior_canonical_bytes_and_explicit_history_profile(self):
         reference = baseline_reference()
         self.assertNotIn(b"synthetic-history-replay", reference)
+        self.assertNotIn(b"rehearsal-postgres", reference)
+        raw = CANONICAL.read_bytes()
+        for begin,end in REHEARSAL_BLOCKS:
+            self.assertEqual(raw.count(begin),1); self.assertEqual(raw.count(end),1)
         raw = CANONICAL.read_bytes()
         section = raw[raw.index(HISTORY_BEGIN):raw.index(HISTORY_END)]
         self.assertEqual(section.count(b"bind: {create_host_path: false}"), 8)
@@ -226,6 +242,7 @@ def docker_config_proof():
         (directory / "synthetic-history-proof").mkdir()
         (directory / "synthetic-persisted-proof" / ".input").mkdir(parents=True)
         (directory / "synthetic-persisted-proof" / ".output").mkdir()
+        (directory / "rehearsal-target").mkdir()
         (directory / "postgres").mkdir()
         (directory / "postgres/01-init.sh").write_text("# synthetic placeholder only\n")
         (directory / ".secrets").mkdir()
