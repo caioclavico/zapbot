@@ -1,4 +1,5 @@
 """Durable first-holder claim primitive. No activation, signer, or closure API."""
+import fcntl
 import hashlib
 import json
 import os
@@ -109,6 +110,7 @@ def _record_first(path, owner, claim):
     _need(len(raw) <= MAX_BYTES)
     dfd = _checked_dir(path, owner)
     try:
+        fcntl.flock(dfd, fcntl.LOCK_EX)
         _need(_read_existing(dfd, owner) is None)
         try:
             fd = os.open(FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -130,14 +132,32 @@ def _record_first(path, owner, claim):
         os.close(dfd)
 
 
-def read_root_claim():
-    """Read only; trusted root-controlled directory must already exist."""
-    _need(os.geteuid() == 0)
-    dfd = _checked_dir(ROOT_JOURNAL, 0)
+def _read_claim(path, owner):
+    dfd = _checked_dir(path, owner)
     try:
-        return _read_existing(dfd, 0)
+        # Never return an intact-but-not-yet-durable receipt concurrently with
+        # the writer. If a process died before its directory fsync, sync the
+        # existing verified file and directory before returning its no-authority
+        # record; a partial or malformed file still refuses recovery.
+        fcntl.flock(dfd, fcntl.LOCK_SH)
+        evidence = _read_existing(dfd, owner)
+        if evidence is not None:
+            fd = os.open(FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.fsync(dfd)
+            _need(_read_existing(dfd, owner) == evidence)
+        return evidence
     finally:
         os.close(dfd)
+
+
+def read_root_claim():
+    """Read only claim content; synchronize durability before returning receipt."""
+    _need(os.geteuid() == 0)
+    return _read_claim(ROOT_JOURNAL, 0)
 
 
 def claim_first_holder(claim):

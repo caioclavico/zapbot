@@ -1,5 +1,7 @@
 import concurrent.futures
 import os
+import threading
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,3 +73,29 @@ class ClaimTests(unittest.TestCase):
             p.witness_pins(dict(receipt, sha256="0"*64))
         with self.assertRaises(p.ClaimRefused):
             p.witness_pins(dict(receipt, claim=fixture(host_id="wrong")))
+
+
+    def test_reader_waits_until_durable_writer(self):
+        real_fsync = os.fsync
+        entering = threading.Event()
+        release = threading.Event()
+        first = True
+        def delayed(fd):
+            nonlocal first
+            if first:
+                first = False
+                entering.set()
+                if not release.wait(5):
+                    raise AssertionError("test writer timeout")
+            return real_fsync(fd)
+        with patch.object(p.os, "fsync", side_effect=delayed):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                writer = ex.submit(self.record)
+                try:
+                    self.assertTrue(entering.wait(2))
+                    reader = ex.submit(p._read_claim, self.path, os.geteuid())
+                    with self.assertRaises(concurrent.futures.TimeoutError):
+                        reader.result(timeout=0.1)
+                finally:
+                    release.set()
+                self.assertEqual(writer.result(timeout=2), reader.result(timeout=2))
