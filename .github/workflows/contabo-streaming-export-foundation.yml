@@ -40,5 +40,6 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/streaming-venv"
           "$RUNNER_TEMP/streaming-venv/bin/python" -m pip install --only-binary :all: cryptography==50.0.0
-          "$RUNNER_TEMP/streaming-venv/bin/python" -B -m unittest discover -s deploy/contabo-datomic-pro/rehearsal-streaming-export -p test_spool.py
+          "$RUNNER_TEMP/streaming-venv/bin/python" -B -m unittest discover -s deploy/contabo-datomic-pro/rehearsal-streaming-export -p "test_*.py"
           "$RUNNER_TEMP/streaming-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-streaming-export/test_native_pipe_spool.py
+          "$RUNNER_TEMP/streaming-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-streaming-export/test_actual_handoff.py
