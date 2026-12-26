@@ -1,0 +1,67 @@
+name: Contabo rehearsal target candidate (no host)
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-target/**'
+      - 'deploy/contabo-datomic-pro/compose.yaml'
+      - '.github/workflows/contabo-rehearsal-target-candidate.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-target/**'
+      - 'deploy/contabo-datomic-pro/compose.yaml'
+      - '.github/workflows/contabo-rehearsal-target-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  code-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Mock root admission, one shot, and public identity scope
+        run: |
+          python3 -m pip install --only-binary :all: cryptography==50.0.0
+          python3 -B -m unittest discover -s deploy/contabo-datomic-pro/rehearsal-target -p 'test_*.py'
+          for f in deploy/contabo-datomic-pro/rehearsal-target/*.sh; do bash -n "$f"; done
+      - name: Compose config only, no create or start
+        run: |
+          set -euo pipefail
+          cmd=(docker compose --env-file /dev/null -f deploy/contabo-datomic-pro/compose.yaml)
+          default=$("${cmd[@]}" config --services)
+          if grep -q '^rehearsal-' <<< "$default"; then exit 2; fi
+          "${cmd[@]}" --profile rehearsal-target config --format json > /tmp/rehearsal-compose.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/rehearsal-compose.json'))
+          names={k for k in d['services'] if k.startswith('rehearsal-')}
+          assert names=={'rehearsal-postgres','rehearsal-transactor','rehearsal-bootstrap','rehearsal-verify','rehearsal-peer'}
+          for name in names:
+              s=d['services'][name]
+              assert set(s['networks'])=={'rehearsal_storage'} and not s.get('ports')
+              assert all(x['source'].startswith('rehearsal_') for x in s['secrets'])
+              assert any(x['target']=='/run/rehearsal-admission' and x.get('read_only') and x['bind']['create_host_path'] is False for x in s['volumes'])
+          assert d['networks']['rehearsal_storage']['internal'] is True
+          PY
+  synthetic-native-genesis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Isolated fixture dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rehearsal-target-venv"
+          "$RUNNER_TEMP/rehearsal-target-venv/bin/python" -m pip install --only-binary :all: cryptography==50.0.0
+      - name: Fresh synthetic PostgreSQL TLS role and two empty Pro DBs
+        run: bash deploy/contabo-datomic-pro/rehearsal-target/ci_native_genesis.sh
