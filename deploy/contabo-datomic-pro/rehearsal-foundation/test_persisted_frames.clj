@@ -20,8 +20,7 @@
   (let [rows (mapcat (fn [a] (map src/row ((f "datomic.client.api" "datoms") db {:index :aevt :components [a] :limit 16385})))
                      [:db/ident :db/valueType :db/cardinality])]
     (src/schema-view (vec rows))))
-(defn generator! [dir uid]
-  (private-dir! dir uid)
+(defn build-fixture! []
   (let [n "datomic.client.api" client ((f n "client") {:server-type :datomic-local :system (str "synthetic-frames-" (UUID/randomUUID)) :storage-dir :mem})
         _ ((f n "create-database") client {:db-name "fixture"})
         conn ((f n "connect") client {:db-name "fixture"})
@@ -55,6 +54,11 @@
                :as-of (mapv #(select-keys % [:t :as-of]) txs)}]
     (static-need (= 6 (:transaction-count expected)) "fixture-transaction-count")
     (static-need (= :synthetic-typed-frames-verified-no-authority (:status (frames/verify-stream! (ByteArrayInputStream. raw) expected boot))) "fixture-frame-refused")
+    {:conn conn :db final :proof proof :raw raw}))
+(defn generator! [dir uid]
+  (private-dir! dir uid)
+  (let [{:keys [proof raw]} (build-fixture!)
+        {:keys [expected current history]} proof]
     (write-once! dir "source-proof.edn" uid proof)
     (let [p (.resolve dir "source-frames.bin")]
       (Files/write p raw (into-array OpenOption [StandardOpenOption/CREATE_NEW StandardOpenOption/WRITE]))
@@ -62,15 +66,24 @@
     (doseq [k [:first-t :end-exclusive :transaction-count :canonical-bytes :native-datoms :projected-history-count :log-sha256 :bootstrap-sha256]]
       (println (name k) (expected k)))
     (println "current-sha256" (sha current))
-    (println "history-sha256" (sha hist))))
+    (println "history-sha256" (sha history))))
+(def ^:dynamic *v2-framed-input* nil)
 (defn load-framed-source! [dir uid]
   (let [proof-raw (read-private! dir "source-proof.edn" uid (* 16 1024 1024))
-        raw (read-private! dir "authenticated-frames.bin" uid (* 16 1024 1024))
-        {:keys [format bootstrap expected current history as-of] :as proof} (parse-edn proof-raw)
+        raw (or *v2-framed-input* (read-private! dir "authenticated-frames.bin" uid (* 16 1024 1024)))
+        {:keys [format bootstrap expected current history current-proof history-proof native-bootstrap-sha256 as-of] :as proof} (parse-edn proof-raw)
         receipt (parse-edn (read-private! dir "envelope-proof.edn" uid 1024))
-        _ (static-need (and (= fixture-token format) (= #{:format :bootstrap :expected :current :history :as-of} (set (keys proof)))
-                           (= #{:format :proof-sha256 :stream-sha256 :target} (set (keys receipt)))
-                           (= fixture-token (:format receipt)) (= fixture-name (:target receipt))
+        v2? (some? *v2-framed-input*)
+        wanted-format (if v2? "ci-framed-fixture-only-v2" fixture-token)
+        _ (static-need (and (= wanted-format format) (= (if v2? #{:format :bootstrap :expected :current-proof :history-proof :native-bootstrap-sha256 :as-of}
+                                                                         #{:format :bootstrap :expected :current :history :as-of}) (set (keys proof)))
+                           (= (if v2? #{:format :proof-sha256 :stream-sha256 :target :manifest-sha256 :checkpoint-sha256 :native-bootstrap-sha256 :index-parity-pending}
+                                       #{:format :proof-sha256 :stream-sha256 :target}) (set (keys receipt)))
+                           (or (not v2?) (and (= native-bootstrap-sha256 (:native-bootstrap-sha256 receipt))
+                                              (true? (:index-parity-pending receipt))
+                                              (every? #(and (string? %) (re-matches #"[a-f0-9]{64}" %))
+                                                      [native-bootstrap-sha256 (:manifest-sha256 receipt) (:checkpoint-sha256 receipt)])))
+                           (= wanted-format (:format receipt)) (= fixture-name (:target receipt))
                            (= (:proof-sha256 receipt) (bytes-sha proof-raw)) (= (:stream-sha256 receipt) (bytes-sha raw))
                            (= 6 (:transaction-count expected))) "fixture-binding-refused")
         _ (static-need (= :synthetic-typed-frames-verified-no-authority (:status (frames/verify-stream! (ByteArrayInputStream. raw) expected bootstrap))) "fixture-frame-refused")
@@ -88,10 +101,16 @@
                           (when (= :db.type/string (get-in schema [:types a]))
                             (static-need (contains? #{"alpha" "beta" "gamma"} v) "fixture-string-refused")))
                         {:t t :schema schema :data (sorted-tx schema data) :as-of snapshot :frame-sha256 (bytes-sha bytes)})) as-of))]
-    (static-need (and (= 6 (count txs)) (= history (history-projection txs))
-                      (= (snapshot-proof current) (:as-of (last txs)))) "fixture-source-parity")
-    {:source {:initial-schema bootstrap :txs txs :current current :history history}
-     :proof-sha256 (bytes-sha proof-raw) :stream-sha256 (bytes-sha raw)}))
+    (static-need (and (= 6 (count txs))
+                      (if v2? (and (= history-proof (snapshot-proof (history-projection txs)))
+                                   (= current-proof (:as-of (last txs))))
+                              (and (= history (history-projection txs)) (= (snapshot-proof current) (:as-of (last txs)))))) "fixture-source-parity")
+    (cond-> {:source (merge {:initial-schema bootstrap :txs txs}
+                              (if v2? {:current-proof current-proof :history-proof history-proof}
+                                      {:current current :history history}))
+              :proof-sha256 (bytes-sha proof-raw) :stream-sha256 (bytes-sha raw)}
+      v2? (assoc :manifest-sha256 (:manifest-sha256 receipt) :checkpoint-sha256 (:checkpoint-sha256 receipt)
+                  :native-bootstrap-sha256 native-bootstrap-sha256))))
 (defn journal! [output uid]
   (let [seqno (atom 0) pending-local (atom nil)]
     {:pending! (fn [entry]
@@ -129,7 +148,8 @@
     (static-need (Files/isRegularFile (.resolve output "accepted-000.edn") nofollow) "journal-commit-missing")
     (println "SYNTHETIC_FRAME_JOURNAL_NEGATIVES_PASS")))
 (defn only-synthetic-sql! [mode input output uid]
-  (static-need (= fixture-token (System/getenv "ODISSEU_SYNTHETIC_FRAMED_CI")) "ci-token-refused")
+  (static-need (= (if *v2-framed-input* "ci-framed-fixture-only-v2" fixture-token)
+                  (System/getenv "ODISSEU_SYNTHETIC_FRAMED_CI")) "ci-token-refused")
   (let [{:keys [source] :as binding} (load-framed-source! input uid)
         binding (dissoc binding :source) secret (runtime-secret!)
         names #(set ((f "datomic.api" "get-database-names") (fixed-sql-uri "*" secret false)))
@@ -196,12 +216,60 @@
                  (static-need (and (= baseline (sibling-basis)) (= #{"odisseu-synthetic-staging" fixture-name} (names))
                                    (= binding (dissoc (load-framed-source! input uid) :source))) "ci-source-or-sibling-drift")
                  (println "SYNTHETIC_ENCRYPTED_FRAME_SQL_READONLY_VERIFY_PASS")))))
+(defn generate-v2! [dir uid out]
+  (private-dir! dir uid)
+  (let [{:keys [conn db proof]} (build-fixture!)
+        n "datomic.client.api" client ((f n "client") {:server-type :datomic-local :system (str "framed-ref-" (UUID/randomUUID)) :storage-dir :mem})
+        _ ((f n "create-database") client {:db-name "fixture"})
+        ref-conn ((f n "connect") client {:db-name "fixture"}) ref-db ((f n "db") ref-conn)
+        _ (load-file (str code "/rehearsal-aggregate-ci/a6_rehearsal_export_plan.clj"))
+        _ (load-file (str code "/rehearsal-aggregate-ci/a6_rehearsal_aggregate.clj"))
+        _ (load-file (str code "/rehearsal-streaming-export/a6_rehearsal_native_frames.clj"))
+        native-bootstrap (ns-resolve 'odisseu.rehearsal.aggregate 'native-bootstrap)
+        produce (ns-resolve 'a6.rehearsal-native-frames 'produce)
+        bootstrap (native-bootstrap ref-conn ref-db (:t ref-db))
+        expected (:expected proof)
+        witness (-> proof (dissoc :current :history)
+                    (assoc :format "ci-framed-fixture-only-v2" :current-proof (snapshot-proof (:current proof))
+                           :history-proof (snapshot-proof (:history proof)) :native-bootstrap-sha256 (:sha bootstrap)))
+        write-json (f "clojure.data.json" "write-str")
+        emit-meta (fn [value] (let [raw (.getBytes (write-json value) "UTF-8")]
+                                (static-need (<= 1 (alength raw) 65536) "v2-meta-bounds")
+                                (.writeInt ^DataOutputStream out (alength raw)) (.write ^DataOutputStream out raw)))]
+    (write-once! dir "source-proof.edn" uid witness)
+    (emit-meta {:seed {:basis (:t db) :startT (:first-t expected) :bootstrapSha256 (:sha bootstrap)
+                       :expectedLogSha256 (:log-sha256 expected) :transactions (:transaction-count expected)}})
+    (.flush ^DataOutputStream out)
+    (let [result (produce conn db ref-conn ref-db {:basis (:t db) :startT (:first-t expected) :resume nil} 64
+                          (fn [meta framed] (emit-meta meta) (.write ^DataOutputStream out ^bytes framed) (.flush ^DataOutputStream out)))]
+      (static-need (= 6 (:emitted result)) "v2-emitted-count")
+      (emit-meta {:terminal (:terminal result)}) (.flush ^DataOutputStream out))))
 (try
   (let [[mode & args] *command-line-args*]
-    (if (#{"generate" "journal-test"} mode)
+    (cond
+      (= mode "generate-v2")
+      (let [[dir uid & extra] args out (DataOutputStream. System/out) err System/err
+            sink (java.io.PrintStream. (java.io.OutputStream/nullOutputStream))
+            null-writer (java.io.PrintWriter. (java.io.Writer/nullWriter))]
+        (static-need (empty? extra) "fixture-args")
+        (System/setOut sink) (System/setErr sink)
+        (try
+          (binding [*out* null-writer *err* null-writer] (generate-v2! (path dir) (Long/parseLong uid) out))
+          (catch Throwable e
+            (let [reason (or (:fixture-static-code (ex-data e)) (:reason (ex-data e)) (.getName (class e)))
+                  reason (if (keyword? reason) (name reason) reason)]
+              (.println ^java.io.PrintStream err (str "SYNTHETIC_V2_SOURCE_REFUSED "
+                 (if (and (string? reason) (re-matches #"[a-zA-Z0-9_.-]{1,100}" reason)) reason "unclassified"))))
+            (throw (ex-info "v2-source-refused" {})))))
+      (#{"replay-v2" "verify-v2"} mode)
+      (let [raw (.readNBytes System/in (inc (* 16 1024 1024)))]
+        (static-need (and (empty? args) (<= 1 (alength raw) (* 16 1024 1024))) "v2-bounded-input")
+        (binding [*v2-framed-input* raw]
+          (only-synthetic-sql! (if (= mode "replay-v2") "replay" "verify") (path "/proof-input") (path "/proof-output") 10001)))
+      (#{"generate" "journal-test"} mode)
       (let [[dir uid & extra] args] (static-need (empty? extra) "fixture-args")
         ((if (= mode "generate") generator! journal-negative-test!) (path dir) (Long/parseLong uid)))
-      (do (static-need (and (empty? args) (#{"replay" "verify"} mode)) "fixture-mode")
+      :else (do (static-need (and (empty? args) (#{"replay" "verify"} mode)) "fixture-mode")
           (only-synthetic-sql! mode (path "/proof-input") (path "/proof-output") 10001))))
   (shutdown-agents) (System/exit 0)
   (catch Throwable e

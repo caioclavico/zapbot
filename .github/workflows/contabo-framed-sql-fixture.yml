@@ -5,12 +5,14 @@ on:
     paths:
       - 'deploy/contabo-datomic-pro/rehearsal-foundation/**'
       - 'deploy/contabo-datomic-pro/synthetic-persisted-proof/**'
+      - 'deploy/contabo-datomic-pro/rehearsal-streaming-export/**'
       - '.github/workflows/contabo-framed-sql-fixture.yml'
   push:
     branches: [dev]
     paths:
       - 'deploy/contabo-datomic-pro/rehearsal-foundation/**'
       - 'deploy/contabo-datomic-pro/synthetic-persisted-proof/**'
+      - 'deploy/contabo-datomic-pro/rehearsal-streaming-export/**'
       - '.github/workflows/contabo-framed-sql-fixture.yml'
 permissions:
   contents: read
@@ -18,6 +20,10 @@ jobs:
   fresh-synthetic-sql:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        wire: [v1, v2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -38,4 +44,4 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/rehearsal-venv"
           "$RUNNER_TEMP/rehearsal-venv/bin/python" -m pip install --only-binary :all: cryptography==50.0.0
       - name: Local to encrypted frames to persisted SQL, fresh readonly verification
-        run: bash deploy/contabo-datomic-pro/rehearsal-foundation/ci-persisted-frames.sh
+        run: bash deploy/contabo-datomic-pro/rehearsal-foundation/ci-persisted-frames.sh "${{ matrix.wire }}"

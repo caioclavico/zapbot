@@ -172,7 +172,10 @@
                         "target-log-drift")
         c (read-scope (all final-db)) h (read-scope (all (history final-db)))
         snaps (mapv #(snapshot-proof (read-scope (all (as-of final-db %)))) target-ts)]
-    (static-need (and (= c (:current source)) (= h (:history source)) (= snaps (mapv :as-of txs))) "target-index-drift")
+    (static-need (and (if (contains? source :current-proof)
+                        (and (= (:current-proof source) (snapshot-proof c)) (= (:history-proof source) (snapshot-proof h)))
+                        (and (= c (:current source)) (= h (:history source))))
+                      (= snaps (mapv :as-of txs))) "target-index-drift")
     (static-need (= (last target-ts) (db-basis final-db)) "target-basis-drift")
     {:target-basis (db-basis final-db) :native-log (log-proof full-log)
      :current (snapshot-proof c) :history (snapshot-proof h) :as-of snaps
