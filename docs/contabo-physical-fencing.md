@@ -1,0 +1,77 @@
+# Fencing físico: fundações sem autoridade operacional
+
+A composição Pro da #336 inicia a bridge real em **frozen**, confere identidade
+integral e basis dos dois bancos, schemas e recibos e exige observações
+independentes. Nenhum flag, marker, health HTTP, relógio, segredo, mutex ou
+assinatura sozinho autoriza produção. Este incremento não instala controlador
+ou signer, não libera HOLD, não inicia WhatsApp, não realiza importação
+nem altera o Compose canônico. O novo helper de composição aceita apenas
+`:synthetic`; a produção permanece sem entrypoint.
+
+## Implementação
+
+- Claim durável da primeira geração: diretório root fixo 0700, arquivo 0600
+  canônico O_EXCL, fsync de arquivo e diretório, concorrência com um único
+  vencedor, sem substituir claim parcial. Retorna **CLAIMED_NO_AUTHORITY**.
+  Segunda tentativa (inclusive idêntica) e geração >1 recusadas. Sem
+  sign/grant/release/reset. O hash exato do claim liga os pins do verificador
+  (host/boot, storage, source fence e import proof, topologia, instância/lease,
+  containers writer e peer e IDs integrais dos bancos). O mapeamento de pins
+  não comprova a exclusividade física.
+- Verificador JVM Ed25519, chave pública matriculada por autoridade externa
+  (não por env/HTTP/JSON de usuário). Payload ASCII canônico com linhas ordenadas,
+  inteiros positivos, assinatura 64 bytes, <=4096 bytes. Pins exatos incluem
+  hash claim + source fence + import proof + topologia, identidade de host/boot,
+  storage, lease/instance e containers/DBs. Bases nativas positivas e
+  monotônicas, janela máxima 10s, sequência crescente. Duplicata exata nunca
+  estende prazo; assinatura/pins inválidos, regressão, expiração ou revogação
+  fecham permanentemente a instância. Hot path em memória sem lock/I/O no
+  verificador. O verificador não lê Docker, não assina, não confere credenciais
+  de infraestrutura e não aceita geração sucessora.
+- Testes: assinatura genuína com chave descartável, replay/expiração/erro de
+  identidade/hash/geração, revogação concorrente e bridge real sintética frozen
+  com Local descartável (não prova física Pro); claim concorrente, parcial,
+  symlink/mode, digest divergente. Nenhum teste usa conta, segredo, host ou
+  dados reais.
+
+## Controlador independente ainda obrigatório
+
+1. Matrícula privada e autenticada de chave pública Ed25519; chave privada
+   nunca em container ou processo acessível ao writer/Node. Instância/boot/lease
+   identificados pelo controlador, não reutilizados após crash. A entrega de
+   observações deve ocorrer continuamente inclusive durante startup, fora do
+   hot path. O helper sintético aqui não é o loop operacional.
+2. Destino em storage PostgreSQL separado de origem e de todas as provas
+   sintéticas. Rede storage interna sem portas publicadas, somente PG,
+   transactor, peer e leitor nativo autorizado explícito. Rede client interna
+   exclusiva de um peer e um JVM writer por IDs imutáveis. Node sem credencial
+   SQL/Peer, acessa bridge autenticada em namespace privado. Peer real exige
+   TLS com hostname verificável. Recusar containers/portas/mounts/redes/credenciais
+   extras, Docker socket, host networking, privilégios e imagens divergentes.
+3. Confirmar origem sem writer ativo ou sessão WhatsApp concorrente,
+   autorização específica de cutover, backup imutável e importação verificada por
+   leitor independente com histórico/estado/recibos/mapeamento opaco, IDs
+   integrais e basis nativo do target. Nenhuma fixture ou contagem isolada é
+   autoridade. Criar containers parados, verificar imagens/IDs/mounts e claim
+   durável antes de liberar qualquer capacidade writer. Só depois de
+   comprovação independente da posse física, emitir observação assinada.
+4. A posse continua ocupada mesmo se o witness expira: fechar admissão,
+   drenar sob supervisão, desligar/fence writer e peer exatos e negar
+   credenciais de forma física. Reconciliar transações em voo via history/bases
+   e recibos independentes. Não permitir sucessor ou fallback por timeout,
+   marker, lock livre, simples health ou restart. A transição typed closure
+   e uma eventual segunda geração precisam de implementação/testes/revisão
+   separados. Não apagar o claim para liberar.
+5. Rollback é outra operação protegida que reconcilia dados posteriores
+   ao cutover; não reativar origem ou restaurar backup potencialmente antigo
+   automaticamente. Sem prova, manter ambos congelados.
+
+## Sequência de liberação, ainda necessária
+
+A) Provas sintéticas HTTP, backup/restore de storage distinto e replay lógico
+já executadas; B) controlador físico no staging sintético com negativas
+de holder estranho, credencial concorrente, perda de witness, crash/commit,
+closure/recuperação; C) export/import real somente por autorização explícita e
+verificação independente; D) composição congelada, ensaio Node sem sessão
+WhatsApp; E) nova autorização para parada da origem e corte final, clique do
+proprietário, único writer e sessão exclusiva. Não há deploy automático.
