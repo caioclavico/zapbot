@@ -1,0 +1,46 @@
+name: Contabo rehearsal foundation (synthetic only)
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-foundation/**'
+      - '.github/workflows/contabo-rehearsal-foundation.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'deploy/contabo-datomic-pro/rehearsal-foundation/**'
+      - '.github/workflows/contabo-rehearsal-foundation.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install repository-pinned Clojure CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/linux-install.sh https://github.com/clojure/brew-install/releases/download/1.12.6.1673/linux-install.sh
+          chmod +x /tmp/linux-install.sh
+          sudo /tmp/linux-install.sh
+      - name: Real disposable Local aggregate and pure symbolic replay
+        run: |
+          set -euo pipefail
+          clojure -J-Xmx1536m -M deploy/contabo-datomic-pro/rehearsal-foundation/test_export_plan.clj
+          clojure -J-Xmx256m -M deploy/contabo-datomic-pro/rehearsal-foundation/replay_plan_test.clj
+      - name: Synthetic authenticated chunk envelope
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/rehearsal-venv"
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -m pip install --only-binary :all: cryptography==50.0.0
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -B -m unittest discover -s deploy/contabo-datomic-pro/rehearsal-foundation -p test_manifest.py
