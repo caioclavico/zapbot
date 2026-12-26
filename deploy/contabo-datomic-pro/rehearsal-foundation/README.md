@@ -150,3 +150,84 @@ verdes. Nenhuma promessa de conclusão em 10 minutos.
    tail ou exportação completa verificados, um único escritor, rollback
    que não sobrescreve gameplay e sessão WhatsApp transferida uma vez.
    Nenhum desses passos é autorizado por esta PR.
+
+## Fundação de leitor e checkpoint de destino (somente sintética, sem replay)
+
+Auditoria da prova persistida #333 e da fundação #337: #333 demonstrou no
+PostgreSQL/Pro isolado a fixture de 100 transações/541 mapeamentos, estado
+corrente, história e as-of, mas o formato, mapa e log são específicos da
+fixture e mantidos em memória. #337 valida o agregado de fonte e modela
+replay simbólico e envelope autenticado em memória; não é importador real.
+Este incremento liga as duas camadas de **leitura** e modela checkpoint
+durável, sem disponibilizar um executor de `transact`.
+
+- `import_stream.py`: contrato sintético independente e estrito vincula
+  espécie de DB core/platform, digest identidade/prova de fonte/kernel,
+  bootstrap e compromissos log/current/history, first-t/end-exclusive,
+  contagens e bytes, e o nome/escopo de storage sintético separado e digest da identidade exata do alvo. A
+  representação canônica inteira entra no AAD por `Scope.source_id`
+  (SHA256 contrato), com cursor de **bytes**, 0 até o tamanho dos registros
+  enquadrados. O cursor de fragmento não é continuidade de tx. Chave
+  AES-256-GCM independente e aleatória por exportação continua necessária;
+  não é distribuída nem recuperada aqui. Primeiro verifica todo manifesto
+  autenticado, cada fragmento, nonce/ordem/hash e stream completo antes de
+  disponibilizar um único registro. Segunda leitura reautentica cada
+  fragmento por hash/nonce/tag do manifesto esperado, mantendo um único
+  registro enquadrado em buffer. Qualquer drift, inclusive entre leituras,
+  recusa. Nenhum plaintext persistido, nenhum leitor de arquivo/CLI ou
+  callback de escrita. Um consumidor que não termina a segunda leitura
+  não tem comprovante de replay; esse iterador não pode operar transações.
+  Mantém limites sintéticos v1 (1 MiB/fragmento, 16 MiB total).
+- `import_frames.clj`: decodifica comprimento positivo 8-byte big endian
+  e EDN UTF-8 seguro `[t canonical-schema sorted-native-rows]` exatamente
+  como o kernel de agregação desta revisão; só tags padrão Date/UUID,
+  recusa trailing forms, tamanho/ordem/contagens divergentes, schema e
+  tipo não admitidos. Recalcula bytes canônicos, digest enquadrado, t/tx,
+  ordem txInstant e multiplicidade conhecida 019. Nenhuma linha/ID
+  retornado por seu resultado, nenhuma transação, arquivo ou conexão.
+  A prova não resolve semântica opaque nem verifica identidade/índices.
+- `import_checkpoint.py`: modelo SQLite local privado para uma única
+  observação hipotética por vez; contrato e target identity digest,
+  system-map injetivo, genesis basis e mapa EID/tx persistidos. CAS por
+  transação SQLite, journal_mode DELETE + synchronous EXTRA (3) verificados, incluindo sync do diretório ao remover journal, intenção pending antes de qualquer
+  hipotético commit externo, alocações exatamente previstas e digest
+  normalizado observado, mapa bidirecional injetivo. Readback por
+  checkpoint verifica alocações, contagem, digest, ordem e basis
+  estrutural. Após reinício com pending, não aceita a transação incerta,
+  não retenta, não libera/limpa; falta reconciliação nativa independente
+  futura. Mesmo resultado "complete" não é prova de Datomic ou autorização.
+  O arquivo é somente uma fundação sintética privada, não evidência
+  autenticada contra um adversário que consegue modificar toda sua
+  estrutura. O adaptador não chama transator, SQL, API ou DB de destino.
+
+Testes: fonte Local descartável gera dados tipados e o decoder confirma
+exatamente o agregado; fixture Clojure determinística → AES-GCM Python
+em fragmentos que cruzam registros → Clojure confirma bytes tipados;
+negativas de adulteração, escopo, truncagem, ordem, readback, injeção e
+pending incerto. Nenhum CLI operacional, Compose, chave real, cópia real,
+VPS ou dados reais.
+
+### O mínimo que ainda falta para um importador operacional
+
+1. Envelope interoperável persistido incrementando chunks e manifesto
+   autenticado com identidade de fonte/recipient, prova física de cópia
+   imutável, bootstrap real e autorização explícita; verificação independente
+   das duas passagens de fonte e da entrega por ciphertext, recursos, fsync e
+   retenção. Os limites sintéticos não representam a base real.
+2. Classificação semântica de opaque EIDs/payloads (não adivinhar nem
+   reescrever strings pelo número); schema/engine e diferenças nativas
+   inclusive 019 comprovados para o wire format revisado. Não inventar
+   continuidade entre gaps legítimos de t.
+3. Executor nativo Pro exclusivo em storage/banco novos e identificados,
+   bootstrap/gênese real independente. Integrar o planejamento por tx,
+   tradução E/A/ref-V/tx por mapa persistente, alocação real, tx report
+   completo e checkpoint durável com reconciliação nativa quando o
+   commit é incerto. O modelo atual não transforma frames em forms reais.
+4. Verificador RO independente do log inteiro, índice current/history
+   e prefixos/as-of. Hash EAVT ordenado da fonte não é automaticamente
+   comparável ao índice alvo (EIDs físicos mudam); mapear inversamente e
+   prover ordenação canônica/externa em disco e compromissos equivalentes.
+   Não deduplicar/reconstruir fatos ou alegar sucesso pela contagem.
+5. Prova autenticada de conclusão da importação, storage/IDs/bases alvo,
+   origem congelada/fechada, fencing físico e aprovação de cutover. Nunca
+   converter status sintético em lease de produção.

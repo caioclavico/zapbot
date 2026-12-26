@@ -38,9 +38,11 @@ jobs:
           set -euo pipefail
           clojure -J-Xmx1536m -M deploy/contabo-datomic-pro/rehearsal-foundation/test_export_plan.clj
           clojure -J-Xmx256m -M deploy/contabo-datomic-pro/rehearsal-foundation/replay_plan_test.clj
+          clojure -J-Xmx1024m -M deploy/contabo-datomic-pro/rehearsal-foundation/test_import_frames.clj
       - name: Synthetic authenticated chunk envelope
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/rehearsal-venv"
           "$RUNNER_TEMP/rehearsal-venv/bin/python" -m pip install --only-binary :all: cryptography==50.0.0
           "$RUNNER_TEMP/rehearsal-venv/bin/python" -B -m unittest discover -s deploy/contabo-datomic-pro/rehearsal-foundation -p test_manifest.py
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -B -m unittest discover -s deploy/contabo-datomic-pro/rehearsal-foundation -p 'test_import*.py'
