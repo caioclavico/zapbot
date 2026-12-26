@@ -2,6 +2,7 @@ import copy
 import hashlib
 import json
 import unittest
+import sys
 from unittest.mock import patch
 from pathlib import Path
 
@@ -24,7 +25,7 @@ def container(role, cid, netids, storage_id, running=False):
     if role == "postgres":
         mounts += [{"Type": "volume", "Name": storage_id, "Source": t.volume_path(storage_id),
                     "Destination": "/var/lib/postgresql/data", "RW": True}]
-    return {"Id": cid, "Image": "sha256:" + hx("a"),
+    return {"Id": cid, "Image": "sha256:" + hx("a"), "RestartCount": 0,
             "Config": {"User": "10001:10001", "Env": env, "Entrypoint": ["/fixture"], "Cmd": [role]},
             "HostConfig": {"Privileged": False, "ReadonlyRootfs": True, "CapDrop": ["ALL"], "CapAdd": [],
                            "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}, "PublishAllPorts": False,
@@ -33,10 +34,11 @@ def container(role, cid, netids, storage_id, running=False):
                            "RestartPolicy": {"Name": "no"}, "Memory": 1024**3,
                            "NanoCpus": 1000000000, "PidsLimit": 128, "Tmpfs": {"/tmp": "size=256m"}},
             "Mounts": mounts,
-            "NetworkSettings": {"Networks": {name: {"NetworkID": netids[name]} for name in t.ROLE_NETS[role]},
+            "NetworkSettings": {"Networks": {name: {"NetworkID": netids[name], "EndpointID": t.digest([cid,name]) if running else ""} for name in t.ROLE_NETS[role]},
                                 "Ports": {}},
             "State": {"Running": running, "Status": "running" if running else "created",
-                      "OOMKilled": False, "Restarting": False, "Paused": False,
+                      "Pid": int(cid[0])+1000 if running else 0, "StartedAt": "2026-01-01T00:00:00Z" if running else "0001-01-01T00:00:00Z",
+                      "FinishedAt": "0001-01-01T00:00:00Z", "OOMKilled": False, "Restarting": False, "Paused": False,
                       "Health": {"Status": "healthy"}}}
 
 
@@ -47,7 +49,7 @@ def setup(phase="prepared"):
                     role in {"postgres", "transactor"} or (phase == "active" and role in {"peer", "writer"}))
           for role, ch in zip(t.ROLES, "12345")]
     plan = {"version": 1, "host_id": "synthetic-fixture", "host_boot_id": "10000000-0000-0000-0000-000000000001",
-            "storage_id": storage_id, "networks": netids,
+            "storage_id": storage_id, "docker_root": "/var/lib/docker", "networks": netids,
             "roles": {role: {"id": c["Id"], "image_id": c["Image"], "user": c["Config"]["User"],
                              "command_sha256": t.digest({"entrypoint": c["Config"]["Entrypoint"], "cmd": c["Config"]["Cmd"]}),
                              "env_keys": sorted(x.split("=")[0] for x in c["Config"]["Env"]),
@@ -56,14 +58,14 @@ def setup(phase="prepared"):
                       for role, c in zip(t.ROLES, cs)}}
     n = [{"Id": netids[k], "Internal": True, "Driver": "bridge", "Scope": "local",
           "Ingress": False, "Attachable": False, "EnableIPv6": False,
-          "Containers": {c["Id"]: {} for c, role in zip(cs, t.ROLES) if c["State"]["Running"] and k in t.ROLE_NETS[role]}}
+          "Containers": {c["Id"]: {"EndpointID": c["NetworkSettings"]["Networks"][k]["EndpointID"]} for c, role in zip(cs, t.ROLES) if c["State"]["Running"] and k in t.ROLE_NETS[role]}}
          for k in netids]
     cl = claim_fixture(host_id=plan["host_id"], storage_id=storage_id,
                        topology_sha256=t.digest(plan), writer_container_id=plan["roles"]["writer"]["id"],
                        peer_container_id=plan["roles"]["peer"]["id"])
     receipt = {"status": "CLAIMED_NO_AUTHORITY", "claim": cl,
                "sha256": hashlib.sha256(claim._canonical(cl)).hexdigest()}
-    return plan, receipt, {"host_id": plan["host_id"], "host_boot_id": plan["host_boot_id"], "containers": cs, "networks": n,
+    return plan, receipt, {"host_id": plan["host_id"], "host_boot_id": plan["host_boot_id"], "docker_root": plan["docker_root"], "containers": cs, "networks": n,
                            "volumes": [{"Name": storage_id, "Driver": "local", "Scope": "local",
                                         "Options": None, "Mountpoint": t.volume_path(storage_id)}]}
 
@@ -82,7 +84,7 @@ class TopologyTests(unittest.TestCase):
         plan, receipt, snapshot = self.check()
         foreign = copy.deepcopy(snapshot["containers"][4])
         foreign["Id"] = hx("6")
-        foreign["NetworkSettings"]["Networks"] = {"other": {"NetworkID": hx("7")}}
+        foreign["NetworkSettings"]["Networks"] = {"other": {"NetworkID": hx("7"), "EndpointID": ""}}
         foreign["Mounts"] = [{"Type": "bind", "Source": "/opt/isolated-synthetic-fixture/a",
                               "Destination": "/data", "RW": True}]
         snapshot["containers"].append(foreign)
@@ -116,7 +118,7 @@ class TopologyTests(unittest.TestCase):
         snapshot["containers"].append(foreign)
         with self.assertRaises(t.TopologyRefused):
             t.verify_topology(plan, receipt, snapshot, "prepared")
-        foreign["NetworkSettings"]["Networks"] = {"other": {"NetworkID": hx("7")}}
+        foreign["NetworkSettings"]["Networks"] = {"other": {"NetworkID": hx("7"), "EndpointID": ""}}
         # Same protected root parent mount is still refused even when stopped.
         foreign["Mounts"] = [{"Type": "bind", "Source": "/opt", "Destination": "/outside", "RW": False}]
         with self.assertRaises(t.TopologyRefused):
@@ -150,6 +152,8 @@ class TopologyTests(unittest.TestCase):
         ids = [x["Id"] for x in snapshot["containers"]]
         def docker(args):
             cmds.append(args)
+            if args == ["info", "--format", "{{.DockerRootDir}}"]:
+                return b"/var/lib/docker\n"
             if args[:2] == ["container", "ls"]:
                 return ("\n".join(ids)+"\n").encode()
             if args[:2] == ["container", "inspect"]:
@@ -167,7 +171,7 @@ class TopologyTests(unittest.TestCase):
              patch.object(t.socket, "gethostname", return_value=plan["host_id"]):
             collected = t.collect_local_inventory(plan)
         self.assertEqual(t.verify_topology(plan, receipt, collected, "prepared")["status"], "TOPOLOGY_VERIFIED_NO_AUTHORITY")
-        self.assertEqual(cmds, [["container", "ls", "-a", "-q", "--no-trunc"],
+        self.assertEqual(cmds, [["info", "--format", "{{.DockerRootDir}}"], ["container", "ls", "-a", "-q", "--no-trunc"],
                                 ["container", "inspect", *ids],
                                 ["network", "inspect", *plan["networks"].values()],
                                 ["volume", "ls", "-q"], ["volume", "inspect", plan["storage_id"]]])
@@ -213,3 +217,28 @@ class TopologyTests(unittest.TestCase):
                                     "Mountpoint": t.volume_path("foreign-volume")})
         with self.assertRaises(t.TopologyRefused):
             t.verify_topology(plan, receipt, snapshot, "prepared")
+
+
+    def test_exact_nnp_endpoint_and_process_incarnation(self):
+        for token in ("no-new-privileges:false", "fake-no-new-privileges:true"):
+            plan, receipt, snapshot = setup()
+            snapshot["containers"][3]["HostConfig"]["SecurityOpt"] = [token]
+            with self.assertRaises(t.TopologyRefused):
+                t.verify_topology(plan, receipt, snapshot, "prepared")
+        plan, receipt, snapshot = setup("active")
+        snapshot["networks"][1]["Containers"][snapshot["containers"][3]["Id"]]["EndpointID"] = hx("a")
+        with self.assertRaises(t.TopologyRefused):
+            t.verify_topology(plan, receipt, snapshot, "active")
+        plan, receipt, snapshot = setup("active")
+        changed = copy.deepcopy(snapshot)
+        changed["containers"][3]["State"]["Pid"] += 1
+        changed["containers"][3]["State"]["StartedAt"] = "2026-01-01T00:00:01Z"
+        with patch.object(t, "read_root_claim", return_value=receipt),              patch.object(t, "collect_local_inventory", side_effect=[snapshot, changed]):
+            with self.assertRaises(t.TopologyRefused):
+                t.verify_local_preflight(plan, "active")
+
+    def test_output_bytes_capped_before_full_collection(self):
+        with patch.object(t, "INSPECT_MAX", 32):
+            self.assertEqual(t._bounded_output([sys.executable, "-c", "print('ok')"]), b"ok\n")
+            with self.assertRaises(t.TopologyRefused):
+                t._bounded_output([sys.executable, "-c", "print('a'*100000)"])
