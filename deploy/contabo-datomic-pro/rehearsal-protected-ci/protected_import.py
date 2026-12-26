@@ -67,7 +67,12 @@ def run_bank(*,verified_plan,kind,receipt,spool_root,spool_key,target,sibling,at
     st=root.stat();need(st.st_uid==os.geteuid() and stat.S_IMODE(st.st_mode)==0o700 and not any(root.iterdir()))
     def gates(stage,basis):
         need(guard(kind,stage,basis,target['id'],sibling['id'],sibling['basis']) is True)
-    contract={'target':target,'sibling':sibling,'witness':{'current':index['current'],'history':index['history']},
+    # Verified native evidence uses Python's snake_case. The worker's EDN
+    # contract is intentionally kebab-case. Adapt this single key explicitly
+    # without mutating the signed evidence or changing its digest.
+    worker_target={'name':target['name'],'id':target['id'],'basis':target['basis'],
+                   'bootstrap-sha256':target['bootstrap_sha256']}
+    contract={'target':worker_target,'sibling':sibling,'witness':{'current':index['current'],'history':index['history']},
               'expected':{'first-t':scope['first_t'],'end-exclusive':scope['basis_t']+1,'transaction-count':cp['transaction_count'],
                           'framed-bytes':cp['framed_bytes'],'log-sha256':cp['log_sha256'],'bootstrap-sha256':receipt['schema_sha256']},
               'opaque-policy':'preserve-literal-no-release','authority':False}
