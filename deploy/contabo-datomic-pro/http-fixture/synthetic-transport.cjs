@@ -23,11 +23,11 @@ async function run() {
   const baseUrl = 'http://127.0.0.1:' + port;
   const c = createClient({baseUrl, token, timeoutMs: 5000});
   const bad = createClient({baseUrl, token: 'incorrect-fixture-token', timeoutMs: 5000});
-  async function raw(path, method = 'GET', payload, maint = false, key = maint ? maintenance : token) {
+  async function raw(path, method = 'GET', payload, maint = false, key = maint ? maintenance : token, timeoutMs = 8000) {
     const headers = maint ? {'X-A6-Maintenance-Token': key} : {'Authorization': 'Bearer ' + key};
     if (payload !== undefined) headers['Content-Type'] = 'application/json';
     const res = await fetch(baseUrl + path, {method, headers, body: payload === undefined ? undefined : JSON.stringify(payload),
-      redirect: 'error', signal: AbortSignal.timeout(8000)});
+      redirect: 'error', signal: AbortSignal.timeout(timeoutMs)});
     return {status: res.status, body: await res.json()};
   }
   const maint = (path, method='POST') => raw('/ops/maintenance/' + path, method, undefined, true);
@@ -38,11 +38,20 @@ async function run() {
     await assert.rejects(c.getOperation({operationId, chatId, playerId:'synthetic-http-wrong-player'}));
   };
   try {
-    stage = 'auth_and_frozen';
+    stage = 'bad_auth';
     await assert.rejects(bad.getTrainer(identity), e => e.status === 401);
+    stage = 'frozen_write';
     await assert.rejects(c.ensureTrainer(identity), e => e.status === 503);
+    stage = 'bad_maintenance';
     assert.equal((await raw('/ops/maintenance/resume', 'POST', undefined, true, 'wrong')).status, 401);
-    assert.equal((await maint('resume')).status, 200);
+    stage = 'valid_resume';
+    // Real private Pro on a cold/restarted Peer may spend seconds rechecking
+    // the exact schema. Only this synthetic probe's deadline changes; the JVM
+    // admission checks, other request timeouts, and production are unchanged.
+    const resumeStart = Date.now();
+    try {
+      assert.equal((await raw('/ops/maintenance/resume', 'POST', undefined, true, maintenance, 30000)).status, 200);
+    } finally { console.log('SYNTHETIC_HTTP_RESUME_MS ' + (Date.now() - resumeStart)); }
     if (mode === 'initial') {
       stage = 'trainer_receipt_replay';
       assert.equal((await c.ensureTrainer(identity)).created, true);

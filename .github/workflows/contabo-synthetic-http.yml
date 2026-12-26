@@ -6,6 +6,7 @@ on:
       - 'deploy/contabo-datomic-pro/http-fixture/**'
       - 'src/clj/**'
       - 'src/js/adapters/http/**'
+      - 'src/js/observability/**'
       - 'migrations/**'
       - 'deps.edn'
       - '.github/workflows/contabo-synthetic-http.yml'
@@ -15,6 +16,7 @@ on:
       - 'deploy/contabo-datomic-pro/http-fixture/**'
       - 'src/clj/**'
       - 'src/js/adapters/http/**'
+      - 'src/js/observability/**'
       - 'migrations/**'
       - 'deps.edn'
       - '.github/workflows/contabo-synthetic-http.yml'
@@ -41,6 +43,16 @@ jobs:
           curl -fsSL -o /tmp/linux-install.sh https://github.com/clojure/brew-install/releases/download/1.12.6.1673/linux-install.sh
           chmod +x /tmp/linux-install.sh
           sudo /tmp/linux-install.sh
+      - name: Reproducible exact source package (no runtime artifacts)
+        run: |
+          set -euo pipefail
+          python3 deploy/contabo-datomic-pro/http-fixture/test_package_source.py
+          revision=$(git rev-parse HEAD)
+          python3 deploy/contabo-datomic-pro/http-fixture/package-source.py "$revision" /tmp/http-source-a.tar.gz
+          python3 deploy/contabo-datomic-pro/http-fixture/package-source.py "$revision" /tmp/http-source-b.tar.gz
+          cmp /tmp/http-source-a.tar.gz /tmp/http-source-b.tar.gz
+          cmp /tmp/http-source-a.tar.gz.manifest.json /tmp/http-source-b.tar.gz.manifest.json
+          tar -xOzf /tmp/http-source-a.tar.gz deps.edn | cmp - deps.edn
       - name: Real bridge and Node over loopback; disposable Local databases
         run: |
           clojure -J-Xmx1024m -Sdeps '{:aliases {:synthetic-http-test {:extra-paths ["deploy/contabo-datomic-pro/http-fixture"] :main-opts ["-m" "odisseu.staging.http-proof-test"]}}}' -M:synthetic-http-test
