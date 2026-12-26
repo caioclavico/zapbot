@@ -189,7 +189,7 @@ durável, sem disponibilizar um executor de `transact`.
 - `import_checkpoint.py`: modelo SQLite local privado para uma única
   observação hipotética por vez; contrato e target identity digest,
   system-map injetivo, genesis basis e mapa EID/tx persistidos. CAS por
-  transação SQLite, synchronous FULL, intenção pending antes de qualquer
+  transação SQLite, journal_mode DELETE + synchronous EXTRA (3) verificados, incluindo sync do diretório ao remover journal, intenção pending antes de qualquer
   hipotético commit externo, alocações exatamente previstas e digest
   normalizado observado, mapa bidirecional injetivo. Readback por
   checkpoint verifica alocações, contagem, digest, ordem e basis

@@ -95,9 +95,15 @@ class Journal:
         try:
             need(check_file(self.path) == self.identity)
             need(self.db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete")
-            self.db.execute("PRAGMA synchronous=FULL")
+            # In rollback-journal DELETE mode EXTRA additionally syncs the
+            # journal directory after unlink on commit (FULL alone does not).
+            self.db.execute("PRAGMA synchronous=EXTRA")
             self.db.execute("PRAGMA temp_store=MEMORY")
             self.db.execute("PRAGMA trusted_schema=OFF")
+            need(self.db.execute("PRAGMA synchronous").fetchone() == (3,)
+                 and self.db.execute("PRAGMA temp_store").fetchone() == (2,)
+                 and self.db.execute("PRAGMA trusted_schema").fetchone() == (0,)
+                 and self.db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
             if create:
                 # executescript commits schema first; initialization failure leaves
                 # a partial, invalid file. No future recovery path is provided.

@@ -91,5 +91,14 @@ class JournalTests(unittest.TestCase):
             self.assertIsNone(x.lookup(1000))
 
 
+    def test_durable_delete_extra_verified_on_create_and_reopen(self):
+        for create in (True, False):
+            with self.open(create) as x:
+                self.assertEqual(x.db.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+                self.assertEqual(x.db.execute("PRAGMA synchronous").fetchone(), (3,))
+                self.assertEqual(x.db.execute("PRAGMA temp_store").fetchone(), (2,))
+                self.assertEqual(x.db.execute("PRAGMA trusted_schema").fetchone(), (0,))
+
+
 if __name__ == "__main__":
     unittest.main()
