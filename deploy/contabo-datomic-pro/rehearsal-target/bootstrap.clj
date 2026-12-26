@@ -1,5 +1,5 @@
 ;; Fixed private rehearsal target; no source data, no application mutations.
-(require '[clojure.string :as str] '[datomic.api :as d])
+(require '[clojure.string :as str] '[clojure.set :as set] '[datomic.api :as d])
 (import '[java.security MessageDigest] '[java.nio.charset StandardCharsets])
 (def names ["odisseu-rehearsal-core" "odisseu-rehearsal-platform"])
 (def stage (atom "admission"))
@@ -15,23 +15,40 @@
        (secret "datomic_password") "&sslmode=verify-full&sslrootcert=/run/secrets/rehearsal_pg_ca"))
 (defn list-names! [] (vec (d/get-database-names (uri "*" false))))
 (defn sha [s] (format "%064x" (BigInteger. 1 (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s StandardCharsets/UTF_8)))))
+;; Match the proven synthetic-history-proof/history.clj row/schema-view
+;; kernel: namespace frequencies are entity identities, not raw index rows.
+(defn row [datom]
+  (let [[e a v tx added] (mapv #(nth datom %) (range 5))]
+    (need (every? integer? [e a tx]))
+    [(long e) (long a) v (long tx) added]))
+(defn genesis-idents [rows]
+  (let [ident-id (some (fn [[e _ v _ _]] (when (= v :db/ident) e)) rows)
+        pairs (for [[e a v _ _] rows :when (= a ident-id)] [e v])
+        idents (into {} pairs)
+        by-ident (set/map-invert idents)]
+    (need (and ident-id (= :db/ident (idents ident-id))
+               (every? (fn [[e v]] (and (keyword? v) (= v (idents e)))) pairs)
+               (= (count idents) (count by-ident))))
+    idents))
 (defn read-genesis [name]
   (phase! "native-connect")
   (let [conn (d/connect (uri name true))]
     (try
       (phase! "native-db")
       (let [db (d/db conn) id (.id ^datomic.Database db) basis (d/basis-t db)
-            rows (mapv #(mapv (fn [i] (nth % i)) (range 5)) (take 273 (d/datoms db :eavt)))
+            rows (mapv row (take 273 (d/datoms db :eavt)))
             log (vec (take 2 (d/tx-range (d/log conn) nil nil)))]
-        (phase! "native-bootstrap-namespaces")
-        (let [ident-id (some (fn [[e _ v _ _]] (when (= v :db/ident) e)) rows)
-              idents (for [[_ a v _ _] rows :when (= a ident-id)] v)]
+        (phase! "native-bootstrap-count-log")
+        (need (and (= 272 (count rows)) (empty? log)))
+        (phase! "native-bootstrap-identities")
+        (let [idents (vals (genesis-idents rows))]
+          (phase! "native-bootstrap-namespaces")
           (need (= {"db.tuple" 1 "db.part" 3 "db.type" 16 "db.cardinality" 2 "db.excise" 3
                     "fressian" 1 "db.lang" 2 "db.alter" 1 "db.sys" 2 "db.unique" 2 "db.fn" 2
                     "db" 21 "db.attr" 1 "db.install" 4 "db.bootstrap" 1 "db.entity" 2}
                    (frequencies (map namespace idents)))))
-        (phase! "native-identity-basis-count-log")
-        (need (and (str/starts-with? id (str name "-")) (pos? basis) (= 272 (count rows)) (empty? log)))
+        (phase! "native-identity-basis")
+        (need (and (str/starts-with? id (str name "-")) (pos? basis)))
         ;; Full identity is public metadata of isolated rehearsal only, not source data.
         {:name name :id id :basis basis :bootstrap_sha256 (sha (pr-str (vec (sort-by pr-str rows))))
          :datoms 272 :log_count 0})
