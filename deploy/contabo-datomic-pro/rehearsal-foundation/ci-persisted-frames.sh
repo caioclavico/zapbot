@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 mode=${1:-v1}
-[[ $# -le 1 && ( $mode == v1 || $mode == v2 ) ]]
+[[ $# -le 1 && ( $mode == v1 || $mode == v2 || $mode == scaled ) ]]
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${CI:-} == true && $(uname -m) == x86_64 ]]
 [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]
 [[ ${GITHUB_EVENT_NAME:-} == pull_request || ${GITHUB_EVENT_NAME:-} == push ]]
@@ -90,7 +90,12 @@ run_job() {
   }
   docker logs "$id" 2>&1 | grep -Fx "$marker"
 }
-if [[ $mode == v2 ]]; then
+if [[ $mode == scaled ]]; then
+  cd "$root"
+  clojure -J-Xmx256m -M deploy/contabo-datomic-pro/rehearsal-streaming-target/test_streaming_peer.clj
+  "$RUNNER_TEMP/rehearsal-venv/bin/python" -B -m unittest discover -s deploy/contabo-datomic-pro/rehearsal-streaming-target -p test_disk_map.py
+  "$RUNNER_TEMP/rehearsal-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-streaming-target/test_scaled_sql_gateway.py "$root" "$stage" "$image" "$network"
+elif [[ $mode == v2 ]]; then
   cd "$root"
   "$RUNNER_TEMP/rehearsal-venv/bin/python" -B deploy/contabo-datomic-pro/rehearsal-foundation/test_v2_sql_bridge.py "$root" "$stage" "$image" "$network"
 else
