@@ -22,7 +22,7 @@ def container(role, cid, netids, storage_id, running=False):
     mounts += [{"Type": "bind", "Source": str(t.PRODUCTION_ROOT / x[0]),
                 "Destination": target, "RW": x[1]} for target, x in t.ROLE_EXTRA_BINDS[role].items()]
     if role == "postgres":
-        mounts += [{"Type": "volume", "Name": storage_id, "Source": "/var/lib/docker/volumes/fixture/_data",
+        mounts += [{"Type": "volume", "Name": storage_id, "Source": t.volume_path(storage_id),
                     "Destination": "/var/lib/postgresql/data", "RW": True}]
     return {"Id": cid, "Image": "sha256:" + hx("a"),
             "Config": {"User": "10001:10001", "Env": env, "Entrypoint": ["/fixture"], "Cmd": [role]},
@@ -63,7 +63,9 @@ def setup(phase="prepared"):
                        peer_container_id=plan["roles"]["peer"]["id"])
     receipt = {"status": "CLAIMED_NO_AUTHORITY", "claim": cl,
                "sha256": hashlib.sha256(claim._canonical(cl)).hexdigest()}
-    return plan, receipt, {"host_id": plan["host_id"], "host_boot_id": plan["host_boot_id"], "containers": cs, "networks": n}
+    return plan, receipt, {"host_id": plan["host_id"], "host_boot_id": plan["host_boot_id"], "containers": cs, "networks": n,
+                           "volumes": [{"Name": storage_id, "Driver": "local", "Scope": "local",
+                                        "Options": None, "Mountpoint": t.volume_path(storage_id)}]}
 
 
 class TopologyTests(unittest.TestCase):
@@ -154,6 +156,10 @@ class TopologyTests(unittest.TestCase):
                 return json.dumps(snapshot["containers"]).encode()
             if args[:2] == ["network", "inspect"]:
                 return json.dumps(snapshot["networks"]).encode()
+            if args == ["volume", "ls", "-q"]:
+                return (plan["storage_id"]+"\n").encode()
+            if args[:2] == ["volume", "inspect"]:
+                return json.dumps(snapshot["volumes"]).encode()
             raise AssertionError("unexpected docker command")
         with patch.object(t, "_docker_read", side_effect=docker), \
              patch.object(Path, "resolve", autospec=True, side_effect=lambda p, **_: p), \
@@ -163,7 +169,8 @@ class TopologyTests(unittest.TestCase):
         self.assertEqual(t.verify_topology(plan, receipt, collected, "prepared")["status"], "TOPOLOGY_VERIFIED_NO_AUTHORITY")
         self.assertEqual(cmds, [["container", "ls", "-a", "-q", "--no-trunc"],
                                 ["container", "inspect", *ids],
-                                ["network", "inspect", *plan["networks"].values()]])
+                                ["network", "inspect", *plan["networks"].values()],
+                                ["volume", "ls", "-q"], ["volume", "inspect", plan["storage_id"]]])
 
 
     def test_controller_requires_exact_durable_claim_and_two_inventories(self):
@@ -191,3 +198,18 @@ class TopologyTests(unittest.TestCase):
                 with self.assertRaises(t.TopologyRefused):
                     t._docker_read(args)
                 uid.assert_not_called()
+
+
+    def test_volume_alias_custom_driver_or_mountpoint_refused(self):
+        for field, value in [("Driver", "custom"), ("Options", {"type": "none", "device": "/foreign", "o": "bind"}),
+                             ("Mountpoint", "/foreign")]:
+            plan, receipt, snapshot = setup()
+            snapshot["volumes"][0][field] = value
+            with self.assertRaises(t.TopologyRefused):
+                t.verify_topology(plan, receipt, snapshot, "prepared")
+        plan, receipt, snapshot = setup()
+        snapshot["volumes"].append({"Name": "foreign-volume", "Driver": "local", "Scope": "local",
+                                    "Options": {"device": t.volume_path(plan["storage_id"]), "o": "bind"},
+                                    "Mountpoint": t.volume_path("foreign-volume")})
+        with self.assertRaises(t.TopologyRefused):
+            t.verify_topology(plan, receipt, snapshot, "prepared")

@@ -49,6 +49,7 @@ DANGEROUS_CAPS = {"ALL", "SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "DAC_READ_SEARC
 PLAN_KEYS = {"version", "host_id", "host_boot_id", "storage_id", "networks", "roles"}
 ROLE_KEYS = {"id", "image_id", "user", "command_sha256", "env_keys", "env_sha256", "mounts_sha256"}
 INSPECT_MAX = 16 * 1024 * 1024
+VOLUME_ROOT = PurePosixPath("/var/lib/docker/volumes")
 
 
 class TopologyRefused(RuntimeError):
@@ -82,6 +83,15 @@ def canonical_path(value):
 def overlaps(a, b):
     a, b = canonical_path(a), canonical_path(b)
     return a == b or a in b.parents or b in a.parents
+
+
+def volume_name(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value))
+
+
+def volume_path(name):
+    need(volume_name(name))
+    return str(VOLUME_ROOT / name / "_data")
 
 
 def _safe_caps(caps):
@@ -134,7 +144,7 @@ def _normalized_mounts(container, role, storage_id):
             result.append({"type": typ, "source": str(source), "target": target, "rw": m["RW"]})
         elif typ == "volume":
             need(role == "postgres" and target == "/var/lib/postgresql/data"
-                 and m["Name"] == storage_id and m["RW"] and not pg_volume)
+                 and m["Name"] == storage_id and m["Source"] == volume_path(storage_id) and m["RW"] and not pg_volume)
             pg_volume = True
             result.append({"type": typ, "name": m["Name"], "target": target, "rw": True})
         elif typ == "tmpfs":
@@ -188,7 +198,7 @@ def _role(container, role, plan, networks, phase):
     need(digest(_normalized_mounts(container, role, plan["storage_id"])) == expected["mounts_sha256"])
 
 
-def _foreign(container, protected_networks, storage_id):
+def _foreign(container, protected_networks, storage_id, volumes):
     """Even stopped foreign holders cannot retain protected mounts/networks."""
     host = container["HostConfig"]
     networks = container["NetworkSettings"]["Networks"]
@@ -202,7 +212,7 @@ def _foreign(container, protected_networks, storage_id):
     for m in container["Mounts"]:
         typ = m["Type"]
         if typ == "volume":
-            need(m["Name"] != storage_id)
+            need(m["Name"] != storage_id and m["Name"] in volumes and m["Source"] == volume_path(m["Name"]))
         elif typ == "bind":
             src = str(canonical_path(m["Source"]))
             need(not any(overlaps(src, str(p)) for p in (PRODUCTION_ROOT, PurePosixPath("/run"),
@@ -242,6 +252,13 @@ def verify_topology(plan, receipt, snapshot, phase):
         by_id = {x["Id"]: x for x in containers}
         need(len(by_id) == len(containers) and all(sha(x) for x in by_id))
         need(set(role_ids.values()).issubset(by_id))
+        volumes = {v["Name"]: v for v in snapshot["volumes"]}
+        need(len(volumes) == len(snapshot["volumes"]) <= 128 and plan["storage_id"] in volumes)
+        for name, v in volumes.items():
+            # No aliases/custom bind drivers: the named-volume identity is not
+            # proof unless its actual local Driver/Options/Mountpoint agree.
+            need(volume_name(name) and v["Driver"] == "local" and v["Scope"] == "local"
+                 and not v["Options"] and v["Mountpoint"] == volume_path(name))
         protected_networks = set(plan["networks"].values())
         actual_nets = {n["Id"]: n for n in snapshot["networks"]}
         need(set(actual_nets) == protected_networks and len(snapshot["networks"]) == 2)
@@ -258,7 +275,7 @@ def verify_topology(plan, receipt, snapshot, phase):
             _role(by_id[cid], role, plan, plan["networks"], phase)
         for cid, c in by_id.items():
             if cid not in role_ids.values():
-                _foreign(c, protected_networks, plan["storage_id"])
+                _foreign(c, protected_networks, plan["storage_id"], volumes)
         return {"status": "TOPOLOGY_VERIFIED_NO_AUTHORITY", "phase": phase,
                 "topology_sha256": digest(plan), "claim_sha256": pins["claim-sha256"]}
     except (KeyError, TypeError, ValueError, AttributeError, ClaimRefused):
@@ -266,7 +283,9 @@ def verify_topology(plan, receipt, snapshot, phase):
 
 
 def _allowed_docker_read(args):
-    return (args == ["container", "ls", "-a", "-q", "--no-trunc"] or
+    return (args == ["container", "ls", "-a", "-q", "--no-trunc"] or args == ["volume", "ls", "-q"] or
+            (isinstance(args, list) and args[:2] == ["volume", "inspect"] and
+             1 <= len(args[2:]) <= 128 and all(volume_name(x) for x in args[2:]) and len(set(args[2:])) == len(args[2:])) or
             (isinstance(args, list) and args[:2] in (["container", "inspect"], ["network", "inspect"])
              and 1 <= len(args[2:]) <= 128 and all(sha(x) for x in args[2:])
              and len(set(args[2:])) == len(args[2:])))
@@ -314,17 +333,23 @@ def collect_local_inventory(plan):
         networks = json.loads(_docker_read(["network", "inspect", *network_ids]), object_pairs_hook=_json_unique)
         need(isinstance(containers, list) and {x["Id"] for x in containers} == set(ids))
         need(isinstance(networks, list) and {x["Id"] for x in networks} == set(network_ids))
+        names = _docker_read(["volume", "ls", "-q"]).decode("ascii").splitlines()
+        need(1 <= len(names) <= 128 and len(set(names)) == len(names) and all(volume_name(x) for x in names))
+        volumes = json.loads(_docker_read(["volume", "inspect", *names]), object_pairs_hook=_json_unique)
+        need(isinstance(volumes, list) and {v["Name"] for v in volumes} == set(names))
+        for v in volumes:
+            v["Mountpoint"] = str(Path(v["Mountpoint"]).resolve(strict=True))
         # Resolve real host bind paths (metadata only) so a foreign mount of an
         # alternate symlink path cannot hide protected storage/socket overlap.
         for c in containers:
             for mount in c["Mounts"]:
-                if mount["Type"] == "bind":
+                if mount["Type"] in {"bind", "volume"}:
                     source = mount["Source"]
                     resolved = str(Path(source).resolve(strict=True))
                     mount["Source"] = resolved
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         return {"host_id": socket.gethostname(), "host_boot_id": boot,
-                "containers": containers, "networks": networks}
+                "containers": containers, "networks": networks, "volumes": volumes}
     except (OSError, KeyError, TypeError, ValueError, UnicodeError):
         raise TopologyRefused("physical_topology_refused") from None
 
