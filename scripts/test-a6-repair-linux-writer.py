@@ -234,7 +234,7 @@ def run_fixture():
     # Rehearsal aggregate on a separate *synthetic* retained pair. The only
     # seams are fixed incident paths/image and coordinator authorization;
     # actual Docker flags (including implicit VOLUME mask), Local filesystem
-    # open, independent fresh :mem bootstrap, page scans and wire are real.
+    # open, independent fresh persistent tmpfs bootstrap, page scans and wire are real.
     import a6_rehearsal_aggregate_host as rehearsal
     ex.physical._copy(seed, dest / "data", before_files)
     for asset in rehearsal.CODE:

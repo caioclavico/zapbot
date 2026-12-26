@@ -78,7 +78,7 @@
 
 (defn- prove-bootstrap! [conn db fresh-conn fresh-db expected-basis]
   ;; The caller must establish that fresh-conn really is a new pinned-engine
-  ;; :mem database, and that conn's source copy is physically authorized.
+  ;; database using the same storage backend, and that conn's source copy is physically authorized.
   ;; Equality here is only an independent logical bootstrap witness.
   (let [b (:t fresh-db)]
     (need (and (integer? b) (<= 0 b (dec max-bootstrap-transactions))
@@ -104,7 +104,7 @@
 
 (defn observe
   "Read-only aggregate over a caller-supplied immutable source DB and separate
-   fresh :mem bootstrap reference of the same pinned Local engine. The caller
+   fresh bootstrap reference of the same pinned Local engine and storage backend. The caller
    pins expected-basis from its own observation. No source or fresh connection
    is opened here. No payloads or entity IDs escape the aggregate/refusal."
   [conn db fresh-conn fresh-db expected-basis page-size]

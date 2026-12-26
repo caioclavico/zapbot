@@ -38,9 +38,14 @@ transferência/autenticação/importação continua separado.
   não há pausa nem reinício do bot. Locks administrativos permanecem
   ocupados durante observação. Não exija silêncio do gameplay por
   parada; se um gate saudável não puder ser observado, recuse.
-- A referência independente de bootstrap é um **novo banco :mem**
-  aleatório da imagem/engine Local pinada; única criação de banco no
-  código. A terceira cópia usa somente o cliente Local em caminho fixo
+- A referência independente de bootstrap é um **novo banco Local persistente**
+  sintético, com storage em diretório novo 0700 no tmpfs privado de `/tmp`
+  (256 MiB), criado atomicamente, sem apontar para a fonte ou volume do host.
+  A imagem/engine é a mesma pinada. Esta é a única criação de banco no
+  código. O CI anterior recusou o bootstrap de referência :mem; a prova
+  sintética Local 1.0.301 demonstrou que :mem e persistente têm schema/basis
+  iguais, mas log nativo distinto. Duas referências persistentes independentes
+  têm igualdade exata; nenhuma normalização de entidades ou timestamps. A terceira cópia usa somente o cliente Local em caminho fixo
   e conexão a `core` existente, sem ensure-db!/transact/repair. Compara
   bootstrap log+schema completos, deriva primeira tx de aplicação,
   verifica basis imutável e duas paginações independentes de tx-range,
@@ -89,12 +94,13 @@ separadas, com preservação de rollback e um único escritor.
   mounts, claims, autorização, destino, comando e resultado; nunca chama
   Docker nem abre banco de produção.
 - `clojure -J-Xmx1g -M scripts/test-a6-rehearsal-aggregate.clj`: Local real
-  em :mem, bootstrap independente nativo, schema/ref/retract, mudança de
-  basis, recusa de origem/DB incorretos, e wire agregado do entrypoint. A
-  construção da nova referência só pode criar DB :mem, nunca a fonte.
+  em :mem e storage persistente, bootstrap independente nativo, schema/ref/retract,
+  mudança de basis, recusa de origem/DB incorretos e de referência de backend
+  incompatível, e wire agregado do entrypoint persistente. A construção da
+  nova referência só pode criar DB sintético separado e privado, nunca a fonte.
 - Fixture Linux já existente no CI de imagem sem deploy testa também o
   comando real com storage sintético persistente, máscara do VOLUME e
-  referência :mem separada; aguardar o resultado oficial (não foi executado
+  referência persistente separada em tmpfs; aguardar o resultado oficial (não foi executado
   localmente).
 - Teste do bundle administrativo e CI existentes comprovam inclusão dos
   arquivos exatos. Sem alteração de árvore runtime ou de Compose.

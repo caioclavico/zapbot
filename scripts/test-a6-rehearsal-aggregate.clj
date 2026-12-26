@@ -73,19 +73,33 @@
       (is (not (.contains (pr-str r) "private-marker"))))))
 
 (deftest exact-aggregate-wire-and-reference-only
-  (let [source (d/client {:server-type :datomic-local :system (str "aggregate-wire-" (random-uuid)) :storage-dir :mem})
+  (let [source-dir (str (java.nio.file.Files/createTempDirectory "a6-bootstrap-synthetic-source-"
+                                                               (make-array java.nio.file.attribute.FileAttribute 0)))
+        source (d/client {:server-type :datomic-local :system (str "aggregate-wire-" (random-uuid)) :storage-dir source-dir})
         _ (d/create-database source {:db-name "core"})
         conn (d/connect source {:db-name "core"}) _ (seed conn) before (d/db conn)
+        memory-reference (fresh)
+        mixed (aggregate/observe conn before memory-reference (d/db memory-reference) (:t before) 3)
         create! d/create-database client! d/client seen (atom [])
-        wire (with-redefs [d/client (fn [opts] (is (= :mem (:storage-dir opts))) (client! opts))
+        wire (with-redefs [d/client (fn [opts]
+                                     (let [path (:storage-dir opts) dir (java.io.File. path)]
+                                       (is (.startsWith path "/tmp/a6-rehearsal-reference-"))
+                                       (is (not= source-dir path))
+                                       (is (= path (.getCanonicalPath dir)))
+                                       (is (= "rwx------" (java.nio.file.attribute.PosixFilePermissions/toString
+                                                             (java.nio.file.Files/getPosixFilePermissions
+                                                               (.toPath dir) (make-array java.nio.file.LinkOption 0)))))
+                                       (client! opts)))
                            d/create-database (fn [client opts]
                                                (is (not= source client))
                                                (is (= {:db-name "reference"} opts))
-                                               (swap! seen conj :memory-reference)
+                                               (swap! seen conj :persistent-reference)
                                                (create! client opts))]
                (entry/observe-source-client source))
         parsed (json/read-str wire)]
-    (is (= [:memory-reference] @seen))
+    (is (= :refused (:status mixed)))
+    (is (= :bootstrap-mismatch (:reason mixed)))
+    (is (= [:persistent-reference] @seen))
     (is (= "aggregate-only" (get parsed "status")))
     (is (= 4 (get parsed "transactions")))
     (is (= (:t before) (get parsed "basis")))
