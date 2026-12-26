@@ -178,9 +178,11 @@
      :current (snapshot-proof c) :history (snapshot-proof h) :as-of snaps
      :transaction-count (count txs) :mapping-count (count mapping)}))
 
-(defn replay-connection! [conn source genesis]
+(defn replay-connection!
+  ([conn source genesis] (replay-connection! conn source genesis nil))
+  ([conn source genesis journal]
   (static-need (= genesis (pristine! conn)) "target-bootstrap-changed")
-  (let [{:keys [db transact]} (peer-adapter conn)
+  (let [{:keys [db transact log-page]} (peer-adapter conn)
         txs (:txs source) initial-schema (:initial-schema source)
         needed (needed source)
         mapping (atom (into {} (for [id needed :let [ident (get-in initial-schema [:idents id])]
@@ -219,6 +221,11 @@
                                 (static-need (some? attr) "unknown-source-attribute")
                                 [(if added :db/add :db/retract) (translate e) attr
                                  (if (= :db.type/ref (types a)) (translate v) v)])) inputs)
+                before-t (when journal (db-basis (db)))
+                pending (when journal ((:pending! journal) {:source-t t :source-tx source-tx
+                               :frame-sha256 (:frame-sha256 transaction) :expected-datoms-sha256 (sha data)
+                               :expected-allocations (vec (sort (conj (set (keys @tempids)) source-tx)))
+                               :before-target-t before-t}))
                 report (transact forms)
                 report-data (mapv row (:tx-data report))
                 target-tx (nth (first report-data) 3)
@@ -232,9 +239,19 @@
             (reset! inverse (set/map-invert @mapping))
             (static-need (= (count @mapping) (count @inverse)) "target-map-not-injective")
             (static-need (= data (normalize schema report-data true)) "target-transaction-drift")
-            (swap! target-ts conj ((f "datomic.api" "tx->t") target-tx))))
+            (let [target-t ((f "datomic.api" "tx->t") target-tx)]
+              (when journal
+                (let [native (log-page target-t (inc target-t) 2)]
+                  (static-need (and (< before-t target-t) (= target-t (db-basis (db)))
+                                    (= 1 (count native)) (= target-t (:t (first native)))
+                                    (= data (normalize schema (:data (first native)) true)))
+                               "durable-native-transaction-refused")
+                  ((:accepted! journal) pending {:source-t t :source-tx source-tx
+                    :target-t target-t :target-tx target-tx :allocations new-map
+                    :normalized-datoms-sha256 (sha (normalize schema report-data true))})))
+              (swap! target-ts conj target-t))))
         (let [result (independently-verify! conn source @mapping @target-ts genesis)]
-          {:mapping @mapping :target-ts @target-ts :genesis genesis :native-proof result})))
+          {:mapping @mapping :target-ts @target-ts :genesis genesis :native-proof result}))))
 (defn fixed-sql-uri [name secret read-only?]
   ;; The only variable is the enumerated fixture database name or wildcard
   ;; for read-only listing, not any CLI URL, host, credential, or path.
