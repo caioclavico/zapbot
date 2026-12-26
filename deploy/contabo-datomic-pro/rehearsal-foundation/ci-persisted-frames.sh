@@ -50,7 +50,10 @@ for i in $(seq 1 90); do
   sleep 2
 done
 [[ -n $pg && -n $tr && $(docker inspect -f '{{.State.Health.Status}}' "$pg") == healthy && $(docker inspect -f '{{.State.Running}}' "$tr") == true ]]
-"${compose[@]}" create --no-deps bootstrap >/dev/null
+# Compose create does not implement --no-deps on the hosted runner.
+# Use the documented up options, create without starting, no deps/rebuild/pull.
+"${compose[@]}" up --no-start --no-deps --no-recreate --no-build --pull never bootstrap >/dev/null
+[[ $("${compose[@]}" ps -q postgres) == "$pg" && $("${compose[@]}" ps -q transactor) == "$tr" ]]
 boot=$("${compose[@]}" ps -a -q bootstrap)
 [[ $boot =~ ^[a-f0-9]{64}$ ]]
 docker start "$boot" >/dev/null
