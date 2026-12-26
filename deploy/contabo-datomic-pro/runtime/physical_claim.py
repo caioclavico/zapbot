@@ -150,6 +150,8 @@ def _read_claim(path, owner):
             os.fsync(dfd)
             _need(_read_existing(dfd, owner) == evidence)
         return evidence
+    except OSError:
+        raise ClaimRefused("physical_claim_refused") from None
     finally:
         os.close(dfd)
 

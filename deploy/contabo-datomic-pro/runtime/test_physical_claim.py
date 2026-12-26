@@ -99,3 +99,11 @@ class ClaimTests(unittest.TestCase):
                 finally:
                     release.set()
                 self.assertEqual(writer.result(timeout=2), reader.result(timeout=2))
+
+
+    def test_reader_fsync_failure_cannot_return_receipt(self):
+        original = self.record()
+        with patch.object(p.os, "fsync", side_effect=OSError("injected")):
+            with self.assertRaises(p.ClaimRefused):
+                p._read_claim(self.path, os.geteuid())
+        self.assertEqual(original, p._read_claim(self.path, os.geteuid()))
