@@ -6,6 +6,7 @@ on:
       - 'deploy/contabo-datomic-pro/rehearsal-foundation/**'
       - 'deploy/contabo-datomic-pro/synthetic-persisted-proof/**'
       - 'deploy/contabo-datomic-pro/rehearsal-streaming-export/**'
+      - 'deploy/contabo-datomic-pro/rehearsal-streaming-target/**'
       - '.github/workflows/contabo-framed-sql-fixture.yml'
   push:
     branches: [dev]
@@ -13,6 +14,7 @@ on:
       - 'deploy/contabo-datomic-pro/rehearsal-foundation/**'
       - 'deploy/contabo-datomic-pro/synthetic-persisted-proof/**'
       - 'deploy/contabo-datomic-pro/rehearsal-streaming-export/**'
+      - 'deploy/contabo-datomic-pro/rehearsal-streaming-target/**'
       - '.github/workflows/contabo-framed-sql-fixture.yml'
 permissions:
   contents: read
@@ -23,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        wire: [v1, v2]
+        wire: [v1, v2, scaled]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
