@@ -150,6 +150,7 @@ jobs:
           python3 scripts/test-a6-repair-backup.py
           python3 scripts/test-a6-repair-physical.py
           python3 scripts/test-a6-repair-inspect.py
+          python3 -B scripts/test-a6-rehearsal-aggregate-host.py
           python3 scripts/test-a6-repair-apply-physical.py
           python3 scripts/test-a6-repair-apply-baseline.py
           python3 scripts/test-a6-repair-apply-executor.py
@@ -268,6 +269,8 @@ jobs:
           clojure -M -e "(require 'clojure.test 'pokemon.tests.xp-reconciliation-cas-a6-test) (let [r (clojure.test/run-tests 'pokemon.tests.xp-reconciliation-cas-a6-test)] (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))"
       - name: Reparo mirror professor — Datomic exclusivamente sintético
         run: clojure -J-Xmx2g -M scripts/test-a6-repair-professor-xp-apply.clj
+      - name: Rehearsal agregado Local em memória (sem operação)
+        run: clojure -J-Xmx1g -M scripts/test-a6-rehearsal-aggregate.clj
       - name: Auditoria pós-v3 em restore frio descartável
         run: python3 scripts/test-a6-post-v3-restore.py
       - name: Auditor RO v3 carrega sem acessar armazenamento

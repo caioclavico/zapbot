@@ -231,6 +231,32 @@ def run_fixture():
     require(ex.physical._tree(source) == before_files, "fixture_live_seed_diverged")
     ex.physical._copy(seed, dest / "restore-isolated", before_files)
 
+    # Rehearsal aggregate on a separate *synthetic* retained pair. The only
+    # seams are fixed incident paths/image and coordinator authorization;
+    # actual Docker flags (including implicit VOLUME mask), Local filesystem
+    # open, independent fresh :mem bootstrap, page scans and wire are real.
+    import a6_rehearsal_aggregate_host as rehearsal
+    ex.physical._copy(seed, dest / "data", before_files)
+    for asset in rehearsal.CODE:
+        shutil.copyfile(Path(__file__).resolve().parent / asset, generation / asset)
+        (generation / asset).chmod(0o400)
+    with patch.object(rehearsal.physical, "REPAIR_ROOT", root), \
+         patch.object(rehearsal, "WINDOW", window), \
+         patch.object(rehearsal, "DATOMIC_SOURCE", str(source)), \
+         patch.object(rehearsal, "IMAGE", image):
+        agg = rehearsal._run_copy(generation, dest / "restore-isolated", lambda: True)
+        require(agg["status"] == "aggregate-only" and agg["bootstrapMatches"] is True
+                and agg["indexes"]["historyCountMatches"] is True
+                and agg["duplicateControls"] == 1
+                and all(agg[k] is False for k in ("sourceIdentityVerified","indexEquivalenceVerified",
+                                                 "opaqueSemanticsVerified","exportAuthority","releaseAuthority")),
+                "fixture_rehearsal_aggregate_refused")
+    require(ex.physical._tree(seed) == before_files and ex.physical._tree(source) == before_files
+            and ex.physical._tree(dest/"data") == before_files and
+            ex.physical._tree(dest/"restore-isolated") == before_files and not docker("ps", "-aq"),
+            "fixture_rehearsal_changed_source")
+    print("SYNTHETIC_LINUX_REHEARSAL_AGGREGATE_VERIFIED")
+
     # Real holder metadata. The fixed names are safe only after the empty
     # inventory check above on a hosted local runner. These dummy processes
     # do not open Datomic or run the bot; they reproduce stopped/running
