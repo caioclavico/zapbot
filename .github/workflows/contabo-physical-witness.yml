@@ -1,0 +1,49 @@
+name: Contabo physical witness foundation (no deploy)
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'src/clj/odisseu/bridge/host_witness.clj'
+      - 'src/clj/odisseu/bridge/pro_runtime.clj'
+      - 'test/clj/odisseu/host_witness_test.clj'
+      - 'test/clj/pokemon/tests/pro_runtime_test.clj'
+      - 'deploy/contabo-datomic-pro/runtime/physical_claim.py'
+      - 'deploy/contabo-datomic-pro/runtime/test_physical_claim.py'
+      - '.github/workflows/contabo-physical-witness.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'src/clj/odisseu/bridge/host_witness.clj'
+      - 'src/clj/odisseu/bridge/pro_runtime.clj'
+      - 'test/clj/odisseu/host_witness_test.clj'
+      - 'test/clj/pokemon/tests/pro_runtime_test.clj'
+      - 'deploy/contabo-datomic-pro/runtime/physical_claim.py'
+      - 'deploy/contabo-datomic-pro/runtime/test_physical_claim.py'
+      - '.github/workflows/contabo-physical-witness.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install repository-pinned Clojure CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/linux-install.sh https://github.com/clojure/brew-install/releases/download/1.12.6.1673/linux-install.sh
+          chmod +x /tmp/linux-install.sh
+          sudo /tmp/linux-install.sh
+      - name: Signed witness and actual frozen synthetic composition
+        run: |
+          clojure -J-Xmx1024m -M -e "(require 'odisseu.host-witness-test)(let [r (clojure.test/run-tests 'odisseu.host-witness-test)] (shutdown-agents) (System/exit (+ (:fail r) (:error r))))"
+      - name: Durable claim, no authority
+        run: |
+          cd deploy/contabo-datomic-pro/runtime
+          python3 -m unittest -v test_physical_claim
