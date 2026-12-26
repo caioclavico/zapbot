@@ -9,6 +9,8 @@ on:
       - 'test/clj/pokemon/tests/pro_runtime_test.clj'
       - 'deploy/contabo-datomic-pro/runtime/physical_claim.py'
       - 'deploy/contabo-datomic-pro/runtime/test_physical_claim.py'
+      - 'deploy/contabo-datomic-pro/runtime/physical_topology.py'
+      - 'deploy/contabo-datomic-pro/runtime/test_physical_topology.py'
       - '.github/workflows/contabo-physical-witness.yml'
   push:
     branches: [dev]
@@ -19,6 +21,8 @@ on:
       - 'test/clj/pokemon/tests/pro_runtime_test.clj'
       - 'deploy/contabo-datomic-pro/runtime/physical_claim.py'
       - 'deploy/contabo-datomic-pro/runtime/test_physical_claim.py'
+      - 'deploy/contabo-datomic-pro/runtime/physical_topology.py'
+      - 'deploy/contabo-datomic-pro/runtime/test_physical_topology.py'
       - '.github/workflows/contabo-physical-witness.yml'
 permissions:
   contents: read
@@ -46,4 +50,4 @@ jobs:
       - name: Durable claim, no authority
         run: |
           cd deploy/contabo-datomic-pro/runtime
-          python3 -m unittest -v test_physical_claim
+          python3 -m unittest -v test_physical_claim test_physical_topology

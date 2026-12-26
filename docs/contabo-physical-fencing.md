@@ -75,3 +75,35 @@ closure/recuperação; C) export/import real somente por autorização explícit
 verificação independente; D) composição congelada, ensaio Node sem sessão
 WhatsApp; E) nova autorização para parada da origem e corte final, clique do
 proprietário, único writer e sessão exclusiva. Não há deploy automático.
+
+## Preflight físico não assinante
+
+O novo módulo `physical_topology.py` implementa a próxima fronteira local
+**somente leitura**. Ainda não é controlador de autoridade. Vincula um plano
+canônico ao hash do claim durável, host/boot, IDs integrais dos containers e
+redes. Confere storage de produção separado, imagens e usuário imutáveis,
+digest de comando/ambiente/mounts, credenciais por arquivo/role, rede privada
+sem portas publicadas, limites, ausência de privilégio e reinício automático,
+sem holders extras ativos **ou parados** com redes, mounts ou credenciais
+sobrepostos. O leitor nativo permanece parado nestas observações estáveis.
+Escopo explícito `prepared` (peer/writer parados) ou `active` (peer/writer
+exatos ativos). Exige dois inventários locais coerentes e revalidação do
+claim, retornando apenas `TOPOLOGY_VERIFIED_NO_AUTHORITY`.
+
+O adaptador futuro root usa somente `container ls`, `container inspect` e
+`network inspect` por IDs completos, endpoint Unix local fixo e prazo limitado;
+sem comandos de alteração. Não há CLI. Nenhum valor de ambiente, segredo,
+identificador privado ou log bruto é retornado. Configurações reais jamais
+foram consultadas neste incremento. Testes usam metadados sintéticos e
+simulam o adaptador. O plano é estrito e requer futura validação com o
+Compose real, sem flexibilização automática. Ausência de uma condição
+exata ou caminho inseguro recusa.
+
+**Ainda não comprova** isolamento do kernel/firewall/SSH/Docker group e
+credenciais, source fence/closure ou importação efetiva, basis independente
+contemporâneo, reconciliação de commits, renovação contínua ou lease exclusivo.
+Esses verificadores independentes precisam existir e passar antes de qualquer
+signer, real entrypoint, restart ou cutover. Em particular, a inspeção Docker
+não prova que outro ator root autorizado não alterará a topologia depois da
+leitura; o controlador deverá supervisionar isolamento efetivo e revogação.
+Repetir o preflight ou ler a palavra "VERIFIED" nunca cria autoridade.
